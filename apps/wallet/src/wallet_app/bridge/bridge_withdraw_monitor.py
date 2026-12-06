@@ -127,6 +127,15 @@ ETH_RELEASE_ABSENCE_GRACE_SECONDS = _wd_env["ETH_RELEASE_ABSENCE_GRACE_SECONDS"]
 ETH_WITHDRAW_MIN_RESERVE = _wd_env["ETH_WITHDRAW_MIN_RESERVE"]
 ETH_RELEASE_CONFIRMATIONS = _wd_env["ETH_RELEASE_CONFIRMATIONS"]
 WITHDRAW_SEAL_DEPTH = _wd_env["WITHDRAW_SEAL_DEPTH"]
+# #3331/#4232: withdraw-lane payout caps — the permissionless AIT->ETH
+# lane had none while sell/exchange/deposit all cap. Over-cap rows park
+# in 'insufficient_reserve' (reserve-counted, retried by the
+# pending-release drain) — queued, never refunded. Defaults mirror the
+# exchange lane. Parsed via withdraw_env since #4232: a typo falls back
+# at import, a bad value fails the lane at startup/reload.
+WITHDRAW_MAX_ETH_PER_TX = _wd_env["WITHDRAW_MAX_ETH_PER_TX"]
+WITHDRAW_MAX_ETH_PER_DAY = _wd_env["WITHDRAW_MAX_ETH_PER_DAY"]
+WITHDRAW_MAX_PAYOUT_FRACTION = _wd_env["WITHDRAW_MAX_PAYOUT_FRACTION"]
 del _wd_env
 # ETH-14: release gas comes from eth_estimateGas — never a static value.
 # Post-Glamsterdam (Sepolia 2026-10-06, EIP-8037 state-gas) a transfer to a
@@ -145,13 +154,6 @@ _ETH_GAS_FLOOR = 21_000
 # window an absence-only result reports 'unknown' (re-checked next poll)
 # instead of 'not_sent'. A status-0 receipt is never ambiguous and keeps
 # returning 'not_sent' at any age.
-# #3331: withdraw-lane payout caps — the permissionless AIT->ETH lane had
-# none while sell/exchange/deposit all cap. Over-cap rows park in
-# 'insufficient_reserve' (reserve-counted, retried by the pending-release
-# drain) — queued, never refunded. Defaults mirror the exchange lane.
-WITHDRAW_MAX_ETH_PER_TX = Decimal(os.getenv("BRIDGE_WITHDRAW_MAX_ETH_PER_TX", "0.05"))
-WITHDRAW_MAX_ETH_PER_DAY = Decimal(os.getenv("BRIDGE_WITHDRAW_MAX_ETH_PER_DAY", "0.5"))
-WITHDRAW_MAX_PAYOUT_FRACTION = Decimal(os.getenv("BRIDGE_MAX_PAYOUT_FRACTION", "0.5"))
 # ETH nonce serialization across the three release lanes (withdraw, sell
 # escrow, exchange settlement): the nonce comes from
 # eth_getTransactionCount(pending), so two lanes racing fetch→sign→broadcast
