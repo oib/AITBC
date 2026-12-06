@@ -161,6 +161,9 @@ _bridge_polling_enabled: bool = True
 _bridge_monitor_task: asyncio.Task[None] | None = None
 _bridge_monitor_thread: threading.Thread | None = None
 _LAST_SCANNED_BLOCK: int | None = None
+# #4235: first block owed by the current/last scan window — the rollback
+# hold for a watcher that has no cursor yet (fresh bootstrap).
+_LAST_WINDOW_START: int | None = None
 
 # Persisted auto-poll toggle (#3321) — survives restart via the shared
 # bridge_monitor_state channel. Loaded lazily by monitor_loop so a status
@@ -416,6 +419,20 @@ def _advance_scan_cursor(block: int) -> None:
         logger.warning("Deposit scan cursor persist failed: %s", e)
 
 
+def _cursor_rollback_holds(prev_global: int | None, prev_persisted: int | None) -> tuple[int | None, int | None]:
+    """#4235: (memory, persisted) cursor values to restore after an errored
+    poll. Steady state restores the pre-scan snapshots. A fresh watcher
+    has no cursor anywhere — holding None deleted the persisted cursor,
+    so the next poll re-bootstrapped at the NEW head and the lookback
+    window slid off the errored deposit. Hold the block before this
+    poll's window start instead: the whole range rescans next poll.
+    """
+    if prev_global is None and prev_persisted is None and _LAST_WINDOW_START is not None:
+        hold = max(0, _LAST_WINDOW_START - 1)
+        return hold, hold
+    return prev_global, prev_persisted
+
+
 async def _scan_block_window(block_numbers: list[int], target: str) -> tuple[list[dict[str, Any]], bool]:
     """Fetch and filter one batch window; returns (txs, any_block_errored)."""
     batch_payloads = [
@@ -447,6 +464,7 @@ async def get_eth_transactions(address: str) -> list[dict[str, Any]]:
     only scans blocks newer than the last successful poll (plus a small reorg
     margin). This avoids the previous one-request-per-block burst every cycle.
     """
+    global _LAST_WINDOW_START
     lookback = int(os.getenv("BRIDGE_ETH_LOOKBACK_BLOCKS", "10"))
     if lookback < 1:
         lookback = 1
@@ -466,6 +484,10 @@ async def get_eth_transactions(address: str) -> list[dict[str, Any]]:
         confirmed_head = max(0, latest - confirmations)
 
         start = _scan_window_start(confirmed_head, lookback, reorg_margin)
+        # #4235: remember the owed window start — a cursor rollback on a
+        # fresh watcher (no prior cursor anywhere) holds THIS block minus
+        # one, not None, so the errored range is rescanned next poll.
+        _LAST_WINDOW_START = start
 
         # #3311: NO lookback clamp — after an outage or restart every block
         # newer than the cursor is owed; clamping used to skip them
@@ -1293,9 +1315,10 @@ async def poll_once() -> dict[str, Any]:
             error_count,
             prev_global_cursor if prev_global_cursor is not None else prev_persisted_cursor,
         )
-        _LAST_SCANNED_BLOCK = prev_global_cursor
+        memory_hold, persisted_hold = _cursor_rollback_holds(prev_global_cursor, prev_persisted_cursor)
+        _LAST_SCANNED_BLOCK = memory_hold
         try:
-            set_deposit_scan_cursor(prev_persisted_cursor)
+            set_deposit_scan_cursor(persisted_hold)
         except _ops_error_types() as e:
             logger.error("Deposit scan cursor rollback persist failed: %s", e)
 
