@@ -1,0 +1,13 @@
+[tool.pytest.ini_options]
+# The engine under test is the examples service: the package lives at
+# examples/src/aitbc_ai, not under a src/ layout root. Test modules also self-insert
+# this path before importing aitbc_ai; declaring it here makes the import surface
+# explicit for tests/unit/test_v2310_app_test_imports.py, which probes exactly this
+# root set and reported the suite as uncollectable.
+pythonpath = ["examples/src"]
+
+# This file supersedes the root pyproject when pytest runs with this app as rootdir, so
+# carry the root's asyncio settings — several suites here drive the engine's async
+# paths (explicit @pytest.mark.asyncio, plus auto mode as the root config provides).
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
