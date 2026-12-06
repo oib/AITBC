@@ -1472,6 +1472,47 @@ async def _drain_awaiting_depth(head_height: int) -> dict[str, int]:
     return drained
 
 
+async def _refund_over_per_tx_cap(row: dict[str, Any]) -> bool:
+    """#4234: terminal path for a withdrawal priced above
+    BRIDGE_WITHDRAW_MAX_ETH_PER_TX.
+
+    The per-tx cap compares a fixed amount against a fixed ceiling —
+    nothing ever recovers it, so 'insufficient_reserve' was a permanent
+    park: the row retried every poll, the refund lane never saw it, and
+    the operator had no command for it. The cap gate runs before any
+    release intent is persisted, so nothing was broadcast — refund the
+    AIT instead. A recorded release intent means a release may have gone
+    out; that row is left for the outcome passes, never auto-refunded.
+    """
+    ait_tx_hash = row["ait_tx_hash"]
+    if _withdrawal_release_intent_recorded(ait_tx_hash):
+        logger.error(
+            "Withdrawal %s exceeds BRIDGE_WITHDRAW_MAX_ETH_PER_TX but a release intent is recorded — leaving for review",
+            ait_tx_hash,
+        )
+        return False
+    await _refund_withdrawal(
+        ait_tx_hash,
+        row["from_address"],
+        Decimal(str(row["amount_ait"])),
+        f"{row['amount_eth']} ETH exceeds BRIDGE_WITHDRAW_MAX_ETH_PER_TX={WITHDRAW_MAX_ETH_PER_TX} — permanent, auto-refunded",
+        expected_statuses={row["status"]},
+    )
+    return True
+
+
+async def _drain_over_cap_row(row: dict[str, Any]) -> str:
+    """#4234 drain outcome for an over-per-tx-cap row: 'refunded' or
+    'still_waiting'. A failed refund retries next poll — per-row
+    containment, it must never kill the pass for the rows behind it."""
+    try:
+        if await _refund_over_per_tx_cap(row):
+            return "refunded"
+    except Exception as e:  # noqa: BLE001
+        logger.error("Over-cap refund failed for withdrawal %s: %s", row["ait_tx_hash"], e)
+    return "still_waiting"
+
+
 async def _drain_pending_releases() -> dict[str, int]:
     """Re-drive priced 'pending' withdrawals whose release never ran.
 
@@ -1482,11 +1523,17 @@ async def _drain_pending_releases() -> dict[str, int]:
     same gate) and any other failure resolves exactly like a fresh
     release attempt.
     """
-    drained = {"released": 0, "still_waiting": 0}
+    drained = {"released": 0, "refunded": 0, "still_waiting": 0}
     for row in get_pending_release_withdrawals():
         amount_eth = Decimal(str(row["amount_eth"] or 0))
         if amount_eth <= 0:
             drained["still_waiting"] += 1
+            continue
+        # #4234: over the per-tx cap the row can NEVER release — refund it
+        # now instead of re-driving it into 'insufficient_reserve' forever.
+        # Day-cap/reserve overflows stay queued: those recover on their own.
+        if amount_eth > WITHDRAW_MAX_ETH_PER_TX:
+            drained[await _drain_over_cap_row(row)] += 1
             continue
         try:
             await _release_eth_for_withdrawal(

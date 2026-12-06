@@ -638,6 +638,27 @@ async def exchange_price_json() -> dict[str, Any]:
     }
 
 
+def _withdraw_max_eth_per_tx() -> Decimal:
+    """#4234: the withdraw lane's per-transaction ETH payout cap.
+
+    Same env/default the release gate enforces
+    (``bridge_withdraw_monitor.WITHDRAW_MAX_ETH_PER_TX``) — quoted here so
+    estimate/build can refuse an amount that could only ever park
+    'insufficient_reserve' forever. #4232 moves the caps into the
+    validated withdraw_env path; this read migrates with it.
+    """
+    return decimal_env("BRIDGE_WITHDRAW_MAX_ETH_PER_TX", "0.05", minimum=Decimal("0"))
+
+
+def _reject_over_per_tx_cap(amount_eth: Decimal) -> None:
+    cap = _withdraw_max_eth_per_tx()
+    if amount_eth > cap:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Quote exceeds per-transaction cap ({_money_str(cap)} ETH) — split the withdrawal",
+        )
+
+
 @bridge_router.post("/withdraw/estimate")
 async def bridge_withdraw_estimate(body: dict[str, Any]) -> dict[str, Any]:
     """Estimate the ETH amount for a given AIT withdrawal."""
@@ -658,6 +679,11 @@ async def bridge_withdraw_estimate(body: dict[str, Any]) -> dict[str, Any]:
     estimate = await calculate_eth_amount(ait_amount)
     if not estimate:
         raise HTTPException(status_code=503, detail="Failed to calculate ETH amount")
+
+    # #4234: an over-per-tx quote can never release — the amount is fixed
+    # and the cap never recovers — so refuse it here instead of ledgering
+    # a withdrawal that parks 'insufficient_reserve' forever.
+    _reject_over_per_tx_cap(estimate["amount_eth"])
 
     return {
         "status": "ready",
@@ -735,6 +761,10 @@ async def bridge_withdraw_build(body: dict[str, Any]) -> dict[str, Any]:
     estimate = await calculate_eth_amount(ait_amount)
     if not estimate:
         raise HTTPException(status_code=503, detail="Failed to calculate ETH amount")
+
+    # #4234: same per-tx cap as /withdraw/estimate — an unsigned tx built
+    # for an over-cap amount could only ever park 'insufficient_reserve'.
+    _reject_over_per_tx_cap(estimate["amount_eth"])
 
     blockchain_rpc_url = os.getenv("BLOCKCHAIN_RPC_URL", "http://localhost:8202")
     chain_id = _configured_chain_id()

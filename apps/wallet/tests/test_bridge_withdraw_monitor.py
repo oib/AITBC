@@ -440,8 +440,11 @@ class TestWithdrawPayoutCaps:
             status="insufficient_reserve",
         )
         self._stub_chain(monitor_env, monkeypatch)
-        monkeypatch.setattr(monitor_env, "WITHDRAW_MAX_ETH_PER_TX", Decimal("0.0005"))
-        monkeypatch.setattr(monitor_env, "WITHDRAW_MAX_ETH_PER_DAY", Decimal("10"))
+        # #4234: the per-tx cap is permanent — over-cap rows now auto-refund
+        # in the drain. This test pins the RECOVERABLE cap: hold the row
+        # under the per-tx ceiling but over the day cap, which re-drives.
+        monkeypatch.setattr(monitor_env, "WITHDRAW_MAX_ETH_PER_TX", Decimal("0.01"))
+        monkeypatch.setattr(monitor_env, "WITHDRAW_MAX_ETH_PER_DAY", Decimal("0.0005"))
         monkeypatch.setattr(monitor_env, "WITHDRAW_MAX_PAYOUT_FRACTION", Decimal("1"))
 
         drained = await monitor_env._drain_pending_releases()

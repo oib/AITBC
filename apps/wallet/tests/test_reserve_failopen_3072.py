@@ -206,6 +206,9 @@ class TestPendingReleaseDrain:
         bridge = _bridge_db(tmp_path, monkeypatch)
         _no_exchange_db(tmp_path, monkeypatch)
         _withdrawal(bridge)  # insert_withdrawal defaults to status='pending'
+        # #4234: 0.2 ETH exceeds the default per-tx cap — lift it so this
+        # test exercises the reserve-fault path, not the over-cap refund.
+        monkeypatch.setattr(wdm, "WITHDRAW_MAX_ETH_PER_TX", Decimal("100"))
 
         resolver_calls = []
 
@@ -222,7 +225,7 @@ class TestPendingReleaseDrain:
         monkeypatch.setattr(wdm, "_release_eth_for_withdrawal", fake_release)
 
         out = await wdm._drain_pending_releases()
-        assert out == {"released": 0, "still_waiting": 1}
+        assert out == {"released": 0, "refunded": 0, "still_waiting": 1}
         assert released and resolver_calls == []
         # The row is still 'pending' — retried next poll, never refunded.
         row = bridge_db.get_withdrawal_by_ait_tx_hash("0x" + "11" * 32)
@@ -233,6 +236,8 @@ class TestPendingReleaseDrain:
         bridge = _bridge_db(tmp_path, monkeypatch)
         _no_exchange_db(tmp_path, monkeypatch)
         _withdrawal(bridge)
+        # #4234: keep the 0.2 ETH fixture under the per-tx cap.
+        monkeypatch.setattr(wdm, "WITHDRAW_MAX_ETH_PER_TX", Decimal("100"))
 
         released = []
 
@@ -242,7 +247,7 @@ class TestPendingReleaseDrain:
 
         monkeypatch.setattr(wdm, "_release_eth_for_withdrawal", fake_release)
         out = await wdm._drain_pending_releases()
-        assert out == {"released": 1, "still_waiting": 0}
+        assert out == {"released": 1, "refunded": 0, "still_waiting": 0}
         assert released[0][3] == Decimal("0.2")
         assert released[0][4]["expected_statuses"] == {"pending"}
 
