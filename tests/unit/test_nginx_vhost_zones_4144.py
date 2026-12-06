@@ -17,9 +17,9 @@ Pins:
 - the installer copies the snippets into ``NGINX_CONF_D`` before the
   site (scratch tree, stub nginx — always runs);
 - a real ``nginx -t`` over the vhost plus the snippets passes, and fails
-  without them (skipped where nginx is absent or the cache path cannot
-  be created — ``proxy_cache_path`` makes nginx create its directory at
-  config-test time).
+  without them (skipped where nginx is absent; the snippet's
+  ``proxy_cache_path`` is rendered into the scratch dir, so ``nginx -t``
+  never touches ``/var/cache/nginx`` — #4242).
 """
 
 from __future__ import annotations
@@ -97,13 +97,24 @@ def test_installer_places_snippets_before_the_site(tmp_path):
 def _nginx_t(workdir: Path, include_snippets: bool) -> subprocess.CompletedProcess:
     # nginx -t binds the listen sockets, so the shipped :80 lines are
     # rendered onto a high loopback port in a scratch copy — every zone,
-    # cache and location reference stays byte-identical.
+    # cache and location reference stays byte-identical. The snippet's
+    # proxy_cache_path gets the same treatment: /var/cache/nginx is
+    # rendered into the scratch dir so `nginx -t` never touches the host
+    # (#4242).
     vhost = workdir / "vhost.conf"
     vhost.write_text(
         VHOST.read_text().replace("    listen 80;", "    listen 127.0.0.1:18080;").replace("    listen [::]:80;", "")
     )
+    includes = ""
+    if include_snippets:
+        snippets = workdir / "snippets"
+        snippets.mkdir()
+        # nginx creates the proxy_cache_path leaf but not its parents.
+        (workdir / "cache").mkdir()
+        for src in SNIPPETS.glob("*.conf"):
+            (snippets / src.name).write_text(src.read_text().replace("/var/cache/nginx", str(workdir / "cache")))
+        includes = f"    include {snippets}/*.conf;\n"
     wrapper = workdir / "wrap.conf"
-    includes = f"    include {SNIPPETS}/*.conf;\n" if include_snippets else ""
     wrapper.write_text(f"events {{}}\nhttp {{\n    access_log off;\n{includes}    include {vhost};\n}}\n")
     return subprocess.run(
         [
@@ -126,12 +137,6 @@ def test_real_nginx_t_passes_with_snippets(tmp_path):
         import pytest
 
         pytest.skip("nginx binary not installed")
-    try:
-        os.makedirs("/var/cache/nginx", exist_ok=True)
-    except OSError:
-        import pytest
-
-        pytest.skip("cannot create /var/cache/nginx for proxy_cache_path")
 
     ok = _nginx_t(tmp_path, include_snippets=True)
     assert ok.returncode == 0, ok.stderr + ok.stdout
