@@ -213,6 +213,7 @@ Live validation of the product path (paid job + `ESCROW_RELEASE` + shop offer) i
 | 92 | [Fault-Injection & Recovery Drills](./92_fault_injection_drills.md) | Chaos lane on drill mesh: service kill, container stop, env crash-loop, unscraped-service boundary, optional quorum loss — each mapped to its alert | `sandbox-power.sh`, incus, `systemctl`, explorer alerts API |
 | 93 | [Cross-Mesh Parity Audit](./93_cross_mesh_parity.md) | Same probes on all four meshes → parity matrix; detects hidden state dependence and fixture gaps; every break mints a finding | `sandbox-power.sh`, incus, wallet/alerts/explorer APIs |
 | 94 | [Fresh-Genesis Bootstrap Audit](./94_fresh_genesis_bootstrap.md) | Genesis provenance, allocation↔validator-set consistency, early-height edge cases, first-wallet lifecycle, time-locks from t=0, fresh-chain perf baseline on drill2 | `sandbox-power.sh`, incus, chain RPC, wallet service |
+| 95 | [Version-Skew & Upgrade Drills](./95_version_skew_upgrade_drills.md) | Deliberate single-node code skew on drill2: pin follower to older commit, observe lag/rejection/silent-divergence signature, audit alert attribution, heal, optional stale-proposer stretch | `sandbox-power.sh`, incus, git, mesh code-sync |
 
 ---
 
