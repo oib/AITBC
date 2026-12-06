@@ -208,7 +208,7 @@ async def upload_media(
             written += len(chunk_bytes)
             if written > effective_max:
                 # sync file handle
-                f.close()  # noqa: unawaited-async
+                f.close()  # ratchet: unawaited-async
                 storage_path.unlink(missing_ok=True)
                 if written > max_bytes:
                     raise HTTPException(

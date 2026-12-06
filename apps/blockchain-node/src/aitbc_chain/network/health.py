@@ -176,7 +176,7 @@ class PeerHealthMonitor:
             (time.time() - start_time) * 1000
             # asyncio.StreamWriter.close() is synchronous
 
-            writer.close()  # noqa: unawaited-async
+            writer.close()  # ratchet: unawaited-async
             await writer.wait_closed()
 
             # Calculate availability based on recent history
@@ -215,7 +215,7 @@ class PeerHealthMonitor:
             transfer_time = time.time() - start_time
             # asyncio.StreamWriter.close() is synchronous
 
-            writer.close()  # noqa: unawaited-async
+            writer.close()  # ratchet: unawaited-async
             await writer.wait_closed()
 
             # Calculate throughput in Mbps

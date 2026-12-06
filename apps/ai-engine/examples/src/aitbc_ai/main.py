@@ -43,7 +43,7 @@ async def _lifespan(app: FastAPI):
     yield
     if task is not None:
         # asyncio.Event.set is synchronous
-        stop.set()  # noqa: unawaited-async
+        stop.set()  # ratchet: unawaited-async
         task.cancel()
         with contextlib.suppress(asyncio.CancelledError):
             await task

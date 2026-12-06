@@ -52,7 +52,7 @@ class TestNonTestPathStillScanned:
 
     def test_noqa_marker_absorbs_the_call(self, ratchet, tmp_path, monkeypatch):
         root = _repo(tmp_path)
-        (root / "apps" / "pkg" / "mod.py").write_text("async def f(s):\n    s.commit()  # noqa: unawaited-async\n")
+        (root / "apps" / "pkg" / "mod.py").write_text("async def f(s):\n    s.commit()  # ratchet: unawaited-async\n")
         monkeypatch.setattr(ratchet, "REPO_ROOT", root)
         monkeypatch.setattr(ratchet, "BASELINE", root / "scripts" / "ci" / "unawaited-async-baseline.txt")
         monkeypatch.chdir(root)

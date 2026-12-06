@@ -187,7 +187,7 @@ class AsyncAITBCHTTPClient:
         try:
             result: JSONResponse = await self.retry_policy.execute_async(_make_request, method="GET")
             # CacheLayer.set is synchronous
-            self.cache.set(cache_key, result)  # noqa: unawaited-async
+            self.cache.set(cache_key, result)  # ratchet: unawaited-async
             self.circuit_breaker.record_success()
             self.rate_limiter.record_request()
             if self.enable_logging:

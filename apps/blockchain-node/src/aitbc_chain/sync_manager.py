@@ -215,7 +215,7 @@ class SyncManager:
     async def stop(self) -> None:
         logger.info("Stopping SyncManager")
         # asyncio.Event.set() is synchronous
-        self._stop_event.set()  # noqa: unawaited-async
+        self._stop_event.set()  # ratchet: unawaited-async
         for client in self._subscription_clients:
             try:
                 await client.stop()
@@ -705,7 +705,7 @@ class SyncManager:
         finally:
             if state.gossip_sub:
                 # TopicSubscription.close() is synchronous
-                state.gossip_sub.close()  # noqa: unawaited-async
+                state.gossip_sub.close()  # ratchet: unawaited-async
 
     async def _process_gossip_message(self, chain_id: str, block_data: Any) -> None:
         if isinstance(block_data, str):
@@ -774,7 +774,7 @@ class SyncManager:
             state.mode = SyncMode.DISCONNECTED
             state.last_remote_height = -1
             # prometheus Gauge.set() is synchronous
-            sync_peer_reachable.labels(chain_id=chain_id).set(0.0)  # noqa: unawaited-async
+            sync_peer_reachable.labels(chain_id=chain_id).set(0.0)  # ratchet: unawaited-async
             _drop_sync_lag(chain_id)
             return None
 
@@ -787,7 +787,7 @@ class SyncManager:
             logger.warning("Remote head unknown for %s via %s; peer unreachable", chain_id, source_url)
             state.mode = SyncMode.DISCONNECTED
             # prometheus Gauge.set() is synchronous
-            sync_peer_reachable.labels(chain_id=chain_id).set(0.0)  # noqa: unawaited-async
+            sync_peer_reachable.labels(chain_id=chain_id).set(0.0)  # ratchet: unawaited-async
             _drop_sync_lag(chain_id)
             return None
 
@@ -864,12 +864,12 @@ class SyncManager:
         head_divergence, remote_height = head
         # prometheus Gauge.set() is synchronous
 
-        sync_peer_reachable.labels(chain_id=chain_id).set(1.0)  # noqa: unawaited-async
+        sync_peer_reachable.labels(chain_id=chain_id).set(1.0)  # ratchet: unawaited-async
 
         state.last_local_height = chain_sync.get_local_height()
         gap = max(0, state.last_remote_height - state.last_local_height)
         # prometheus Gauge.set() is synchronous
-        sync_lag_blocks.labels(chain_id=chain_id).set(float(gap))  # noqa: unawaited-async
+        sync_lag_blocks.labels(chain_id=chain_id).set(float(gap))  # ratchet: unawaited-async
 
         # Equal heights with different head hashes: a symmetric fork (e.g. the
         # isolated proposer rejoining). The bulk path's fork resolver records

@@ -1049,7 +1049,7 @@ class _ProposalGatesMixin(_PoaBaseMixin):
         # block and the certificate is stored in block_metadata.
         if self._stop_event.is_set():
             # sqlmodel.Session.rollback is sync
-            session.rollback()  # noqa: unawaited-async
+            session.rollback()  # ratchet: unawaited-async
             return False
         if self._pbft_consensus:
             # #2005 F3-C ruling 2A (Option R): while the view-change gate is
@@ -1093,7 +1093,7 @@ class _ProposalGatesMixin(_PoaBaseMixin):
                     self._config.chain_id,
                 )
                 # sqlmodel.Session.rollback is sync
-                session.rollback()  # noqa: unawaited-async
+                session.rollback()  # ratchet: unawaited-async
                 return False
 
         # v0.7.5: collect attestations from other local validators and store
@@ -1101,14 +1101,14 @@ class _ProposalGatesMixin(_PoaBaseMixin):
         # canonical block signature.
         if self._stop_event.is_set():
             # sqlmodel.Session.rollback is sync
-            session.rollback()  # noqa: unawaited-async
+            session.rollback()  # ratchet: unawaited-async
             return False
 
         if not await self._collect_and_gate_attestations(
             block, block_hash, metadata_dict, transactions, round_number=round_number
         ):
             # sqlmodel.Session.rollback is sync
-            session.rollback()  # noqa: unawaited-async
+            session.rollback()  # ratchet: unawaited-async
             return False
         return True
 

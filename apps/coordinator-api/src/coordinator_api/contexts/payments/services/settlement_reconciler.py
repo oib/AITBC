@@ -262,7 +262,7 @@ class SettlementReconciler:
         """
         if attempt_field is not None and expected_hash is not None:
             # sync Session (sqlmodel)
-            session.refresh(payment)  # noqa: unawaited-async
+            session.refresh(payment)  # ratchet: unawaited-async
             if getattr(payment, attempt_field, None) != expected_hash:
                 return False
         meta = dict(payment.meta_data or {})
@@ -271,7 +271,7 @@ class SettlementReconciler:
         payment.updated_at = datetime.now(UTC)
         session.add(payment)
         # sync Session (sqlmodel)
-        session.commit()  # noqa: unawaited-async
+        session.commit()  # ratchet: unawaited-async
         return True
 
     @staticmethod
@@ -288,7 +288,7 @@ class SettlementReconciler:
     @staticmethod
     def _readopt_release_hash(session: Any, payment: Any, recorded: str, new_hash: str, counts: dict[str, int]) -> None:
         # sync Session (sqlmodel)
-        session.refresh(payment)  # noqa: unawaited-async
+        session.refresh(payment)  # ratchet: unawaited-async
         # #3038: same attempt-CAS as the refund side (#3033) — adopting the
         # sealed replacement is only valid while the row still carries the
         # hash this audit actually probed. A newer attempt's hash is never
@@ -307,7 +307,7 @@ class SettlementReconciler:
         payment.updated_at = datetime.now(UTC)
         session.add(payment)
         # sync Session (sqlmodel)
-        session.commit()  # noqa: unawaited-async
+        session.commit()  # ratchet: unawaited-async
         counts["hash_readopted"] += 1
         logger.warning(
             "Payment %s release hash corrected for job %s: %s -> %s (recorded envelope never sealed)",
@@ -455,7 +455,7 @@ class SettlementReconciler:
         job/escrow bookkeeping.
         """
         # sync Session (sqlmodel)
-        session.refresh(payment)  # noqa: unawaited-async
+        session.refresh(payment)  # ratchet: unawaited-async
         if payment.status != "refunded" or payment.refund_transaction_hash != recorded:
             return
         now = datetime.now(UTC)
@@ -484,7 +484,7 @@ class SettlementReconciler:
             escrow.refunded_at = None
             session.add(escrow)
         # sync Session (sqlmodel)
-        session.commit()  # noqa: unawaited-async
+        session.commit()  # ratchet: unawaited-async
         counts["refund_requeued"] += 1
         logger.warning(
             "Payment %s refund hash %s never sealed and no ESCROW_REFUND exists for job %s "
@@ -497,7 +497,7 @@ class SettlementReconciler:
     @staticmethod
     def _readopt_refund_hash(session: Any, payment: Any, recorded: str, new_hash: str, counts: dict[str, int]) -> None:
         # sync Session (sqlmodel)
-        session.refresh(payment)  # noqa: unawaited-async
+        session.refresh(payment)  # ratchet: unawaited-async
         # #3033: same attempt-CAS as the requeue — adopting the sealed
         # replacement is only valid while the row still carries the hash
         # this audit actually probed. A newer attempt's hash is never
@@ -516,7 +516,7 @@ class SettlementReconciler:
         payment.updated_at = datetime.now(UTC)
         session.add(payment)
         # sync Session (sqlmodel)
-        session.commit()  # noqa: unawaited-async
+        session.commit()  # ratchet: unawaited-async
         counts["refund_hash_readopted"] += 1
         logger.warning(
             "Payment %s refund hash corrected for job %s: %s -> %s (recorded envelope never sealed)",
@@ -641,7 +641,7 @@ class SettlementReconciler:
                     job.payment_status = "released"
                     session.add(job)
                     # sync Session (sqlmodel)
-                    session.commit()  # noqa: unawaited-async
+                    session.commit()  # ratchet: unawaited-async
                     counts["settled"] += 1
                     logger.info("Reconciled escrow settlement for job %s", job.id)
                 else:

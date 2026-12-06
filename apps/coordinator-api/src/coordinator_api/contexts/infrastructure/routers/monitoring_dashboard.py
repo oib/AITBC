@@ -232,7 +232,7 @@ async def collect_all_health_data() -> dict[str, Any]:
 # scheduled via asyncio.gather in collect_all_health_data
 
 
-async def check_service_health(service_name: str, service_config: dict[str, Any]) -> dict[str, Any]:  # noqa: fake-async
+async def check_service_health(service_name: str, service_config: dict[str, Any]) -> dict[str, Any]:  # ratchet: fake-async
     """
     Check health status of a specific service
     """

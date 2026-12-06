@@ -758,7 +758,7 @@ async def _fetch_peer_chain_export_ndjson(peer_url: str) -> Path | None:
     )
     if response.status_code == 404:
         # requests.Response.close() is synchronous.
-        response.close()  # noqa: unawaited-async
+        response.close()  # ratchet: unawaited-async
         return None
     if response.status_code != 200:
         _logger.warning(
@@ -768,7 +768,7 @@ async def _fetch_peer_chain_export_ndjson(peer_url: str) -> Path | None:
             response.text,
         )
         # requests.Response.close() is synchronous.
-        response.close()  # noqa: unawaited-async
+        response.close()  # ratchet: unawaited-async
         raise HTTPException(status_code=400, detail=f"Failed to fetch peer chain stream: {response.status_code}")
     spool = Path(tempfile.mkdtemp(prefix="aitbc-fsync-"))
     handles = {section: (spool / f"{section}.jsonl").open("w") for section in _NDJSON_SECTIONS}
@@ -777,7 +777,7 @@ async def _fetch_peer_chain_export_ndjson(peer_url: str) -> Path | None:
         header, saw_footer = await asyncio.to_thread(_spool_peer_ndjson, response, handles, peer_url)
         # File-handle close() is synchronous.
         for handle in handles.values():
-            handle.close()  # noqa: unawaited-async
+            handle.close()  # ratchet: unawaited-async
         if header is None or not saw_footer:
             malformed_detail = f"Peer {peer_url} returned a truncated chain export stream"
             raise HTTPException(status_code=502, detail=malformed_detail)
@@ -786,12 +786,12 @@ async def _fetch_peer_chain_export_ndjson(peer_url: str) -> Path | None:
     except BaseException:
         # File-handle close() is synchronous.
         for handle in handles.values():
-            handle.close()  # noqa: unawaited-async
+            handle.close()  # ratchet: unawaited-async
         shutil.rmtree(spool, ignore_errors=True)
         raise
     finally:
         # requests.Response.close() is synchronous.
-        response.close()  # noqa: unawaited-async
+        response.close()  # ratchet: unawaited-async
 
 
 def _spool_peer_ndjson(response: Any, handles: dict[str, Any], peer_url: str) -> tuple[dict[str, Any] | None, bool]:

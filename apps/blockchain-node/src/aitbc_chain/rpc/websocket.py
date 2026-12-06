@@ -597,7 +597,7 @@ async def _gossip_ensure_subscription(state: _GossipConnState) -> None:
     if state.subscription is None:
         state.subscription = await state.broker.subscribe(state.topic, max_queue_size=100)
         # asyncio.Event.set is synchronous
-        state.subscription_ready.set()  # noqa: unawaited-async
+        state.subscription_ready.set()  # ratchet: unawaited-async
 
 
 async def _gossip_forward_one_message(state: _GossipConnState, sub: TopicSubscription, message: Any) -> bool:
@@ -628,7 +628,7 @@ async def _gossip_forward_one_message(state: _GossipConnState, sub: TopicSubscri
     queue_depth = _subscription_queue_depth(sub)
     if queue_depth is not None:
         # prometheus Gauge.set is synchronous
-        gossip_ws_subscriber_queue_depth.labels(topic_class=bounded_topic_label(state.topic)).set(  # noqa: unawaited-async
+        gossip_ws_subscriber_queue_depth.labels(topic_class=bounded_topic_label(state.topic)).set(  # ratchet: unawaited-async
             float(queue_depth)
         )
     gossip_event(
@@ -819,7 +819,7 @@ async def _gossip_handle_publish(state: _GossipConnState, data: dict[str, Any]) 
     queue_depth = _subscription_queue_depth(state.subscription)
     if queue_depth is not None:
         # prometheus Gauge.set is synchronous
-        gossip_ws_subscriber_queue_depth.labels(topic_class=bounded_topic_label(topic)).set(  # noqa: unawaited-async
+        gossip_ws_subscriber_queue_depth.labels(topic_class=bounded_topic_label(topic)).set(  # ratchet: unawaited-async
             float(queue_depth)
         )
     gossip_event(
@@ -934,7 +934,7 @@ async def _gossip_run_forwarders(state: _GossipConnState) -> None:
         await asyncio.gather(broker_task, client_task, return_exceptions=True)
         if state.subscription is not None:
             # TopicSubscription.close() is synchronous (pre-existing bare call preserved)
-            state.subscription.close()  # noqa: unawaited-async
+            state.subscription.close()  # ratchet: unawaited-async
         await _gossip_ws_close(state.websocket)
 
 

@@ -215,7 +215,7 @@ class MarketGPUOptimizer:
         required_memory = job_requirements.get("memory_bytes", 1024 * 1024 * 1024)
         required_compute = job_requirements.get("compute_units", 1.0)
         # dict.get
-        job_requirements.get("max_latency_ms", 1000)  # noqa: unawaited-async
+        job_requirements.get("max_latency_ms", 1000)  # ratchet: unawaited-async
         priority = job_requirements.get("priority", 1)
         with self.lock:
             best_gpu_id = self._select_best_gpu(required_memory, priority)

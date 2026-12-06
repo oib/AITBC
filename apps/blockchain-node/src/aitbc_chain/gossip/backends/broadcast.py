@@ -70,7 +70,7 @@ async def _run_broadcast_subscription(
         pubsub = sub_redis.pubsub()
         await pubsub.subscribe(topic)
         # asyncio.Event.set() is synchronous
-        ready_event.set()  # noqa: unawaited-async
+        ready_event.set()  # ratchet: unawaited-async
         stats["ready"] = True
         logger.info("[BROKER SUB] Successfully subscribed to redis topic: %s", topic)
         while not stop_event.is_set():
@@ -115,7 +115,7 @@ async def _finish_broadcast_subscription(
     """Mark the subscription ended and close its redis handles (best-effort)."""
     stats["ended"] = True
     # asyncio.Event.set() is synchronous
-    ready_event.set()  # noqa: unawaited-async
+    ready_event.set()  # ratchet: unawaited-async
     with suppress(Exception):  # best-effort teardown; each handle guarded independently
         if pubsub is not None:
             await pubsub.aclose()
@@ -146,7 +146,7 @@ async def _stop_broadcast_subscription(
     tasks: set[asyncio.Task[None]],
 ) -> None:
     # StreamWriter.close/Event.set are synchronous
-    stop_event.set()  # noqa: unawaited-async
+    stop_event.set()  # ratchet: unawaited-async
     task.cancel()
     with suppress(asyncio.CancelledError):
         await task

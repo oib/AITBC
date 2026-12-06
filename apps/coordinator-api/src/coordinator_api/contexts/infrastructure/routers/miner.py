@@ -424,7 +424,7 @@ async def _settle_completed_job(session: Session, payment_service: Any, job: Job
             job.payment_status = "released"
             session.add(job)
             # sync Session (sqlmodel)
-            session.commit()  # noqa: unawaited-async
+            session.commit()  # ratchet: unawaited-async
             logger.info("Auto-released payment %s for completed job %s", job.payment_id, job.id)
             return True
         return False
@@ -435,7 +435,7 @@ async def _settle_completed_job(session: Session, payment_service: Any, job: Job
     job.payment_status = PENDING_ACCEPTANCE
     session.add(job)
     # sync Session (sqlmodel)
-    session.commit()  # noqa: unawaited-async
+    session.commit()  # ratchet: unawaited-async
     logger.info(
         "Job %s completed; payment %s held for customer acceptance until %s",
         job.id,
@@ -476,7 +476,7 @@ def _resolve_duration_ms(req: JobResultSubmit, metrics: dict[str, Any], job: Job
 async def _zk_gate_failure(session: Session, job: Job, zk_status: Any) -> None:
     job.error = f"ZK proof required before escrow release (status: {zk_status})"
     # sync Session (sqlmodel)
-    session.commit()  # noqa: unawaited-async
+    session.commit()  # ratchet: unawaited-async
     logger.error("Escrow release blocked for job %s: ZK status %s", job.id, zk_status)
     if zk_status in _ZK_PROVIDER_FAULT_STATUSES:
         await _maybe_slash_bond(session, job, "bad_result", f"ZK proof failed: {zk_status}")
@@ -607,7 +607,7 @@ async def _submit_failed_result(
     job.error = error_message
     session.add(job)
     # sync Session (sqlmodel)
-    session.commit()  # noqa: unawaited-async
+    session.commit()  # ratchet: unawaited-async
     try:
         from ....contexts.reputation.services.reputation_service import ReputationService
 
@@ -701,7 +701,7 @@ async def submit_result(
     if getattr(claimed, "rowcount", 0) != 1:
         return await _completion_claim_lost(session, job_service, job_id)
     # sync Session (sqlmodel)
-    await run_in_threadpool(session.commit)  # noqa: unawaited-async
+    await run_in_threadpool(session.commit)  # ratchet: unawaited-async
     await run_in_threadpool(session.refresh, job)
     # Keep the JobReceipt row in sync with the final receipt (after ZK
     # attachments) so downstream consumers use the authoritative payload.

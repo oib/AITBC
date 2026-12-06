@@ -384,7 +384,7 @@ class RedisStateManager:
                 self._memory[mem_key] = []
             items = self._memory[mem_key]
             # list.insert
-            items.insert(0, value)  # noqa: unawaited-async
+            items.insert(0, value)  # ratchet: unawaited-async
             # No in-tree coordinator consumer reads these legacy fallback
             # message lists today; retain the newest-first tail rather than
             # letting a disabled-Redis process accumulate entries forever.

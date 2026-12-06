@@ -102,7 +102,7 @@ class ChainSyncService:
         """Stop chain synchronization service"""
         logger.info("Stopping chain sync service")
         # asyncio.Event.set() is synchronous
-        self._stop_event.set()  # noqa: unawaited-async
+        self._stop_event.set()  # ratchet: unawaited-async
 
     async def _get_import_head_height(self) -> int:
         """Get the current height on the local import target."""
@@ -185,7 +185,7 @@ class ChainSyncService:
         channel = f"blocks.{self.chain_id}" if self.chain_id else "blocks"
         await pubsub.subscribe(channel)
         # asyncio.Event.set() is synchronous
-        self._receiver_ready.set()  # noqa: unawaited-async
+        self._receiver_ready.set()  # ratchet: unawaited-async
         logger.info("Subscribed to block broadcasts on channel: %s", channel)
         # Poll with get_message(timeout=...) instead of listen(): listen()
         # blocks on the socket until a message arrives, so a silently-dead

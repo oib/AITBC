@@ -21,7 +21,7 @@ Usage:
     scripts/ci/check-unawaited-async.py --update                  # regenerate baseline
 
 Opt out for a deliberately fire-and-forget or sync receiver:
-``# noqa: unawaited-async`` on the call line.
+``# ratchet: unawaited-async`` on the call line.
 
 Test paths are outside the ratchet's scope in every mode — changed-file
 arguments and the whole-scope scan apply the same filter, so ``--update``
@@ -181,7 +181,7 @@ def findings(path: Path) -> list[tuple[int, str, str]]:
         if not isinstance(call.func, ast.Attribute) or call.func.attr not in DANGEROUS_VERBS:
             continue
         line = lines[call.lineno - 1] if call.lineno - 1 <= len(lines) else ""
-        if "# noqa: unawaited-async" in line:
+        if "# ratchet: unawaited-async" in line:
             continue
         # Innermost enclosing function — the finding only counts when that is
         # an async def (a bare call inside a sync def nested under one is a
@@ -280,7 +280,7 @@ def main(argv: list[str]) -> int:
         print(
             "\nA bare call to an async-shaped method inside `async def` discards the coroutine — "
             "the write/close never runs. Add `await`; if the receiver is deliberately sync or "
-            "fire-and-forget, add `# noqa: unawaited-async` with a comment. To absorb verified "
+            "fire-and-forget, add `# ratchet: unawaited-async` with a comment. To absorb verified "
             "false positives repo-wide: scripts/ci/check-unawaited-async.py --update"
         )
         return 1

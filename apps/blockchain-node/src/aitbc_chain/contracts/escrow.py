@@ -899,7 +899,7 @@ class EscrowManager:
             )
             session.add(record)
             # sync Session, runs in a worker thread
-            session.commit()  # noqa: unawaited-async
+            session.commit()  # ratchet: unawaited-async
             logger.info("Reconstructed escrow record for job %s from lock tx %s", job_id, lock_tx.tx_hash)
             return record
         except _ESCROW_DB_ERRORS as e:

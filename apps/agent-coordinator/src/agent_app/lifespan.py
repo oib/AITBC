@@ -1142,7 +1142,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     _join_sweep_threads()
     if state.escrow_rpc:
         # ChainEscrowClient.close() is synchronous
-        state.escrow_rpc.close()  # noqa: unawaited-async
+        state.escrow_rpc.close()  # ratchet: unawaited-async
         state.escrow_rpc = None
     if state.workflow_orchestrator:
         await state.workflow_orchestrator.stop()

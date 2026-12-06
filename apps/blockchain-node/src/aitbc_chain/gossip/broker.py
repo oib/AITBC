@@ -179,7 +179,7 @@ class GossipBroker:
         if self._priority_enabled and self._priority_queue is not None:
             priority = self._priority_for_topic(topic)
             # PriorityMessageQueue.put() is synchronous
-            queued = self._priority_queue.put(topic, message, priority)  # noqa: unawaited-async
+            queued = self._priority_queue.put(topic, message, priority)  # ratchet: unawaited-async
             if queued:
                 return
             # Queue refused (degenerate max_size) — the dedup id is already

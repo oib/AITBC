@@ -205,9 +205,9 @@ class CrossChainSettlementService:
             record.status = EscrowStatus.FAILED.value
             session.add(record)
             # sync Session via session_scope
-            session.commit()  # noqa: unawaited-async
+            session.commit()  # ratchet: unawaited-async
             # sync Session via session_scope
-            session.refresh(record)  # noqa: unawaited-async
+            session.refresh(record)  # ratchet: unawaited-async
         logger.info("Escrow %s marked failed: HTLC settlement rail retired (#2385)", escrow_id)
 
     async def get_escrow(self, escrow_id: str) -> dict | None:

@@ -255,7 +255,7 @@ class ConnectionManager:
                 topic = sub.get("topic")
                 if topic:
                     # sync method
-                    self.subscribe(agent_id, topic, stream=key[1])  # noqa: unawaited-async
+                    self.subscribe(agent_id, topic, stream=key[1])  # ratchet: unawaited-async
                     logger.info("Restored subscription %s for %s", topic, agent_id)
         except _OPS_ERRORS as e:
             logger.warning("Could not load subscriptions for %s: %s", agent_id, e)
@@ -580,7 +580,7 @@ class AgentStreamHandler:
             topic = payload.get("topic")
             if topic:
                 # sync method
-                self.connection_manager.subscribe(agent_id, topic, stream=MESSAGES_STREAM)  # noqa: unawaited-async
+                self.connection_manager.subscribe(agent_id, topic, stream=MESSAGES_STREAM)  # ratchet: unawaited-async
                 await websocket.send_json(
                     {"type": "subscription_confirmed", "topic": topic, "timestamp": datetime.now(UTC).isoformat()}
                 )
@@ -588,7 +588,7 @@ class AgentStreamHandler:
             topic = payload.get("topic")
             if topic:
                 # sync method
-                self.connection_manager.unsubscribe(agent_id, topic, stream=MESSAGES_STREAM)  # noqa: unawaited-async
+                self.connection_manager.unsubscribe(agent_id, topic, stream=MESSAGES_STREAM)  # ratchet: unawaited-async
                 await websocket.send_json(
                     {"type": "unsubscription_confirmed", "topic": topic, "timestamp": datetime.now(UTC).isoformat()}
                 )
@@ -665,7 +665,7 @@ class AgentStreamHandler:
         # sync method
         # #3422: presence updates fan out only to presence subscribers —
         # this stream opts its own connection in implicitly.
-        self.connection_manager.subscribe(agent_id, PRESENCE_TOPIC, stream=PRESENCE_STREAM)  # noqa: unawaited-async
+        self.connection_manager.subscribe(agent_id, PRESENCE_TOPIC, stream=PRESENCE_STREAM)  # ratchet: unawaited-async
         # #3424: the connected-agent list is operator surface — admins see
         # everyone, other principals get a self-only projection.
         admin_viewer = principal is not None and principal.is_admin

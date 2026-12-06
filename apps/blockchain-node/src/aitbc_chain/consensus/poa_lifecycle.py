@@ -87,7 +87,7 @@ class _LifecycleMixin(_PoaBaseMixin):
             return
         self._logger.info("Stopping PoA proposer loop")
         # asyncio.Event.set() is synchronous
-        self._stop_event.set()  # noqa: unawaited-async
+        self._stop_event.set()  # ratchet: unawaited-async
         self._task.cancel()
         try:
             await asyncio.wait_for(self._task, timeout=5.0)

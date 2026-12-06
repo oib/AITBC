@@ -74,9 +74,9 @@ class CrossChainRegistry:
                 )
                 self.session.add(mapping)
                 # sync Session (sqlmodel)
-                self.session.commit()  # noqa: unawaited-async
+                self.session.commit()  # ratchet: unawaited-async
                 # sync Session (sqlmodel)
-                self.session.refresh(mapping)  # noqa: unawaited-async
+                self.session.refresh(mapping)  # ratchet: unawaited-async
                 if verifier_address:
                     await self.verify_cross_chain_identity(
                         identity.id,
@@ -104,7 +104,7 @@ class CrossChainRegistry:
                 registration_results.append({"chain_id": chain_id, "chain_address": chain_address, "error": str(e)})
         identity.updated_at = datetime.now(UTC)
         # sync Session (sqlmodel)
-        self.session.commit()  # noqa: unawaited-async
+        self.session.commit()  # ratchet: unawaited-async
         return {
             "agent_id": agent_id,
             "identity_id": identity.id,
@@ -147,7 +147,7 @@ class CrossChainRegistry:
         mapping.verified_at = None
         mapping.verification_proof = None
         # sync Session (sqlmodel)
-        self.session.commit()  # noqa: unawaited-async
+        self.session.commit()  # ratchet: unawaited-async
         if verifier_address:
             await self.verify_cross_chain_identity(
                 await self._get_identity_id(agent_id),
@@ -187,20 +187,20 @@ class CrossChainRegistry:
         )
         self.session.add(verification)
         # sync Session (sqlmodel)
-        self.session.commit()  # noqa: unawaited-async
+        self.session.commit()  # ratchet: unawaited-async
         # sync Session (sqlmodel)
-        self.session.refresh(verification)  # noqa: unawaited-async
+        self.session.refresh(verification)  # ratchet: unawaited-async
         mapping.is_verified = True
         mapping.verified_at = datetime.now(UTC)
         mapping.verification_proof = proof_data
         # sync Session (sqlmodel)
-        self.session.commit()  # noqa: unawaited-async
+        self.session.commit()  # ratchet: unawaited-async
         if self._is_higher_verification_level(verification_type, identity.verification_level):
             identity.verification_level = verification_type
             identity.is_verified = True
             identity.verified_at = datetime.now(UTC)
             # sync Session (sqlmodel)
-            self.session.commit()  # noqa: unawaited-async
+            self.session.commit()  # ratchet: unawaited-async
         logger.info("Verified cross-chain identity: %s on chain %s", identity_id, chain_id)
         return verification
 
@@ -221,7 +221,7 @@ class CrossChainRegistry:
         meta["revoked_at"] = datetime.now(UTC).isoformat()
         mapping.chain_meta_data = meta
         # sync Session (sqlmodel)
-        self.session.commit()  # noqa: unawaited-async
+        self.session.commit()  # ratchet: unawaited-async
         logger.warning("Revoked verification for identity %s on chain %s: %s", identity_id, chain_id, reason)
         return True
 
@@ -403,12 +403,12 @@ class CrossChainRegistry:
                     mapping.verified_at = None
                     mapping.verification_proof = None
                 # sync Session (sqlmodel)
-                self.session.delete(verification)  # noqa: unawaited-async
+                self.session.delete(verification)  # ratchet: unawaited-async
                 cleaned_count += 1
             except _OPS_ERRORS as e:
                 logger.error("Error cleaning up verification %s: %s", verification.id, e)
         # sync Session (sqlmodel)
-        self.session.commit()  # noqa: unawaited-async
+        self.session.commit()  # ratchet: unawaited-async
         logger.info("Cleaned up %s expired verification records", cleaned_count)
         return cleaned_count
 

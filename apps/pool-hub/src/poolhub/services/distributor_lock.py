@@ -102,7 +102,7 @@ class RewardDistributorLock:
                 await conn.close()
         else:
             # asyncio.Lock.release() is synchronous
-            _process_lock.release()  # noqa: unawaited-async
+            _process_lock.release()  # ratchet: unawaited-async
 
 
 @asynccontextmanager

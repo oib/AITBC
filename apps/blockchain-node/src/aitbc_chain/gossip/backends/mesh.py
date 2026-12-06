@@ -489,7 +489,7 @@ class _MeshSubscription:
     async def close(self) -> None:
         self._closed = True
         # asyncio.Event.set() is synchronous
-        self._peers_ready.set()  # noqa: unawaited-async
+        self._peers_ready.set()  # ratchet: unawaited-async
         # Snapshot once: tasks completing between the cancel loop and the
         # await loop mutate self._tasks ("dictionary changed size during
         # iteration" — #1739, exposed by real SIGTERM shutdown #1705).
@@ -503,5 +503,5 @@ class _MeshSubscription:
         for source in self._sources.values():
             with suppress(Exception):
                 # TopicSubscription.close() is synchronous
-                source.close()  # noqa: unawaited-async
+                source.close()  # ratchet: unawaited-async
         self._sources.clear()

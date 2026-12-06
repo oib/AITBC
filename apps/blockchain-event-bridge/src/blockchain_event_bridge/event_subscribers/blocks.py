@@ -126,7 +126,7 @@ class BlockEventSubscriber:
             if self._subscription is None:
                 return
             self.last_event_at = time.monotonic()
-            event_queue_size.labels(topic="blocks").set(self._subscription.queue.qsize())  # noqa: unawaited-async
+            event_queue_size.labels(topic="blocks").set(self._subscription.queue.qsize())  # ratchet: unawaited-async
             logger.info("Received block event: height=%s hash=%s", block_data.get("height"), block_data.get("hash"))
             if self._bridge:
                 await self._bridge.handle_block_event(block_data)
@@ -142,7 +142,7 @@ class BlockEventSubscriber:
         if subscription is not None:
             try:
                 # SubscriptionProtocol.close() is synchronous
-                subscription.close()  # noqa: unawaited-async
+                subscription.close()  # ratchet: unawaited-async
             # close containment: shutdown must not fail on a dead handle
             except Exception as exc:  # noqa: BLE001
                 logger.debug("Ignoring error while closing block subscription: %s", exc)

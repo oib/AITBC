@@ -55,9 +55,9 @@ class AgentIdentityCore:
         )
         self.session.add(identity)
         # sync Session (sqlmodel)
-        self.session.commit()  # noqa: unawaited-async
+        self.session.commit()  # ratchet: unawaited-async
         # sync Session (sqlmodel)
-        self.session.refresh(identity)  # noqa: unawaited-async
+        self.session.refresh(identity)  # ratchet: unawaited-async
         logger.info("Created agent identity: %s for agent: %s", identity.id, request.agent_id)
         return identity
 
@@ -93,9 +93,9 @@ class AgentIdentityCore:
                 setattr(identity, target, value)
         identity.updated_at = datetime.now(UTC)
         # sync Session (sqlmodel)
-        self.session.commit()  # noqa: unawaited-async
+        self.session.commit()  # ratchet: unawaited-async
         # sync Session (sqlmodel)
-        self.session.refresh(identity)  # noqa: unawaited-async
+        self.session.refresh(identity)  # ratchet: unawaited-async
         logger.info("Updated agent identity: %s", identity_id)
         return identity
 
@@ -123,16 +123,16 @@ class AgentIdentityCore:
         )
         self.session.add(mapping)
         # sync Session (sqlmodel)
-        self.session.commit()  # noqa: unawaited-async
+        self.session.commit()  # ratchet: unawaited-async
         # sync Session (sqlmodel)
-        self.session.refresh(mapping)  # noqa: unawaited-async
+        self.session.refresh(mapping)  # ratchet: unawaited-async
         if str(chain_id) not in identity.supported_chains:
             # Rebind a fresh list: in-place .append() on a plain JSON column
             # is not change-tracked and the UPDATE would drop it (#3053).
             identity.supported_chains = [*identity.supported_chains, str(chain_id)]
             identity.updated_at = datetime.now(UTC)
             # sync Session (sqlmodel)
-            self.session.commit()  # noqa: unawaited-async
+            self.session.commit()  # ratchet: unawaited-async
         logger.info("Registered cross-chain identity: %s -> %s:%s", identity_id, chain_id, chain_address)
         return mapping
 
@@ -179,21 +179,21 @@ class AgentIdentityCore:
         )
         self.session.add(verification)
         # sync Session (sqlmodel)
-        self.session.commit()  # noqa: unawaited-async
+        self.session.commit()  # ratchet: unawaited-async
         # sync Session (sqlmodel)
-        self.session.refresh(verification)  # noqa: unawaited-async
+        self.session.refresh(verification)  # ratchet: unawaited-async
         mapping.is_verified = True
         mapping.verified_at = datetime.now(UTC)
         mapping.verification_proof = proof_data
         # sync Session (sqlmodel)
-        self.session.commit()  # noqa: unawaited-async
+        self.session.commit()  # ratchet: unawaited-async
         identity = await self.get_identity(identity_id)
         if identity and chain_id == identity.primary_chain:
             identity.is_verified = True
             identity.verified_at = datetime.now(UTC)
             identity.verification_level = verification_type
             # sync Session (sqlmodel)
-            self.session.commit()  # noqa: unawaited-async
+            self.session.commit()  # ratchet: unawaited-async
         logger.info("Verified cross-chain identity: %s on chain %s", identity_id, chain_id)
         return verification
 
@@ -231,9 +231,9 @@ class AgentIdentityCore:
                     setattr(mapping, field, value)
         mapping.updated_at = datetime.now(UTC)
         # sync Session (sqlmodel)
-        self.session.commit()  # noqa: unawaited-async
+        self.session.commit()  # ratchet: unawaited-async
         # sync Session (sqlmodel)
-        self.session.refresh(mapping)  # noqa: unawaited-async
+        self.session.refresh(mapping)  # ratchet: unawaited-async
         logger.info("Updated cross-chain mapping: %s -> %s", identity_id, chain_id)
         return mapping
 
@@ -252,7 +252,7 @@ class AgentIdentityCore:
         meta["revoked_at"] = datetime.now(UTC).isoformat()
         identity.identity_data = meta
         # sync Session (sqlmodel)
-        self.session.commit()  # noqa: unawaited-async
+        self.session.commit()  # ratchet: unawaited-async
         logger.warning("Revoked agent identity: %s, reason: %s", identity_id, reason)
         return True
 
@@ -270,7 +270,7 @@ class AgentIdentityCore:
         meta["suspended_at"] = datetime.now(UTC).isoformat()
         identity.identity_data = meta
         # sync Session (sqlmodel)
-        self.session.commit()  # noqa: unawaited-async
+        self.session.commit()  # ratchet: unawaited-async
         logger.warning("Suspended agent identity: %s, reason: %s", identity_id, reason)
         return True
 
@@ -290,7 +290,7 @@ class AgentIdentityCore:
         meta.pop("suspended_at", None)
         identity.identity_data = meta
         # sync Session (sqlmodel)
-        self.session.commit()  # noqa: unawaited-async
+        self.session.commit()  # ratchet: unawaited-async
         logger.info("Activated agent identity: %s", identity_id)
         return True
 
@@ -313,9 +313,9 @@ class AgentIdentityCore:
         identity.last_activity = datetime.now(UTC)
         identity.updated_at = datetime.now(UTC)
         # sync Session (sqlmodel)
-        self.session.commit()  # noqa: unawaited-async
+        self.session.commit()  # ratchet: unawaited-async
         # sync Session (sqlmodel)
-        self.session.refresh(identity)  # noqa: unawaited-async
+        self.session.refresh(identity)  # ratchet: unawaited-async
         logger.info("Updated reputation for identity %s: %s", identity_id, identity.reputation_score)
         return identity
 

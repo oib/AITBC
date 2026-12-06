@@ -89,7 +89,7 @@ class SettlementHook:
             job.cross_chain_settlement_id = result.message_id
             job.cross_chain_bridge = bridge_name or self.bridge_manager.default_adapter
             # sync Session (sqlmodel)
-            session.commit()  # noqa: unawaited-async
+            session.commit()  # ratchet: unawaited-async
             return result
 
     async def get_settlement_status(self, settlement_id: str) -> SettlementResult:
@@ -140,7 +140,7 @@ class SettlementHook:
         with session_scope() as session:
             session.merge(job)
             # sync Session (sqlmodel)
-            session.commit()  # noqa: unawaited-async
+            session.commit()  # ratchet: unawaited-async
 
     async def _requires_cross_chain_settlement(self, job: Job) -> bool:
         """Check if job requires cross-chain settlement"""

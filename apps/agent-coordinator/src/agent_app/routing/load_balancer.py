@@ -1032,7 +1032,7 @@ class TaskDistributor:
             )
             return False
         # asyncio.Event.set() is synchronous
-        self._work_event.set()  # noqa: unawaited-async
+        self._work_event.set()  # ratchet: unawaited-async
         logger.info("Task submitted with priority %s", priority.value)
         return True
 
@@ -1088,7 +1088,7 @@ class TaskDistributor:
             )
         finally:
             # asyncio.Semaphore.release() is synchronous
-            self._delivery_slots.release()  # noqa: unawaited-async
+            self._delivery_slots.release()  # ratchet: unawaited-async
 
     async def _distribute_task(self, task_info: dict[str, Any]) -> None:
         """Distribute a single task.

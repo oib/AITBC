@@ -163,7 +163,7 @@ async def run_load(args: argparse.Namespace) -> None:
         pass
     finally:
         # asyncio.Event.set is sync
-        stop_event.set()  # noqa: unawaited-async
+        stop_event.set()  # ratchet: unawaited-async
         await asyncio.gather(*all_tasks, return_exceptions=True)
 
     _print_summary(publish_stats, subscription_stats)

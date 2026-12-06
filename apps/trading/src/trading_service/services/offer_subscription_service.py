@@ -213,7 +213,7 @@ class OfferSubscriptionService:
         sub = self._gossip_subscriptions.pop(chain_id, None)
         if sub is not None:
             try:
-                sub.close()  # noqa: unawaited-async
+                sub.close()  # ratchet: unawaited-async
             except _ops_error_types():
                 logger.debug("Gossip subscription close failed for chain %s", chain_id, exc_info=True)
         self._chain_status[chain_id] = SubscriptionStatus.DISCONNECTED
@@ -311,7 +311,7 @@ class OfferSubscriptionService:
             self._gossip_subscriptions.pop(chain_id, None)
             if subscription is not None and hasattr(subscription, "close"):
                 try:
-                    subscription.close()  # noqa: unawaited-async
+                    subscription.close()  # ratchet: unawaited-async
                 except _ops_error_types():
                     logger.debug("Gossip subscription close failed for chain %s", chain_id, exc_info=True)
 
@@ -474,7 +474,7 @@ class OfferSubscriptionService:
             old = self._gossip_subscriptions.pop(chain_id, None)
             if old is not None and hasattr(old, "close"):
                 try:
-                    old.close()  # noqa: unawaited-async
+                    old.close()  # ratchet: unawaited-async
                 except _ops_error_types():
                     logger.debug("Gossip subscription close failed for chain %s", chain_id, exc_info=True)
             self._gossip_subscriptions[chain_id] = new_sub
