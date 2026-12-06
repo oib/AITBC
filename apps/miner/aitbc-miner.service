@@ -22,6 +22,13 @@ RuntimeDirectoryPreserve=yes
 ExecStart=/opt/aitbc/venv/bin/python /opt/aitbc/apps/miner/production_miner.py
 Restart=on-failure
 RestartSec=10
+# Executor tasks buffer up to AGENT_TASK_MAX_PAYLOAD_BYTES (512 MiB
+# default) plus an ffmpeg output bounded by MINER_FFMPEG_MAX_OUTPUT_MB
+# (4 GiB default), so the cgroup needs headroom a plain daemon does not.
+# Sized against node2's 24 GiB host beside whisper MemoryMax=3G and
+# ffmpeg MemoryMax=2G; measured idle peak is ~0.15 GiB.
+MemoryHigh=4G
+MemoryMax=6G
 StandardOutput=journal
 StandardError=journal
 SyslogIdentifier=aitbc-miner
