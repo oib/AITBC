@@ -168,11 +168,24 @@ done
 ```
 
 **Expected**: r1 stuck at a fixed height with repeated state-root
-mismatches while peers advance. Recovery = resync the node's `/opt/aitbc`
-to the mesh commit (tar apply per `mesh-code-sync-*-all.sh`) and restart;
-if the fork is a consensus-rule skew that persists on latest main, the
-node needs a chain re-sync (force-sync leg, see S51 leg14 pattern) or
-retirement — document which.
+mismatches while peers advance. **Diagnosis first** — a forked follower
+is not always a consensus fork. The drill2-r1 case (#4288, resolved
+7 Dec): the *serving* peer's store held degenerate tx rows
+(`payload={}`, `envelope=null` — rejection stubs never backfilled on
+confirm, #4289), so bulk sync delivered unsigned txs and r1's v9 rule
+correctly rejected them. Check which peer the node syncs from
+(`AITBC_SYNC_SOURCE`/`AITBC_SYNC_IMPORT_URL`/`DEFAULT_PEER_RPC_URL` in
+`/etc/aitbc/blockchain.env`) and whether that peer's `chain.db` has
+signed envelopes for the wedge-height txs (`sqlite3 chain.db "SELECT
+envelope FROM \"transaction\" WHERE tx_hash='…'"`).
+
+**Recovery**: repoint the sync env vars to a peer whose store carries
+the signed envelopes (for drill2-r1: hub `.113` → n1 `.37`, staged
+7 Dec — backup `/etc/aitbc/blockchain.env.bak-4288`), restart
+`aitbc-blockchain-node`, verify reconvergence. Only if the wedge is a
+genuine consensus-rule skew does the node need a code resync or
+chain re-sync (force-sync leg, see S51 leg14 pattern) — and only then
+consider retirement. Document which path applied.
 
 ### Step 8: Return to canonical state
 
