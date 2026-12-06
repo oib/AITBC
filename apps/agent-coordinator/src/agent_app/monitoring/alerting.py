@@ -137,6 +137,9 @@ class AlertRule:
         }
 
 
+_VIOLATION_REPORT_WINDOW = timedelta(hours=24)
+
+
 class SLAMonitor:
     """SLA monitoring and compliance tracking"""
 
@@ -144,6 +147,9 @@ class SLAMonitor:
         self.sla_rules: dict[str, Any] = {}
         self.sla_metrics: dict[str, Any] = {}
         self.violations: dict[str, Any] = {}
+        # #4344: hard cap on retained violation entries per SLA — the list
+        # was append-only, so a long-lived process grew it without bound.
+        self.max_sla_violations = 1000
 
     def add_sla_rule(self, sla_id: str, name: str, target: float, window: timedelta, metric: str) -> None:
         """Add SLA rule"""
@@ -161,9 +167,26 @@ class SLAMonitor:
         is_violation = value > rule["target"]
         if is_violation:
             self.violations[sla_id].append({"timestamp": timestamp, "value": value, "target": rule["target"]})
+            self._trim_violations(sla_id, timestamp)
         self.sla_metrics[sla_id].append({"timestamp": timestamp, "value": value, "violation": is_violation})
         cutoff = timestamp - rule["window"]
         self.sla_metrics[sla_id] = [m for m in self.sla_metrics[sla_id] if m["timestamp"] > cutoff]
+
+    def _trim_violations(self, sla_id: str, timestamp: datetime) -> None:
+        """Bound retained violations (#4344).
+
+        Keeps entries inside the SLA window floored at the 24h reporting
+        horizon ``get_sla_compliance`` reads, then hard-caps the count —
+        the list was append-only and grew without bound in a long-lived
+        process.
+        """
+        rule = self.sla_rules[sla_id]
+        horizon = max(rule["window"], _VIOLATION_REPORT_WINDOW)
+        cutoff = timestamp - horizon
+        kept = [v for v in self.violations[sla_id] if v["timestamp"] > cutoff]
+        if len(kept) > self.max_sla_violations:
+            kept = kept[-self.max_sla_violations :]
+        self.violations[sla_id] = kept
 
     def get_sla_compliance(self, sla_id: str) -> dict[str, Any]:
         """Get SLA compliance status"""
