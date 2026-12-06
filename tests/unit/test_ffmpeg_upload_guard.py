@@ -15,14 +15,15 @@ Two layers now, and each exists because the other cannot cover its case:
 * a streaming byte counter in `_spool_upload`, because Content-Length is absent
   on a chunked upload and a caller can lie about it anyway.
 
-Unlike whisper there is no duration probe: transcode cost tracks bytes, not
-decoded minutes, and the service has no decoder library of its own to probe a
-container header with.
+Transcode cost tracks bytes, not decoded minutes; the service does ffprobe
+the container for the #3760 truncation check, but that reads the header only.
 
 The real ffmpeg never runs here. `TestClient` is used without its context
 manager so the lifespan never starts, and `_run_cmd` is replaced with a
-stub that answers the `-hwaccels` probe and the transcode call -- these tests
-are about what the service refuses, not about transcoding.
+stub that answers the `-hwaccels` and `ffprobe` probes, writes a non-empty
+output for the transcode (#1818 rejects empty output), and reports a flat 2s
+duration so the #3760 truncation check passes -- these tests are about what
+the service refuses, not about transcoding.
 """
 
 from __future__ import annotations
@@ -47,7 +48,8 @@ from starlette.datastructures import UploadFile
 REPO_ROOT = Path(__file__).resolve().parents[2]
 MODULE = REPO_ROOT / "apps/ffmpeg/main.py"
 
-EMPTY_SHA256 = hashlib.sha256(b"").hexdigest()
+FAKE_OUTPUT = b"fake-ffmpeg-output-bytes"
+FAKE_OUTPUT_SHA256 = hashlib.sha256(FAKE_OUTPUT).hexdigest()
 
 
 @pytest.fixture(scope="module")
@@ -78,13 +80,26 @@ def ffmpeg(tmp_path_factory):
 
 
 def _fake_run(calls: list[list[str]] | None = None):
-    """Stand in for _run_cmd: -hwaccels reports cuda, everything else succeeds."""
+    """Stand in for _run_cmd: -hwaccels reports cuda, ffprobe reports a
+    2s duration, and the transcode writes a non-empty output file.
+
+    Since #1818 the service rejects an empty or zero-duration output
+    (`_validate_output`), and since #3760 it ffprobes both sides for the
+    truncation check — a fake that answers "" to ffprobe and writes
+    nothing fails every /process test with a 500 before the assertions
+    run (#4257). The empty-output rejection itself is pinned separately
+    in apps/ffmpeg/tests/test_output_validation_1818.py.
+    """
 
     async def _run(cmd, timeout=None, **kwargs):
         if calls is not None:
             calls.append(list(cmd))
-        stdout = "cuda\nvaapi\n" if list(cmd[:2]) == ["ffmpeg", "-hwaccels"] else ""
-        return subprocess.CompletedProcess(cmd, 0, stdout=stdout, stderr="")
+        if list(cmd[:2]) == ["ffmpeg", "-hwaccels"]:
+            return subprocess.CompletedProcess(cmd, 0, stdout="cuda\nvaapi\n", stderr="")
+        if cmd[0] == "ffprobe":
+            return subprocess.CompletedProcess(cmd, 0, stdout="2.0\n", stderr="")
+        Path(cmd[-1]).write_bytes(FAKE_OUTPUT)
+        return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
 
     return _run
 
@@ -250,10 +265,10 @@ def test_a_completed_request_leaves_no_input_temp_file(client, ffmpeg, tmp_path)
 
 
 def test_the_output_hash_is_of_the_written_output(client, ffmpeg, tmp_path):
-    """The hash covers the real output file -- the stub transcode writes nothing,
-    so the expected digest is the empty-file one."""
+    """The hash covers the real output file -- the stub transcode writes
+    FAKE_OUTPUT, so the expected digest is that blob's."""
     response = _post(client, b"x" * 4096)
-    assert response.json()["result_hash"] == EMPTY_SHA256
+    assert response.json()["result_hash"] == FAKE_OUTPUT_SHA256
 
 
 # --- the shape of the fix, which a behavioural test cannot pin -----------------
