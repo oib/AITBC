@@ -16,21 +16,11 @@ updates:
       prefix: "deps"
       include: "scope"
 
-  # Enable version updates for npm packages
-  - package-ecosystem: "npm"
-    directory: "/"
-    schedule:
-      interval: "weekly"
-      day: "monday"
-      time: "09:00"
-    open-pull-requests-limit: 5
-    reviewers:
-      - "oib"
-    assignees:
-      - "oib"
-    commit-message:
-      prefix: "deps"
-      include: "scope"
+  # No npm entry: dependabot only runs on the public GitHub export, which
+  # does not ship .github/ or any package.json (see public-export-paths.txt),
+  # and the private gitea repo has no root package.json to scan. The six
+  # package.json dirs (contracts, apps/zk-circuits, packages ×3, website)
+  # are all absent from the export — entries for them would be dead config.
 
   # Enable version updates for GitHub Actions
   - package-ecosystem: "github-actions"
