@@ -883,11 +883,19 @@ async def _pending_mint_nonce(sealed_nonce: int, sender: str) -> int:
     """
     try:
         mempool_resp = await SharedHttpClient.get(
-            f"{BLOCKCHAIN_RPC_URL}/mempool",
-            params={"chain_id": resolve_chain_id(), "limit": _MINT_MEMPOOL_LIMIT},
+            f"{BLOCKCHAIN_RPC_URL}/rpc/mempool",
+            params={
+                "chain_id": resolve_chain_id(),
+                "limit": _MINT_MEMPOOL_LIMIT,
+                "nonce_view": "true",
+            },
             timeout=10.0,
         )
-        pending_txs = mempool_resp.json().get("transactions") or []
+        mempool_resp.raise_for_status()
+        mempool_data = mempool_resp.json()
+        if mempool_data.get("nonce_view_complete") is False:
+            raise ValueError("mempool nonce view incomplete")
+        pending_txs = mempool_data.get("transactions") or []
     except _ops_error_types() as e:
         logger.warning("Mint nonce mempool probe failed for %s: %s — signing at sealed nonce", sender, e)
         return sealed_nonce
