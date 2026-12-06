@@ -3,7 +3,8 @@
 ``agent_task_executor._ipfs_cat`` reads the buyer's ``payload_ref`` object and
 every service response fully into memory with no size bound; a buyer who
 locks a small escrow can point at a multi-GB IPFS object and the miner holds
-it whole (aitbc-miner has MemoryMax=infinity).
+it whole (the miner unit carried MemoryMax=infinity when this was written;
+it now has a 6G cgroup cap, #1612 — still far larger than the payload bound).
 
 Desired behaviour (pinned here): the cat asks IPFS for the size first or
 streams with a running count and aborts at a configured per-service cap

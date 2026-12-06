@@ -129,9 +129,9 @@ def _media_max_bytes() -> int:
 
 # ffmpeg output bound (#1932 F7): mirrors the ffmpeg service's ``-fs`` cap —
 # bitrate is bounded but duration is not, so without it a long input writes
-# an unbounded file. The service sizes FFMPEG_MAX_OUTPUT_MB to its
-# MemoryMax=2G cgroup (#3842, default 512); this unit has no MemoryMax, so
-# the miner keeps a larger default under its own env name.
+# an unbounded file. The ffmpeg service sizes FFMPEG_MAX_OUTPUT_MB to its
+# MemoryMax=2G cgroup (#3842); the miner's cgroup is larger (MemoryMax=6G,
+# #1612), so it keeps a 4 GiB default under its own env name.
 _FFMPEG_MAX_OUTPUT_MB_ENV = "MINER_FFMPEG_MAX_OUTPUT_MB"
 _FFMPEG_DEFAULT_MAX_OUTPUT_BYTES = 4096 * 1024 * 1024
 
