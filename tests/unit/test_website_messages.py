@@ -30,10 +30,14 @@ REPO = Path(__file__).resolve().parents[2]
 WEBSITE = REPO / "website"
 MSG_JS = WEBSITE / "messages.js"
 MSG_HTML = WEBSITE / "messages.html"
+# #4121 moved the shared sanitizer into textsafety.js — every page that
+# renders chain text loads it before its own script.
+TEXTSAFE_JS = WEBSITE / "textsafety.js"
 # MSG-17 pages share the same rendering rules: DOM APIs only, the pinned
 # sanitizer ranges, noindex on every page.
 EXTRA_JS = [WEBSITE / "author.js", WEBSITE / "topic.js"]
 EXTRA_HTML = [WEBSITE / "author.html", WEBSITE / "topic.html"]
+CHAIN_PAGES = [(MSG_HTML, "messages.js"), *[(h, h.name.replace(".html", ".js")) for h in EXTRA_HTML]]
 
 
 class TestMessagesStatic(unittest.TestCase):
@@ -50,10 +54,11 @@ class TestMessagesStatic(unittest.TestCase):
             )
 
     def test_sanitizer_covers_pinned_ranges(self) -> None:
-        src = MSG_JS.read_text(encoding="utf-8")
+        src = TEXTSAFE_JS.read_text(encoding="utf-8")
         # MSG-4b (folds MSG-FIX-2): one rule — all of Unicode category Cf
         # plus the C1 controls, U+061C, U+180E and the astral tag block
-        # (parity pinned in tests/unit/test_textsafety.py).
+        # (parity pinned in tests/unit/test_textsafety.py). The regex lives
+        # in textsafety.js since #4121; the page scripts only call it.
         for pin in (r"\u0080-\u009F", r"\p{Cf}", r"\u061C", r"\u180E", "E0000", "E007F"):
             self.assertIn(pin, src, f"sanitizer regex missing {pin}")
         self.assertIn("U+", src, "neutralised chars must render as visible [U+XXXX] placeholders")
@@ -72,13 +77,22 @@ class TestMessagesStatic(unittest.TestCase):
                 self.assertIn(
                     "aitbcCopyBtn", m.group(1), f"{path.name}: insertAdjacentHTML may only receive the copy-button emitter"
                 )
-            for pin in (r"\u0080-\u009F", r"\p{Cf}", r"\u061C", r"\u180E", "E0000", "E007F"):
-                self.assertIn(pin, src, f"{path.name}: sanitizer regex missing {pin}")
         for path in EXTRA_HTML:
             html = path.read_text(encoding="utf-8")
             self.assertIn('name="robots" content="noindex', html)
             self.assertIn("aitbc-menu:start", html)
             self.assertIn("aitbc-footer:start", html)
+
+    def test_chain_text_pages_load_textsafety_first(self) -> None:
+        """Every page whose script renders chain text must load textsafety.js
+        (deferred, before the page script) — the sanitizer is no longer
+        inlined per page since #4121."""
+        for html_path, page_js in CHAIN_PAGES:
+            html = html_path.read_text(encoding="utf-8")
+            safe = re.search(r'<script src="textsafety\.js\?v=[0-9a-f]+" defer></script>', html)
+            self.assertIsNotNone(safe, f"{html_path.name}: textsafety.js must load deferred with the asset stamp")
+            page = html.index(f'<script src="{page_js}?v=')
+            self.assertLess(safe.start(), page, f"{html_path.name}: textsafety.js must precede {page_js}")
 
     def test_page_loads_shared_scripts_deferred(self) -> None:
         html = MSG_HTML.read_text(encoding="utf-8")
