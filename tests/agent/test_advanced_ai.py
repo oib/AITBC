@@ -91,7 +91,8 @@ class TestAdvancedAIIntegration:
         assert ai.models == {}
         assert ai.neural_networks == {}
         assert ai.training_data == {}
-        assert ai.predictions_history == []
+        # predictions_history is a bounded deque (maxlen), not a list (#4287)
+        assert not ai.predictions_history
         assert ai.model_performance == {}
 
     def test_add_ml_model(self):

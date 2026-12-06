@@ -504,10 +504,12 @@ class TestPerformanceMonitor:
         registry = MetricsRegistry()
         monitor = PerformanceMonitor(registry)
 
-        monitor.record_message_sent("task", "success", 1024)
+        # #3904: message_type is coerced through the MessageType enum —
+        # "task" is not a member and would be bucketed as "other".
+        monitor.record_message_sent("task_assignment", "success", 1024)
 
         counter = registry.counter("messages_sent_total", "Total messages sent", ["message_type", "status"])
-        assert counter.get_value(message_type="task", status="success") == 1
+        assert counter.get_value(message_type="task_assignment", status="success") == 1
 
         histogram = registry.histogram("message_size_bytes", "Message size in bytes", [100, 1000, 10000, 100000])
         assert histogram.get_count() == 1
