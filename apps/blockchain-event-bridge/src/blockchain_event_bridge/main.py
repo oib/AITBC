@@ -8,6 +8,7 @@ from prometheus_client import make_asgi_app
 
 from aitbc.aitbc_logging import configure_logging, get_logger
 from aitbc.health_checks import create_simple_health_response
+from aitbc.middleware import register_request_validation_error_handler
 
 configure_logging(level="INFO", service_name="blockchain-event-bridge", to_file=True)
 
@@ -39,6 +40,8 @@ app = FastAPI(
     version="0.1.0",
     lifespan=lifespan,
 )
+# #4303: literal NaN/Infinity in a JSON body must 422, not 500.
+register_request_validation_error_handler(app)
 metrics_app = make_asgi_app()
 app.mount("/metrics", metrics_app)
 

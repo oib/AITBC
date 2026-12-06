@@ -30,6 +30,7 @@ from aitbc.middleware import (
     PerformanceLoggingMiddleware,
     RequestIDMiddleware,
     RequestValidationMiddleware,
+    register_request_validation_error_handler,
 )
 
 from .config import settings  # noqa: E402
@@ -255,6 +256,8 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
 
 
 app = FastAPI(title="AITBC GPU Service", description="Manages GPU resource operations", version="0.1.0", lifespan=lifespan)
+# #4303: literal NaN/Infinity in a JSON body must 422, not 500.
+register_request_validation_error_handler(app)
 app.add_middleware(RequestIDMiddleware)
 app.add_middleware(PerformanceLoggingMiddleware)
 app.add_middleware(RequestValidationMiddleware, max_request_size=10 * 1024 * 1024)

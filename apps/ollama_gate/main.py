@@ -68,6 +68,7 @@ from fastapi import Depends, FastAPI, HTTPException, Request  # noqa: E402
 from fastapi.responses import JSONResponse, Response, StreamingResponse  # noqa: E402
 
 from aitbc.aitbc_logging import configure_logging, get_logger  # noqa: E402
+from aitbc.middleware import register_request_validation_error_handler  # noqa: E402
 from aitbc.shop_gate import (  # noqa: E402
     MARKET_VERIFY_URL,
     billing_signing_ready,
@@ -180,6 +181,8 @@ async def _lifespan(app: FastAPI) -> AsyncIterator[None]:
 
 
 app = FastAPI(title="AITBC Ollama Gate", version="1.0.0", lifespan=_lifespan)
+# #4303: literal NaN/Infinity in a JSON body must 422, not 500.
+register_request_validation_error_handler(app)
 
 
 # /health probes the ollama backend with this budget — short enough that a

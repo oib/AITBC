@@ -6,7 +6,7 @@ from datetime import UTC, datetime
 
 from fastapi import FastAPI
 
-from aitbc.middleware import RequestValidationMiddleware
+from aitbc.middleware import RequestValidationMiddleware, register_request_validation_error_handler
 from aitbc.aitbc_logging import configure_logging, get_logger
 
 from .api import _auth_configured, router, validate_auth_settings
@@ -23,6 +23,8 @@ except importlib.metadata.PackageNotFoundError:
     APP_VERSION = "0.30.0"
 
 app = FastAPI(title=settings.service_name, version=APP_VERSION)
+# #4303: literal NaN/Infinity in a JSON body must 422, not 500.
+register_request_validation_error_handler(app)
 app.include_router(router, prefix=settings.api_prefix)
 
 # MEMORY-BODY-1 (#1652): the per-blob caps in config bound ``data``, but the

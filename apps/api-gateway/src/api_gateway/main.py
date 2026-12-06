@@ -26,6 +26,7 @@ from aitbc.middleware import (
     PerformanceLoggingMiddleware,
     RequestIDMiddleware,
     RequestValidationMiddleware,
+    register_request_validation_error_handler,
 )
 
 try:
@@ -358,6 +359,9 @@ app = FastAPI(
     redoc_url=None,
     openapi_url=None,
 )
+# #4303: literal NaN/Infinity in a JSON body must 422, not 500 — same
+# JSON-safe RequestValidationError handler the other services install.
+register_request_validation_error_handler(app)
 if SLOWAPI_AVAILABLE:
     app.state.limiter = limiter
 # The gateway is the trust edge: a client-supplied X-Request-ID is forged

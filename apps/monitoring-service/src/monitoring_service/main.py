@@ -14,6 +14,7 @@ from fastapi import FastAPI
 from fastapi.responses import JSONResponse
 
 from aitbc.aitbc_logging import configure_logging, get_logger
+from aitbc.middleware import register_request_validation_error_handler
 
 configure_logging(level="INFO", service_name="monitoring", to_file=True)
 logger = get_logger(__name__)
@@ -41,6 +42,8 @@ DEFAULT_PORT = 8002
 app = FastAPI(
     title="AITBC Monitoring Service", description="System health and metrics monitoring service", version=APP_VERSION
 )
+# #4303: literal NaN/Infinity in a JSON body must 422, not 500.
+register_request_validation_error_handler(app)
 
 # Service endpoints configuration — ports/health paths mirror
 # docs/reference/SERVICE_PORTS.md. ``units`` lists the systemd units that

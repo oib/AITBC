@@ -12,6 +12,8 @@ from typing import Any
 from fastapi import FastAPI
 from uvicorn import Config, Server
 
+from aitbc.middleware import register_request_validation_error_handler
+
 from .sync_manager import SyncManager
 
 
@@ -26,6 +28,8 @@ class SyncManagerStatusServer:
 
     def _create_app(self) -> FastAPI:
         app = FastAPI(title="AITBC SyncManager Status", version="v0.1.0")
+        # #4303: literal NaN/Infinity in a JSON body must 422, not 500.
+        register_request_validation_error_handler(app)
 
         @app.get("/sync/status")
         async def sync_status() -> dict[str, Any]:
