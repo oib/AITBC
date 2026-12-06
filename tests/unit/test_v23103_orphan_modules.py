@@ -92,6 +92,26 @@ class TestTheScanSeparatesReachableFromUnreachable:
         assert not lint._is_candidate(Path(COORD + "__init__.py"))
         assert lint._is_candidate(Path(COORD + "contexts/market/services/anything.py"))
 
+    def test_absolute_from_imports_resolve_without_the_importers_package(self, lint, tmp_path, monkeypatch):
+        """#4265: ``from coordinator_api.x import y`` is absolute — prepending the
+        importer's own package produced ``<pkg>.coordinator_api.x.y``, which never
+        matches a real module and false-orphaned 11 baselined entries."""
+        probe = tmp_path / "tests" / "unit" / "probe.py"
+        probe.parent.mkdir(parents=True)
+        probe.write_text(
+            "from coordinator_api.contexts.market.services import market\n"
+            "from coordinator_api.contexts.market import services\n"
+            "from .sibling import thing\n",
+            encoding="utf-8",
+        )
+        monkeypatch.setattr(lint, "REPO_ROOT", tmp_path)
+        resolved = lint._resolved_import_paths(Path("tests/unit/probe.py"))
+        assert "coordinator_api.contexts.market.services.market" in resolved
+        assert "coordinator_api.contexts.market.services" in resolved
+        assert "coordinator_api.contexts.market" in resolved
+        assert "tests.unit.sibling" in resolved
+        assert not any(p.startswith("tests.unit.coordinator_api") for p in resolved)
+
 
 class TestATestOnlyImportStillCountsAsReachable:
     """The subtle half. Get this backwards and the guard nominates for deletion the very
@@ -109,6 +129,7 @@ class TestATestOnlyImportStillCountsAsReachable:
         deleted later for unrelated reasons."""
         module = Path(COORD + "contexts/market/services/only_a_test_uses_me.py")
         test_file = Path("tests/unit/test_pretend.py")
+        dotted = "coordinator_api.contexts.market.services.only_a_test_uses_me"
 
         def fake_tracked():
             return [module, test_file]
@@ -116,13 +137,24 @@ class TestATestOnlyImportStillCountsAsReachable:
         def fake_imports(path):
             return {"only_a_test_uses_me"} if path == test_file else set()
 
+        def fake_resolved(path):
+            # Phase 2 verifies stem matches against resolved dotted paths;
+            # without this the fake test import never reaches the candidate.
+            return {dotted} if path == test_file else set()
+
         lint_tracked, lint_imports = lint._tracked_python_files, lint._imported_module_names
+        lint_resolved = lint._resolved_import_paths
         try:
             lint._tracked_python_files = fake_tracked
             lint._imported_module_names = fake_imports
+            lint._resolved_import_paths = fake_resolved
             assert lint._scan() == {}
         finally:
-            lint._tracked_python_files, lint._imported_module_names = lint_tracked, lint_imports
+            (
+                lint._tracked_python_files,
+                lint._imported_module_names,
+                lint._resolved_import_paths,
+            ) = (lint_tracked, lint_imports, lint_resolved)
 
 
 class TestTheGuardFailsOnlyOnSomethingNew:

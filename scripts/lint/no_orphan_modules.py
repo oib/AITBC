@@ -197,7 +197,10 @@ def _resolved_import_paths(path: Path) -> set[str]:
     out: set[str] = set()
     for node in ast.walk(tree):
         if isinstance(node, ast.ImportFrom):
-            base_parts = own_pkg.split(".") if own_pkg else []
+            # level == 0 is an absolute import: the module path stands alone and
+            # the importer's own package must NOT be prepended. Only relative
+            # imports (level > 0) anchor at own_pkg.
+            base_parts = own_pkg.split(".") if own_pkg and node.level else []
             if node.level:
                 # level N goes up N-1 packages from the importing module's package
                 base_parts = base_parts[: len(base_parts) - (node.level - 1)] if node.level <= len(base_parts) else []
