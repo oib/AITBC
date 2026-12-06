@@ -58,7 +58,7 @@ docs/
 ## Directory stats
 
 - **Top-level directories**: 36
-- **Markdown files under docs/**: 1489
+- **Markdown files under docs/**: 1490
 
 | Directory | Files | Description |
 |---|---|---|
@@ -92,7 +92,7 @@ docs/
 | [policy](policy/) | 1 | Operator-approved policies (content, terms) |
 | [reference](reference/) | 16 | Quick lookup: ports, glossary, FAQ |
 | [releases](releases/) | 289 | Release notes, changelogs, and status |
-| [scenarios](scenarios/) | 85 | End-to-end usage scenarios |
+| [scenarios](scenarios/) | 86 | End-to-end usage scenarios |
 | [security](security/) | 19 | Security architecture and audits |
 | [testing](testing/) | 5 | Test suite and validation documentation |
 | [troubleshooting](troubleshooting/) | 9 | Troubleshooting guides |
@@ -118,7 +118,7 @@ Inbound markdown links per document (top referrers).
 | [DESIGN_CYCLE.md](DESIGN_CYCLE.md) | [README.md](README.md), [architecture/1_system-flow.md](architecture/1_system-flow.md), [scenarios/17_governance_voting.md](scenarios/17_governance_voting.md), +7 more |
 | [FEATURES.md](FEATURES.md) | [README.md](README.md), [reference/feature-scenario-record-mesh.md](reference/feature-scenario-record-mesh.md) |
 | [MASTER_INDEX.md](MASTER_INDEX.md) | [FEATURES.md](FEATURES.md), [README.md](README.md), [apps/README.md](apps/README.md), +6 more |
-| [README.md](README.md) | [agent-sdk/README.md](agent-sdk/README.md), [apps/README.md](apps/README.md), [architecture/README.md](architecture/README.md), +84 more |
+| [README.md](README.md) | [agent-sdk/README.md](agent-sdk/README.md), [apps/README.md](apps/README.md), [architecture/README.md](architecture/README.md), +85 more |
 | [account-abstraction/README.md](account-abstraction/README.md) | [README.md](README.md) |
 | [account-abstraction/api.md](account-abstraction/api.md) | [account-abstraction/README.md](account-abstraction/README.md), [account-abstraction/architecture.md](account-abstraction/architecture.md), [account-abstraction/database.md](account-abstraction/database.md) |
 | [account-abstraction/architecture.md](account-abstraction/architecture.md) | [account-abstraction/README.md](account-abstraction/README.md), [account-abstraction/security.md](account-abstraction/security.md) |
@@ -1564,8 +1564,9 @@ Inbound markdown links per document (top referrers).
 | [scenarios/91_mesh_resilience.md](scenarios/91_mesh_resilience.md) | [scenarios/README.md](scenarios/README.md) |
 | [scenarios/92_fault_injection_drills.md](scenarios/92_fault_injection_drills.md) | [scenarios/README.md](scenarios/README.md) |
 | [scenarios/93_cross_mesh_parity.md](scenarios/93_cross_mesh_parity.md) | [scenarios/README.md](scenarios/README.md) |
+| [scenarios/94_fresh_genesis_bootstrap.md](scenarios/94_fresh_genesis_bootstrap.md) | [scenarios/README.md](scenarios/README.md) |
 | [scenarios/PLAYER.md](scenarios/PLAYER.md) | [scenarios/README.md](scenarios/README.md) |
-| [scenarios/README.md](scenarios/README.md) | [archive/scenarios/74_confidential_payments.md](archive/scenarios/74_confidential_payments.md), [development/2_setup.md](development/2_setup.md), [development/5_developer-guide.md](development/5_developer-guide.md), +76 more |
+| [scenarios/README.md](scenarios/README.md) | [archive/scenarios/74_confidential_payments.md](archive/scenarios/74_confidential_payments.md), [development/2_setup.md](development/2_setup.md), [development/5_developer-guide.md](development/5_developer-guide.md), +77 more |
 | [scenarios/_TEMPLATE.md](scenarios/_TEMPLATE.md) | [scenarios/PLAYER.md](scenarios/PLAYER.md), [scenarios/README.md](scenarios/README.md) |
 | [security/2_security-architecture.md](security/2_security-architecture.md) | [features/10-security.md](features/10-security.md), [security/README.md](security/README.md), [security/api-key-management.md](security/api-key-management.md), +1 more |
 | [security/4_security-audit-framework.md](security/4_security-audit-framework.md) | [README.md](README.md), [security/README.md](security/README.md), [security/SECURITY.md](security/SECURITY.md) |
