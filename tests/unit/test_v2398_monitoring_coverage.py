@@ -43,7 +43,9 @@ PORT_SOURCES: dict[str, tuple[int, str, str]] = {
         r'os\.getenv\("EXPLORER_BIND_PORT", "(\d+)"\)',
     ),
     "aitbc-gpu": (8101, "apps/gpu/src/gpu_service/config.py", r"gpu_bind_port: int = (\d+)"),
-    "aitbc-trading": (8104, "apps/trading/src/trading_service/config.py", r"bind_port: int = Field\(default=(\d+)\)"),
+    # #3290 dropped the bind_port Settings field; main.py reads
+    # TRADING_BIND_PORT directly (same shape as the governance entry).
+    "aitbc-trading": (8104, "apps/trading/src/trading_service/main.py", r'TRADING_BIND_PORT", "(\d+)"'),
     "aitbc-governance": (8105, "apps/governance/src/governance_service/main.py", r'GOVERNANCE_BIND_PORT", "(\d+)"'),
     "aitbc-edge": (8111, "apps/edge/src/aitbc_edge/config.py", r"app_port: int = (\d+)"),
 }
