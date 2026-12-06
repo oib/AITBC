@@ -10,48 +10,11 @@
 # tolerances — remove them when the debt clears, don't let the list mask a
 # renamed failure. Comment freely; keep one id + tab + reason per entry.
 #
-# The except-ratchet set below is per-file because the whole-check entry it
-# replaced tolerated any new regression (#978). Regenerating
-# except-baseline.txt is the operator's call; until then a regression in a
-# file NOT listed here — or a listed file that drops back to baseline —
-# turns the manual gate red. Files as of the 2026-11-03 audit-34 follow-up.
-check::except-ratchet::aitbc/island_deferral.py	regression vs except-baseline.txt; per-file tolerance pending the operator's baseline bump
-check::except-ratchet::aitbc/network/client.py	same
-check::except-ratchet::apps/agent-coordinator/src/agent_app/routing/agent_discovery.py	same
-check::except-ratchet::apps/agent-coordinator/src/agent_app/services/coin_request_policy.py	same
-check::except-ratchet::apps/blockchain-node/migrations/versions/a7c3d9e2f184_mempool_wide_columns.py	same
-check::except-ratchet::apps/blockchain-node/src/aitbc_chain/cross_chain/bridge_transfer.py	same
-check::except-ratchet::apps/blockchain-node/src/aitbc_chain/network/compression.py	same
-check::except-ratchet::apps/blockchain-node/src/aitbc_chain/rpc/escrow_routes.py	same
-check::except-ratchet::apps/blockchain-node/src/aitbc_chain/rpc/utils.py	same
-check::except-ratchet::apps/blockchain-node/src/aitbc_chain/state/bridge_credit.py	same
-check::except-ratchet::apps/blockchain-node/src/aitbc_chain/sync_block_import.py	same
-check::except-ratchet::apps/blockchain-node/src/aitbc_chain/sync_manager.py	same
-check::except-ratchet::apps/blockchain-node/tests/test_bridge_header_batch_idempotent.py	same
-check::except-ratchet::apps/coordinator-api/src/coordinator_api/contexts/infrastructure/services/jobs.py	same
-check::except-ratchet::apps/coordinator-api/src/coordinator_api/contexts/market/services/bond_slashing.py	same
-check::except-ratchet::apps/coordinator-api/src/coordinator_api/contexts/payments/services/stuck_escrow_sweeper.py	same
-check::except-ratchet::apps/governance/src/governance_service/services/governance_service.py	same
-check::except-ratchet::apps/gpu/src/gpu_service/main.py	same
-check::except-ratchet::apps/market/tests/test_bid_commit_expire.py	same
-check::except-ratchet::apps/market/tests/test_bid_tx_replay.py	same
-check::except-ratchet::apps/miner/agent_task_executor.py	same
-check::except-ratchet::apps/miner/tests/test_download_media_ssrf.py	same
-check::except-ratchet::apps/wallet/src/wallet_app/bridge/bridge_withdraw_monitor.py	same
-check::except-ratchet::cli/aitbc_cli/commands/agent_staking.py	same
-check::except-ratchet::cli/aitbc_cli/commands/bounty.py	same
-check::except-ratchet::cli/aitbc_cli/commands/contract.py	same
-check::except-ratchet::cli/aitbc_cli/commands/governance.py	same
-check::except-ratchet::cli/aitbc_cli/commands/liquidity.py	same
-check::except-ratchet::cli/aitbc_cli/commands/prometheus.py	same
-check::except-ratchet::cli/aitbc_cli/commands/wallet/staking.py	same
-check::except-ratchet::cli/aitbc_cli/core/main.py	same
-check::except-ratchet::cli/aitbc_cli/utils/output.py	same
-check::except-ratchet::cli/aitbc_cli/utils/signed_rpc.py	same
-check::except-ratchet::cli/tests/test_edge_join_guard.py	same
-check::except-ratchet::scripts/dev/gen_option_coverage.py	same
-check::except-ratchet::scripts/ops/check-alloc-file.py	same
-check::except-ratchet::scripts/ops/option-coverage.py	same
-check::except-ratchet::tests/escrow_e2e/conftest.py	same
-check::except-ratchet::tests/unit/test_website_api_contract.py	same
-check::except-ratchet::tests/unit/test_website_states.py	same
+# except-ratchet: except-baseline.txt has been empty (0 tolerated
+# violations) since #1860 burned the residual baseline to zero, so no
+# per-file except-ratchet tolerance can ever fire — the stale entries
+# were removed in #3196 (0b26c64b3b, lost before the stack merge) and
+# re-applied here in #4268; they FAILED every manual run as
+# STALE-TOLERANCE. The ratchet still gates per-file regressions against
+# the empty baseline — a NEW BLE001/S110 anywhere turns the manual gate
+# red, which is the intended behaviour.
