@@ -209,6 +209,7 @@ Live validation of the product path (paid job + `ESCROW_RELEASE` + shop offer) i
 | 88 | [Bridge Island Lock→Release](./88_bridge_island_lock_release.md) | bc-2 → bc-2-island-1 lock, finalizer/relayer proof, island-side BRIDGE_RELEASE | aitbc bridge, node RPC |
 | 89 | [Coordinator Inflight Cap](./89_coordinator_inflight_cap.md) | Per-client queued/running job limit; 429 refusal on customer path | `aitbc ai`, `aitbc auth` |
 | 90 | [Market Escrow Alias Binding](./90_market_escrow_alias_binding.md) | Squat-refusal replay: unsigned/wrong-binding alias claims 403, bound `ai submit` verifies | `aitbc ai`, market API |
+| 91 | [Mesh Resilience & Alert Contract](./91_mesh_resilience.md) | Sandbox control-plane play: mesh switching, service parity, alert fire/resolve lifecycle, forked-follower recovery | `sandbox-power.sh`, incus, explorer alerts API |
 
 ---
 
