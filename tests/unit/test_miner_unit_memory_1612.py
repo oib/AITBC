@@ -14,7 +14,7 @@ the knob lives in the unit file, not in code.
 
 from pathlib import Path
 
-REPO = Path(__file__).resolve().parents[3]
+REPO = Path(__file__).resolve().parents[2]
 UNIT = REPO / "apps" / "miner" / "aitbc-miner.service"
 
 _SUFFIX = {"K": 1 << 10, "M": 1 << 20, "G": 1 << 30, "T": 1 << 40}
