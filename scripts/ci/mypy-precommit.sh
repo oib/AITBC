@@ -78,8 +78,17 @@ cd "$REPO_DIR"
 
 BASELINE="scripts/ci/mypy-baseline.txt"
 
-# apps/ffmpeg and apps/whisper are deliberately absent: their only .py file is an
-# excluded main.py, and naming them makes mypy abort without checking anything.
+# apps/ffmpeg, apps/whisper, apps/ollama_gate and apps/ai-engine are
+# deliberately absent: their only checkable .py sits under an excluded
+# main.py, examples/ or tests/ tree (pyproject.toml excludes those), and
+# naming them makes mypy abort without checking anything.
+#
+# #4272: every other apps/ directory is now listed — the gate
+# used to cover 14 targets while mypy on the rest found ~230 errors in 9
+# directories, so "no new type errors" meant nothing for trading, exchange,
+# bridge-monitor and friends. Their pre-existing errors are recorded in
+# mypy-baseline.txt (same debt mechanism as cli/ and aitbc/ above); new errors
+# still fail. Shrink the baseline with --update as entries are fixed.
 APPS=(
   apps/coordinator-api
   apps/blockchain-node
@@ -93,6 +102,18 @@ APPS=(
   apps/blockchain-explorer
   apps/miner
   apps/zk-circuits
+  apps/bridge-monitor
+  apps/exchange
+  apps/governance
+  apps/gpu
+  apps/hermes_agent
+  apps/ipfs
+  apps/memory
+  apps/monitoring-service
+  apps/ops-signer
+  apps/shared-core
+  apps/shared-domain
+  apps/trading
   cli
   aitbc
 )
