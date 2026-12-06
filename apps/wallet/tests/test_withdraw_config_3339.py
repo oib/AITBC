@@ -34,6 +34,9 @@ _ENV_VARS = [
     "BRIDGE_WITHDRAW_SEAL_DEPTH",
     "BRIDGE_CONFIRMATIONS",
     "ETH_NETWORK",
+    "BRIDGE_WITHDRAW_MAX_ETH_PER_TX",
+    "BRIDGE_WITHDRAW_MAX_ETH_PER_DAY",
+    "BRIDGE_MAX_PAYOUT_FRACTION",
 ]
 
 
@@ -100,6 +103,10 @@ class TestWithdrawEnv:
         assert env["ETH_WITHDRAW_MIN_RESERVE"] == Decimal("0.005")
         assert env["ETH_RELEASE_CONFIRMATIONS"] == 3
         assert env["WITHDRAW_SEAL_DEPTH"] == 3
+        # #4232: the #3331 payout caps ride the same validated path.
+        assert env["WITHDRAW_MAX_ETH_PER_TX"] == Decimal("0.05")
+        assert env["WITHDRAW_MAX_ETH_PER_DAY"] == Decimal("0.5")
+        assert env["WITHDRAW_MAX_PAYOUT_FRACTION"] == Decimal("0.5")
 
     @pytest.mark.parametrize(
         ("env", "key", "value", "expected"),
@@ -115,6 +122,16 @@ class TestWithdrawEnv:
             ("ETH_WITHDRAW_MIN_RESERVE", "ETH_WITHDRAW_MIN_RESERVE", "NaN", Decimal("0.005")),
             ("BRIDGE_WITHDRAW_SEAL_DEPTH", "WITHDRAW_SEAL_DEPTH", "0", 3),
             ("BRIDGE_RELEASE_CONFIRMATIONS", "ETH_RELEASE_CONFIRMATIONS", "-2", 3),
+            # #4232: the payout caps — comma typo, non-finite, non-positive,
+            # and a fraction above 1 (which would silently disable the gate).
+            ("BRIDGE_WITHDRAW_MAX_ETH_PER_TX", "WITHDRAW_MAX_ETH_PER_TX", "0,05", Decimal("0.05")),
+            ("BRIDGE_WITHDRAW_MAX_ETH_PER_TX", "WITHDRAW_MAX_ETH_PER_TX", "inf", Decimal("0.05")),
+            ("BRIDGE_WITHDRAW_MAX_ETH_PER_TX", "WITHDRAW_MAX_ETH_PER_TX", "-1", Decimal("0.05")),
+            ("BRIDGE_WITHDRAW_MAX_ETH_PER_DAY", "WITHDRAW_MAX_ETH_PER_DAY", "NaN", Decimal("0.5")),
+            ("BRIDGE_WITHDRAW_MAX_ETH_PER_DAY", "WITHDRAW_MAX_ETH_PER_DAY", "0", Decimal("0.5")),
+            ("BRIDGE_MAX_PAYOUT_FRACTION", "WITHDRAW_MAX_PAYOUT_FRACTION", "5", Decimal("0.5")),
+            ("BRIDGE_MAX_PAYOUT_FRACTION", "WITHDRAW_MAX_PAYOUT_FRACTION", "0", Decimal("0.5")),
+            ("BRIDGE_MAX_PAYOUT_FRACTION", "WITHDRAW_MAX_PAYOUT_FRACTION", "-0.5", Decimal("0.5")),
         ],
     )
     def test_non_strict_returns_default_on_bad_value(self, clean_env, monkeypatch, env, key, value, expected):
@@ -161,6 +178,13 @@ class TestValidateWithdrawEnv:
             ("ETH_WITHDRAW_GAS", "999999999"),
             ("ETH_NETWORK", "bogusnet"),
             ("ETH_NETWORK", "0"),
+            # #4232: same bad values must fail the lane, not slip through.
+            ("BRIDGE_WITHDRAW_MAX_ETH_PER_TX", "0,05"),
+            ("BRIDGE_WITHDRAW_MAX_ETH_PER_TX", "Infinity"),
+            ("BRIDGE_WITHDRAW_MAX_ETH_PER_TX", "-1"),
+            ("BRIDGE_WITHDRAW_MAX_ETH_PER_DAY", "NaN"),
+            ("BRIDGE_MAX_PAYOUT_FRACTION", "5"),
+            ("BRIDGE_MAX_PAYOUT_FRACTION", "0"),
         ],
     )
     def test_each_bad_value_refused(self, clean_env, monkeypatch, env, value):
@@ -217,6 +241,15 @@ class TestReloadWithdrawEnv:
         monkeypatch.setenv("MIN_AIT_WITHDRAW", "nan")
         with pytest.raises(wcfg.WithdrawEnvError):
             wdm._reload_withdraw_env()
+
+    def test_refreshes_payout_caps(self, clean_env, monkeypatch, wdm_env_restore):
+        """#4232/#4233: the caps are withdraw_env keys, so the admin
+        --env-file reload updates them like every other knob."""
+        monkeypatch.setenv("BRIDGE_WITHDRAW_MAX_ETH_PER_TX", "0.02")
+        monkeypatch.setenv("BRIDGE_MAX_PAYOUT_FRACTION", "0.25")
+        wdm._reload_withdraw_env()
+        assert wdm.WITHDRAW_MAX_ETH_PER_TX == Decimal("0.02")
+        assert wdm.WITHDRAW_MAX_PAYOUT_FRACTION == Decimal("0.25")
 
 
 class TestStartupGates:

@@ -71,7 +71,7 @@ def _positive_int_env(name: str, default: str) -> int:
     return value
 
 
-def _positive_decimal_env(name: str, default: str) -> Decimal:
+def _positive_decimal_env(name: str, default: str, *, maximum: Decimal | None = None) -> Decimal:
     raw = os.getenv(name, default)
     try:
         value = Decimal(raw)
@@ -81,6 +81,8 @@ def _positive_decimal_env(name: str, default: str) -> Decimal:
         raise WithdrawEnvError(f"{name}={raw!r} must be finite")
     if value <= 0:
         raise WithdrawEnvError(f"{name}={raw!r} must be positive")
+    if maximum is not None and value > maximum:
+        raise WithdrawEnvError(f"{name}={raw!r} must be <= {maximum}")
     return value
 
 
@@ -94,9 +96,9 @@ def _int_or(name: str, default: str, fallback: int, strict: bool) -> int:
         return fallback
 
 
-def _decimal_or(name: str, default: str, fallback: Decimal, strict: bool) -> Decimal:
+def _decimal_or(name: str, default: str, fallback: Decimal, strict: bool, *, maximum: Decimal | None = None) -> Decimal:
     try:
-        return _positive_decimal_env(name, default)
+        return _positive_decimal_env(name, default, maximum=maximum)
     except WithdrawEnvError as e:
         if strict:
             raise
@@ -115,6 +117,9 @@ class WithdrawEnv(TypedDict):
     ETH_WITHDRAW_MIN_RESERVE: Decimal
     ETH_RELEASE_CONFIRMATIONS: int
     WITHDRAW_SEAL_DEPTH: int
+    WITHDRAW_MAX_ETH_PER_TX: Decimal
+    WITHDRAW_MAX_ETH_PER_DAY: Decimal
+    WITHDRAW_MAX_PAYOUT_FRACTION: Decimal
 
 
 def withdraw_env(strict: bool = False) -> WithdrawEnv:
@@ -133,6 +138,15 @@ def withdraw_env(strict: bool = False) -> WithdrawEnv:
         "ETH_WITHDRAW_MIN_RESERVE": _decimal_or("ETH_WITHDRAW_MIN_RESERVE", "0.005", Decimal("0.005"), strict),
         "ETH_RELEASE_CONFIRMATIONS": _int_or("BRIDGE_RELEASE_CONFIRMATIONS", str(confirmations), confirmations, strict),
         "WITHDRAW_SEAL_DEPTH": _int_or("BRIDGE_WITHDRAW_SEAL_DEPTH", str(confirmations), confirmations, strict),
+        # #4232: the #3331 payout caps join the validated path — a typo
+        # must not crash the import, non-finite/negative values must fail
+        # the lane, and the fraction is bounded to (0,1] like the sell
+        # lane (a fraction > 1 would silently disable the gate).
+        "WITHDRAW_MAX_ETH_PER_TX": _decimal_or("BRIDGE_WITHDRAW_MAX_ETH_PER_TX", "0.05", Decimal("0.05"), strict),
+        "WITHDRAW_MAX_ETH_PER_DAY": _decimal_or("BRIDGE_WITHDRAW_MAX_ETH_PER_DAY", "0.5", Decimal("0.5"), strict),
+        "WITHDRAW_MAX_PAYOUT_FRACTION": _decimal_or(
+            "BRIDGE_MAX_PAYOUT_FRACTION", "0.5", Decimal("0.5"), strict, maximum=Decimal("1")
+        ),
     }
 
 
