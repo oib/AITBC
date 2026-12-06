@@ -4,12 +4,13 @@ The real ``_post_escrow_release`` helper (ESCROW-RELEASE-2) prefers the JWT
 release relay and falls back to the local→hub rpc path only when the relay
 cannot answer — never on a business refusal. The stub chain enforces the
 real rules: amount ≤ locked, one release per job, refunded is terminal.
+Since #1912 the relay additionally refuses a non-admin partial release —
+omit ``amount`` (or name the full lock) to settle through it.
 """
 
 from __future__ import annotations
 
 from decimal import Decimal
-from types import SimpleNamespace
 
 import aitbc_cli.commands.market.escrow as esc_mod
 
@@ -46,11 +47,13 @@ class TestReleaseViaRelay:
     def test_release_happy_path_reaches_the_chain(self, wired):
         """CLI → middleware → relay → chain: the escrow settles released."""
         _create(wired, "e2e_rel_1")
-        result, failures = _release(cli_ctx(), cli_config(), "e2e_rel_1", amount="1.0")
+        # No amount → the relay releases the full lock (the only non-admin
+        # release the relay accepts since #1912).
+        result, failures = _release(cli_ctx(), cli_config(), "e2e_rel_1")
         assert failures == []
         assert result["tx_hash"].startswith("0xrelease")
-        assert result["released_amount"] == "1.0"
-        assert result["refunded_amount"] == "0.5"
+        assert result["released_amount"] == "1.5"
+        assert result["refunded_amount"] == "0.0"
         row = wired.chain.escrows["e2e_rel_1"]
         assert row["state"] == "released"
         # The relay POST — not the rpc fallback — carried the release.
@@ -60,8 +63,8 @@ class TestReleaseViaRelay:
     def test_replayed_release_returns_the_stored_result(self, wired):
         """A second release for the same job dedups — the chain releases once."""
         _create(wired, "e2e_rel_dup")
-        first, _ = _release(cli_ctx(), cli_config(), "e2e_rel_dup", amount="1.0")
-        second, _ = _release(cli_ctx(), cli_config(), "e2e_rel_dup", amount="1.0")
+        first, _ = _release(cli_ctx(), cli_config(), "e2e_rel_dup")
+        second, _ = _release(cli_ctx(), cli_config(), "e2e_rel_dup")
         assert first["tx_hash"] == second["tx_hash"]
         assert second["duplicate"] is True
         releases = wired.chain.calls_to("release", base=SETTLEMENT_RPC_URL)
@@ -72,7 +75,7 @@ class TestReleaseViaRelay:
         and the unauthenticated rpc path is never used to launder it."""
         _create(wired, "e2e_rel_foreign")
         bind_wallet(wired.session, "client-2", FOREIGN_ADDRESS)
-        result, failures = _release(cli_ctx("client-2"), cli_config(), "e2e_rel_foreign", amount="1.0")
+        result, failures = _release(cli_ctx("client-2"), cli_config(), "e2e_rel_foreign")
         assert result is None
         assert any("refused" in f and "403" in f for f in failures)
         # The chain never saw a release POST on either path.
@@ -84,7 +87,7 @@ class TestReleaseViaRelay:
         """A refunded escrow: the relay answers 409 and the rpc stays silent."""
         _create(wired, "e2e_rel_refunded")
         wired.chain.set_state("e2e_rel_refunded", state="refunded", refunded_at="earlier")
-        result, failures = _release(cli_ctx(), cli_config(), "e2e_rel_refunded", amount="1.0")
+        result, failures = _release(cli_ctx(), cli_config(), "e2e_rel_refunded")
         assert result is None
         assert any("409" in f and "refunded" in f for f in failures)
         assert wired.chain.calls_to("release", base=SETTLEMENT_RPC_URL) == []
@@ -118,6 +121,17 @@ class TestReleaseViaRelay:
         assert result is None
         assert any("positive" in f or "amount" in f for f in failures)
 
+    def test_partial_release_is_a_terminal_relay_refusal(self, wired):
+        """#1912: a non-admin amount below the lock is refused at the relay —
+        a terminal 400, so the unauthenticated rpc path is never tried."""
+        _create(wired, "e2e_rel_partial")
+        result, failures = _release(cli_ctx(), cli_config(), "e2e_rel_partial", amount="1.0")
+        assert result is None
+        assert any("refused" in f and "full locked amount" in f for f in failures)
+        assert wired.chain.calls_to("release", base=SETTLEMENT_RPC_URL) == []
+        assert wired.chain.calls_to("release", base=LOCAL_RPC_URL) == []
+        assert wired.chain.escrows["e2e_rel_partial"]["state"] == "locked"
+
     def test_zero_token_metered_job_releases_via_rpc(self, wired):
         """0 tokens billed → actual_cost '0.000000' → same rpc path, with proof."""
         _create(wired, "e2e_rel_0tok")
@@ -131,11 +145,9 @@ class TestReleaseViaRelay:
 
     def test_no_credential_skips_the_relay_and_the_rpc_releases(self, wired, monkeypatch):
         """No stored client credential → relay skipped, rpc path settles it."""
-        monkeypatch.setattr(
-            esc_mod,
-            "AuthManager",
-            lambda: SimpleNamespace(get_credential=lambda name: None),
-        )
+        # No credential resolves from any source (explicit key, auth store,
+        # config) — the relay is skipped before any request is built.
+        monkeypatch.setattr(esc_mod, "auth_client_kwargs", lambda *a, **k: {})
         wired.chain.escrows["e2e_rel_nocreds"] = {
             "job_id": "e2e_rel_nocreds",
             "contract_id": "esc-e2e_rel_nocreds",

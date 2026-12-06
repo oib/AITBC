@@ -10,7 +10,6 @@ rule the deployment broke on.
 from __future__ import annotations
 
 from decimal import Decimal
-from types import SimpleNamespace
 
 import click
 import pytest
@@ -207,11 +206,9 @@ class TestCreateViaRelay:
         """Without a client credential the relay is skipped entirely — no escrow."""
         ctx = cli_ctx()
         ctx.obj["api_key"] = None
-        monkeypatch.setattr(
-            esc_mod,
-            "AuthManager",
-            lambda: SimpleNamespace(get_credential=lambda name: None),
-        )
+        # No credential resolves from any source (explicit key, auth store,
+        # config) — the relay is skipped before any request is built.
+        monkeypatch.setattr(esc_mod, "auth_client_kwargs", lambda *a, **k: {})
         bind_wallet(wired.session, "client-1", BUYER_ADDRESS)
         with pytest.raises(click.Abort):
             _create(wired, "e2e_no_token", ctx=ctx)
