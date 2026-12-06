@@ -36,7 +36,12 @@ def upgrade() -> None:
     # sqlite rejects; an inspector check keeps the same idempotency on both
     # dialects (a hand-patched DB that already carries the column must not
     # fail the upgrade).
-    existing = {c["name"] for c in sa.inspect(bind).get_columns("grant_proposal")}
+    try:
+        existing = {c["name"] for c in sa.inspect(bind).get_columns("grant_proposal")}
+    except sa.exc.NoInspectionAvailable:
+        # Offline (--sql) mode has no inspectable connection; emit the DDL
+        # unconditionally — the online path keeps the idempotency guard.
+        existing = set()
     if "payout_reserved_amount" not in existing:
         op.add_column(
             "grant_proposal",
