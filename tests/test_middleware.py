@@ -2,91 +2,93 @@
 Tests for AITBC middleware modules
 """
 
-from unittest.mock import AsyncMock, Mock, patch
+from unittest.mock import patch
 
 import pytest
-from fastapi import HTTPException, Request, Response
-from fastapi.responses import JSONResponse
-from starlette.types import ASGIApp
+from fastapi import HTTPException
 
 from aitbc.middleware.error_handler import ErrorHandlerMiddleware
 from aitbc.middleware.performance import PerformanceLoggingMiddleware
 from aitbc.middleware.request_id import RequestIDMiddleware
 
 
+def _scope(path: str = "/test", method: str = "GET", headers: list | None = None) -> dict:
+    return {
+        "type": "http",
+        "method": method,
+        "path": path,
+        "headers": headers or [],
+        "client": ("127.0.0.1", 50000),
+        "query_string": b"",
+        "state": {},
+    }
+
+
+async def _ok_app(scope, receive, send):
+    await send({"type": "http.response.start", "status": 200, "headers": []})
+    await send({"type": "http.response.body", "body": b"{}"})
+
+
+async def _run(middleware, scope: dict) -> list[dict]:
+    """Drive the pure-ASGI middleware and return the sent messages."""
+    sent: list[dict] = []
+
+    async def send(message):
+        sent.append(message)
+
+    async def receive():
+        return {"type": "http.request", "body": b"", "more_body": False}
+
+    await middleware(scope, receive, send)
+    return sent
+
+
+def _response_start(sent: list[dict]) -> dict:
+    return next(m for m in sent if m["type"] == "http.response.start")
+
+
+def _header(message: dict, name: bytes) -> bytes | None:
+    for key, value in message.get("headers", []):
+        if key.lower() == name:
+            return value
+    return None
+
+
 class TestPerformanceLoggingMiddleware:
     """Tests for PerformanceLoggingMiddleware"""
 
     @pytest.mark.asyncio
-    async def test_dispatch_adds_performance_header(self):
-        """Test that middleware adds X-Process-Time header"""
-        app = Mock(spec=ASGIApp)
-        middleware = PerformanceLoggingMiddleware(app)
+    async def test_call_adds_performance_header(self):
+        """The middleware adds an X-Process-Time header to the response."""
+        middleware = PerformanceLoggingMiddleware(_ok_app)
 
-        request = Mock(spec=Request)
-        request.method = "GET"
-        request.url = Mock()
-        request.url.path = "/test"
+        sent = await _run(middleware, _scope())
 
-        response = Mock(spec=Response)
-        response.status_code = 200
-        response.headers = {}
-
-        call_next = AsyncMock(return_value=response)
-
-        result = await middleware.dispatch(request, call_next)
-
-        assert "X-Process-Time" in result.headers
-        assert float(result.headers["X-Process-Time"]) >= 0
+        start = _response_start(sent)
+        process_time = _header(start, b"x-process-time")
+        assert process_time is not None
+        assert float(process_time) >= 0
 
     @pytest.mark.asyncio
-    async def test_dispatch_logs_performance_metrics(self):
-        """Test that middleware logs performance metrics"""
-        app = Mock(spec=ASGIApp)
-        middleware = PerformanceLoggingMiddleware(app)
-
-        request = Mock(spec=Request)
-        request.method = "POST"
-        request.url = Mock()
-        request.url.path = "/api/test"
-
-        response = Mock(spec=Response)
-        response.status_code = 201
-        response.headers = {}
-
-        call_next = AsyncMock(return_value=response)
+    async def test_call_logs_performance_metrics(self):
+        """A fast 2xx logs at debug, not info/warning."""
+        middleware = PerformanceLoggingMiddleware(_ok_app)
 
         with patch("aitbc.middleware.performance.logger") as mock_logger:
-            await middleware.dispatch(request, call_next)
-            # A fast 2xx is logged at debug, not info: this middleware runs on every
-            # request of every service, and the levels were split so the routine case stays
-            # out of the journal. `info` is no longer used here at all -- 4xx and 5xx and
-            # anything over the slow-request threshold go to `warning`.
+            await _run(middleware, _scope(path="/api/test", method="POST"))
             mock_logger.debug.assert_called_once()
             mock_logger.info.assert_not_called()
             mock_logger.warning.assert_not_called()
             assert "Request performance" in mock_logger.debug.call_args[0][0]
 
     @pytest.mark.asyncio
-    async def test_dispatch_measures_time_correctly(self):
-        """Test that middleware measures request duration accurately"""
-        app = Mock(spec=ASGIApp)
-        middleware = PerformanceLoggingMiddleware(app)
+    async def test_call_measures_time_correctly(self):
+        """The measured duration is a sane positive float."""
+        middleware = PerformanceLoggingMiddleware(_ok_app)
 
-        request = Mock(spec=Request)
-        request.method = "GET"
-        request.url = Mock()
-        request.url.path = "/test"
+        sent = await _run(middleware, _scope())
 
-        response = Mock(spec=Response)
-        response.status_code = 200
-        response.headers = {}
-
-        call_next = AsyncMock(return_value=response)
-
-        result = await middleware.dispatch(request, call_next)
-
-        process_time = float(result.headers["X-Process-Time"])
+        process_time = float(_header(_response_start(sent), b"x-process-time"))
         assert 0 <= process_time < 1.0  # Should complete in under 1 second
 
 
@@ -94,183 +96,104 @@ class TestRequestIDMiddleware:
     """Tests for RequestIDMiddleware"""
 
     @pytest.mark.asyncio
-    async def test_dispatch_generates_request_id_when_missing(self):
-        """Test that middleware generates request ID when not in headers"""
-        app = Mock(spec=ASGIApp)
-        middleware = RequestIDMiddleware(app)
+    async def test_call_generates_request_id_when_missing(self):
+        """A request without X-Request-ID gets a generated one."""
+        scope = _scope()
+        middleware = RequestIDMiddleware(_ok_app)
 
-        request = Mock(spec=Request)
-        request.headers = {}
-        request.method = "GET"
-        request.url = Mock()
-        request.url.path = "/test"
-        request.client = Mock()
-        request.client.host = "127.0.0.1"
-        request.state = Mock()
+        sent = await _run(middleware, scope)
 
-        response = Mock(spec=Response)
-        response.headers = {}
-        response.status_code = 200
-
-        call_next = AsyncMock(return_value=response)
-
-        result = await middleware.dispatch(request, call_next)
-
-        assert "X-Request-ID" in result.headers
-        assert len(result.headers["X-Request-ID"]) > 0
-        assert request.state.request_id == result.headers["X-Request-ID"]
+        request_id = _header(_response_start(sent), b"x-request-id")
+        assert request_id is not None
+        assert len(request_id) > 0
+        assert scope["state"]["request_id"].encode() == request_id
 
     @pytest.mark.asyncio
-    async def test_dispatch_uses_existing_request_id_from_header(self):
-        """Test that middleware uses existing request ID from header"""
-        app = Mock(spec=ASGIApp)
-        middleware = RequestIDMiddleware(app)
-
+    async def test_call_uses_existing_request_id_from_header(self):
+        """A safe inbound X-Request-ID is echoed back."""
         existing_id = "test-request-id-123"
-        request = Mock(spec=Request)
-        request.headers = {"X-Request-ID": existing_id}
-        request.method = "POST"
-        request.url = Mock()
-        request.url.path = "/api/test"
-        request.client = Mock()
-        request.client.host = "192.168.1.1"
-        request.state = Mock()
+        scope = _scope(method="POST", path="/api/test", headers=[(b"x-request-id", existing_id.encode())])
+        middleware = RequestIDMiddleware(_ok_app)
 
-        response = Mock(spec=Response)
-        response.headers = {}
-        response.status_code = 201
+        sent = await _run(middleware, scope)
 
-        call_next = AsyncMock(return_value=response)
-
-        result = await middleware.dispatch(request, call_next)
-
-        assert result.headers["X-Request-ID"] == existing_id
-        assert request.state.request_id == existing_id
+        assert _header(_response_start(sent), b"x-request-id") == existing_id.encode()
+        assert scope["state"]["request_id"] == existing_id
 
     @pytest.mark.asyncio
-    async def test_dispatch_logs_request_info(self):
-        """Test that middleware logs request information"""
-        app = Mock(spec=ASGIApp)
-        middleware = RequestIDMiddleware(app)
-
-        request = Mock(spec=Request)
-        request.headers = {}
-        request.method = "GET"
-        request.url = Mock()
-        request.url.path = "/test"
-        request.client = Mock()
-        request.client.host = "127.0.0.1"
-        request.state = Mock()
-
-        response = Mock(spec=Response)
-        response.headers = {}
-        response.status_code = 200
-
-        call_next = AsyncMock(return_value=response)
+    async def test_call_logs_request_info(self):
+        """Incoming logs info; a 2xx completion logs debug."""
+        middleware = RequestIDMiddleware(_ok_app)
 
         with patch("aitbc.middleware.request_id.logger") as mock_logger:
-            await middleware.dispatch(request, call_next)
+            await _run(middleware, _scope())
             # Start is info, completion is debug for a 2xx on a non-quiet path. It used to
             # be info for both, which is where the `>= 2` came from.
             assert mock_logger.info.call_count == 1
             assert mock_logger.debug.call_count == 1
 
 
+class _RaisingApp:
+    """ASGI app that raises instead of responding."""
+
+    def __init__(self, exc: Exception) -> None:
+        self.exc = exc
+
+    async def __call__(self, scope, receive, send):
+        raise self.exc
+
+
 class TestErrorHandlerMiddleware:
     """Tests for ErrorHandlerMiddleware"""
 
     @pytest.mark.asyncio
-    async def test_dispatch_passes_through_normal_response(self):
-        """Test that middleware passes through normal responses"""
-        app = Mock(spec=ASGIApp)
-        middleware = ErrorHandlerMiddleware(app)
+    async def test_call_passes_through_normal_response(self):
+        """A normal response streams through untouched."""
+        middleware = ErrorHandlerMiddleware(_ok_app)
 
-        request = Mock(spec=Request)
-        request.url = Mock()
-        request.url.path = "/test"
-        request.method = "GET"
+        sent = await _run(middleware, _scope())
 
-        response = Mock(spec=Response)
-        response.status_code = 200
-
-        call_next = AsyncMock(return_value=response)
-
-        result = await middleware.dispatch(request, call_next)
-
-        assert result == response
+        assert _response_start(sent)["status"] == 200
+        assert any(m["type"] == "http.response.body" for m in sent)
 
     @pytest.mark.asyncio
-    async def test_dispatch_handles_http_exception(self):
-        """Test that middleware handles HTTPException"""
-        app = Mock(spec=ASGIApp)
-        middleware = ErrorHandlerMiddleware(app)
+    async def test_call_handles_http_exception(self):
+        """An HTTPException becomes a JSON error response with its status."""
+        middleware = ErrorHandlerMiddleware(_RaisingApp(HTTPException(status_code=404, detail="Not found")))
 
-        request = Mock(spec=Request)
-        request.url = Mock()
-        request.url.path = "/api/error"
-        request.method = "GET"
+        sent = await _run(middleware, _scope(path="/api/error"))
 
-        exception = HTTPException(status_code=404, detail="Not found")
-        call_next = AsyncMock(side_effect=exception)
-
-        result = await middleware.dispatch(request, call_next)
-
-        assert isinstance(result, JSONResponse)
-        assert result.status_code == 404
-        result.body.decode() if hasattr(result, "body") else {}
-        assert "error" in result.body.decode() if hasattr(result, "body") else True
+        start = _response_start(sent)
+        assert start["status"] == 404
+        body = b"".join(m.get("body", b"") for m in sent if m["type"] == "http.response.body")
+        assert b"error" in body
+        assert b"Not found" in body
 
     @pytest.mark.asyncio
-    async def test_dispatch_handles_generic_exception(self):
-        """Test that middleware handles generic exceptions"""
-        app = Mock(spec=ASGIApp)
-        middleware = ErrorHandlerMiddleware(app)
+    async def test_call_handles_generic_exception(self):
+        """An unexpected exception becomes a 500 JSON error response."""
+        middleware = ErrorHandlerMiddleware(_RaisingApp(ValueError("Something went wrong")))
 
-        request = Mock(spec=Request)
-        request.url = Mock()
-        request.url.path = "/api/crash"
-        request.method = "POST"
+        sent = await _run(middleware, _scope(path="/api/crash", method="POST"))
 
-        exception = ValueError("Something went wrong")
-        call_next = AsyncMock(side_effect=exception)
-
-        result = await middleware.dispatch(request, call_next)
-
-        assert isinstance(result, JSONResponse)
-        assert result.status_code == 500
+        assert _response_start(sent)["status"] == 500
+        body = b"".join(m.get("body", b"") for m in sent if m["type"] == "http.response.body")
+        assert b"internal_error" in body
 
     @pytest.mark.asyncio
-    async def test_dispatch_logs_http_exception(self):
-        """Test that middleware logs HTTPException"""
-        app = Mock(spec=ASGIApp)
-        middleware = ErrorHandlerMiddleware(app)
-
-        request = Mock(spec=Request)
-        request.url = Mock()
-        request.url.path = "/test"
-        request.method = "GET"
-
-        exception = HTTPException(status_code=400, detail="Bad request")
-        call_next = AsyncMock(side_effect=exception)
+    async def test_call_logs_http_exception(self):
+        """HTTPExceptions log at warning."""
+        middleware = ErrorHandlerMiddleware(_RaisingApp(HTTPException(status_code=400, detail="Bad request")))
 
         with patch("aitbc.middleware.error_handler.logger") as mock_logger:
-            await middleware.dispatch(request, call_next)
+            await _run(middleware, _scope())
             mock_logger.warning.assert_called_once()
 
     @pytest.mark.asyncio
-    async def test_dispatch_logs_generic_exception(self):
-        """Test that middleware logs generic exceptions"""
-        app = Mock(spec=ASGIApp)
-        middleware = ErrorHandlerMiddleware(app)
-
-        request = Mock(spec=Request)
-        request.url = Mock()
-        request.url.path = "/test"
-        request.method = "GET"
-
-        exception = RuntimeError("Runtime error")
-        call_next = AsyncMock(side_effect=exception)
+    async def test_call_logs_generic_exception(self):
+        """Unexpected exceptions log at error."""
+        middleware = ErrorHandlerMiddleware(_RaisingApp(RuntimeError("Runtime error")))
 
         with patch("aitbc.middleware.error_handler.logger") as mock_logger:
-            await middleware.dispatch(request, call_next)
+            await _run(middleware, _scope())
             mock_logger.error.assert_called_once()
