@@ -131,7 +131,7 @@ def authenticated_client(coordinator_client: TestClient) -> Generator[TestClient
     signature = account.sign_message(signable).signature.hex()
 
     register_data = {
-        "email": f"integration-test-{unique}@aitbc.local",
+        "email": f"integration-test-{unique}@example.com",
         "username": f"integration_test_user_{unique}",
         "wallet_address": wallet_address,
         "nonce": nonce,

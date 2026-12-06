@@ -32,7 +32,9 @@ class TestAuthentication:
         signature = account.sign_message(signable).signature.hex()
 
         register_data = {
-            "email": f"auth-test-{unique}@aitbc.local",
+            # @aitbc.local is reserved for wallet-login synthetic addresses
+            # (#2705) — /v1/register rejects it with 400.
+            "email": f"auth-test-{unique}@example.com",
             "username": f"auth_test_user_{unique}",
             "wallet_address": wallet_address,
             "nonce": nonce,

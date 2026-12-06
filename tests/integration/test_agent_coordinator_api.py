@@ -34,8 +34,9 @@ class TestAgentCoordinatorAPI:
         assert response.status_code == 200
 
         data = response.json()
-        assert "status" in data
-        assert "env" in data or "python_version" in data
+        assert data["status"] == "ok"
+        # #3212: env/python_version were removed from the public probe.
+        assert data["service"] == "coordinator-api"
 
     def test_root_endpoint(self, coordinator_client: TestClient):
         """Test root endpoint."""

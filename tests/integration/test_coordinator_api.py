@@ -50,8 +50,9 @@ class TestCoordinatorAPI:
 
         data = response.json()
         assert data["status"] == "ok"
-        assert "env" in data
-        assert "python_version" in data
+        # #3212: the public health probe is sanitized — env/python_version
+        # detail was deliberately removed; only status + service remain.
+        assert data["service"] == "coordinator-api"
 
     def test_metrics_endpoint(self, client: TestClient):
         """Test Prometheus metrics endpoint"""
