@@ -517,13 +517,18 @@ def _seed_node_registry(cursor) -> int:
     import logging
 
     try:
+        import importlib
         import sys
         from pathlib import Path
 
         repo_root = str(Path(__file__).resolve().parents[3])
         if repo_root not in sys.path:
             sys.path.insert(0, repo_root)
-        from cli.aitbc_cli.commands.eth import DEFAULT_WALLETS
+        # importlib keeps mypy from registering cli/aitbc_cli under a second
+        # module name (cli.aitbc_cli.* next to aitbc_cli.* aborts the whole
+        # gate with "source file found twice", #4272). Runtime contract is
+        # unchanged — ModuleNotFoundError is an ImportError.
+        DEFAULT_WALLETS = importlib.import_module("cli.aitbc_cli.commands.eth").DEFAULT_WALLETS
     except (ImportError, AttributeError) as e:
         import logging
 
