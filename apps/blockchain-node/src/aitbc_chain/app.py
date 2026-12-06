@@ -12,7 +12,12 @@ from typing import Any
 
 from anyio import to_thread
 from fastapi import APIRouter, FastAPI, HTTPException, Request, Response
-from aitbc.middleware import LegacyPathRewriteMiddleware, RequestValidationMiddleware, setup_cors
+from aitbc.middleware import (
+    LegacyPathRewriteMiddleware,
+    RequestValidationMiddleware,
+    register_request_validation_error_handler,
+    setup_cors,
+)
 from aitbc.rate_limiting import client_ip_for_rate_limit
 from aitbc.security import RateLimiter
 from fastapi.middleware.gzip import GZipMiddleware
@@ -968,6 +973,9 @@ def _foreign_chain_db_error(request: Request, exc: Exception) -> JSONResponse:
 def create_app() -> FastAPI:
     configure_logging(level="INFO", service_name="blockchain-rpc", to_file=True)
     app = FastAPI(title="AITBC Blockchain Node", version="v0.2.2", lifespan=lifespan)
+    # #4303: literal NaN/Infinity in a JSON body must 422, not 500 — the
+    # public RPC has ~85 write routes and previously had no safe handler.
+    register_request_validation_error_handler(app)
 
     @app.exception_handler(ChainIdNotConfigured)
     def _chain_id_not_configured(request: Request, exc: ChainIdNotConfigured) -> JSONResponse:

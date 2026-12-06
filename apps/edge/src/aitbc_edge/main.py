@@ -7,7 +7,7 @@ from contextlib import asynccontextmanager
 
 import httpx
 from fastapi import FastAPI, Request
-from aitbc.middleware import RequestValidationMiddleware, setup_cors
+from aitbc.middleware import RequestValidationMiddleware, register_request_validation_error_handler, setup_cors
 from fastapi.responses import JSONResponse
 
 from aitbc.aitbc_logging import configure_logging, get_logger
@@ -122,6 +122,8 @@ app = FastAPI(
     docs_url="/docs",
     redoc_url="/redoc",
 )
+# #4303: literal NaN/Infinity in a JSON body must 422, not 500.
+register_request_validation_error_handler(app)
 setup_cors(app, allow_origins=settings.cors_origins)
 # #2778: no body-size cap existed at this layer (the api-gateway caps at
 # 10 MB) — RecordMetricsRequest.metrics and SubmitComputeRequest.input_data

@@ -28,6 +28,7 @@ from pydantic import BaseModel, Field  # noqa: E402
 
 from aitbc.aitbc_logging import configure_logging, get_logger  # noqa: E402
 from aitbc.health_checks import create_simple_health_response  # noqa: E402
+from aitbc.middleware import register_request_validation_error_handler  # noqa: E402
 from aitbc.shop_gate import MARKET_VERIFY_URL, report_request_billing, require_job_access  # noqa: E402
 from aitbc.utils.env import subprocess_env  # noqa: E402
 
@@ -320,6 +321,8 @@ async def lifespan(app: FastAPI):
 
 
 app = FastAPI(title="AITBC Hermes Agent Service", version="1.0.0", lifespan=lifespan)
+# #4303: literal NaN/Infinity in a JSON body must 422, not 500.
+register_request_validation_error_handler(app)
 
 # AUDIT-HE-ANON-BODY-PARSED-BEFORE-GATE-1 (#3780): the longest valid prompt
 # is 100,000 chars; worst-case JSON escaping (~6 bytes/char for control

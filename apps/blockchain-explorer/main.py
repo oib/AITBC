@@ -12,6 +12,7 @@ from fastapi import FastAPI
 
 from aitbc.aitbc_logging import configure_logging, get_logger
 from aitbc.health_checks import create_simple_health_response
+from aitbc.middleware import register_request_validation_error_handler
 from aitbc.rate_limiting import RateLimitMiddleware, client_ip_for_rate_limit, parse_rate_limit
 
 configure_logging(level="INFO", service_name="blockchain-explorer", to_file=True)
@@ -36,6 +37,8 @@ from routers.status_public import router as status_public_router  # noqa: E402
 from routers.transactions import router as transactions_router  # noqa: E402
 
 app = FastAPI(title="AITBC Blockchain Explorer API", version="2.0.0")
+# #4303: literal NaN/Infinity in a JSON body must 422, not 500.
+register_request_validation_error_handler(app)
 
 app.include_router(chains_router)
 app.include_router(alerts_router)
