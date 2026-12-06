@@ -20,12 +20,26 @@ import pytest
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
 NGINX_EXAMPLE = REPO_ROOT / "examples" / "nginx" / "nginx-aitbc.conf.example"
+NGINX_CONFD = REPO_ROOT / "examples" / "nginx" / "conf.d"
 
 
 @pytest.fixture(scope="module")
 def nginx_conf() -> str:
+    """The shipped nginx surface: the vhost example plus the conf.d
+    http-context snippets it references.
+
+    ``limit_req_zone``/``proxy_cache_path`` are http-context directives —
+    they cannot live inside the vhost file, so efbc32731d moved them into
+    ``examples/nginx/conf.d/*.conf`` (#4144). Concatenating them after the
+    example keeps every location-level pin unchanged (the snippets carry
+    no ``location`` blocks) while the zone declarations resolve again
+    (#4298).
+    """
     assert NGINX_EXAMPLE.exists(), f"missing reference config: {NGINX_EXAMPLE}"
-    return NGINX_EXAMPLE.read_text()
+    parts = [NGINX_EXAMPLE.read_text()]
+    for snippet in sorted(NGINX_CONFD.glob("*.conf")):
+        parts.append(f"\n# ── {snippet.name} ──\n" + snippet.read_text())
+    return "\n".join(parts)
 
 
 def _location_blocks(conf: str) -> list[str]:
