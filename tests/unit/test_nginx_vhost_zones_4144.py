@@ -75,8 +75,21 @@ def test_installer_places_snippets_before_the_site(tmp_path):
     conf_d = sysroot / "nginx/conf.d"
     conf_d.mkdir(parents=True)
 
+    # #4241: the stub is not `exit 0` — on `-t` it verifies every shipped
+    # snippet already sits in NGINX_CONF_D, so an installer that tests
+    # before installing the http-context files (the original #4144
+    # failure) goes red here instead of passing vacuously.
     stub = tmp_path / "nginx"
-    stub.write_text("#!/usr/bin/env bash\nexit 0\n")
+    stub.write_text(
+        "#!/usr/bin/env bash\n"
+        'for a in "$@"; do [ "$a" = "-t" ] && t=1; done\n'
+        '[ -z "${t:-}" ] && exit 0\n'
+        'for f in "$NGINX_SNIPPETS_SRC"/*.conf; do\n'
+        '    n="$(basename "$f")"\n'
+        '    [ -f "$NGINX_CONF_D/$n" ] || { echo "stub nginx -t: $n not yet in NGINX_CONF_D" >&2; exit 1; }\n'
+        "done\n"
+        "exit 0\n"
+    )
     stub.chmod(stub.stat().st_mode | stat.S_IEXEC)
 
     env = dict(os.environ)
@@ -86,6 +99,7 @@ def test_installer_places_snippets_before_the_site(tmp_path):
             "NGINX_SITES_ENABLED": str(sysroot / "nginx/sites-enabled/aitbc"),
             "NGINX_OVERRIDE": str(conf_d / "aitbc-hostname.conf"),
             "NGINX_CONF_D": str(conf_d),
+            "NGINX_SNIPPETS_SRC": str(SNIPPETS),
             "NGINX_BIN": str(stub),
             "NGINX_RELOAD": "0",
         }
