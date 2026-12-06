@@ -1,0 +1,13 @@
+[tool.pytest.ini_options]
+# Flat layout (V23-10 grandfathered): main.py, chain_client.py and routers/ live at the
+# app root, so "." must be importable for `from main import app` and friends. "tests"
+# keeps `from chain_db_fixture import ...` working — tests/conftest.py already puts both
+# directories on sys.path; declaring them here makes the import surface explicit for
+# tests/unit/test_v2310_app_test_imports.py, which probes exactly this root set.
+pythonpath = [".", "tests"]
+
+# This file supersedes the root pyproject when pytest runs with this app as rootdir, so
+# the root's asyncio_mode does not apply — test_rate_limit_fanout_1745's async test
+# relies on auto mode.
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
