@@ -137,17 +137,22 @@ class TestLayoutHeuristics(unittest.TestCase):
 
     def test_js_emitted_tables_are_wrapped(self) -> None:
         # Scan every website/*.js — any new table emitter is covered
-        # automatically. Every emitted <table> must sit in a .table-wrap
-        # template within 400 chars before it.
+        # automatically. Every emitted <table> must sit inside a wrapper
+        # whose class the CSS gives an overflow-x clip — the same
+        # CSS-derived set the markup-table test uses (#4244): agents.js
+        # wraps its tables in .endpoint.table-card, not .table-wrap.
+        wrappers = _overflow_wrapper_classes(self.css)
         for jspath in sorted(WEBSITE.glob("*.js")):
             js = jspath.name
             src = jspath.read_text(encoding="utf-8")
             for m in re.finditer(r'<table[^>]*class="([^"]*)"', src):
                 head = src[max(0, m.start() - 400) : m.start()]
-                self.assertIn(
-                    'class="table-wrap"',
-                    head,
-                    f"{js}: emitted table {m.group(1)!r} is not inside a table-wrap template",
+                classes: set[str] = set()
+                for cm in re.finditer(r'class="([^"]*)"', head):
+                    classes.update(cm.group(1).split())
+                self.assertTrue(
+                    classes & wrappers,
+                    f"{js}: emitted table {m.group(1)!r} has no overflow-wrapper class within 400 chars",
                 )
 
     def test_flex_rows_holding_controls_wrap(self) -> None:
