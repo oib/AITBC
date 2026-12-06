@@ -1075,6 +1075,11 @@ Object.assign(sandbox, { globalThis: sandbox });
 vm_run: {
     const vm = require('vm');
     vm.createContext(sandbox);
+    // #4121 moved the sanitizer into textsafety.js, which exports on
+    // `window`; the browser makes window the global object, so mirror the
+    // export onto the sandbox global for page scripts that call it bare.
+    vm.runInContext(fs.readFileSync(file.replace(/[^/\\]+$/, 'textsafety.js'), 'utf8'), sandbox);
+    sandbox.sanitizeChainText = sandbox.window.sanitizeChainText;
     for (const [id, kids] of Object.entries(m.pre || {})) kids.forEach((k) => document.getElementById(id).children.push(k));
     (async () => {
         vm.runInContext(fs.readFileSync(file, 'utf8'), sandbox);
