@@ -24,8 +24,29 @@ DEPLOY_SH = REPO_ROOT / "scripts" / "deployment" / "deploy.sh"
 def test_deploy_then_rollback_restores_the_previous_tree(tmp_path):
     repo = tmp_path / "repo"
     repo.mkdir()
-    (repo / ".git").mkdir()  # presence is all setup_repository checks
+    # A real git repo, not a bare .git dir: since d666be6917 the update path runs
+    # `git rev-parse HEAD`, `git fetch`, and the sigverify range check — all of
+    # which fail hard under `set -e` on a fake .git. A real repo with no origin
+    # remote walks the same warn-and-continue branches production takes when the
+    # remote is unreachable.
+    subprocess.run(["git", "init", "-q", str(repo)], check=True)
     (repo / "marker.txt").write_text("version-one\n")
+    subprocess.run(["git", "-C", str(repo), "add", "marker.txt"], check=True)
+    subprocess.run(
+        [
+            "git",
+            "-C",
+            str(repo),
+            "-c",
+            "user.email=test@example.com",
+            "-c",
+            "user.name=test",
+            "commit",
+            "-qm",
+            "v1",
+        ],
+        check=True,
+    )
     backup_dir = tmp_path / "backups"
 
     script = f"""

@@ -122,10 +122,10 @@ setup_repository() {
         if [ -n "$local_origin_url" ] && ! aitbc_git_check_transport "$local_origin_url" "origin remote"; then
             error "origin remote uses plaintext http — set AITBC_ALLOW_INSECURE_HTTP=1 to override"
         fi
-        local_prev_head
+        local local_prev_head
         local_prev_head=$(git rev-parse HEAD)
         git fetch origin || warning "Git fetch failed, continuing with existing code"
-        local_upstream
+        local local_upstream
         local_upstream=$(git rev-parse --abbrev-ref '@{u}' 2>/dev/null || echo "origin/main")
         aitbc_git_verify_range "$REPO_ROOT" "$local_prev_head" "$local_upstream" "deploy.sh update" || \
             error "incoming commits failed signature verification (AITBC_UPDATE_SIGVERIFY=require)"
