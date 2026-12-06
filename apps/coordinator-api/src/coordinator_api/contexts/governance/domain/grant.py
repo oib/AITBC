@@ -50,7 +50,7 @@ class GrantProposal(SQLModel, table=True):
     requested_amount: Decimal = Field(default=Decimal("0"), sa_column=Column(Numeric(28, 18)))
     approved_amount: Decimal = Field(default=Decimal("0"), sa_column=Column(Numeric(28, 18)))
     disbursed_amount: Decimal = Field(default=Decimal("0"), sa_column=Column(Numeric(28, 18)))
-    payout_reserved_amount: Decimal = Field(default=Decimal("0"), sa_column=Column(Numeric(28, 18)))
+    payout_reserved_amount: Decimal = Field(default=Decimal("0"), sa_column=Column(Numeric(28, 18), nullable=False))
     status: GrantStatus = Field(default=GrantStatus.DRAFT, index=True)
     votes_for: float = Field(default=0.0)
     votes_against: float = Field(default=0.0)
