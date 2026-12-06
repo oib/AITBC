@@ -59,7 +59,8 @@ class EthRpc:
         body = json.dumps({"jsonrpc": "2.0", "id": 1, "method": method, "params": params}).encode()
         req = urllib.request.Request(self.url, data=body, headers={"Content-Type": "application/json"})
         try:
-            with urllib.request.urlopen(req, timeout=self.timeout) as resp:  # nosec B310 - operator-chosen dev RPC
+            # urlopen to an operator-chosen dev RPC endpoint — not user input.
+            with urllib.request.urlopen(req, timeout=self.timeout) as resp:  # nosec B310
                 payload = json.load(resp)
         except (urllib.error.URLError, urllib.error.HTTPError, TimeoutError, json.JSONDecodeError) as exc:
             raise RpcError(f"{method} against {self.url}: {exc}") from exc
