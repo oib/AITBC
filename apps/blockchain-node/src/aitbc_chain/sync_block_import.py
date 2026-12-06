@@ -1163,14 +1163,23 @@ class BlockImportMixin(
             .where(ChainTransaction.tx_hash == db_tx.tx_hash)
         ).first()
         if existing_tx is not None:
+            if existing_tx.status == "rejected":
+                # #2745 parity with the propose path: dead-letter metadata
+                # must not keep advertising the earlier rejection once the
+                # tx seals.
+                existing_tx.tx_metadata = None
             existing_tx.block_height = db_tx.block_height
             existing_tx.status = db_tx.status
-            if tx_only_root and db_tx.type == "BRIDGE_LOCK":
+            if (tx_only_root and db_tx.type == "BRIDGE_LOCK") or not existing_tx.envelope:
                 # #1940 F5: the upgraded row must carry the exact
                 # accepted body — semantic columns and envelope —
                 # so proof reconstruction never replays a stale
                 # pre-seal envelope. (Same semantic refresh as the
                 # parallel-path upgrade.)
+                # #4289: a rejection stub (payload={}, envelope NULL)
+                # upgraded to confirmed must adopt the sealed body too —
+                # otherwise the row keeps serving an unsigned
+                # payload-empty tx and wedges peer sync.
                 existing_tx.sender = db_tx.sender
                 existing_tx.recipient = db_tx.recipient
                 existing_tx.value = db_tx.value

@@ -487,8 +487,12 @@ class _TxPipelineMixin(_PoaBaseMixin):
                 # fields; below v9 this is shadow-only, but era activation is
                 # a governance act on a chain where v9 is already live.
                 _refresh_row_semantics(existing_tx_record, tx.content, tx_type, value, fee, nonce)
-            elif existing_tx_record.envelope is None:
-                existing_tx_record.envelope = dict(tx.content)
+            elif not existing_tx_record.envelope:
+                # #4289: a rejection stub carries no signed body — adopt
+                # the delivered one (payload + semantic columns included)
+                # or the confirmed row keeps serving an unsigned
+                # payload-empty tx.
+                _refresh_row_semantics(existing_tx_record, tx.content, tx_type, value, fee, nonce)
             ctx.pending_records.append(existing_tx_record)
             if ctx.block_version >= 24:
                 ctx.session.add(existing_tx_record)
@@ -703,9 +707,9 @@ class _TxPipelineMixin(_PoaBaseMixin):
                     block_height=next_height,
                     block_time=timestamp,
                 )
-            prereg_rows = self._parallel_prereg_rows(session, all_deltas, chain_id)
+            unsealed_rows = self._parallel_unsealed_tx_rows(session, all_deltas, chain_id)
             return self._parallel_write_tx_records(
-                session, all_deltas, prereg_rows, tx_data_map, chain_id, next_height, timestamp, existing_tx_map
+                session, all_deltas, unsealed_rows, tx_data_map, chain_id, next_height, timestamp, existing_tx_map
             )
         # write-phase containment must roll back on ANY failure; delta apply surface is unbounded
         except Exception:  # noqa: BLE001
@@ -713,31 +717,31 @@ class _TxPipelineMixin(_PoaBaseMixin):
             self._logger.error("[PROPOSE-PARALLEL] Write phase failed; session rolled back — aborting proposal")
             return None
 
-    def _parallel_prereg_rows(self, session: Session, all_deltas: list[tuple[int, StateDelta, Any]], chain_id: str):
-        # Pre-registered rows (bridge credits, MESSAGE) already exist with
-        # block_height NULL — stamp the stored row instead of inserting a
-        # duplicate (chain_id/tx_hash is unique). Mirrors the sequential
-        # path's stamp branch. Only queried when such a tx is present.
-        prereg_rows: dict[str, Transaction] = {}
-        if any(d.tx_type in {"MESSAGE", "BRIDGE_RELEASE", "BRIDGE_REFUND", "BRIDGE_LOCK"} for _, d, _ in all_deltas):
-            prereg_rows = {
-                r.tx_hash: r
-                for r in session.exec(
-                    select(Transaction).where(
-                        Transaction.chain_id == chain_id,
-                        Transaction.tx_hash.in_([tx.tx_hash for _, _, tx in all_deltas]),  # type: ignore[attr-defined]
-                        Transaction.block_height.is_(None),  # type: ignore[union-attr]
-                        Transaction.status == "confirmed",
-                    )
-                ).all()
-            }
-        return prereg_rows
+    def _parallel_unsealed_tx_rows(self, session: Session, all_deltas: list[tuple[int, StateDelta, Any]], chain_id: str):
+        # Unsealed rows (pre-registered bridge credits, pending writebacks,
+        # rejected stubs) already exist with block_height NULL — stamp the
+        # stored row instead of inserting a duplicate (chain_id/tx_hash is
+        # unique). Mirrors the sequential path's status-agnostic
+        # existing_tx_record lookup; #4289: a rejected stub must be found
+        # here or the insert below collides on the unique constraint.
+        if not all_deltas:
+            return {}
+        return {
+            r.tx_hash: r
+            for r in session.exec(
+                select(Transaction).where(
+                    Transaction.chain_id == chain_id,
+                    Transaction.tx_hash.in_([tx.tx_hash for _, _, tx in all_deltas]),  # type: ignore[attr-defined]
+                    Transaction.block_height.is_(None),  # type: ignore[union-attr]
+                )
+            ).all()
+        }
 
     def _parallel_write_tx_records(
         self,
         session: Session,
         all_deltas: list[tuple[int, StateDelta, Any]],
-        prereg_rows: dict[str, Transaction],
+        unsealed_rows: dict[str, Transaction],
         tx_data_map: dict[str, dict[str, Any]],
         chain_id: str,
         next_height: int,
@@ -752,10 +756,19 @@ class _TxPipelineMixin(_PoaBaseMixin):
             recipient = delta.recipient
             tx_type = delta.tx_type
             tx_data = tx.content
-            existing_record = prereg_rows.get(tx.tx_hash)
-            if existing_record is not None and tx_type in {"MESSAGE", "BRIDGE_RELEASE", "BRIDGE_REFUND", "BRIDGE_LOCK"}:
+            existing_record = unsealed_rows.get(tx.tx_hash)
+            if existing_record is not None:
+                if existing_record.status == "rejected":
+                    # #2745 parity with the sequential path: dead-letter
+                    # metadata must not keep advertising the earlier
+                    # rejection once the tx seals.
+                    existing_record.tx_metadata = None
                 existing_record.block_height = next_height
                 existing_record.timestamp = timestamp.isoformat()
+                existing_record.status = "confirmed"
+                value = tx_data.get("value", tx_data.get("amount", 0))
+                fee = tx_data.get("fee", 0)
+                nonce = tx_data_map[tx.tx_hash].get("nonce", 0)
                 if tx_only_root_active(session, chain_id, next_height) and tx_type == "BRIDGE_LOCK":
                     # #1940 F5: upgrade the sealed row to the exact accepted
                     # body — semantic columns and envelope — so the proof
@@ -764,16 +777,12 @@ class _TxPipelineMixin(_PoaBaseMixin):
                     # bound_tx_hash + semantic fields; below v9 it is
                     # shadow-only, but era activation is a governance act on
                     # a chain where v9 is already live.
-                    _refresh_row_semantics(
-                        existing_record,
-                        tx_data,
-                        tx_type,
-                        tx_data.get("value", tx_data.get("amount", 0)),
-                        tx_data.get("fee", 0),
-                        tx_data_map[tx.tx_hash].get("nonce", 0),
-                    )
-                elif existing_record.envelope is None:
-                    existing_record.envelope = dict(tx_data)
+                    _refresh_row_semantics(existing_record, tx_data, tx_type, value, fee, nonce)
+                elif not existing_record.envelope:
+                    # #4289: a rejection stub carries no signed body —
+                    # adopt the delivered one or the confirmed row keeps
+                    # serving an unsigned payload-empty tx.
+                    _refresh_row_semantics(existing_record, tx_data, tx_type, value, fee, nonce)
                 session.add(existing_record)
             else:
                 value = tx_data.get("amount", 0)
