@@ -398,6 +398,37 @@ class TestReleaseRetry:
         assert get_release_attempts(AIT_HASH) == []
         assert get_withdrawal_by_ait_tx_hash(AIT_HASH)["retry_count"] == 0
 
+    def test_env_file_tighter_cap_queues_over_cap_retry(self, admin_env):
+        """#4233: --env-file caps must bind release-retry. Pre-#4232 the cap
+        constants were import-time os.getenv() results, so the operator's
+        tighter BRIDGE_WITHDRAW_MAX_ETH_PER_TX never reached
+        _enforce_release_caps — the retry broadcast anyway."""
+        state, env_path, db_path = admin_env
+        _seed_completed_row()  # amount_eth = 0.001113…
+        state["rpc"][RPC_A] = _reverted_rpc()
+        state["rpc"][RPC_B] = _reverted_rpc()
+        env_path.write_text(env_path.read_text() + "BRIDGE_WITHDRAW_MAX_ETH_PER_TX=0.0005\n")
+
+        rc = _run(
+            [
+                "--env-file",
+                str(env_path),
+                "--db",
+                str(db_path),
+                "release-retry",
+                AIT_HASH,
+                "--confirm",
+                "--note",
+                "cap check",
+            ]
+        )
+        assert rc == 1
+        assert state["sent"] == []  # nothing broadcast
+        row = get_withdrawal_by_ait_tx_hash(AIT_HASH)
+        # The over-cap row queues in 'insufficient_reserve' — the pending-
+        # release drain owns it from here, exactly like a monitor release.
+        assert row["status"] == "insufficient_reserve"
+
     def test_retry_revert_parks_needs_review_release(self, admin_env):
         state, env_path, db_path = admin_env
         _seed_completed_row()
