@@ -33,6 +33,7 @@ import subprocess
 import time
 import unittest
 from collections import defaultdict
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -430,18 +431,20 @@ def _module_files(root: Path) -> dict[str, Path]:
     return {p.stem: p for p in _py_files(root)}
 
 
-def _file_routes(text: str) -> dict[str, list[tuple[str, str]]]:
+_ROUTER_ALIAS_RE = re.compile(r"^(\w+)\s*=\s*(\w+)\s*(?:#.*)?$", re.M)
+
+
+def _file_routes(text: str, prefix_of) -> dict[str, list[tuple[str, str]]]:
     """receiver name -> [(method, decorated-path)] for one file.
 
     api_route decorators are handled in the second sweep of
     fastapi_routes (method list needs the decorator tail context).
     """
-    local_prefix = dict(_ROUTER_DEF_RE.findall(text))
     routes: dict[str, list[tuple[str, str]]] = defaultdict(list)
     for recv, meth, path in _DECORATOR_RE.findall(text):
         if meth.lower() == "api_route":
             continue
-        routes[recv].append((meth.upper(), local_prefix.get(recv, "") + path))
+        routes[recv].append((meth.upper(), prefix_of(recv) + path))
     return routes
 
 
@@ -488,7 +491,56 @@ def _add_routes(
 ) -> None:
     for meth in methods:
         for pre in prefixes:
+            # An app-wide (unbound) include prefix must not double a path
+            # that already carries it — "/v1" + "/v1/bridge/x" is never a
+            # real route (#4245: local prefixes are now resolved across
+            # files, so this collision became reachable).
+            if pre and (path == pre or path.startswith(pre + "/")):
+                continue
             routes[meth].add(_norm_route(pre + path))
+
+
+def _router_prefix_resolver(
+    texts: dict[Path, str],
+    stems: dict[str, Path],
+) -> Callable[[Path, str], str]:
+    """Return ``(file, receiver) -> APIRouter prefix`` for an app directory.
+
+    A decorator's router prefix resolves across module files (#4245):
+    ``bridge_routes_*.py`` decorate ``@bridge_router.*`` where the
+    ``APIRouter(prefix=...)`` lives in ``bridge_routes_common.py``, and
+    ``bridge_routes.py`` binds ``router = exchange_router`` before its
+    decorators run. Resolution order per receiver name: the file's own
+    ``NAME = APIRouter(prefix=...)`` defs, then its first ``name = target``
+    alias binding, then the module its ``from ... import name`` resolves
+    to — recursively, with a cycle guard. Same-named routers defined
+    independently in different modules stay distinct because resolution
+    always starts from the decorating file's own imports.
+    """
+    defs = {p: dict(_ROUTER_DEF_RE.findall(t)) for p, t in texts.items()}
+    aliases: dict[Path, dict[str, str]] = {}
+    imports = {p: _imported_modules(t) for p, t in texts.items()}
+    for p, t in texts.items():
+        bound: dict[str, str] = {}
+        for name, target in _ROUTER_ALIAS_RE.findall(t):
+            bound.setdefault(name, target)
+        aliases[p] = bound
+
+    def prefix_of(start: Path, name: str, seen: frozenset[tuple[Path, str]] = frozenset()) -> str:
+        if name in defs[start]:
+            return defs[start][name]
+        if (start, name) in seen:
+            return ""
+        seen = seen | {(start, name)}
+        if name in aliases[start]:
+            return prefix_of(start, aliases[start][name], seen)
+        mod = imports[start].get(name)
+        target = stems.get(mod) if mod else None
+        if target is not None and target != start:
+            return prefix_of(target, name, seen)
+        return ""
+
+    return prefix_of
 
 
 def fastapi_routes(root: Path) -> dict[str, set[str]]:
@@ -500,16 +552,22 @@ def fastapi_routes(root: Path) -> dict[str, set[str]]:
     """
     files = _py_files(root)
     texts = {p: p.read_text(encoding="utf-8", errors="replace") for p in files}
-    obj_prefix, unbound = _include_prefixes(texts, _module_files(root))
+    stems = _module_files(root)
+    obj_prefix, unbound = _include_prefixes(texts, stems)
+    prefix_of = _router_prefix_resolver(texts, stems)
+
     routes: dict[str, set[str]] = defaultdict(set)
     for p, text in texts.items():
         prefixes = obj_prefix.get(p.stem, {""}) | (unbound or {""})
-        local_prefix = dict(_ROUTER_DEF_RE.findall(text))
-        for _recv, rs in _file_routes(text).items():
+
+        def _recv_prefix(recv: str, _p: Path = p) -> str:
+            return prefix_of(_p, recv)
+
+        for _recv, rs in _file_routes(text, _recv_prefix).items():
             for meth, local in rs:
                 _add_routes(routes, local, [meth], prefixes)
         for m in re.finditer(r"@(\w+)\.api_route\(\s*['\"]([^'\"]+)['\"]", text):
-            path = local_prefix.get(m.group(1), "") + m.group(2)
+            path = _recv_prefix(m.group(1)) + m.group(2)
             _add_routes(routes, path, _api_route_methods(text, m.end()), prefixes)
     return routes
 
@@ -735,6 +793,32 @@ def _fmt(rows: list[Row]) -> str:
 # ---------------------------------------------------------------------------
 # Tests
 # ---------------------------------------------------------------------------
+
+
+class TestCrossFileRouterPrefixes(unittest.TestCase):
+    """#4245: a decorator's APIRouter prefix resolves across module files.
+
+    The wallet bridge routes were split into bridge_routes*.py (#1860): the
+    ``APIRouter(prefix=...)`` lives in bridge_routes_common.py and sibling
+    files decorate the imported ``bridge_router`` — a same-file-only lookup
+    dropped ``/v1/bridge`` and produced false 'not-implemented' rows.
+    """
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.routes = fastapi_routes(REPO / "apps/wallet")
+
+    def test_bridge_router_prefix_resolves_from_common_module(self) -> None:
+        self.assertIn("/v1/bridge/deposits", self.routes["GET"])
+        self.assertIn("/v1/bridge/status", self.routes["GET"])
+        self.assertIn("/v1/bridge/deposit", self.routes["POST"])
+
+    def test_router_alias_binds_the_exchange_prefix(self) -> None:
+        # bridge_routes.py: `router = exchange_router` before its decorators.
+        self.assertIn("/v1/exchange/calculate", self.routes["GET"])
+
+    def test_no_doubled_prefix_from_unbound_include(self) -> None:
+        self.assertFalse([p for m in self.routes.values() for p in m if "v1/v1" in p])
 
 
 class TestWebsiteApiContract(unittest.TestCase):
