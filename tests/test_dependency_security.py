@@ -241,7 +241,10 @@ def _stage_scan(tmp_path: Path, *, pip_audit_on_path: bool) -> dict:
 
     env = {
         **os.environ,
-        "PATH": f"{stubs}:{os.environ['PATH']}",
+        # Hermetic PATH: stubs first, then only system dirs — a real
+        # pip-audit later on the developer PATH must not leak into the
+        # scan (requests==2.31.0 fixture has known CVEs -> false red).
+        "PATH": f"{stubs}:/usr/bin:/bin",
         "STUB_LOG": str(log),
         "STUB_DIR": str(stubs),
         "AITBC_SCAN_TOOLS_VENV": str(tmp_path / "tools-venv"),
