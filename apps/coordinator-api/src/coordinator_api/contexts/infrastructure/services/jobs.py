@@ -29,7 +29,7 @@ from ...payments.acceptance import deadline_from
 from ...payments.provider_binding import miner_wallet_address, same_address
 from ...payments.services.payments import PaymentService, _zk_required_for_constraints
 from ...zk_applications.services import model_registry
-from ..domain import Job, JobReceipt, Miner
+from ..domain import Job, JobReceipt, Miner, effective_concurrency
 from ..domain.user import User
 from ...reputation.domain.reputation import AgentReputation
 from ....contexts.market.domain.provider_bond import (
@@ -1400,7 +1400,7 @@ class JobService:
                 continue
             if other.status != "ONLINE":
                 continue
-            if other.concurrency and other.inflight >= other.concurrency:
+            if other.inflight >= effective_concurrency(other):
                 continue
             if not self._satisfies_constraints(job, other):
                 continue

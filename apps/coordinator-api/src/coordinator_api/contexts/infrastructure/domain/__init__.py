@@ -10,6 +10,7 @@ from coordinator_api.contexts.infrastructure.domain.miner import (
     PROVIDER_KINDS,
     Miner,
     derive_provider_kind,
+    effective_concurrency,
     resolve_provider_kind,
 )
 from coordinator_api.contexts.infrastructure.domain.miner_uptime_sample import MinerUptimeSample
@@ -25,5 +26,6 @@ __all__ = [
     "User",
     "Wallet",
     "derive_provider_kind",
+    "effective_concurrency",
     "resolve_provider_kind",
 ]

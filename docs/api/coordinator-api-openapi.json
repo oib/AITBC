@@ -44550,6 +44550,10 @@
           },
           "status": {
             "type": "string",
+            "enum": [
+              "ONLINE",
+              "OFFLINE"
+            ],
             "title": "Status",
             "default": "ONLINE"
           },
