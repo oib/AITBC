@@ -51,9 +51,7 @@ def _dead_rpc_endpoints(monkeypatch):
 _FIXTURES_DIR = str(Path(__file__).resolve().parent.parent / "fixtures")
 if _FIXTURES_DIR not in sys.path:
     sys.path.insert(0, _FIXTURES_DIR)
-# type: ignore[import-not-found]
-
-from cli_mocks import (  # noqa: E402
+from cli_mocks import (  # type: ignore[import-not-found]  # noqa: E402
     cli_obj,
     make_cli_obj,
     mock_blockchain_rpc,

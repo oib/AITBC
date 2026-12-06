@@ -22,6 +22,11 @@ docstrings containing the literal text are ignored) and fails on:
   fake-async``) are plain comments, not noqa directives — ruff warns
   ``Invalid # noqa directive`` on custom codes it does not know
   (#4270), so they moved out of the ``noqa:`` namespace entirely.
+- A stand-alone ``# type: ignore[...]`` comment line (#4239): a type
+  ignore only applies to the line it ends, so on a comment-only line
+  it suppresses nothing — dead directive. Inline ignores on code
+  lines are fine; when a directive must share a line with a noqa,
+  the noqa goes last (``# type: ignore[x]  # noqa: E402``).
 
 Usage: ``check-noqa-comments.py [file ...]`` (changed-file mode) or
 ``--all`` for the whole tree.
@@ -47,6 +52,10 @@ _VALID_RE = re.compile(rf"^#\s*noqa:\s*{_CODE}(?:[\s,]+{_CODE})*\s*$")
 # can carry one too); find the directive wherever it starts and validate
 # to the end of the comment.
 _NOQA_RE = re.compile(r"#\s*noqa\b")
+# A type-ignore directive on a comment-only line is dead: it can only
+# suppress errors on the line it ends, and that line is itself a
+# comment (#4239 — NOQA-COMMENT-STD-1 stranded one this way).
+_TYPE_IGNORE_RE = re.compile(r"#\s*type:\s*ignore\b")
 
 
 def _iter_py_files(args: list[str]) -> list[Path]:
@@ -64,6 +73,11 @@ def check_file(path: Path) -> list[str]:
         for tok in tokens:
             if tok.type != tokenize.COMMENT:
                 continue
+            if _TYPE_IGNORE_RE.match(tok.string) and not tok.line[: tok.start[1]].strip():
+                findings.append(
+                    f"{path}:{tok.start[0]}: stand-alone type-ignore comment "
+                    f"(dead directive — attach it to the line it must suppress): {tok.string.strip()}"
+                )
             for m in _NOQA_RE.finditer(tok.string):
                 directive = tok.string[m.start() :]
                 if _VALID_RE.match(directive):
@@ -81,7 +95,9 @@ def main() -> int:
     for path in files:
         findings.extend(check_file(path))
     if findings:
-        print("Malformed noqa directives — keep codes only; move rationale to a comment line above:")
+        print(
+            "Malformed noqa directives / dead type-ignore comments — codes only on noqa; rationale and ignores belong on code lines:"
+        )
         for f in findings:
             print(f"  {f}")
         print(f"\n{len(findings)} violation(s) in {len(files)} file(s) scanned.")
