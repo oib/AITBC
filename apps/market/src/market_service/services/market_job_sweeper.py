@@ -137,7 +137,7 @@ class MarketJobSweeper:
 
     async def stop(self) -> None:
         """Stop the background sweep loop."""
-        self._stop_event.set()  # noqa: unawaited-async
+        self._stop_event.set()  # ratchet: unawaited-async
         if self._task is not None:
             self._task.cancel()
             try:

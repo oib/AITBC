@@ -70,7 +70,7 @@ class _OpsMixin(_PoaBaseMixin):
             subscribers = await lease_tracker.get_valid_subscribers(self._config.chain_id)
             subscriber_count = len(subscribers)
             # prometheus Gauge.set is synchronous
-            poa_valid_subscribers.labels(chain_id=self._config.chain_id).set(  # noqa: unawaited-async
+            poa_valid_subscribers.labels(chain_id=self._config.chain_id).set(  # ratchet: unawaited-async
                 subscriber_count
             )
             self._logger.info(
@@ -185,7 +185,7 @@ class _OpsMixin(_PoaBaseMixin):
                     genesis.bridge_state_root = self._empty_bridge_root()
                     session.add(genesis)
                     # sync sqlmodel.Session.commit is synchronous
-                    session.commit()  # noqa: unawaited-async
+                    session.commit()  # ratchet: unawaited-async
                 self._logger.info(
                     "Genesis block already exists: height=%s, hash=%s, proposer=%s",
                     genesis.height,
@@ -257,7 +257,7 @@ class _OpsMixin(_PoaBaseMixin):
                 )
                 self._verify_bridge_validators_claim(local_genesis_data)
                 # sync sqlmodel.Session.commit is synchronous
-                session.commit()  # noqa: unawaited-async
+                session.commit()  # ratchet: unawaited-async
                 self._logger.info(
                     "Successfully created genesis block from genesis.json: hash=%s, state_root=%s, timestamp=%s",
                     genesis_hash,
@@ -273,7 +273,7 @@ class _OpsMixin(_PoaBaseMixin):
             except Exception as e:  # noqa: BLE001
                 self._logger.error("Failed to create genesis block from genesis.json: %s", e)
                 # sync sqlmodel.Session.rollback is synchronous
-                session.rollback()  # noqa: unawaited-async
+                session.rollback()  # ratchet: unawaited-async
                 raise
             await _poa.gossip_broker.publish(
                 f"blocks.{self._config.chain_id}",

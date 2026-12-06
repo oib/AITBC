@@ -790,7 +790,7 @@ async def subscribe_to_topic(request: Request, req: SubscribeRequest, principal:
                 # sync method
                 # Agent-level subscription, but frames belong on the message
                 # stream — the presence socket must not receive topic mail.
-                connection_manager.subscribe(req.agent_id, req.topic, stream=MESSAGES_STREAM)  # noqa: unawaited-async
+                connection_manager.subscribe(req.agent_id, req.topic, stream=MESSAGES_STREAM)  # ratchet: unawaited-async
         except _OPS_ERRORS as e:
             logger.warning("Could not activate online subscription for %s: %s", req.agent_id, e)
 
@@ -833,7 +833,7 @@ async def unsubscribe_from_topic(request: Request, req: SubscribeRequest, princi
             connection_manager = get_connection_manager()
             if connection_manager.is_agent_connected(req.agent_id):
                 # sync method
-                connection_manager.unsubscribe(req.agent_id, req.topic, stream=MESSAGES_STREAM)  # noqa: unawaited-async
+                connection_manager.unsubscribe(req.agent_id, req.topic, stream=MESSAGES_STREAM)  # ratchet: unawaited-async
         except _OPS_ERRORS as e:
             logger.warning("Could not deactivate online subscription for %s: %s", req.agent_id, e)
 

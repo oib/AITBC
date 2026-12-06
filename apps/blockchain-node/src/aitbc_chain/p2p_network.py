@@ -178,7 +178,7 @@ class P2PNetworkService:
             task.cancel()
         for writer in self.active_connections.values():
             # StreamWriter.close/Event.set are synchronous
-            writer.close()  # noqa: unawaited-async
+            writer.close()  # ratchet: unawaited-async
             try:
                 await writer.wait_closed()
             # connection teardown
@@ -190,7 +190,7 @@ class P2PNetworkService:
         self._peer_islands.clear()
         if self._server:
             # asyncio.Server.close() is synchronous
-            self._server.close()  # noqa: unawaited-async
+            self._server.close()  # ratchet: unawaited-async
             await self._server.wait_closed()
 
     @staticmethod
@@ -367,7 +367,7 @@ class P2PNetworkService:
             self.connected_endpoints.discard(endpoint)
             if writer is not None:
                 # StreamWriter.close/Event.set are synchronous
-                writer.close()  # noqa: unawaited-async
+                writer.close()  # ratchet: unawaited-async
                 try:
                     await writer.wait_closed()
                 # connection teardown
@@ -416,7 +416,7 @@ class P2PNetworkService:
         if not self._inbound_capacity_ok(ip):
             logger.warning("Refusing inbound P2P connection from %s: connection cap reached", addr)
             # StreamWriter.close/Event.set are synchronous
-            writer.close()  # noqa: unawaited-async
+            writer.close()  # ratchet: unawaited-async
             return
         self._pending_inbound_by_ip[ip] = self._pending_inbound_by_ip.get(ip, 0) + 1
         try:
@@ -436,13 +436,13 @@ class P2PNetworkService:
         data = await asyncio.wait_for(reader.readline(), timeout=5.0)
         if not data:
             # StreamWriter.close/Event.set are synchronous
-            writer.close()  # noqa: unawaited-async
+            writer.close()  # ratchet: unawaited-async
             return None
         raw_data = data.decode()
         if not raw_data.strip():
             logger.warning("Received empty data from %s. Closing connection.", addr)
             # StreamWriter.close/Event.set are synchronous
-            writer.close()  # noqa: unawaited-async
+            writer.close()  # ratchet: unawaited-async
             return None
         try:
             from .network.compression import decode_payload
@@ -451,17 +451,17 @@ class P2PNetworkService:
         except json.JSONDecodeError as e:
             logger.warning("Received invalid JSON from %s: %s. Error: %s", addr, repr(raw_data[:100]), e)
             # StreamWriter.close/Event.set are synchronous
-            writer.close()  # noqa: unawaited-async
+            writer.close()  # ratchet: unawaited-async
             return None
         except ValueError as e:
             logger.warning("Refused payload from %s: %s. Closing connection.", addr, e)
             # StreamWriter.close/Event.set are synchronous
-            writer.close()  # noqa: unawaited-async
+            writer.close()  # ratchet: unawaited-async
             return None
         if message.get("type") != "handshake":
             logger.warning("Peer %s did not handshake first. Dropping.", addr)
             # StreamWriter.close/Event.set are synchronous
-            writer.close()  # noqa: unawaited-async
+            writer.close()  # ratchet: unawaited-async
             return None
         return cast(dict[str, Any], message)
 
@@ -483,12 +483,12 @@ class P2PNetworkService:
         if not peer_node_id or peer_node_id == self.node_id:
             logger.warning("Peer %s provided invalid or self node_id: %s", addr, peer_node_id)
             # StreamWriter.close/Event.set are synchronous
-            writer.close()  # noqa: unawaited-async
+            writer.close()  # ratchet: unawaited-async
             return None
         if peer_chain_id and self.chain_id and (peer_chain_id != self.chain_id):
             logger.warning("Peer %s chain_id mismatch: %s != %s. Rejecting connection.", addr, peer_chain_id, self.chain_id)
             # StreamWriter.close/Event.set are synchronous
-            writer.close()  # noqa: unawaited-async
+            writer.close()  # ratchet: unawaited-async
             return None
         if (
             peer_island_id
@@ -504,7 +504,7 @@ class P2PNetworkService:
                 self.island_id,
             )
             # StreamWriter.close/Event.set are synchronous
-            writer.close()  # noqa: unawaited-async
+            writer.close()  # ratchet: unawaited-async
             return None
         logger.info("Peer %s from island %s (hub: %s)", peer_node_id, peer_island_id, peer_is_hub)
         if peer_public_address and peer_public_port:
@@ -546,7 +546,7 @@ class P2PNetworkService:
         if peer_node_id in self.active_connections:
             logger.info("Already connected to node %s. Dropping duplicate inbound.", peer_node_id)
             # StreamWriter.close/Event.set are synchronous
-            writer.close()  # noqa: unawaited-async
+            writer.close()  # ratchet: unawaited-async
             return
         # v0.6.2: Track legacy peers (protocol_version < 2). Added only
         # after the duplicate check so rejected peers cannot mint
@@ -645,11 +645,11 @@ class P2PNetworkService:
         except TimeoutError:
             logger.warning("Timeout waiting for handshake from %s", addr)
             # StreamWriter.close/Event.set are synchronous
-            writer.close()  # noqa: unawaited-async
+            writer.close()  # ratchet: unawaited-async
         except (OSError, RuntimeError, ValueError, TypeError, KeyError, AttributeError) as e:
             logger.error("Error handling inbound connection from %s: %s", addr, e)
             # StreamWriter.close/Event.set are synchronous
-            writer.close()  # noqa: unawaited-async
+            writer.close()  # ratchet: unawaited-async
 
     async def _complete_outbound_handshake(
         self,
@@ -934,7 +934,7 @@ class P2PNetworkService:
         if endpoint in self.connected_endpoints:
             self.connected_endpoints.remove(endpoint)
         # StreamWriter.close/Event.set are synchronous
-        writer.close()  # noqa: unawaited-async
+        writer.close()  # ratchet: unawaited-async
         try:
             await writer.wait_closed()
         # connection teardown

@@ -85,7 +85,7 @@ class STUNClient:
             sock.sendto(stun_request, (host, port))
             response, addr = sock.recvfrom(1024)
             # socket.socket.close() is synchronous
-            sock.close()  # noqa: unawaited-async
+            sock.close()  # ratchet: unawaited-async
             return self._parse_stun_response(response, f"{host}:{port}")
         except TimeoutError:
             logger.warning("STUN request to %s:%s timed out", host, port)

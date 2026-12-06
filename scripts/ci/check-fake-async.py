@@ -9,7 +9,7 @@ so new ones do not creep back in.
 
 Legitimate pure-async handlers (e.g. a def whose decorators await it via a
 framework hook that needs a coroutine, or one that schedules tasks without
-awaiting) can opt out with ``# noqa: fake-async`` on the def line.
+awaiting) can opt out with ``# ratchet: fake-async`` on the def line.
 """
 
 from __future__ import annotations
@@ -64,7 +64,7 @@ def violations(path: Path) -> list[tuple[int, str]]:
         if any(isinstance(x, ast.Call) and _schedules_on_loop(x) for x in ast.walk(node)):
             continue
         defline = lines[node.lineno - 1] if node.lineno - 1 < len(lines) else ""
-        if "# noqa: fake-async" in defline:
+        if "# ratchet: fake-async" in defline:
             continue
         found.append((node.lineno, node.name))
     return found
@@ -82,7 +82,7 @@ def main(argv: list[str]) -> int:
         print("\n".join(bad))
         print(
             "\nConvert to `def` (FastAPI runs sync handlers on the threadpool) "
-            "or add `# noqa: fake-async` on the def line with a comment why."
+            "or add `# ratchet: fake-async` on the def line with a comment why."
         )
         return 1
     return 0

@@ -1068,7 +1068,7 @@ async def _mirror_pass(cfg: ExchangeCfg) -> int:
             ")"
         ).fetchall()
     finally:
-        conn.close()  # noqa: unawaited-async
+        conn.close()  # ratchet: unawaited-async
     mirrored = 0
     for r in rows:
         row = {

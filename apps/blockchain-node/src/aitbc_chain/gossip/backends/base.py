@@ -28,7 +28,7 @@ class TopicSubscription:
                 yield (await self.queue.get())
         finally:
             # TopicSubscription.close() is synchronous
-            self.close()  # noqa: unawaited-async
+            self.close()  # ratchet: unawaited-async
 
 
 class GossipBackend:

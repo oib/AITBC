@@ -165,7 +165,7 @@ async def collect_unavailability_cert(
                 break
     finally:
         # TopicSubscription.close() is synchronous
-        sub.close()  # noqa: unawaited-async
+        sub.close()  # ratchet: unawaited-async
     if len(responses) < min_responses():
         metrics_registry.increment("unavail_collect_insufficient_total")
         return None

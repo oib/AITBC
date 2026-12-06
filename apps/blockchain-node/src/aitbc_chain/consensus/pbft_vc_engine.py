@@ -558,7 +558,7 @@ class _VcEngineMixin(_PbftBaseMixin):
         if not self._vc_store(sender, data, (seq, view)):
             return
         # asyncio.Event.set is synchronous
-        self._message_event.set()  # noqa: unawaited-async
+        self._message_event.set()  # ratchet: unawaited-async
         await self._maybe_build_new_view(seq, view)
 
     async def _maybe_build_new_view(self, sequence: int, view: int) -> None:

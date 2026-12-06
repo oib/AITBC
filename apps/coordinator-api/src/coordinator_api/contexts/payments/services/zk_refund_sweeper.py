@@ -209,7 +209,7 @@ class ZkRefundSweeper:
         locked = False
         try:
             # sync filelock.FileLock
-            self._sweep_lock.acquire(timeout=0.05)  # noqa: unawaited-async
+            self._sweep_lock.acquire(timeout=0.05)  # ratchet: unawaited-async
             locked = True
         except filelock.Timeout:
             logger.debug("ZK escrow sweep skipped: another worker holds the sweep lock")
@@ -225,7 +225,7 @@ class ZkRefundSweeper:
         finally:
             if locked:
                 # sync filelock.FileLock
-                self._sweep_lock.release()  # noqa: unawaited-async
+                self._sweep_lock.release()  # ratchet: unawaited-async
 
     def _park_for_operator_review(self, session: Any, job: Job, payment: JobPayment) -> bool:
         """Move a gate-failed escrow to ``settlement_failed`` — held, not refunded.
@@ -267,7 +267,7 @@ class ZkRefundSweeper:
         )
         if getattr(claim, "rowcount", 0) != 1:
             # sync Session (sqlmodel)
-            session.rollback()  # noqa: unawaited-async
+            session.rollback()  # ratchet: unawaited-async
             logger.info(
                 "Job %s ZK park skipped: payment %s already moved out of the held set",
                 job.id,
@@ -299,7 +299,7 @@ class ZkRefundSweeper:
                 except _OPS_ERRORS as e:
                     counts["failed"] += 1
                     # sync Session (sqlmodel)
-                    session.rollback()  # noqa: unawaited-async
+                    session.rollback()  # ratchet: unawaited-async
                     logger.error("ZK escrow sweep failed to park job %s: %s", job.id, e)
         logger.debug(
             "ZK escrow sweep complete: candidates=%s parked=%s failed=%s",

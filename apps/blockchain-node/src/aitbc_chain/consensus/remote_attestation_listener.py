@@ -112,7 +112,7 @@ class _ListenerMixin(_RaBaseMixin):
 
     async def stop(self) -> None:
         # asyncio.Event.set() is synchronous
-        self._stop_event.set()  # noqa: unawaited-async
+        self._stop_event.set()  # ratchet: unawaited-async
         for task in (
             self._listener_task,
             self._unavail_task,
@@ -161,7 +161,7 @@ class _ListenerMixin(_RaBaseMixin):
                     logger.warning("Error handling attestation request: %s", e)
         finally:
             # TopicSubscription.close() is synchronous
-            sub.close()  # noqa: unawaited-async
+            sub.close()  # ratchet: unawaited-async
 
     async def _listen_abandon(self) -> None:
         """#1301 L2: release journal votes for hashes their proposer abandoned."""
@@ -191,7 +191,7 @@ class _ListenerMixin(_RaBaseMixin):
                     logger.warning("Error handling abandon statement: %s", e)
         finally:
             # TopicSubscription.close() is synchronous
-            sub.close()  # noqa: unawaited-async
+            sub.close()  # ratchet: unawaited-async
 
     async def _listen_evidence(self) -> None:
         """#1311: ingest replicated attestation-equivocation evidence."""
@@ -213,7 +213,7 @@ class _ListenerMixin(_RaBaseMixin):
                     logger.warning("Error handling equivocation evidence: %s", e)
         finally:
             # TopicSubscription.close() is synchronous
-            sub.close()  # noqa: unawaited-async
+            sub.close()  # ratchet: unawaited-async
 
     async def _listen_unavail(self) -> None:
         """#1281: answer ``UNAVAIL_QUERY`` for hashes we do not possess."""
@@ -245,7 +245,7 @@ class _ListenerMixin(_RaBaseMixin):
                     logger.warning("Error handling unavailability query: %s", e)
         finally:
             # TopicSubscription.close() is synchronous
-            sub.close()  # noqa: unawaited-async
+            sub.close()  # ratchet: unawaited-async
 
     async def _listen_responses_for_index(self) -> None:
         """#1281/#1279: persistent ``attest_response`` observer.
@@ -278,7 +278,7 @@ class _ListenerMixin(_RaBaseMixin):
                 index.note_response(height, block_hash, canon, ignore=self._own_addresses(), tip_hint=self._tip_height_hint)
         finally:
             # TopicSubscription.close() is synchronous
-            sub.close()  # noqa: unawaited-async
+            sub.close()  # ratchet: unawaited-async
 
     def _parse_index_response(self, response: Any, vset: set[str]) -> tuple[int, str, str, str] | None:
         """Shape/chain/vset filter for the index feed: ``(height, hash, validator, canon)``

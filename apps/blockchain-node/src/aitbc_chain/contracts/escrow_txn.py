@@ -234,7 +234,7 @@ async def _acquire_file_lock(sqlite_path: str, job_id: str, timeout: float) -> i
             await asyncio.sleep(_FLOCK_POLL_SECONDS)
     except BaseException:
         # os.close is a synchronous syscall
-        os.close(fd)  # noqa: unawaited-async
+        os.close(fd)  # ratchet: unawaited-async
         raise
 
 
@@ -329,7 +329,7 @@ async def _process_lock(job_id: str, sqlite_path: str | None, timeout: float) ->
         if fd is not None:
             _release_file_lock(fd)
         # asyncio.Lock.release() is synchronous
-        lock.release()  # noqa: unawaited-async
+        lock.release()  # ratchet: unawaited-async
 
 
 @asynccontextmanager

@@ -276,7 +276,7 @@ class AggregatedPriceFeed:
             price_data = data[coin_id]
             price = price_data.get("usd")
             # dict.get
-            price_data.get("usd_24h_change", 0.0)  # noqa: unawaited-async
+            price_data.get("usd_24h_change", 0.0)  # ratchet: unawaited-async
             if price is None:
                 logger.warning("CoinGecko response missing price for %s", coin_id)
                 return None

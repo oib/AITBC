@@ -50,7 +50,7 @@ class RewardDistributionScheduler:
 
     async def stop(self) -> None:
         # asyncio.Event.set() is synchronous
-        self._stop.set()  # noqa: unawaited-async
+        self._stop.set()  # ratchet: unawaited-async
         if self._task is not None:
             self._task.cancel()
             try:

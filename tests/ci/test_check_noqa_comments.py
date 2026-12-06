@@ -2,10 +2,11 @@
 
 The gate enforces the post-sweep convention: a noqa directive is
 ``# noqa: <codes>`` and nothing else — rationale lives on a preceding
-comment line. It must accept ruff-shaped codes and the repo's custom
-ratchet codes (``unawaited-async``, ``fake-async``), validate directives
+comment line. It must accept ruff-shaped codes only, validate directives
 embedded in longer comments, and reject bare noqas, empty code lists,
-unknown codes, and any trailing text.
+unknown codes, custom ratchet codes (``# noqa: unawaited-async`` —
+they moved to ``# ratchet:`` markers in #4270 because ruff warns on
+codes it does not know), and any trailing text.
 """
 
 import importlib.util
@@ -38,10 +39,12 @@ class TestCompliantForms:
     def test_multi_code_list_passes(self, gate, tmp_path):
         assert _check(gate, tmp_path, "x = f()  # noqa: F401, E402\n") == []
 
-    def test_custom_ratchet_codes_pass(self, gate, tmp_path):
-        src = "async def f():\n    s.commit()  # noqa: unawaited-async\n"
+    def test_ratchet_markers_are_plain_comments(self, gate, tmp_path):
+        # #4270: the custom markers must NOT live in the noqa namespace —
+        # ruff warns "Invalid noqa directive" on codes it does not know.
+        src = "async def f():\n    s.commit()  # ratchet: unawaited-async\n"
         assert _check(gate, tmp_path, src) == []
-        src = "async def f():  # noqa: fake-async\n    pass\n"
+        src = "async def f():  # ratchet: fake-async\n    pass\n"
         assert _check(gate, tmp_path, src) == []
 
     def test_embedded_directive_codes_only_passes(self, gate, tmp_path):
@@ -72,6 +75,14 @@ class TestViolations:
 
     def test_lowercase_code_fails(self, gate, tmp_path):
         findings = _check(gate, tmp_path, "x = f()  # noqa: ble001\n")
+        assert len(findings) == 1
+
+    def test_custom_ratchet_code_in_noqa_fails(self, gate, tmp_path):
+        # #4270: the pre-migration form must stay rejected — ruff warns on
+        # it as an invalid directive, so it cannot come back.
+        findings = _check(gate, tmp_path, "x = f()  # noqa: unawaited-async\n")
+        assert len(findings) == 1
+        findings = _check(gate, tmp_path, "x = f()  # noqa: fake-async\n")
         assert len(findings) == 1
 
     def test_embedded_directive_with_reason_fails(self, gate, tmp_path):

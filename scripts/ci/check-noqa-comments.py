@@ -17,8 +17,11 @@ docstrings containing the literal text are ignored) and fails on:
 - ``# noqa`` with no ``: <codes>`` — a bare noqa suppresses every rule.
 - ``# noqa:`` with an empty or unparseable code list.
 - Text after the code list (``- reason``, ``# reason``, ``(reason)`` …).
-- Code tokens that are not ruff-shaped (``[A-Z]+[0-9]+``) or one of the
-  repo's custom directive codes (``unawaited-async``, ``fake-async``).
+- Code tokens that are not ruff-shaped (``[A-Z]+[0-9]+``). The custom
+  ratchet markers (``# ratchet: unawaited-async`` / ``# ratchet:
+  fake-async``) are plain comments, not noqa directives — ruff warns
+  ``Invalid # noqa directive`` on custom codes it does not know
+  (#4270), so they moved out of the ``noqa:`` namespace entirely.
 
 Usage: ``check-noqa-comments.py [file ...]`` (changed-file mode) or
 ``--all`` for the whole tree.
@@ -36,8 +39,7 @@ from pathlib import Path
 REPO_ROOT = Path(__file__).resolve().parents[2]
 
 _RUFF_CODE = r"[A-Z]+[0-9]+"
-_CUSTOM_CODES = ("unawaited-async", "fake-async")
-_CODE = rf"(?:{_RUFF_CODE}|{'|'.join(_CUSTOM_CODES)})"
+_CODE = _RUFF_CODE
 # The whole directive, anchored: noqa-colon + codes separated by commas
 # and/or whitespace, then nothing but trailing whitespace.
 _VALID_RE = re.compile(rf"^#\s*noqa:\s*{_CODE}(?:[\s,]+{_CODE})*\s*$")

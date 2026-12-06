@@ -445,17 +445,17 @@ class BondSlashingService:
             }
             if not stage_bond_projection(self.session, bond, meta=suspended_meta):
                 # sync Session (sqlmodel)
-                self.session.rollback()  # noqa: unawaited-async
+                self.session.rollback()  # ratchet: unawaited-async
                 return {"slashed": False, "reason": "bond changed during slash-window enqueue"}
         try:
             # sync Session (sqlmodel)
-            self.session.commit()  # noqa: unawaited-async
+            self.session.commit()  # ratchet: unawaited-async
         except IntegrityError:
             # sync Session (sqlmodel)
             # #2995: lost the dedup race — the partial unique index rejected
             # the second open row for this (job, condition). Roll back the
             # staged suspension write with it and report the winner.
-            self.session.rollback()  # noqa: unawaited-async
+            self.session.rollback()  # ratchet: unawaited-async
             winner = self._open_pending_for(job.id, condition)
             logger.info(
                 "Bond slash enqueue for job %s lost dedup race; open row is %s",
@@ -830,7 +830,7 @@ class BondSlashingService:
             self.session.rollback()
             return False
         # sync Session (sqlmodel)
-        self.session.commit()  # noqa: unawaited-async
+        self.session.commit()  # ratchet: unawaited-async
         self.session.refresh(row)
         return True
 
@@ -890,14 +890,14 @@ class BondSlashingService:
         if bond is None or bond.status not in slashable or bond.bond_id != row.bond_id:
             self._finish_pending(row, PendingBondSlashStatus.CANCELLED, last_error="bond no longer slashable")
             # sync Session (sqlmodel)
-            self.session.commit()  # noqa: unawaited-async
+            self.session.commit()  # ratchet: unawaited-async
             return "moot"
         await run_in_threadpool(self.session.refresh, bond)
         slash_amount = min(row.slash_amount_units, int(bond.amount))
         if slash_amount <= 0:
             self._finish_pending(row, PendingBondSlashStatus.CANCELLED, last_error="bond amount exhausted")
             # sync Session (sqlmodel)
-            self.session.commit()  # noqa: unawaited-async
+            self.session.commit()  # ratchet: unawaited-async
             return "moot"
         miner = self.session.get(Miner, row.provider_id)
         provider = _bond_payout_wallet(bond, miner)
@@ -928,7 +928,7 @@ class BondSlashingService:
         tx_hash = recorded.get("tx_hash") or ""
         self._finish_pending(row, PendingBondSlashStatus.EXECUTED, submitted_tx_hash=tx_hash)
         # sync Session (sqlmodel)
-        self.session.commit()  # noqa: unawaited-async
+        self.session.commit()  # ratchet: unawaited-async
         self._post_execute_pending(row)
         return "executed"
 
@@ -1067,9 +1067,9 @@ class BondSlashingService:
             if getattr(result, "rowcount", 0) != 1:
                 return "skipped"
             # sync Session (sqlmodel)
-            self.session.refresh(row)  # noqa: unawaited-async
+            self.session.refresh(row)  # ratchet: unawaited-async
             # sync Session (sqlmodel)
-            self.session.commit()  # noqa: unawaited-async
+            self.session.commit()  # ratchet: unawaited-async
             self._post_execute_pending(row)
             logger.info("Pending slash %s reconciled as executed from chain state (tx %s)", row.id, observed)
             return "reconciled"
@@ -1094,7 +1094,7 @@ class BondSlashingService:
         )
         if getattr(result, "rowcount", 0) == 1:
             # sync Session (sqlmodel)
-            self.session.commit()  # noqa: unawaited-async
+            self.session.commit()  # ratchet: unawaited-async
             return "retried"
         return "skipped"
 

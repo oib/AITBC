@@ -343,9 +343,9 @@ class RateLimiter:
             current_count = self.redis_client.zcard(key)
             if current_count < max_requests:
                 # sync redis client
-                self.redis_client.zadd(key, {str(current_time): current_time})  # noqa: unawaited-async
+                self.redis_client.zadd(key, {str(current_time): current_time})  # ratchet: unawaited-async
                 # sync redis client
-                self.redis_client.expire(key, window_seconds)  # noqa: unawaited-async
+                self.redis_client.expire(key, window_seconds)  # ratchet: unawaited-async
                 return {
                     "allowed": True,
                     "remaining": max_requests - current_count - 1,

@@ -787,7 +787,7 @@ async def run_hermes(
             raise
         finally:
             # Semaphore.release() is synchronous
-            _run_semaphore.release()  # noqa: unawaited-async
+            _run_semaphore.release()  # ratchet: unawaited-async
     finally:
         if job_id:
             _inflight_jobs.discard(job_id)
@@ -952,7 +952,7 @@ async def _run_hermes_inner(
     with tempfile.TemporaryDirectory(prefix="hermes_run_") as tmpdir:
         usage_fd, usage_path = tempfile.mkstemp(prefix="hermes_usage_", suffix=".json", dir=tmpdir)
         # os.close() is synchronous
-        os.close(usage_fd)  # noqa: unawaited-async
+        os.close(usage_fd)  # ratchet: unawaited-async
         prompt_path = _write_prompt_file(tmpdir, request.prompt)
         command = _build_command(request, usage_path, prompt_path)
         # #3778: contain the run's whole process tree in a per-run cgroup so

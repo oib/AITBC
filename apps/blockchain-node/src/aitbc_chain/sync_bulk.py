@@ -823,11 +823,11 @@ class BulkSyncMixin(SyncBase):
                     .where(ChainTransaction.block_height == old_block.height)
                 ).all():
                     # sync sqlmodel Session
-                    session.delete(tx)  # noqa: unawaited-async
+                    session.delete(tx)  # ratchet: unawaited-async
                 # sync sqlmodel Session
-                session.delete(old_block)  # noqa: unawaited-async
+                session.delete(old_block)  # ratchet: unawaited-async
         # sync sqlmodel Session
-        session.commit()  # noqa: unawaited-async
+        session.commit()  # ratchet: unawaited-async
         # The DB now holds pre-fork balances but Redis may still serve the
         # reverted values for the cache TTL — drop both key forms for every
         # account the journal touched. Provably-empty segments restore no

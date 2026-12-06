@@ -1028,7 +1028,7 @@ def _register_health_endpoints(app: FastAPI) -> None:
 
             for session in get_session():
                 # sync Session (sqlmodel)
-                session.execute(text("SELECT 1"))  # noqa: unawaited-async
+                session.execute(text("SELECT 1"))  # ratchet: unawaited-async
                 break
             return JSONResponse(
                 status_code=200,

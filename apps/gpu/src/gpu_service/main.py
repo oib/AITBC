@@ -955,7 +955,7 @@ async def register_gpu(
         miner_id = gpu_data.get("miner_id", "default_miner")
         specs = gpu_data.get("specs", {})
         # dict.get is sync
-        gpu_data.get("registered_by", "0x0000000000000000000000000000000000000000")  # noqa: unawaited-async
+        gpu_data.get("registered_by", "0x0000000000000000000000000000000000000000")  # ratchet: unawaited-async
         if not specs:
             logger.info("No specs provided, auto-discovering via nvidia-smi")
             specs = await asyncio.to_thread(discover_gpu_specs)

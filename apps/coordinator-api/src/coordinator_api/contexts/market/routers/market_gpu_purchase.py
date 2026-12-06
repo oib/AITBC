@@ -274,7 +274,7 @@ async def _open_purchase_job(
         job_id = job.id
     _refuse_zk_gated_gpu_rental(job, total_cost)
     # SQLModelSession.close() is synchronous
-    job_session.close()  # noqa: unawaited-async
+    job_session.close()  # ratchet: unawaited-async
     logger.info("Using job %s for GPU purchase %s", job_id, booking.id)
     return job, job_id, total_cost, duration_hours, end_time
 
@@ -388,7 +388,7 @@ async def _create_purchase_payment(
         payment_id = payment.id
         payment_status = payment.status
         # SQLModelSession.close() is synchronous
-        payment_session.close()  # noqa: unawaited-async
+        payment_session.close()  # ratchet: unawaited-async
         logger.info("Created payment %s for job %s", payment.id, job.id)
     except _ops_error_types() as e:
         logger.error("Failed to create payment for job %s: %s", job.id, e)

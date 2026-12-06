@@ -120,7 +120,7 @@ class _CollectMixin(_RoundLockMixin):
         except Exception as e:  # noqa: BLE001
             logger.warning("Failed to publish attestation request: %s", e)
             # TopicSubscription.close() is synchronous
-            sub.close()  # noqa: unawaited-async
+            sub.close()  # ratchet: unawaited-async
             return []
 
         # Post-quorum linger (V-9 follow-up): once min_count valid attestations
@@ -152,7 +152,7 @@ class _CollectMixin(_RoundLockMixin):
                 # were when the collect gave up (#1998 H4).
                 self._log_zero_seen_diagnostic(block.height, sub)
             # TopicSubscription.close() is synchronous
-            sub.close()  # noqa: unawaited-async
+            sub.close()  # ratchet: unawaited-async
             # #1306: one line per collect round so a quorum miss can be read
             # as "responses never reached us" vs "reached us and were refused".
             metrics_registry.observe("attest_collect_responses_seen", float(len(run.seen_validators)))
