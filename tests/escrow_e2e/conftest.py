@@ -242,6 +242,19 @@ def wired(coord_client, db_session, stub_chain, monkeypatch):
     monkeypatch.setattr("aitbc_cli.commands.market.jobs.AITBCHTTPClient", bridge)
     monkeypatch.setattr("aitbc_cli.utils.escrow.AITBCHTTPClient", bridge)
     monkeypatch.setattr("aitbc_cli.utils.chain_id.AITBCHTTPClient", bridge)
+    # The helpers also call the real ``get_config()`` internally (chain-id
+    # probe, api-key fallback). On a live node that resolves the ambient
+    # ``~/.aitbc.yaml``/``/etc/aitbc`` hub URL — the bridge rightfully
+    # refuses it as unstubbed. Pin those seams to the same stub config the
+    # tests pass explicitly.
+    monkeypatch.setattr(
+        "aitbc_cli.commands.market.get_config",
+        lambda *a, **k: cli_config(),
+    )
+    monkeypatch.setattr(
+        "aitbc_cli.commands.market.escrow.get_config",
+        lambda *a, **k: cli_config(),
+    )
     monkeypatch.setattr(
         "aitbc_cli.commands.market.escrow._get_rpc_client",
         lambda config, base_url, timeout=10: bridge(base_url=base_url, timeout=timeout),
