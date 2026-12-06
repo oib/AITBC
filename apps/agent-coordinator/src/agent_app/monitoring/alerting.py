@@ -284,8 +284,28 @@ class NotificationManager:
         validate_outbound_url(url)
         self.webhook_configs[name] = {"url": url, "headers": headers or {}}
 
+    def _channel_configured(self, channel: NotificationChannel) -> bool:
+        """True when the channel can actually deliver (#4345)."""
+        if channel == NotificationChannel.EMAIL:
+            return bool(self.email_config)
+        if channel == NotificationChannel.SLACK:
+            return bool(self.slack_config)
+        if channel == NotificationChannel.WEBHOOK:
+            return bool(self.webhook_configs)
+        return True  # LOG always delivers to the journal
+
     async def send_notification(self, channel: NotificationChannel, alert: Alert, message: str) -> Any:
-        """Send notification through specified channel"""
+        """Send notification through specified channel.
+
+        Returns a status dict; an unconfigured channel is reported
+        ``skipped`` — never logged as sent (#4345)."""
+        if not self._channel_configured(channel):
+            logger.info(
+                "Notification skipped via %s for alert %s (channel not configured)",
+                channel.value,
+                alert.alert_id,
+            )
+            return {"status": "skipped", "channel": channel.value, "reason": "not_configured"}
         try:
             if channel == NotificationChannel.EMAIL:
                 # #3459: smtplib is blocking — keep it off the event loop.
@@ -297,8 +317,10 @@ class NotificationManager:
             elif channel == NotificationChannel.LOG:
                 self._send_log(alert, message)
             logger.info("Notification sent via %s for alert %s", channel.value, alert.alert_id)
+            return {"status": "sent", "channel": channel.value}
         except _OPS_ERRORS as e:
             logger.error("Failed to send notification via %s: %s", channel.value, e)
+            return {"status": "error", "channel": channel.value, "error": str(e)}
 
     def _send_email(self, alert: Alert, message: str) -> None:
         """Send email notification"""
@@ -428,7 +450,7 @@ class AlertManager:
                 duration=timedelta(minutes=5),
                 labels={"component": "api"},
                 annotations={"runbook_url": "https://docs.aitbc.local/runbooks/error_rate"},
-                notification_channels=[NotificationChannel.LOG, NotificationChannel.EMAIL],
+                notification_channels=[NotificationChannel.LOG],
             ),
             AlertRule(
                 rule_id="high_response_time",
@@ -450,7 +472,7 @@ class AlertManager:
                 threshold=3,
                 duration=timedelta(minutes=2),
                 labels={"component": "agents"},
-                notification_channels=[NotificationChannel.LOG, NotificationChannel.EMAIL],
+                notification_channels=[NotificationChannel.LOG],
             ),
             AlertRule(
                 rule_id="memory_usage_high",
