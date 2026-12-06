@@ -1013,12 +1013,17 @@ async def _find_existing_refund(wdm: Any, db: Any, ait_tx_hash: str) -> str | No
     want_to = wdm.canonical_address(str(fresh["from_address"])).lower()
     want_amount = wdm.ait_to_units(Decimal(str(fresh["amount_ait"])))
     async with httpx.AsyncClient(timeout=10.0) as client:
-        resp = await client.get(
-            f"{wdm.BLOCKCHAIN_RPC_URL}/mempool",
-            params={"chain_id": wdm.resolve_chain_id(), "limit": wdm._REFUND_MEMPOOL_LIMIT},
+        txs, probe_error = await wdm.pending_mempool_txs(
+            client.get,
+            base_url=wdm.BLOCKCHAIN_RPC_URL,
+            chain_id=wdm.resolve_chain_id(),
+            limit=wdm._REFUND_MEMPOOL_LIMIT,
+            timeout=None,  # the AsyncClient already carries the 10s timeout
         )
-        resp.raise_for_status()
-        txs = resp.json().get("transactions") or []
+    if txs is None:
+        # Absence must be proven, never assumed — a probe miss refuses the
+        # retry rather than risk a second refund for an already-paid row.
+        raise RuntimeError(f"refund-existence mempool probe failed: {probe_error}")
     found = _mempool_refund_match(wdm, txs, sender, want_to, want_amount)
     if found:
         return found

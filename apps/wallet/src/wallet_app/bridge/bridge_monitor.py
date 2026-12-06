@@ -903,23 +903,20 @@ async def _pending_mint_nonce(sealed_nonce: int, sender: str) -> int:
     the node's nonce refusal is the backstop and the outcome is a safe
     'failed' park, never a double pay.
     """
+    from .bridge_withdraw_shared import pending_mempool_txs
+
     try:
-        mempool_resp = await SharedHttpClient.get(
-            f"{BLOCKCHAIN_RPC_URL}/rpc/mempool",
-            params={
-                "chain_id": resolve_chain_id(),
-                "limit": _MINT_MEMPOOL_LIMIT,
-                "nonce_view": "true",
-            },
-            timeout=10.0,
+        pending_txs, probe_error = await pending_mempool_txs(
+            SharedHttpClient.get,
+            base_url=BLOCKCHAIN_RPC_URL,
+            chain_id=resolve_chain_id(),
+            limit=_MINT_MEMPOOL_LIMIT,
         )
-        mempool_resp.raise_for_status()
-        mempool_data = mempool_resp.json()
-        if mempool_data.get("nonce_view_complete") is False:
-            raise ValueError("mempool nonce view incomplete")
-        pending_txs = mempool_data.get("transactions") or []
     except _ops_error_types() as e:
-        logger.warning("Mint nonce mempool probe failed for %s: %s — signing at sealed nonce", sender, e)
+        probe_error = e
+        pending_txs = None
+    if pending_txs is None:
+        logger.warning("Mint nonce mempool probe failed for %s: %s — signing at sealed nonce", sender, probe_error)
         return sealed_nonce
     occupied = set()
     for tx in pending_txs:

@@ -169,6 +169,51 @@ def canonical_recheck_verdict(canonical: dict[str, Any] | None) -> tuple[str, st
     return "confirmed", None
 
 
+async def pending_mempool_txs(
+    get: Any,
+    *,
+    base_url: str,
+    chain_id: str | None,
+    limit: int,
+    timeout: float | None = 10.0,
+) -> tuple[list[Any] | None, BaseException | None]:
+    """Pending mempool transactions via ``GET {base_url}/rpc/mempool``.
+
+    The single probe shared by the mint nonce floor, the refund nonce
+    floor, and the refund-retry existence scan (#4229/#4230). Returns
+    ``(transactions, None)`` on success — ``[]`` is a proven-empty pool —
+    or ``(None, error)`` on any probe miss: transport error, non-2xx, a
+    malformed body, or the node's explicit ``nonce_view_complete: false``
+    "cannot classify" answer. Callers own the degrade contract: nonce
+    floors fall back to the sealed nonce, the refund-retry scan must
+    refuse rather than prove absence on a miss.
+
+    ``nonce_view=true`` is always requested (#2745): entries whose exact
+    hash the chain already rejected stop occupying their nonce slot, and
+    dead envelopes stop matching the refund-existence scan. Nodes
+    predating the parameter ignore it and answer the ordinary unmarked
+    listing, which still counts every occupant — conservative.
+
+    ``get`` is any ``async get(url, **kwargs) -> Response`` —
+    ``SharedHttpClient.get`` or a bound ``httpx.AsyncClient.get``.
+    """
+    kwargs: dict[str, Any] = {"params": {"chain_id": chain_id, "limit": limit, "nonce_view": "true"}}
+    if timeout is not None:
+        kwargs["timeout"] = timeout
+    try:
+        resp = await get(f"{base_url}/rpc/mempool", **kwargs)
+        resp.raise_for_status()
+        data = resp.json()
+    except _ops_error_types() as e:
+        return None, e
+    if not isinstance(data, dict):
+        return None, ValueError("mempool probe returned a non-object body")
+    if data.get("nonce_view_complete") is False:
+        return None, ValueError("mempool nonce view incomplete")
+    txs = data.get("transactions")
+    return (txs if isinstance(txs, list) else []), None
+
+
 async def _fetch_withdraw_tx(ait_tx_hash: str) -> dict[str, Any] | None:
     """Canonical view of a BRIDGE_WITHDRAW tx, or None if the chain no longer seals it."""
     async with httpx.AsyncClient(timeout=10.0) as client:
