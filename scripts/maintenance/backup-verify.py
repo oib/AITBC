@@ -58,8 +58,9 @@ def _settled(set_dir: Path, min_age_minutes: float) -> bool:
 
     Settled = the ``.backup-complete`` marker aitbc-backup.sh writes last,
     or — for sets written before the marker existed — a name timestamp
-    older than ``min_age_minutes``. Unnamed dirs cannot be aged and keep
-    the historical pick-anything behaviour.
+    older than ``min_age_minutes``. Candidates are pre-filtered to
+    generation-looking dirs by :func:`_is_generation`, so an un-ageable
+    name cannot reach the ``age is None`` fallback.
     """
     if (set_dir / COMPLETE_MARKER).exists():
         return True
@@ -67,10 +68,25 @@ def _settled(set_dir: Path, min_age_minutes: float) -> bool:
     return age is None or age * 60.0 >= min_age_minutes
 
 
+def _is_generation(set_dir: Path) -> bool:
+    """True when ``set_dir`` can be a backup generation at all.
+
+    aitbc-backup.sh names every generation ``YYYYMMDD_HHMMSS``; a dir that
+    carries the completion marker counts even under a nonstandard name.
+    Anything else — a stray ``wallets/``, a ``tmp/`` scratch dir — sorts
+    into the same listing but is not a generation, and letting one win
+    ``newest_set`` false-FAILed the nightly verify on an empty dir
+    (#4297). An empty *timestamped* generation still gets picked: verify
+    must FAIL on it (#911), not skip to an older healthy set.
+    """
+    return bool(_SET_TS.search(set_dir.name)) or (set_dir / COMPLETE_MARKER).exists()
+
+
 def newest_set(base: Path, min_age_minutes: float = SETTLE_MINUTES) -> Path | None:
     """Newest *settled* generation under ``base`` — skips dirs still being
-    written by a running aitbc-backup.sh (#2933)."""
-    candidates = sorted(p for p in base.iterdir() if p.is_dir())
+    written by a running aitbc-backup.sh (#2933) and non-generation dirs
+    like the stray ``wallets/`` (#4297)."""
+    candidates = sorted(p for p in base.iterdir() if p.is_dir() and _is_generation(p))
     for cand in reversed(candidates):
         if _settled(cand, min_age_minutes):
             return cand

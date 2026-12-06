@@ -256,11 +256,28 @@ def test_newest_set_none_when_only_unsettled(tmp_path):
     assert bv.newest_set(tmp_path) is None
 
 
-def test_newest_set_unnamed_dir_stays_pickable(tmp_path):
-    """Dirs without a timestamp name cannot be aged — legacy pick-anything
-    behaviour is preserved for them."""
+def test_newest_set_unnamed_dir_needs_the_marker(tmp_path):
+    """An unnamed dir is only a generation when it carries the completion
+    marker — without one it cannot be aged *or* confirmed as a set, so it
+    is not a candidate at all (#4297)."""
+    assert bv.newest_set(tmp_path) is None
     d = _gen_dir(tmp_path, "scratch")
+    assert bv.newest_set(tmp_path) is None
+    (d / ".backup-complete").touch()
     assert bv.newest_set(tmp_path) == d
+
+
+def test_newest_set_ignores_stray_non_generation_dirs(tmp_path):
+    """#4297: a stray empty dir sorting after the timestamped names (the
+    live ``wallets/`` dir) must not hijack newest_set — the nightly
+    verify false-FAILed on it for days."""
+    import datetime
+
+    old = _stamp(datetime.datetime.now(datetime.UTC) - datetime.timedelta(days=1))
+    _gen_dir(tmp_path, old)
+    _gen_dir(tmp_path, "wallets")  # sorts last alphabetically, empty, unmarked
+    _gen_dir(tmp_path, "tmp-scratch")
+    assert bv.newest_set(tmp_path).name == old
 
 
 def test_newest_set_min_age_override(tmp_path):
