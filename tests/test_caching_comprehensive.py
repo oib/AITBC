@@ -3,6 +3,8 @@
 from datetime import UTC, datetime, timedelta
 from unittest.mock import MagicMock, patch
 
+import redis
+
 # Private helper; aitbc.caching does not re-export it, so import from its own module.
 from aitbc.caching.blockchain_decorator import _generate_blockchain_cache_key
 from aitbc.caching import (
@@ -397,32 +399,32 @@ class TestCacheInvalidator:
 
 class TestRedisCache:
     def test_init_without_redis(self):
-        with patch("redis.from_url", side_effect=Exception("No Redis")):
+        with patch("redis.from_url", side_effect=redis.exceptions.ConnectionError("No Redis")):
             cache = RedisCache(redis_url=None)
         assert cache.is_available() is False
 
     def test_get_fallback(self):
-        with patch("redis.from_url", side_effect=Exception("No Redis")):
+        with patch("redis.from_url", side_effect=redis.exceptions.ConnectionError("No Redis")):
             cache = RedisCache(redis_url=None)
         cache.set("key", "value", ttl=None)
         assert cache.get("key") == "value"
 
     def test_set_fallback(self):
-        with patch("redis.from_url", side_effect=Exception("No Redis")):
+        with patch("redis.from_url", side_effect=redis.exceptions.ConnectionError("No Redis")):
             cache = RedisCache(redis_url=None)
         assert cache.set("key", "value") is True
         # #1755: fallback entries are stored as (value, expires_at) tuples.
         assert cache._data["key"][0] == "value"
 
     def test_delete_fallback(self):
-        with patch("redis.from_url", side_effect=Exception("No Redis")):
+        with patch("redis.from_url", side_effect=redis.exceptions.ConnectionError("No Redis")):
             cache = RedisCache(redis_url=None)
         cache.set("key", "value")
         assert cache.delete("key") is True
         assert "key" not in cache._data
 
     def test_delete_missing(self):
-        with patch("redis.from_url", side_effect=Exception("No Redis")):
+        with patch("redis.from_url", side_effect=redis.exceptions.ConnectionError("No Redis")):
             cache = RedisCache(redis_url=None)
         assert cache.delete("missing") is False
 
@@ -432,7 +434,7 @@ class TestGetCache:
         import aitbc.caching as caching
 
         caching._global_redis_cache = None
-        with patch("redis.from_url", side_effect=Exception("No Redis")):
+        with patch("redis.from_url", side_effect=redis.exceptions.ConnectionError("No Redis")):
             c1 = get_cache()
             c2 = get_cache()
         assert c1 is c2
@@ -441,6 +443,6 @@ class TestGetCache:
         import aitbc.caching as caching
 
         caching._global_redis_cache = None
-        with patch("redis.from_url", side_effect=Exception("No Redis")):
+        with patch("redis.from_url", side_effect=redis.exceptions.ConnectionError("No Redis")):
             bc = get_blockchain_cache()
         assert isinstance(bc, BlockchainCache)
