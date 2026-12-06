@@ -287,13 +287,22 @@ repos:
   # B603 ("you called subprocess without a shell"), which is the safe form. A gate that
   # reports four thousand things blocks nothing. Medium and above was 36 findings when this
   # was turned on and is 0 now, so the next one to appear is the one that blocks the push.
-  - repo: https://github.com/PyCQA/bandit
-    rev: 1.9.4
+  #
+  # #4271: the hook runs scripts/ci/check-bandit.sh, not raw bandit. Bandit writes
+  # [manager]/[tester] WARNING lines to stderr while still exiting 0 — malformed or
+  # dead `# nosec` comments — and the script exists to assert zero of them. Raw bandit
+  # in the hook let exactly that class reach main green; the script is also what
+  # `make bandit` / `make ci` run, so hook and gate can no longer disagree. The script
+  # resolves the repo python itself (scripts/ci/repo-python.sh) and fails loudly when
+  # bandit is absent rather than checking nothing.
+  - repo: local
     hooks:
       - id: bandit
-        args: [-c, pyproject.toml, -r, ., --severity-level, medium]
-        additional_dependencies: ["bandit[toml]"]
+        name: bandit
+        entry: bash scripts/ci/check-bandit.sh
+        language: system
         pass_filenames: false
+        always_run: true
         stages: [pre-push]
 
   # C901 cyclomatic-complexity ratchet. The rule is globally ignored in
