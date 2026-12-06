@@ -51,21 +51,29 @@ def test_ffmpeg_service_puts_the_guard_before_dash_i(monkeypatch):
     async def fake_run_cmd(cmd, timeout=0):
         if cmd[:2] == ["ffmpeg", "-hwaccels"]:
             return subprocess.CompletedProcess(cmd, 0, "cuda", "")
+        if cmd[0] == "ffprobe":
+            # _media_duration/_validate_output (#1818/#3760) probe both the
+            # input and the fake's output; a flat 2s keeps the truncation
+            # check (output >= input - 5%) satisfied.
+            return subprocess.CompletedProcess(cmd, 0, "2.0\n", "")
         seen.append(cmd)
         Path(cmd[-1]).write_bytes(b"x")
         return subprocess.CompletedProcess(cmd, 0, "", "")
 
     monkeypatch.setattr(mod, "_run_cmd", fake_run_cmd)
     monkeypatch.setattr(mod, "_ipfs_add_file", lambda path, filename: "bafy")
-    mod.app.dependency_overrides[mod.require_job_access] = lambda: {"job_id": "j"}
-    try:
-        r = TestClient(mod.app).post(
-            "/process",
-            files={"file": ("evil.m3u8", b"#EXTM3U\n", "application/octet-stream")},
-            data={"output_format": "mp4", "codec": "h264"},
-        )
-    finally:
-        mod.app.dependency_overrides.pop(mod.require_job_access, None)
+
+    async def fake_require_job_access(request):
+        return {"job_id": "j"}
+
+    # _PaidUploadRoute calls require_job_access(request) directly — a
+    # dependency_overrides entry never reaches it (#4258).
+    monkeypatch.setattr(mod, "require_job_access", fake_require_job_access)
+    r = TestClient(mod.app).post(
+        "/process",
+        files={"file": ("evil.m3u8", b"#EXTM3U\n", "application/octet-stream")},
+        data={"output_format": "mp4", "codec": "h264"},
+    )
     assert r.status_code == 200, r.text
     (cmd,) = seen
     i = cmd.index("-i")
@@ -140,17 +148,25 @@ def test_whisper_probe_opens_with_the_guard_and_the_endpoint_refuses_an_unprobea
             return iter(()), types.SimpleNamespace(duration=0, language="en", language_probability=1.0)
 
     monkeypatch.setattr(mod, "_model", _Model())
-    mod.app.dependency_overrides[mod.require_job_access] = lambda: {"job_id": "j"}
-    try:
-        client = TestClient(mod.app)
-        r = client.post("/transcribe", files={"file": ("evil.m3u8", b"#EXTM3U\n", "application/octet-stream")})
-        assert r.status_code == 415, r.text
-        assert _Model.calls == 0, "faster-whisper was handed a file the guard refused"
-        ok = client.post("/transcribe", files={"file": ("a.wav", b"x", "audio/wav")})
-        assert ok.status_code == 200, ok.text
-        assert _Model.calls == 1
-    finally:
-        mod.app.dependency_overrides.pop(mod.require_job_access, None)
+    # _decode_audio_guarded runs a real PyAV decode + resample (#3768 split
+    # decode errors from model errors); the fake container has no decode
+    # surface, so hand the model a shapeless sentinel instead — the paid
+    # allowance check skips unmeasurable audio by design.
+    monkeypatch.setattr(mod, "_decode_audio_guarded", lambda path: object())
+
+    async def fake_require_job_access(request):
+        return {"job_id": "j"}
+
+    # The whisper gate middleware calls require_job_access(request)
+    # directly — a dependency_overrides entry never reaches it (#4258).
+    monkeypatch.setattr(mod, "require_job_access", fake_require_job_access)
+    client = TestClient(mod.app)
+    r = client.post("/transcribe", files={"file": ("evil.m3u8", b"#EXTM3U\n", "application/octet-stream")})
+    assert r.status_code == 415, r.text
+    assert _Model.calls == 0, "faster-whisper was handed a file the guard refused"
+    ok = client.post("/transcribe", files={"file": ("a.wav", b"x", "audio/wav")})
+    assert ok.status_code == 200, ok.text
+    assert _Model.calls == 1
 
 
 @pytest.mark.skipif(shutil.which("ffmpeg") is None, reason="needs a real ffmpeg")
