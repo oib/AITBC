@@ -25,7 +25,11 @@ from aitbc_chain.state.side_root_shadow import COMMITTED_TABLES
 REPO_ROOT = Path(__file__).resolve().parents[2]
 SRC = REPO_ROOT / "apps" / "blockchain-node" / "src" / "aitbc_chain"
 RPC_DIR = SRC / "rpc"
-MODEL_FILES = (SRC / "base_models.py", SRC / "state" / "gpu_resources.py")
+MODEL_FILES = (
+    SRC / "base_models.py",
+    SRC / "base_models_aux.py",
+    SRC / "state" / "gpu_resources.py",
+)
 
 _MUTATORS = {"add", "merge", "delete", "add_all"}
 _EXEC = {"execute", "exec"}
@@ -193,11 +197,25 @@ def _scan_rpc() -> list[tuple[str, int, str, str]]:
 #   escrow_routes account stub — REMOVED: the :1433 zero-balance account
 #     write on POST /escrow/create is gone (8bd0fa619); the remaining
 #     session.add calls touch escrow rows, not the account table
-#   sync.py import path — full-chain import replaces account/chain_parameter*
-#     (deletes + the insert loop; maintenance path, admin-only; documented
-#     in the v3 design doc)
+#   sync.py import path — full-chain import wipes + re-inserts
+#     account/chain_parameter* (deletes + the insert loop; maintenance
+#     path, admin-only; documented in the v3 design doc). The deletes are
+#     still live writes — ChainParameter/ChainParameterHistory models live
+#     in base_models_aux.py, which the scanner only started reading in
+#     #4264, so their allow-list entries went stale-looking while the
+#     writes never moved. The account *insert* hazard also persists but
+#     changed shape: a3a85f6685 (#4075 streaming import) moved it behind
+#     ``session.add_all(pending)`` in ``_insert_import_rows``, where
+#     ``pending`` holds builder products the AST binder cannot attribute
+#     to a table — same blind-spot class as dynamic imports, so the
+#     session.add entry was dropped and the hazard is tracked here.
 #   staking.py stake writers — the queue-time ``/v1/staking/*`` handlers the
-#     v18 spec names as ``stake``'s only writers. ``stake`` leaves the
+#     v18 spec names as ``stake``'s only writers, plus the #2630 cleanup
+#     ``cleanup.delete(orphan)`` that removes a just-committed stake row
+#     when the release queue refuses, and the ``stake.status`` row-flips
+#     (attr-mutation) in the same handlers — all visible only once
+#     base_models_aux.py entered MODEL_FILES (``Stake`` lives there).
+#     ``stake`` leaves the
 #     committed set at v18 (COMMITTED_TABLES_V18), re-scoping these rows to
 #     service state — the same re-scope shape v15 proved for
 #     edge_node_registration.
@@ -205,10 +223,11 @@ _ALLOWED: set[tuple[str, str, str]] = {
     ("rpc/gpu_resources.py", "edge_node_registration", "session.add"),
     ("rpc/gpu_resources.py", "edge_node_registration", "attr-mutation"),
     ("rpc/sync.py", "account", "sql.delete"),
-    ("rpc/sync.py", "account", "session.add"),
     ("rpc/sync.py", "chain_parameter", "sql.delete"),
     ("rpc/sync.py", "chain_parameter_history", "sql.delete"),
     ("rpc/staking.py", "stake", "session.add"),
+    ("rpc/staking.py", "stake", "session.delete"),
+    ("rpc/staking.py", "stake", "attr-mutation"),
 }
 
 
