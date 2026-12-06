@@ -817,7 +817,11 @@ class TestOfferSubscriptionClientAuth:
         client = OfferSubscriptionClient(api_key="key-123", poll_interval_seconds=0.01)
         sub = OfferSubscription(chain_id="ait-hub")
         mock_poll_client = MagicMock()
-        mock_poll_client.discover_offers = AsyncMock(side_effect=Exception("stop"))
+        # RuntimeError is in _polling_fallback's handled-error tuple: the poll
+        # error is logged, the loop sleeps, and the _running=False below ends it
+        # cleanly. A bare Exception is deliberately not caught — it would escape
+        # the generator into wait_for instead of exercising the stop path.
+        mock_poll_client.discover_offers = AsyncMock(side_effect=RuntimeError("stop"))
         mock_poll_client.close = AsyncMock()
 
         with patch(
