@@ -162,19 +162,27 @@ def test_tampering_after_signing_is_rejected(monkeypatch, unsigned_quote) -> Non
 
 
 def test_route_actually_applies_the_gate() -> None:
-    """``create_escrow`` must call the guard, not just have it available.
+    """``create_escrow`` must reach the guard, not just have it available.
 
     The tests above mirror the guard's predicate rather than driving the route,
     which needs a database, an RPC API key and a reachable hub. That mirror
-    would keep passing if someone deleted the check from ``create_escrow``, so
-    this asserts the call site itself is still there.
+    would keep passing if someone deleted the check from the route, so this
+    asserts the call chain itself is still there. Since the c901 split the
+    gate lives two helpers down: create_escrow → _create_energy_kwargs →
+    _approved_energy_quote_breakdown (#4252).
     """
     import inspect
 
-    from aitbc_chain.rpc.escrow_routes import create_escrow
+    from aitbc_chain.rpc import escrow_routes as routes
 
-    source = inspect.getsource(create_escrow)
-    assert "_energy_operator_address()" in source
-    assert "verify_operator_signature" in source
+    route_source = inspect.getsource(routes.create_escrow)
+    assert "_create_energy_kwargs(" in route_source
+
+    kwargs_source = inspect.getsource(routes._create_energy_kwargs)
+    assert "_approved_energy_quote_breakdown(" in kwargs_source
+
+    gate_source = inspect.getsource(routes._approved_energy_quote_breakdown)
+    assert "_energy_operator_address()" in gate_source
+    assert "verify_operator_signature" in gate_source
     # The guard must run before the funding evaluation, not after it.
-    assert source.index("verify_operator_signature") < source.index("evaluate_quote(")
+    assert gate_source.index("verify_operator_signature") < gate_source.index("evaluate_quote(")
