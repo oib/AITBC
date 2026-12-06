@@ -102,6 +102,12 @@ jobs:
       - name: Test suite parity
         run: make test-suite-parity
 
+      # The four hermetic shell regression tests (#1001) — hermetic, no
+      # services, so they belong in the fast gate rather than staying manual
+      # (#4273).
+      - name: Shell regression tests
+        run: make test-shell
+
       - name: OpenAPI drift check
         run: make openapi-check
 
