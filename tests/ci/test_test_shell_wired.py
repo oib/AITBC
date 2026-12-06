@@ -26,6 +26,10 @@ def test_test_shell_is_a_ci_prerequisite():
 
 
 def test_test_shell_runs_in_both_workflows():
+    # #4275: workflows run `make ci` as one step; test-shell is a ci:
+    # prerequisite (pinned above), so `make ci` in each workflow is what
+    # keeps the shell tests gated — an explicit `make test-shell` step is
+    # now forbidden drift (see test_workflow_ci_parity.py).
     for wf in (".gitea/workflows/ci.yml", ".github/workflows/ci.yml"):
         text = (REPO_ROOT / wf).read_text()
-        assert "make test-shell" in text, f"{wf} does not run the shell regression tests"
+        assert "run: make ci" in text, f"{wf} does not run the ci gate that includes test-shell"
