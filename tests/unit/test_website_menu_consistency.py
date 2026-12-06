@@ -450,22 +450,19 @@ class TestStatusStripAndFooter(unittest.TestCase):
             parser.feed(path.read_text(encoding="utf-8"))
             cls.parsed[path.name] = parser
 
-    def test_status_strip_on_menu_pages(self) -> None:
+    def test_status_strip_on_every_page(self) -> None:
+        # NO_MENU_PAGES exempts the nav menu only — 511ff256b4 put the
+        # announcement page on the common theme (strip + status.js) while
+        # deliberately keeping it out of the menu (#4248).
         for name, p in self.parsed.items():
-            if name in NO_MENU_PAGES:
-                self.assertEqual(0, len(p.status_strips), f"{name}: menu-less page must not carry the strip")
-                continue
             self.assertEqual(1, len(p.status_strips), f"{name}: expected one .status-strip, found {len(p.status_strips)}")
             strip = p.status_strips[0]
             self.assertEqual("status", strip.get("role"), f'{name}: strip lacks role="status"')
             self.assertEqual("polite", strip.get("aria-live"), f'{name}: strip lacks aria-live="polite"')
 
-    def test_status_js_deferred_on_menu_pages(self) -> None:
+    def test_status_js_deferred_on_every_page(self) -> None:
         for name, p in self.parsed.items():
             status = [s for s in p.scripts if s["src"].split("?")[0].split("/")[-1] == "status.js"]
-            if name in NO_MENU_PAGES:
-                self.assertEqual([], status, f"{name}: menu-less page must not load status.js")
-                continue
             self.assertEqual(1, len(status), f"{name}: expected status.js once, found {len(status)}")
             self.assertTrue(status[0]["defer"], f"{name}: status.js must load with defer")
 
