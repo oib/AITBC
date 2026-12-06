@@ -183,6 +183,25 @@ GOSSIP_BACKEND=websocket
 | `REDIS_URL` | Yes | - | Redis connection URL |
 | `gossip_backend` | No | `memory` (code default in `config.py:346`) | Gossip backend type |
 | `gossip_broadcast_url` | Yes | - | Redis URL for gossip broadcast |
+
+#### Gossip Security, Mesh & Rate Limits
+
+| Variable | Required | Default | Description |
+|----------|----------|---------|-------------|
+| `GOSSIP_AUTH_REQUIRE_SCOPE` | No | `false` | Require an auth scope on inbound gossip messages |
+| `GOSSIP_AUTH_REQUIRE_CHAIN_SCOPE` | No | `false` | Require the chain-scoped auth variant |
+| `GOSSIP_AUTH_REQUIRE_CHAIN_MEMBERSHIP` | No | `false` | Require the sender to be a member of the target chain |
+| `GOSSIP_AUTH_SIGN_CHAIN_SCOPE` | No | `false` | Sign outbound gossip with the chain scope |
+| `GOSSIP_SHARED_VALIDATOR_CHAINS` | No | unset | Comma-separated chain IDs that share validator gossip identity |
+| `GOSSIP_PUBLIC_PUBLISH_REQUIRE_KEY` | No | `true` | Require a key to publish on public gossip topics |
+| `GOSSIP_MESH_SUBSCRIBE_WAIT_PEERS` | No | `false` | Wait for configured mesh peers before subscribing |
+| `GOSSIP_MESH_SUBSCRIBE_WAIT_PEERS_TIMEOUT` | No | `2.0` | Seconds to wait for mesh peers at subscribe time |
+| `GOSSIP_MESH_SUBSCRIBE_WAIT_PEERS_TOPICS` | No | unset | Comma-separated topics the peer-wait applies to (empty = all) |
+| `GOSSIP_RELAY_MAX_BODY_BYTES` | No | `4194304` | Maximum gossip message body size relayed |
+| `GOSSIP_MAX_CONNECTIONS_PER_IP_TOTAL` | No | `0` | Per-IP gossip connection cap across topics (`0` = unlimited) |
+| `GOSSIP_MAX_MESSAGES_PER_MINUTE_TOTAL` | No | `0` | Per-IP gossip message rate cap across topics (`0` = unlimited) |
+| `SUBSCRIBE_WS_MAX_CONNECTIONS_PER_IP` | No | `8` | Per-IP cap on subscription WebSocket connections |
+
 ### Sync Configuration
 
 | Variable | Required | Default | Description |
@@ -247,6 +266,8 @@ The `default_peer_rpc_url` must be a base URL with no `/rpc` suffix.
 | `rpc_bind_host` | No | `127.0.0.1` | RPC service bind host |
 | `rpc_bind_port` | No | `8202` | RPC service port |
 | `default_peer_rpc_url` | No | - | Default peer RPC URL for sync |
+| `BLOCKCHAIN_RPC_SETTLEMENT_API_KEY` | Settlement endpoints | unset (refuse) | Dedicated `X-Settlement-Key` credential for escrow release/refund routes (#1917); unset means those endpoints refuse all requests (fail-closed) |
+| `CHAIN_RESTORE_MAX_DECOMPRESSED_BYTES` | No | `8589934592` (8 GiB) | Cap on decompressed size accepted by chain-restore RPC |
 
 ### Service Ports
 
@@ -262,6 +283,30 @@ variables (e.g. `AGENT_COORDINATOR_BIND_PORT`) — see
 |----------|----------|---------|-------------|
 | `SYNC_STATE_ROOT_VALIDATION_ENABLED` | No | `true` | Validate state roots on sync/bulk import (`enforce_state_root_validation` was removed — it was never read) |
 | `WORKERS` | No | `1` | Number of worker processes |
+| `SYNC_VALIDATE_SIGNATURES_ALLOW_SKIP` | Skip windows only | unset | Required `=1`/`true`/`yes`/`on` confirmation before `SYNC_VALIDATE_SIGNATURES_SKIP_UNTIL` may disable proposer signature validation (#4071) |
+| `TX_FANOUT_MAX_INFLIGHT` | No | `256` | Maximum transactions fanned out to peers concurrently |
+| `TX_FANOUT_WAIT_SECONDS` | No | `8` | Seconds a transaction submit waits for peer fan-out |
+
+### Dispute Resolution & Validator Authority
+
+| Variable | Required | Default | Description |
+|----------|----------|---------|-------------|
+| `AITBC_DISPUTE_OWNER` | Bootstrap only | unset | `0x` address bootstrapping the dispute-contract owner while none is persisted; the next state transaction writes it into `disputes.json` (#4078) |
+| `AITBC_DISPUTE_ARBITRATORS` | No | placeholder set | `0xaddr:score[,0xaddr:score...]` — real arbitrator identities replacing the placeholder set |
+| `AITBC_DISPUTE_STATE_FILE` | No | chain DB | State backend override: a filesystem path, or `memory`/`none`/`off` for in-memory state |
+| `AITBC_ISLAND_STATE_FILE` | No | chain DB | Island-manager state backend override, same path/`memory` semantics as `AITBC_DISPUTE_STATE_FILE` |
+| `VALIDATOR_DEACTIVATION_AUTHORITY_ADDRESS` | Bootstrap only | unset (fail closed) | `0x` address allowed to deactivate validators at `block_height=None` (mempool pre-checks); the on-chain `validator_deactivation_authority` parameter wins whenever set |
+
+### Escrow Settlement Sweeper
+
+Two opt-in repair passes inside the escrow settlement sweeper; each has an `*_ENABLED` arm flag and a `*_DRY_RUN` observe-only flag.
+
+| Variable | Required | Default | Description |
+|----------|----------|---------|-------------|
+| `ESCROW_ORPHAN_REFUND_PASS_ENABLED` | No | off | Arm the orphan-refund repair pass |
+| `ESCROW_ORPHAN_REFUND_PASS_DRY_RUN` | No | off | Log and count orphan-refund candidates without submitting |
+| `ESCROW_PHANTOM_VOID_PASS_ENABLED` | No | off | Arm the phantom-void repair pass |
+| `ESCROW_PHANTOM_VOID_PASS_DRY_RUN` | No | off | Log and count phantom-void candidates without writing |
 
 ### Monitoring
 

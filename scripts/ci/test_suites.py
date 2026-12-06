@@ -105,6 +105,9 @@ MANUAL_SUITES: dict[str, str] = {
 EXTRA_REQUIRED_FILES: tuple[str, ...] = (
     "tests/test_cli_docs_sync.py",
     "tests/test_syspath_hygiene.py",
+    # env-var doc coverage: its docstring promises commit-time drift failure,
+    # so it must run in the required gate, not only the nightly sweep (#4284)
+    "tests/test_env_doc_coverage.py",
 )
 
 # Deselected in the required run, as they were under test-apps: both files
