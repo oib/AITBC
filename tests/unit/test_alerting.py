@@ -2,6 +2,8 @@
 
 from unittest.mock import patch
 
+import httpx
+
 
 from aitbc.alerting import (
     Alert,
@@ -260,12 +262,33 @@ class TestWebhookAlertChannel:
                 return None
 
             async def post(self, *args, **kwargs):
-                raise RuntimeError("network down")
+                raise httpx.ConnectError("network down")
 
         with patch("httpx.AsyncClient", FakeClient):
             channel = WebhookAlertChannel("http://example.com")
             alert = Alert(id="1", severity=AlertSeverity.INFO, title="T", message="M", source="test")
             assert await channel.send(alert) is False
+
+    @pytest.mark.asyncio
+    async def test_send_unexpected_error_propagates(self):
+        """#1860 narrowed the handler to transport/data errors — a RuntimeError
+        from the client is a bug, not a webhook failure, and must escape."""
+
+        class FakeClient:
+            async def __aenter__(self):
+                return self
+
+            async def __aexit__(self, *args):
+                return None
+
+            async def post(self, *args, **kwargs):
+                raise RuntimeError("network down")
+
+        with patch("httpx.AsyncClient", FakeClient):
+            channel = WebhookAlertChannel("http://example.com")
+            alert = Alert(id="1", severity=AlertSeverity.INFO, title="T", message="M", source="test")
+            with pytest.raises(RuntimeError, match="network down"):
+                await channel.send(alert)
 
 
 class TestAlertingSetup:
