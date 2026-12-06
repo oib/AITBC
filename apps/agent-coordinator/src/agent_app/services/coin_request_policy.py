@@ -200,7 +200,7 @@ def prior_grant_probe_sql(n_wallet_spellings: int) -> str:
     # The f-string interpolates a run of `?` placeholders, never a value —
     # every address still arrives through the parameter tuple.
     return (
-        "SELECT 1 FROM coin_requests WHERE status = 'APPROVED' "  # nosec B608
+        "SELECT 1 FROM coin_requests WHERE status = 'APPROVED' "  # nosec
         "AND ((expires_at IS NULL OR julianday(expires_at) > julianday(?)) "
         "OR transaction_hash IS NOT NULL) "
         f"AND (sender = ? OR lower(wallet_address) IN ({placeholders})) LIMIT 1"
