@@ -43,15 +43,20 @@ async def _refund_nonce() -> int:
         # nonce to sign at all, so refuse rather than fabricate 0 (which
         # would sign a doomed refund envelope).
         sealed = wdm.require_account_nonce(account_resp.json(), context=wdm.GENESIS_WALLET_ADDRESS)
+        from .bridge_withdraw_shared import pending_mempool_txs
+
         try:
-            mempool_resp = await client.get(
-                f"{wdm.BLOCKCHAIN_RPC_URL}/mempool",
-                params={"chain_id": wdm.resolve_chain_id(), "limit": wdm._REFUND_MEMPOOL_LIMIT},
+            pending_txs, probe_error = await pending_mempool_txs(
+                client.get,
+                base_url=wdm.BLOCKCHAIN_RPC_URL,
+                chain_id=wdm.resolve_chain_id(),
+                limit=wdm._REFUND_MEMPOOL_LIMIT,
+                timeout=None,  # the AsyncClient already carries the 10s timeout
             )
-            mempool_resp.raise_for_status()
-            pending_txs = mempool_resp.json().get("transactions") or []
         except wdm._OPS_ERRORS as e:
-            logger.warning("Refund nonce mempool probe failed for %s: %s", wdm.GENESIS_WALLET_ADDRESS, e)
+            pending_txs, probe_error = None, e
+        if pending_txs is None:
+            logger.warning("Refund nonce mempool probe failed for %s: %s", wdm.GENESIS_WALLET_ADDRESS, probe_error)
             return sealed
 
     sender = (wdm.GENESIS_WALLET_ADDRESS or "").lower()
