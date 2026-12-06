@@ -28,13 +28,7 @@
 # -----------------------------------------------------------------------------
 # Merge drivers for shared-file conflict magnets (ABS-215)
 # -----------------------------------------------------------------------------
-# The orchestrator SOP change log is append-only. The built-in `union` merge
-# driver keeps BOTH sides of overlapping appends instead of raising a conflict,
-# so concurrent per-ticket entries auto-merge with no hand-resolve at the
-# epic-integration gate (#EXPORT_CRITICAL, rte no-hand-resolve). `union` ships
-# with git — no `[merge "union"]` config is required.
-#
-# git resolves attributes per attribute, not per line: this sets `merge` and
-# leaves the `text`/`eol` values from the patterns above intact. Asserted in
-# tests/tooling/test-gitattributes-eol.sh.
-docs/sop/ORCHESTRATOR_SOP_CHANGELOG.md merge=union
+# (none currently — the orchestrator SOP changelog rule was removed in #4278:
+# its target file and the pinning test it cited were both absent from the
+# tree, so the rule applied to nothing and the comment promised a test that
+# did not exist. Restore both together if the changelog returns.)
