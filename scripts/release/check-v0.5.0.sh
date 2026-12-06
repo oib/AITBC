@@ -84,9 +84,11 @@ scan_patterns "deployable config" "change-me-in-production" \
 echo ""
 
 echo "2. Checking for 'your_*_here' placeholders..."
+# check-production-readiness.py is excluded here for the same reason as in
+# step 1: its own placeholder-detection regex contains the pattern text.
 scan_patterns "deployable config" "your_.*_here" \
     --exclude="config.py" --exclude="settings.py" \
-    --exclude="aitbc_completion.sh"
+    --exclude="aitbc_completion.sh" --exclude="check-production-readiness.py"
 echo ""
 
 if [[ $WITH_SERVICES -eq 1 ]]; then
