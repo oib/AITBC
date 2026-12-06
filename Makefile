@@ -76,7 +76,7 @@ typecheck:
 	PYTHON=$(PYTHON) bash scripts/ci/mypy-precommit.sh
 
 test:
-	$(PYTHON) -m pytest tests/unit mcp-server/tests -q
+	bash scripts/ci/pytest-gate.sh $(PYTHON) -m pytest tests/unit mcp-server/tests -q
 
 # Smoke tests import production modules in fresh subprocesses to catch import-time failures.
 test-smoke:
@@ -133,6 +133,7 @@ test-shell:
 	bash scripts/testing/test_disabled_services_guard.sh
 	bash scripts/testing/test_link_systemd_preserve.sh
 	bash scripts/testing/test_coldstart_backup_race.sh
+	bash scripts/testing/test_pytest_gate_names_collection_errors.sh
 
 # The required PR gate — one pytest run over every suite classified `fast`
 # in scripts/ci/test_suites.py, plus the repo-root hygiene modules and the
@@ -149,13 +150,13 @@ test-shell:
 test-required:
 	API_KEY_STORAGE_PATH=$${TMPDIR:-/tmp}/aitbc-test-api-keys.json \
 	PYTHONPATH=apps/blockchain-node/src \
-	$(PYTHON) -m pytest -q $(shell $(PYTHON) scripts/ci/test_suites.py fast)
+	bash scripts/ci/pytest-gate.sh $(PYTHON) -m pytest -q $(shell $(PYTHON) scripts/ci/test_suites.py fast)
 
 # The scheduled sweep: every offline-safe suite (fast + nightly classes), with
 # manual-only dirs — live fleet, load, browser UI — excluded via --ignore.
 # The dir list comes from the same classification the parity guard checks.
 test-nightly:
-	$(PYTHON) -m pytest -q $(shell $(PYTHON) scripts/ci/test_suites.py nightly)
+	bash scripts/ci/pytest-gate.sh $(PYTHON) -m pytest -q $(shell $(PYTHON) scripts/ci/test_suites.py nightly)
 
 # Fails when a testpaths entry is classified for no gate — or a classified
 # path disappears without the classification being updated.
