@@ -78,7 +78,13 @@ def _locked_transfer(bridge: CrossChainBridge, proposer_account, engine):
     return transfer.transfer_id, proof
 
 
-def _seed_release_row(engine, transfer_id: str, tx_hash: str = "0x" + "ee" * 32, block_height: int | None = 11) -> None:
+def _seed_release_row(
+    engine,
+    transfer_id: str,
+    tx_hash: str = "0x" + "ee" * 32,
+    block_height: int | None = 11,
+    status: str = "confirmed",
+) -> None:
     """A BRIDGE_RELEASE Transaction row naming ``transfer_id`` — the artifact
     a committed (or sealed) previous attempt leaves behind."""
     with Session(engine) as session:
@@ -94,7 +100,7 @@ def _seed_release_row(engine, transfer_id: str, tx_hash: str = "0x" + "ee" * 32,
                 nonce=0,
                 timestamp=datetime.now(UTC).isoformat(),
                 block_height=block_height,
-                status="confirmed",
+                status=status,
                 type="BRIDGE_RELEASE",
             )
         )
@@ -209,3 +215,105 @@ def test_confirm_skips_mempool_credit_when_pending_release_exists(bridge, propos
     assert confirmed.status == BridgeStatus.confirmed
     assert fake.added == []  # no second credit admitted
     assert _recipient_balance(engine) == 0  # block-scoped: credit lands at seal, not here
+
+
+def test_confirm_redrives_when_release_row_was_rejected(bridge, proposer_account, engine, monkeypatch) -> None:
+    """c118693 point 1: a ``status='rejected'`` release row is a DEAD credit —
+    the apply path refused it. The dedup must not count it, or the retry
+    finalizes a record whose recipient is never paid. The resubmit reuses
+    the same deterministic hash, which ``_persist_rejected_txs`` flips back
+    to ``confirmed`` when it seals."""
+    transfer_id, proof = _locked_transfer(bridge, proposer_account, engine)
+    _seed_release_row(engine, transfer_id, tx_hash="0x" + "dd" * 32, block_height=None, status="rejected")
+
+    class _FakeMempool:
+        def __init__(self) -> None:
+            self.added: list = []
+
+        def list_transactions(self, chain_id=None, *, limit=None):
+            return []
+
+        def add(self, tx, chain_id=None, tx_hash=None):
+            self.added.append(tx_hash)
+            return tx_hash
+
+    fake = _FakeMempool()
+    monkeypatch.setattr("aitbc_chain.config.settings.block_scoped_preregistered_transactions", True)
+    monkeypatch.setattr("aitbc_chain.mempool.get_mempool", lambda: fake)
+
+    with patch("aitbc_chain.config.settings.bridge_block_signature_required", False):
+        confirmed = bridge.confirm_transfer(transfer_id, proof)
+
+    assert confirmed.status == BridgeStatus.confirmed
+    expected = hashlib.sha256(f"{transfer_id}:{TARGET}".encode()).hexdigest()
+    assert fake.added == [expected]  # credit resubmitted under the same hash
+    assert confirmed.target_tx_hash == expected
+    # block-scoped path writes no Transaction row — the credit lives in the
+    # mempool until apply; the rejected row stays as history.
+    assert len(_release_rows(engine, transfer_id)) == 1
+
+
+def test_confirm_stores_admitted_rows_hash_not_deterministic(bridge, proposer_account, engine) -> None:
+    """c118693 point 2: a credit admitted under a pre-#4430 time-based (or
+    foreign-relayer) hash must stamp THAT hash on the record — stamping the
+    fresh deterministic hash leaves ``target_tx_hash`` pointing at a row
+    that never seals, so the finalizer never completes the transfer."""
+    transfer_id, proof = _locked_transfer(bridge, proposer_account, engine)
+    foreign_hash = "0x" + "ee" * 32
+    _seed_release_row(engine, transfer_id, tx_hash=foreign_hash, block_height=11)
+    with Session(engine) as session:
+        session.add(Account(chain_id=TARGET, address=RECIPIENT, balance=AMOUNT, nonce=1))
+        session.commit()
+
+    with patch("aitbc_chain.config.settings.bridge_block_signature_required", False):
+        confirmed = bridge.confirm_transfer(transfer_id, proof)
+
+    deterministic = hashlib.sha256(f"{transfer_id}:{TARGET}".encode()).hexdigest()
+    assert deterministic != foreign_hash
+    assert confirmed.target_tx_hash == foreign_hash
+    with Session(engine) as session:
+        record = session.get(CrossChainTransfer, transfer_id)
+        assert record is not None and record.target_tx_hash == foreign_hash
+
+
+def test_confirm_stores_mempool_admitted_hash(bridge, proposer_account, engine, monkeypatch) -> None:
+    """Same as above for the block-scoped path: a pending mempool credit
+    under a foreign hash wins ``target_tx_hash``."""
+    transfer_id, proof = _locked_transfer(bridge, proposer_account, engine)
+    foreign_hash = "0x" + "ab" * 32
+
+    class _FakeMempool:
+        def __init__(self) -> None:
+            self.entries = [
+                PendingTransaction(
+                    tx_hash=foreign_hash,
+                    content={
+                        "from": "bridge_release",
+                        "to": RECIPIENT,
+                        "type": "BRIDGE_RELEASE",
+                        "payload": {"type": "BRIDGE_RELEASE", "transfer_id": transfer_id, "amount": AMOUNT},
+                    },
+                    received_at=0.0,
+                    fee=0,
+                    size_bytes=1,
+                )
+            ]
+            self.added: list = []
+
+        def list_transactions(self, chain_id=None, *, limit=None):
+            return self.entries
+
+        def add(self, tx, chain_id=None, tx_hash=None):
+            self.added.append(tx_hash)
+            return tx_hash
+
+    fake = _FakeMempool()
+    monkeypatch.setattr("aitbc_chain.config.settings.block_scoped_preregistered_transactions", True)
+    monkeypatch.setattr("aitbc_chain.mempool.get_mempool", lambda: fake)
+
+    with patch("aitbc_chain.config.settings.bridge_block_signature_required", False):
+        confirmed = bridge.confirm_transfer(transfer_id, proof)
+
+    assert confirmed.status == BridgeStatus.confirmed
+    assert fake.added == []
+    assert confirmed.target_tx_hash == foreign_hash
