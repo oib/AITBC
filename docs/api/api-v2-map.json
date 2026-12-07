@@ -38,6 +38,13 @@
           ]
         },
         {
+          "public": "/api/v2/agent-coordinator/api/v1/agent/coin-requests",
+          "upstream": "/api/v1/agent/coin-requests",
+          "methods": [
+            "GET"
+          ]
+        },
+        {
           "public": "/api/v2/agent-coordinator/api/v1/agent/coin-requests/execute",
           "upstream": "/api/v1/agent/coin-requests/execute",
           "methods": [
@@ -49,6 +56,13 @@
           "upstream": "/api/v1/agent/coin-requests/register",
           "methods": [
             "POST"
+          ]
+        },
+        {
+          "public": "/api/v2/agent-coordinator/api/v1/agent/coin-requests/{request_id}",
+          "upstream": "/api/v1/agent/coin-requests/{request_id}",
+          "methods": [
+            "GET"
           ]
         },
         {

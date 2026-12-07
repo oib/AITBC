@@ -85,6 +85,19 @@ def get_db_path() -> str:
     return _service_env_db_path() or "/var/lib/aitbc/data/agent_coin_requests.db"
 
 
+def ledger_is_configured() -> bool:
+    """True when the coin-request ledger path came from configuration.
+
+    The built-in default (``agent_coin_requests.db``) is what *any* host's
+    CLI would otherwise create a private copy of — on followers and shop
+    nodes that copy is stale or empty, so ledger *reads* must come from the
+    hub agent API instead (#4412). A configured path (explicit env,
+    ``--db``, or a service env file under ``/etc/aitbc``) means this host
+    really does hold the ledger — the hub, or a failover carrying it.
+    """
+    return bool(os.getenv("AGENT_DB_PATH") or os.getenv("HERMES_DB_PATH") or _service_env_db_path())
+
+
 def get_database_url() -> str:
     """Get database URL dynamically."""
     db_path = get_db_path()

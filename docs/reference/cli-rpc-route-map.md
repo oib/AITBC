@@ -80,8 +80,8 @@ association is keyword-based best-effort; `—` means unmatched.
 | `aitbc bounty verify` | `/rpc/bounty/` | — | —
 | `aitbc bounty verify` | `/rpc/bounty/{bounty_id}/verify` | `verify_bounty_route` (bounty.py) | —
 | `aitbc coin-requests execute` | `/rpc/transaction` | `submit_transaction_route` (core.py) | —
-| `aitbc coin-requests reconcile` | `/rpc/transaction/` | `submit_transaction_route` (core.py) | —
-| `aitbc coin-requests reconcile` | `/rpc/transaction/{tx_hash}` | `get_transaction_route` (core.py) | —
+| `aitbc coin-requests reopen` | `/rpc/transaction/` | `submit_transaction_route` (core.py) | —
+| `aitbc coin-requests reopen` | `/rpc/transaction/{tx_hash}` | `get_transaction_route` (core.py) | —
 | `aitbc contract call` | `/rpc/contracts/call` | `call_contract_route` (contracts.py) | —
 | `aitbc contract deploy` | `/rpc/contracts/deploy` | `deploy_contract_route` (contracts.py) | —
 | `aitbc contract list` | `/rpc/contracts` | `list_contracts_route` (contracts.py) | —
