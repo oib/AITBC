@@ -524,7 +524,15 @@ def _approved_energy_quote_breakdown(quote: EnergyQuote, max_rate_age_seconds: i
     # attributable to the operator. Replacing them with an authoritative
     # oracle read is tracked separately.
     _operator = _energy_operator_address()
-    if _operator and not quote.verify_operator_signature(_operator):
+    if not _operator:
+        # #4380: fail closed — an unset operator address must not silently
+        # skip the signature check on the protected-create path; the quote's
+        # embedded terms would be attributable to nobody.
+        raise HTTPException(
+            status_code=503,
+            detail="ENERGY_OPERATOR_ADDRESS is not configured; protected energy quotes cannot be verified",
+        ) from None
+    if not quote.verify_operator_signature(_operator):
         raise HTTPException(
             status_code=422,
             detail="Energy quote operator signature is missing or invalid",

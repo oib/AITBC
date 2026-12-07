@@ -31,11 +31,11 @@ def _energy_operator_address() -> str:
 
     Read per call rather than pinned at import so the gate follows a config
     change on restart-free reloads and so tests can set it. Empty means the
-    check is skipped. The same variable configures the coordinator's
+    protected-create gate refuses with 503 (#4380): an unattributed quote
+    must never fund an escrow, so the check can no longer be skipped.
+    The same variable configures the coordinator's
     ``settings.energy_operator_address``, so setting it turns both gates on
-    together. Deployment state today: hub's coordinator env and hub1's rpc
-    env carry it; hub's rpc env does not, so this gate stays off on the
-    node that actually serves protected creates.
+    together.
     """
     return _er.os.getenv("ENERGY_OPERATOR_ADDRESS", "").strip()
 
