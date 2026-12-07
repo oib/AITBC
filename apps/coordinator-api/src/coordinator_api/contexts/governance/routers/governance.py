@@ -20,7 +20,7 @@ from ..domain.slash_appeal import SlashAppeal, SlashAppealStatus
 from ....storage import get_session
 from ....auth import AdminDep, AuthDep
 from ...infrastructure.domain.user import Wallet
-from ..services.governance_service import GovernanceService
+from ..services.governance_service import DuplicateVoteError, GovernanceService
 from ..services.slash_appeal_review import resolve_slash_appeal
 
 logger = get_logger(__name__)
@@ -233,6 +233,11 @@ async def cast_vote(
             reason=vote_request.reason,
         )
         return vote  # type: ignore[no-any-return]
+    except DuplicateVoteError as e:
+        # #4408: one vote per voter per proposal — a repeat cast conflicts
+        # with the recorded vote whether the sequential scan or the
+        # unique-index backstop caught it.
+        raise HTTPException(status_code=409, detail=str(e)) from e
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e)) from e
     except Exception as e:
