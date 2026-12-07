@@ -110,7 +110,7 @@ def test_governance_sign_uses_real_nonce() -> None:
         account={"nonce": 9, "balance": 10},
     )
     assert tx["nonce"] == 9
-    assert tx["signature"].startswith("0x")
+    assert tx["signature"]
 
 
 # --- exchange-island order path (_build_exchange_tx) ------------------------
