@@ -771,17 +771,20 @@ async def _submit_transfer(tx_payload: dict[str, Any]) -> str:
     return tx_hash
 
 
-def _shared_payout_account(genesis_address: str) -> bool:
-    """True when the bridge-monitor's published payout account IS this
-    mint account — the two services would draw nonces from one account
-    with no cross-service serialization (#2831)."""
+def _shared_payout_account(genesis_address: str) -> bool | None:
+    """True/False when the monitor's published payout account is or isn't
+    this mint account; None when the state cannot be read (#4398).
+
+    The two services draw nonces from one account with no cross-service
+    serialization when they share it (#2831) — so an unreadable state
+    table must fail CLOSED: the caller cannot prove the accounts differ
+    and must not mint.
+    """
     try:
         payout_account = get_monitor_state("payout_account")
     except sqlite3.Error as e:
-        # Detection is best-effort: an unreadable state table must not
-        # block mints — the monitor-side publish is equally advisory.
         logger.warning("payout_account state read failed: %s", e)
-        return False
+        return None
     return bool(payout_account) and payout_account.lower().removeprefix("0x") == genesis_address.lower().removeprefix("0x")
 
 
@@ -797,7 +800,21 @@ def _mint_preflight_ok(deposit_id: str, genesis_address: str | None) -> bool:
         logger.error("GENESIS_WALLET_ADDRESS is not a valid 0x address: %s", GENESIS_WALLET_ADDRESS)
         update_deposit_status(deposit_id, "pending", expected_statuses={"pending"})
         return False
-    if _shared_payout_account(genesis_address):
+    shared = _shared_payout_account(genesis_address)
+    if shared is None:
+        # #4398: the monitor state is unreadable — the accounts cannot be
+        # proven distinct, so minting could sign from the payout account's
+        # nonce space. Skip; the row stays 'pending' for the stranded-row
+        # alert until the state DB is readable.
+        logger.error(
+            "Auto-mint skipped for deposit %s: bridge-monitor payout account unreadable — "
+            "cannot prove GENESIS_WALLET_ADDRESS %s is not the shared payout account; "
+            "the row stays 'pending'",
+            deposit_id,
+            genesis_address,
+        )
+        return False
+    if shared:
         logger.error(
             "Auto-mint refused for deposit %s: GENESIS_WALLET_ADDRESS %s is the "
             "bridge-monitor payout account — shared nonce space with no cross-service "
