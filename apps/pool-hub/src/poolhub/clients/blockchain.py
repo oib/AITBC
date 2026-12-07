@@ -898,12 +898,17 @@ class PoolHubBlockchainClient:
         only over-occupy (skip a nonce), never under-occupy (collide).
         """
         try:
-            data = await self._rpc.get_mempool(chain_id=self._chain_id, limit=_MEMPOOL_PROBE_LIMIT)
+            data = await self._rpc.get_mempool(chain_id=self._chain_id, limit=_MEMPOOL_PROBE_LIMIT, sender=sender)
         except _OPS_ERRORS as e:
             logger.warning("mempool nonce probe failed for %s: %s", sender, e)
             return None
+        txs = data.get("transactions") if isinstance(data, dict) else None
+        if not isinstance(txs, list) or len(txs) >= _MEMPOOL_PROBE_LIMIT:
+            # Malformed or full window: occupied nonces could sit past the
+            # page — under-reporting would sign into an occupied slot.
+            return None
         occupied: set[int] = set()
-        for tx in data.get("transactions") or []:
+        for tx in txs:
             if not isinstance(tx, dict):
                 continue
             if str(tx.get("from") or tx.get("sender") or "").lower() != sender.lower():
@@ -1242,11 +1247,17 @@ class PoolHubBlockchainClient:
             # be ours — and none can be proven absent either.
             return None
         try:
-            data = await self._rpc.get_mempool(chain_id=self._chain_id, limit=_MEMPOOL_PROBE_LIMIT)
+            data = await self._rpc.get_mempool(
+                chain_id=self._chain_id, limit=_MEMPOOL_PROBE_LIMIT, sender=self._signer_address
+            )
         except _OPS_ERRORS as e:
             logger.warning("mempool lookup failed for %s: %s", job_id, e)
             return None
-        for tx in data.get("transactions") or []:
+        txs = data.get("transactions") if isinstance(data, dict) else None
+        if not isinstance(txs, list) or len(txs) >= _MEMPOOL_PROBE_LIMIT:
+            # Malformed or full window — 'cannot tell' is None, never False.
+            return None
+        for tx in txs:
             if not isinstance(tx, dict) or not self._tx_matches_payout(tx, row, expected_to, sealed=False):
                 continue
             return True

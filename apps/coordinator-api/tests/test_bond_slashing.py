@@ -600,7 +600,7 @@ async def test_two_workers_sign_distinct_nonces_via_mempool(db_session, slash_en
 
     submitted: list[int] = []
 
-    def _get(url):
+    def _get(url, params=None, **_kw):
         if "/rpc/account/" in url:
             return {"nonce": 5}
         if "/mempool" in url:
@@ -643,7 +643,7 @@ async def test_nonce_refusal_resubmits_once_then_succeeds(db_session, slash_env,
 
     occupier_in_mempool: list[bool] = []
 
-    def _get(url):
+    def _get(url, params=None, **_kw):
         if "/rpc/account/" in url:
             return {"nonce": 5}
         if "/mempool" in url:
@@ -687,7 +687,7 @@ async def test_nonce_refusal_twice_returns_unslashed(db_session, slash_env, monk
     db_session.commit()  # sqlmodel Session is sync
     _provider_bond(db_session, miner.id, amount="10")
 
-    def _get(url):
+    def _get(url, params=None, **_kw):
         if "/rpc/account/" in url:
             return {"nonce": 5}
         if "/mempool" in url:
@@ -755,7 +755,7 @@ async def test_nonce_account_fail_uses_mempool_pending(db_session, slash_env, mo
     db_session.commit()  # sqlmodel Session is sync
     _provider_bond(db_session, miner.id, amount="10")
 
-    def _get(url):
+    def _get(url, params=None, **_kw):
         if "/rpc/account/" in url:
             raise NetworkError("GET request failed: read timed out")
         if "/mempool" in url:
@@ -794,7 +794,7 @@ async def test_nonce_account_ok_ignores_mempool_failure(db_session, slash_env, m
     db_session.commit()  # sqlmodel Session is sync
     _provider_bond(db_session, miner.id, amount="10")
 
-    def _get(url):
+    def _get(url, params=None, **_kw):
         if "/rpc/account/" in url:
             return {"nonce": 5}
         if "/mempool" in url:
@@ -832,7 +832,7 @@ async def test_nonce_account_missing_nonce_defers_no_sign(db_session, slash_env,
     db_session.commit()  # sqlmodel Session is sync
     _provider_bond(db_session, miner.id, amount="10")
 
-    def _get(url):
+    def _get(url, params=None, **_kw):
         if "/rpc/account/" in url:
             return {"address": "0xabc", "balance": 0}  # 200, but no nonce
         if "/mempool" in url:
@@ -863,7 +863,7 @@ async def test_nonce_account_explicit_zero_proceeds(db_session, slash_env, monke
     db_session.commit()  # sqlmodel Session is sync
     _provider_bond(db_session, miner.id, amount="10")
 
-    def _get(url):
+    def _get(url, params=None, **_kw):
         if "/rpc/account/" in url:
             return {"nonce": 0}
         if "/mempool" in url:
@@ -902,7 +902,7 @@ async def test_nonce_account_malformed_uses_mempool_pending(db_session, slash_en
     db_session.commit()  # sqlmodel Session is sync
     _provider_bond(db_session, miner.id, amount="10")
 
-    def _get(url):
+    def _get(url, params=None, **_kw):
         if "/rpc/account/" in url:
             return {"nonce": "seven"}  # 200 but not an integer nonce
         if "/mempool" in url:
@@ -940,7 +940,7 @@ async def test_nonce_account_malformed_nonce_variants_defer(db_session, slash_en
     db_session.commit()  # sqlmodel Session is sync
     _provider_bond(db_session, miner.id, amount="10")
 
-    def _get(url):
+    def _get(url, params=None, **_kw):
         if "/rpc/account/" in url:
             return {"nonce": bad_nonce}
         if "/mempool" in url:

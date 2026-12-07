@@ -272,7 +272,7 @@ class FaucetTransactionService(TransactionService):
 
             client = AITBCHTTPClient(base_url=self.rpc_url, timeout=5)
             data = client.get(
-                "/mempool",
+                "/rpc/mempool",
                 params={"chain_id": self.chain_id, "limit": 500, "nonce_view": 1},
             )
             if not isinstance(data, dict) or data.get("nonce_view_complete") is not True:

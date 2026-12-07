@@ -422,7 +422,7 @@ def _patch_chain_client(
                 raise sealed_exc
             return [] if sealed is None else sealed
 
-        def get(self, url: str) -> Any:
+        def get(self, url: str, params: dict | None = None) -> Any:
             if mempool_exc is not None:
                 raise mempool_exc
             return {"transactions": []} if mempool is None else mempool
