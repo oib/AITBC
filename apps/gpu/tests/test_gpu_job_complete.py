@@ -132,15 +132,15 @@ def test_endpoint_completes_running_job(client) -> None:
     assert asyncio.run(_job_status(job_id)) == GPUJobStatus.COMPLETED
 
 
-# --- Mutation-sweep pins (#1387 follow-ups) ---------------------------------
+# --- Mutation-sweep pins (#1387 follow-ups, updated for #4402) ---------------
 #
 # Two mutants survived the original five-plus-three pins:
 #
-# 1. Dropping `.with_for_update()` from the complete_job SELECT — the row lock
-#    is what stops a concurrent cancel/complete from interleaving between the
-#    status read and the COMPLETED write. sqlite renders FOR UPDATE as a
-#    no-op, so the lock is only visible when the statement is compiled for a
-#    locking dialect (postgres).
+# 1. Dropping the row lock / status predicate from the complete_job
+#    transition — a concurrent cancel/complete/sweep could interleave
+#    between the status read and the COMPLETED write. #4402 replaced the
+#    select+FOR UPDATE (a sqlite no-op) with a conditional UPDATE whose
+#    WHERE carries ``status``, so the pin now asserts that shape.
 # 2. Widening the endpoint's `except JobStateError` to `except Exception` —
 #    a DB failure would then be reported to the caller as a 409 state
 #    conflict instead of a 500.
@@ -162,7 +162,10 @@ class _SpySession:
 
 
 @pytest.mark.asyncio
-async def test_complete_job_select_locks_the_row() -> None:
+async def test_complete_job_transition_is_a_cas_update() -> None:
+    """#4402: the terminal transition must be one conditional UPDATE whose
+    WHERE carries the status predicate — sqlite drops FOR UPDATE, so a
+    select-then-write could interleave with a racing cancel/sweep."""
     from sqlalchemy.dialects import postgresql
 
     job_id = _job_id()
@@ -170,9 +173,12 @@ async def test_complete_job_select_locks_the_row() -> None:
     async with get_session() as session:
         spy = _SpySession(session)
         await EdgeGPUService(spy).complete_job(job_id)  # type: ignore[arg-type]
-    assert spy.statements, "complete_job issued no SELECT"
-    sql = str(spy.statements[0].compile(dialect=postgresql.dialect()))
-    assert "FOR UPDATE" in sql
+    assert spy.statements, "complete_job issued no statement"
+    first = spy.statements[0]
+    sql = str(first.compile(dialect=postgresql.dialect())).upper()
+    assert sql.startswith("UPDATE"), f"expected a conditional UPDATE, got: {sql[:120]}"
+    where_part = sql.split("WHERE", 1)[-1]
+    assert ".STATUS" in where_part, f"the UPDATE's WHERE must carry the status predicate: {where_part}"
 
 
 def test_endpoint_does_not_swallow_unexpected_errors(client, monkeypatch) -> None:
