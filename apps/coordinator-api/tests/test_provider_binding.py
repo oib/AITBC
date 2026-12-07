@@ -41,8 +41,8 @@ def _miner(db_session, miner_id: str, wallet: str | None) -> Miner:
     return miner
 
 
-def _escrowed_job(job_service, db_session, *, provider_address: str | None) -> Job:
-    """Create a job with a payment already in the escrowed state."""
+def _escrowed_job(job_service, db_session, *, provider_address: str | None, payment_status: str = "escrowed") -> Job:
+    """Create a job with a payment already in a dispatchable state."""
     req = JobCreate(
         payload={"type": "inference", "prompt": "test prompt"},
         ttl_seconds=900,
@@ -56,14 +56,14 @@ def _escrowed_job(job_service, db_session, *, provider_address: str | None) -> J
         amount=Decimal("5"),
         currency="AITBC",
         payment_method="aitbc_token",
-        status="escrowed",
+        status=payment_status,
         meta_data=meta or None,
     )
     db_session.add(payment)
     db_session.commit()
     db_session.refresh(payment)
     job.payment_id = payment.id
-    job.payment_status = "escrowed"
+    job.payment_status = payment_status
     db_session.add(job)
     db_session.commit()
     db_session.refresh(job)
@@ -92,6 +92,30 @@ def test_a_different_miner_is_refused(db_session, job_service):
     assert refreshed is not None
     assert refreshed.state == "QUEUED"
     assert refreshed.assigned_miner_id is None
+
+
+def test_confirmed_payment_wrong_miner_is_refused(db_session, job_service):
+    """#4395: 'confirmed' is dispatchable (#3070 EVM rentals) — the provider
+    binding must apply there too, not just to 'escrowed' payments."""
+    job = _escrowed_job(job_service, db_session, provider_address=PROVIDER, payment_status="confirmed")
+    outsider = _miner(db_session, "miner_outsider_confirmed", OUTSIDER)
+
+    assert job_service.acquire_next_job(outsider) is None
+
+    refreshed = db_session.get(Job, job.id)
+    assert refreshed is not None
+    assert refreshed.state == "QUEUED"
+    assert refreshed.assigned_miner_id is None
+
+
+def test_confirmed_payment_payee_gets_the_job(db_session, job_service):
+    """#4395: the binding still admits the named payee on a confirmed payment."""
+    job = _escrowed_job(job_service, db_session, provider_address=PROVIDER, payment_status="confirmed")
+    miner = _miner(db_session, "miner_payee_confirmed", PROVIDER)
+
+    acquired = job_service.acquire_next_job(miner)
+    assert acquired is not None
+    assert acquired.id == job.id
 
 
 def test_a_miner_without_a_wallet_is_refused(db_session, job_service):
