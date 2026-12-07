@@ -736,3 +736,97 @@ def _release_claim(request_id: str, claim: str) -> None:
             )
     except _OPS_ERRORS:
         logger.exception("Could not release execution claim on %s; clear %s by hand to retry", request_id, claim)
+
+
+def _require_operator_key(x_api_key: str | None) -> None:
+    """Hub-operator credential for ledger *reads* — never the published key.
+
+    `FOLLOWER_API_KEY` is a public capability token scoped to `/register` and
+    `/execute`; the ledger rows it would expose here (every payout wallet,
+    amount and audit trail) are exactly what a published key must not read
+    (#4412). `COORDINATOR_API_KEY` / `SECRET_KEY` are hub-operator
+    credentials — `SECRET_KEY` is cluster-shared and already gates stronger
+    surfaces — so they open the read endpoints unconditionally (no legacy
+    hatch needed: these routes are new).
+    """
+    from ..services.agent_auth import const_time_text_eq
+
+    offered = x_api_key or ""
+    accepted = [os.getenv(name) or "" for name in ("COORDINATOR_API_KEY", "SECRET_KEY")]
+    if not offered or not any(const_time_text_eq(offered, candidate) for candidate in accepted if candidate):
+        raise HTTPException(status_code=401, detail="Invalid or missing API key")
+
+
+def _coin_request_out(row: CoinRequest) -> dict[str, Any]:
+    """Ledger row → wire shape shared by the list and detail reads."""
+    return {
+        "request_id": row.id,
+        "sender": row.sender,
+        "recipient": row.recipient,
+        "amount": int(row.amount or 0),
+        "wallet_address": row.wallet_address,
+        "status": row.status.value if row.status is not None else "unknown",
+        "approval_mode": row.approval_mode,
+        "approved_by": row.approved_by,
+        "approved_at": row.approved_at.isoformat() if row.approved_at else None,
+        "rejection_reason": row.rejection_reason,
+        "created_at": row.created_at.isoformat() if row.created_at else None,
+        "expires_at": row.expires_at.isoformat() if row.expires_at else None,
+        "transaction_hash": row.transaction_hash,
+        "audit_log": row.audit_log,
+    }
+
+
+# Ledger reads are hub-operator surfaces: a follower CLI asks the hub for
+# the authoritative rows instead of trusting its stale per-host sqlite
+# copy (#4412). The cap keeps a runaway `limit` from materialising the
+# whole table into one response; `executed_only` is the reconcile sweep's
+# filter (rows that ever recorded a hash or claim marker).
+_LIST_LIMIT_MAX = 10_000
+
+
+@router.get("", summary="List coin requests (operator read of the hub ledger)")
+@rate_limit(rate=60, per=60)
+def list_coin_requests(
+    request: Request,
+    status: str | None = None,
+    sender: str | None = None,
+    executed_only: bool = False,
+    limit: int = 200,
+    x_api_key: str | None = Header(default=None),
+) -> dict[str, Any]:
+    """The hub's coin-request ledger, newest first.
+
+    This is the source-of-truth read for off-hub CLIs (#4412): follower
+    nodes keep per-host sqlite copies that go stale, so `aitbc
+    coin-requests list|show|reconcile` fetch here when no local ledger was
+    explicitly selected. Rows are returned verbatim — the operator
+    credential already reads stronger surfaces.
+    """
+    _require_operator_key(x_api_key)
+    limit = max(1, min(limit, _LIST_LIMIT_MAX))
+    with get_db_session() as session:
+        query = session.query(CoinRequest)
+        if status:
+            try:
+                query = query.filter(CoinRequest.status == CoinRequestStatus(status.lower()))
+            except ValueError:
+                raise HTTPException(status_code=422, detail=f"Invalid status: {status}") from None
+        if sender:
+            query = query.filter(CoinRequest.sender == sender)
+        if executed_only:
+            query = query.filter(CoinRequest.transaction_hash.isnot(None))
+        rows = query.order_by(CoinRequest.created_at.desc()).limit(limit).all()
+        return {"requests": [_coin_request_out(r) for r in rows], "count": len(rows)}
+
+
+@router.get("/{request_id}", summary="Show one coin request (operator read of the hub ledger)")
+@rate_limit(rate=60, per=60)
+def show_coin_request(request: Request, request_id: str, x_api_key: str | None = Header(default=None)) -> dict[str, Any]:
+    """One ledger row by id — the hub's answer to `coin-requests show`."""
+    _require_operator_key(x_api_key)
+    with get_db_session() as session:
+        row = session.query(CoinRequest).filter(CoinRequest.id == request_id).first()
+    if row is None:
+        raise HTTPException(status_code=404, detail=f"Coin request {request_id} not found")
+    return _coin_request_out(row)

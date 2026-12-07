@@ -77,6 +77,17 @@ __all__ = [
 ]
 
 
+@pytest.fixture(autouse=True)
+def _coin_ledger_is_local(monkeypatch):
+    """coin-requests reads use the local ledger path in this suite (#4412).
+
+    Production picks hub-vs-local from the configured ledger path; suites
+    that exercise the local sqlite/mock path pin it here. Hub-read pins
+    patch ``_reads_from_hub``/``ledger_is_configured`` themselves.
+    """
+    monkeypatch.setattr("aitbc.db.ledger_is_configured", lambda: True)
+
+
 @pytest.fixture
 def runner():
     """Create a Click ``CliRunner`` for invoking commands."""

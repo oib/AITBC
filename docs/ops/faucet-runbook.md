@@ -128,12 +128,31 @@ the live chain — there is no dry-run flag.
 
 ## Ledger DB
 
-sqlite. The code default is `/var/lib/aitbc/data/agent_coin_requests.db`
-(`get_db_path()`, `aitbc/db/agent_db.py:19-25`), but on hub the live
-ledger is `/var/lib/aitbc/data/hermes_coin_requests.db` — `AGENT_DB_PATH`
-is read before `HERMES_DB_PATH`, and hub's env sets it; the default file
-is empty there. Read-only inspection:
+sqlite, **one file per host** — there is no replication and no reconcile
+(#4412). The code default is `/var/lib/aitbc/data/agent_coin_requests.db`
+(`get_db_path()`, `aitbc/db/agent_db.py`), but on hub the live ledger is
+`/var/lib/aitbc/data/hermes_coin_requests.db` — `AGENT_DB_PATH` is read
+before `HERMES_DB_PATH`, and hub's env sets it; the default file is empty
+there. Read-only inspection:
 `sqlite3 "file:...hermes_coin_requests.db?mode=ro"`.
+
+**The hub ledger is the source of truth.** `aitbc coin-requests
+list`/`show`/`reconcile` read it through the hub agent API
+(`GET /api/v1/agent/coin-requests[/{id}]`, operator credential —
+`COORDINATOR_API_KEY`/`SECRET_KEY`, never the published
+`FOLLOWER_API_KEY`) whenever the local host has no configured ledger path;
+a configured path (`--db`, `AGENT_DB_PATH`/`HERMES_DB_PATH`, or a service
+env file) means that host really holds the ledger. `approve`, `reject` and
+`reconcile --annotate` are ledger *writes* — they refuse off-ledger.
+
+**Failover caveat:** the ledger does not travel with the service. A hub1
+failover (or a bare restore) that starts `aitbc-agent-coordinator` with an
+empty `hermes_coin_requests.db` resets `has_prior_grant` and the rolling
+auto-grant budgets — every wallet looks never-granted and the faucet can
+double-pay. The failover procedure must carry the ledger file (see the
+hub1 failover runbook in aitbc-ops) before the coordinator serves traffic;
+until a chain-backed prior-grant check exists (#4412 residual), an empty
+ledger is a money bug, not a cosmetic one.
 
 ## Not covered here
 

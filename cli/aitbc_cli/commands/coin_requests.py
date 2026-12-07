@@ -105,6 +105,94 @@ def _agent_api_base() -> str:
     return hub
 
 
+def _coin_requests_api_base() -> str:
+    """Base URL of the coin-request read API — local coordinator or hub.
+
+    Mirrors ``_agent_api_base``'s precedence: an explicitly configured
+    coordinator URL wins (that host's ledger is authoritative), otherwise
+    the hub's ``/agent`` mount, whose ``/coin-requests`` short alias reaches
+    the same router ``/register`` and ``/execute`` already use.
+    """
+    local = os.getenv("AGENT_COORDINATOR_URL") or os.getenv("HERMES_COORDINATOR_URL")
+    if local:
+        return f"{local.rstrip('/')}/api/v1/agent/coin-requests"
+    from aitbc.config.hub import hub_agent_url
+
+    hub = hub_agent_url()
+    if not hub:
+        raise RuntimeError(
+            "No hub agent URL configured. Set HUB_AGENT_URL or HUB_DISCOVERY_URL "
+            "in /etc/aitbc/blockchain.env or /etc/aitbc/node.env."
+        )
+    return f"{hub}/coin-requests"
+
+
+def _reads_from_hub() -> bool:
+    """Ledger reads come from the hub unless this host holds the ledger (#4412).
+
+    Coin-request ledgers are per-host sqlite files. A configured path —
+    ``--db``, ``AGENT_DB_PATH``/``HERMES_DB_PATH``, or a service env file —
+    means this host really is the ledger holder (the hub, or a failover
+    carrying it); the built-in default means any host's CLI would create a
+    private stale copy, so status reads must ask the hub instead.
+    """
+    from aitbc.db import ledger_is_configured
+
+    return not ledger_is_configured()
+
+
+def _hub_operator_api_key(ctx) -> str:
+    """Operator credential for hub ledger reads — never FOLLOWER_API_KEY.
+
+    The published follower key opens ``/register`` and ``/execute`` only;
+    the ledger rows exposed by the read endpoints (every payout wallet,
+    amount and audit trail) need a hub-operator credential (#4412).
+    """
+    api_key = os.getenv("COORDINATOR_API_KEY") or os.getenv("SECRET_KEY")
+    if not api_key:
+        abort(
+            ctx,
+            "Reading the coin-request ledger from the hub needs an operator credential: "
+            "set COORDINATOR_API_KEY or SECRET_KEY. FOLLOWER_API_KEY cannot read the ledger.",
+        )
+        return ""
+    return api_key
+
+
+def _hub_ledger_get(ctx, path: str, params: dict | None = None):
+    """GET ``<base>/<path>`` from the coin-request read API; None on 404."""
+    import httpx
+
+    try:
+        base = _coin_requests_api_base()
+    except RuntimeError as e:
+        abort(ctx, str(e))
+        return None
+    url = f"{base}/{path.lstrip('/')}" if path else base
+    try:
+        resp = httpx.get(
+            url,
+            params=params,
+            headers={"x-api-key": _hub_operator_api_key(ctx)},
+            timeout=30,
+        )
+    except CLIError:
+        raise
+    except httpx.HTTPError as e:
+        abort(ctx, f"Hub ledger read failed: {e}", from_exception=e)
+        return None
+    if resp.status_code == 404:
+        return None
+    if resp.status_code != 200:
+        abort(ctx, f"Hub ledger read failed: {resp.status_code} {resp.text[:300]}")
+        return None
+    try:
+        return resp.json()
+    except ValueError:
+        abort(ctx, "Hub ledger read returned an unparseable response")
+        return None
+
+
 def send_agent_notification(recipient: str, content: str):
     """Send an agent message notification via Agent Coordinator."""
     try:
@@ -180,18 +268,39 @@ def coin_requests(ctx, db_path):
     init_db()
 
 
-@coin_requests.command(
-    epilog="""Examples:
+def _emit_no_requests(ctx) -> None:
+    if ctx is not None and ctx.obj and ctx.obj.get("output_format") == "json":
+        click.echo("[]")
+    else:
+        info("No coin requests found.")
 
-  aitbc coin-requests list
 
-  aitbc coin-requests list --status pending --sender user-1"""
-)
-@click.option("--status", help="Filter by status (pending, approved, rejected, expired, failed)")
-@click.option("--sender", help="Filter by sender")
-@click.pass_context
-def list(ctx, status, sender):
-    """List coin transfer requests with optional status and sender filters."""
+def _list_request_rows(rows) -> None:
+    click.echo(f"{'ID':<20} {'Sender':<20} {'Amount':<15} {'Status':<12} {'Created':<20}")
+    click.echo("-" * 87)
+    for req in rows:
+        amount_str = format_ait(req.get("amount")) if req.get("amount") is not None else "N/A"
+        click.echo(
+            f"{req.get('request_id', 'N/A'):<20} {req.get('sender', 'N/A'):<20} "
+            f"{amount_str:<15} {req.get('status', 'N/A'):<12} {req.get('created_at') or 'N/A':<20}"
+        )
+
+
+def _list_from_hub(ctx, status, sender) -> None:
+    params: dict = {}
+    if status:
+        params["status"] = status.lower()
+    if sender:
+        params["sender"] = sender
+    data = _hub_ledger_get(ctx, "", params) or {}
+    rows = data.get("requests", [])
+    if not rows:
+        _emit_no_requests(ctx)
+        return
+    _list_request_rows(rows)
+
+
+def _list_from_ledger(ctx, status, sender) -> None:
     with get_db_session() as session:
         query = session.query(CoinRequest)
 
@@ -208,10 +317,7 @@ def list(ctx, status, sender):
         requests = query.order_by(CoinRequest.created_at.desc()).all()
 
         if not requests:
-            if ctx.obj and ctx.obj.get("output_format") == "json":
-                click.echo("[]")
-            else:
-                info("No coin requests found.")
+            _emit_no_requests(ctx)
             return
 
         click.echo(f"{'ID':<20} {'Sender':<20} {'Amount':<15} {'Status':<12} {'Created':<20}")
@@ -227,6 +333,26 @@ def list(ctx, status, sender):
 @coin_requests.command(
     epilog="""Examples:
 
+  aitbc coin-requests list
+
+  aitbc coin-requests list --status pending --sender user-1"""
+)
+@click.option("--status", help="Filter by status (pending, approved, rejected, expired, failed)")
+@click.option("--sender", help="Filter by sender")
+@click.pass_context
+def list(ctx, status, sender):
+    """List coin transfer requests with optional status and sender filters."""
+    if _reads_from_hub():
+        # #4412: no local ledger is configured, so this host's sqlite would
+        # be a stale private copy — the hub's ledger is the source of truth.
+        _list_from_hub(ctx, status, sender)
+        return
+    _list_from_ledger(ctx, status, sender)
+
+
+@coin_requests.command(
+    epilog="""Examples:
+
   aitbc coin-requests approve --request-id req-123
 
   aitbc coin-requests approve --request-id req-123 --reason 'funded'"""
@@ -236,6 +362,16 @@ def list(ctx, status, sender):
 @click.pass_context
 def approve(ctx, request_id, reason):
     """Approve a pending coin transfer request by request ID."""
+    if _reads_from_hub():
+        # #4412: approving writes the ledger — on a non-ledger host that is
+        # a private stale copy the hub never sees. Approval is a hub-side
+        # operator step.
+        abort(
+            ctx,
+            "This host holds no coin-request ledger — approval must run on the hub "
+            "(or against a ledger copy selected with --db).",
+        )
+        return
     with get_db_session() as session:
         req = session.query(CoinRequest).filter(CoinRequest.id == request_id).first()
 
@@ -283,6 +419,15 @@ def approve(ctx, request_id, reason):
 @click.pass_context
 def reject(ctx, request_id, reason):
     """Reject a pending coin transfer request with a required reason."""
+    if _reads_from_hub():
+        # #4412: same ledger-write guard as approve — a rejection recorded
+        # only in a follower's private copy never reaches the hub.
+        abort(
+            ctx,
+            "This host holds no coin-request ledger — rejection must run on the hub "
+            "(or against a ledger copy selected with --db).",
+        )
+        return
     with get_db_session() as session:
         req = session.query(CoinRequest).filter(CoinRequest.id == request_id).first()
 
@@ -662,6 +807,29 @@ def execute(ctx, request_id, assume_yes):
 @click.pass_context
 def show(ctx, request_id):
     """Show details of a specific coin transfer request."""
+    if _reads_from_hub():
+        # #4412: ask the hub — a follower's local copy can be stale or absent.
+        data = _hub_ledger_get(ctx, request_id)
+        if data is None:
+            abort(ctx, f"Request {request_id} not found.")
+            return
+        click.echo(f"Request ID: {data.get('request_id')}")
+        click.echo(f"Sender: {data.get('sender')}")
+        click.echo(f"Recipient: {data.get('recipient')}")
+        amount = data.get("amount")
+        click.echo(f"Amount: {format_ait(amount) if amount is not None else 'N/A'}")
+        click.echo(f"Wallet Address: {data.get('wallet_address')}")
+        click.echo(f"Status: {data.get('status')}")
+        click.echo(f"Approval Mode: {data.get('approval_mode')}")
+        click.echo(f"Approved By: {data.get('approved_by')}")
+        click.echo(f"Approved At: {data.get('approved_at')}")
+        click.echo(f"Rejection Reason: {data.get('rejection_reason')}")
+        click.echo(f"Created At: {data.get('created_at')}")
+        click.echo(f"Expires At: {data.get('expires_at')}")
+        click.echo(f"Transaction Hash: {data.get('transaction_hash')}")
+        click.echo(f"Audit Log: {data.get('audit_log')}")
+        return
+
     with get_db_session() as session:
         req = session.query(CoinRequest).filter(CoinRequest.id == request_id).first()
 
@@ -734,6 +902,81 @@ def _chain_tx_is_sealed(rpc_url: str, tx_hash: str, chain_id: str | None = None)
     return None
 
 
+def _reconcile_verdict(rpc_url, chain_id, req_id, tx_hash) -> str:
+    """Classify one executed row's tx on chain: ``stranded`` (live
+    ``claiming:`` marker), ``unreachable`` (node could not answer),
+    ``settled`` or ``missing``."""
+    if tx_hash.startswith("claiming:"):
+        click.echo(f"{req_id}: stranded mid-execution ({tx_hash}) — reconcile against the chain by hand")
+        return "stranded"
+    settled = _chain_tx_is_sealed(rpc_url, tx_hash, chain_id)
+    if settled is None:
+        return "unreachable"
+    if settled:
+        return "settled"
+    return "missing"
+
+
+def _reconcile_counts(req_id, tx_hash, amount, wallet_address, verdict) -> tuple[int, int, int]:
+    """Map a verdict to (checked, missing, unreachable) deltas and print the
+    row detail for a ``missing`` settlement."""
+    if verdict == "stranded":
+        return 0, 0, 0
+    if verdict == "unreachable":
+        return 1, 0, 1
+    if verdict == "settled":
+        return 1, 0, 0
+    amount_str = format_ait(amount) if amount is not None else "N/A"
+    click.echo(f"{req_id}: no settled {tx_hash} on chain")
+    click.echo(f"  claims {amount_str} paid to {wallet_address}")
+    return 1, 1, 0
+
+
+def _reconcile_hub(ctx, rpc_url, chain_id) -> None:
+    # #4412: sweep the hub's ledger — this host's copy would check the
+    # wrong (or no) rows. --annotate writes audit_log, which only the
+    # ledger holder can do, so it stays a local-ledger option.
+    data = _hub_ledger_get(ctx, "", {"executed_only": "true", "limit": "10000"}) or {}
+    hub_rows = [
+        (r.get("request_id"), r.get("transaction_hash"), r.get("amount"), r.get("wallet_address"))
+        for r in data.get("requests", [])
+        if r.get("transaction_hash")
+    ]
+    checked = missing = unreachable = 0
+    for req_id, tx_hash, amount, wallet_address in hub_rows:
+        c, m, u = _reconcile_counts(
+            req_id, str(tx_hash), amount, wallet_address, _reconcile_verdict(rpc_url, chain_id, req_id, str(tx_hash))
+        )
+        checked += c
+        missing += m
+        unreachable += u
+    click.echo(f"\n{checked} checked, {missing} not on chain, {unreachable} unverifiable")
+    if missing:
+        click.echo("Re-run on the hub with --annotate to record these, or `reopen <id>` to make one executable again.")
+
+
+def _reconcile_local(rpc_url, annotate, chain_id) -> None:
+    checked = missing = unreachable = 0
+    with get_db_session() as session:
+        executed = session.query(CoinRequest).filter(CoinRequest.transaction_hash.isnot(None)).all()
+        for req in executed:
+            tx_hash = str(req.transaction_hash)
+            c, m, u = _reconcile_counts(
+                req.id, tx_hash, req.amount, req.wallet_address, _reconcile_verdict(rpc_url, chain_id, req.id, tx_hash)
+            )
+            checked += c
+            missing += m
+            unreachable += u
+            if m and annotate:
+                entry = f" | Reconciled {datetime.now(UTC).isoformat()}: {tx_hash} not settled on chain at {rpc_url}"
+                req.audit_log = (req.audit_log or "") + entry
+                click.echo("  recorded in audit log")
+
+    click.echo(f"\n{checked} checked, {missing} not on chain, {unreachable} unverifiable")
+    if missing and not annotate:
+        click.echo("Re-run with --annotate to record these, or `reopen <id>` to make one executable again.")
+
+
 @coin_requests.command(
     epilog="""Examples:
 
@@ -747,39 +990,24 @@ def _chain_tx_is_sealed(rpc_url: str, tx_hash: str, chain_id: str | None = None)
 @click.pass_context
 def reconcile(ctx, rpc_url, annotate, chain_id):
     """Check executed coin requests against the chain and report or annotate discrepancies."""
+    if _reads_from_hub():
+        if annotate:
+            abort(
+                ctx,
+                "--annotate writes the ledger's audit log, which only the hub can do. "
+                "Run `aitbc coin-requests reconcile --annotate` on the hub, or pass --db "
+                "to select a local ledger copy.",
+            )
+            return
     if not rpc_url:
         from ..config import get_config
 
         rpc_url = get_config().blockchain_rpc_url
     click.echo(f"Checking executed coin requests against {rpc_url}\n")
-
-    checked = missing = unreachable = 0
-    with get_db_session() as session:
-        executed = session.query(CoinRequest).filter(CoinRequest.transaction_hash.isnot(None)).all()
-        for req in executed:
-            tx_hash = str(req.transaction_hash)
-            if tx_hash.startswith("claiming:"):
-                click.echo(f"{req.id}: stranded mid-execution ({tx_hash}) — reconcile against the chain by hand")
-                continue
-            checked += 1
-            settled = _chain_tx_is_sealed(rpc_url, tx_hash, chain_id)
-            if settled is None:
-                unreachable += 1
-                continue
-            if settled:
-                continue
-            missing += 1
-            amount = format_ait(req.amount) if req.amount is not None else "N/A"
-            click.echo(f"{req.id}: no settled {tx_hash} on chain")
-            click.echo(f"  claims {amount} paid to {req.wallet_address}")
-            if annotate:
-                entry = f" | Reconciled {datetime.now(UTC).isoformat()}: {tx_hash} not settled on chain at {rpc_url}"
-                req.audit_log = (req.audit_log or "") + entry
-                click.echo("  recorded in audit log")
-
-    click.echo(f"\n{checked} checked, {missing} not on chain, {unreachable} unverifiable")
-    if missing and not annotate:
-        click.echo("Re-run with --annotate to record these, or `reopen <id>` to make one executable again.")
+    if _reads_from_hub():
+        _reconcile_hub(ctx, rpc_url, chain_id)
+    else:
+        _reconcile_local(rpc_url, annotate, chain_id)
 
 
 def _claim_marker_verdict(req, claim: str, rpc_url: str) -> tuple[str, str | None]:

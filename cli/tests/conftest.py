@@ -60,6 +60,17 @@ def _clean_signing_env(monkeypatch):
         monkeypatch.delenv(var, raising=False)
 
 
+@_pytest.fixture(autouse=True)
+def _coin_ledger_is_local(monkeypatch):
+    """coin-requests reads use the local ledger path in this suite (#4412).
+
+    Production picks hub-vs-local from the configured ledger path; suites
+    that exercise the local sqlite/mock path pin it here. Hub-read pins
+    patch ``_reads_from_hub``/``ledger_is_configured`` themselves.
+    """
+    monkeypatch.setattr("aitbc.db.ledger_is_configured", lambda: True)
+
+
 # market's once-per-process mismatch warnings (#2444) would otherwise leak
 # their dedupe set across tests in the same pytest process.
 @_pytest.fixture(autouse=True)
