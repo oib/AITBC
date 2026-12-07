@@ -231,6 +231,7 @@ class BridgeTransferFinalizerMixin(BridgeBase):
             record.status = "failed"
             session.add(record)
             session.commit()
+            metrics_registry.increment("bridge_finalizer_release_redrive_exhausted_total")
             logger.error(
                 "Bridge release for %s on %s rejected %d times — marking failed; source funds remain locked for refund",
                 record.transfer_id[:16],
@@ -268,6 +269,7 @@ class BridgeTransferFinalizerMixin(BridgeBase):
             True,
         )
         session.commit()
+        self._mirror_release_attempts_to_source(record)
         logger.warning(
             "Re-drove rejected bridge release for %s on %s (attempt %d/%d)",
             record.transfer_id[:16],
@@ -275,6 +277,35 @@ class BridgeTransferFinalizerMixin(BridgeBase):
             attempts + 1,
             max_attempts,
         )
+
+    def _mirror_release_attempts_to_source(self, record: CrossChainTransfer) -> None:
+        """#4459: copy the re-drive stamps onto the source-chain row.
+
+        ``refund_transfer`` gates on the SOURCE store's row, but the stamps
+        live on the target-chain copy — without the mirror a re-driven
+        release is invisible to the refund age check and a refund can be
+        admitted while the credit is still being retried. Mirrors the same
+        fields the completion path mirrors (status write-back precedent).
+        """
+        source_chain = record.source_chain
+        if not source_chain or source_chain == record.target_chain:
+            return
+        try:
+            with self._session_for(source_chain) as src_session:
+                src_record = src_session.get(CrossChainTransfer, record.transfer_id)
+                if src_record is None:
+                    return
+                src_record.release_attempts = record.release_attempts
+                src_record.release_last_attempt_at = record.release_last_attempt_at
+                src_session.add(src_record)
+                src_session.commit()
+        except (SQLAlchemyError, OSError) as e:
+            logger.warning(
+                "Failed to mirror bridge release re-drive state for %s to %s: %s",
+                record.transfer_id[:16],
+                source_chain,
+                e,
+            )
 
     def _known_chains(self) -> list[str]:
         """All chain IDs this node may hold bridge state for.

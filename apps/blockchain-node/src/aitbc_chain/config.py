@@ -514,6 +514,36 @@ class ChainSettings(ConsensusConfig, InfraConfig, BridgeConfig, SyncConfig, Node
         return self
 
     @model_validator(mode="after")
+    def _assert_bridge_redrive_within_refund_age(self) -> ChainSettings:
+        """#4459: the whole release re-drive window must fit inside the refund
+        age gate.
+
+        ``_maybe_redrive_rejected_release`` resubmits a dead BRIDGE_RELEASE
+        up to ``bridge_release_redrive_max_attempts`` times spaced
+        ``bridge_release_redrive_interval_seconds`` apart (plus one
+        ``bridge_monitor_interval`` pass period for detection), and the
+        refund gate re-arms ``bridge_refund_postfinality_min_age_seconds``
+        from the last attempt. If the configured window can outlive the age
+        gate, a refund can be admitted while a re-driven credit is still in
+        flight — both can seal. Refuse the combination at startup.
+        """
+        min_age = float(getattr(self, "bridge_refund_postfinality_min_age_seconds", 3600))
+        if min_age <= 0:
+            return self
+        window = float(getattr(self, "bridge_release_redrive_max_attempts", 5)) * float(
+            getattr(self, "bridge_release_redrive_interval_seconds", 300)
+        ) + float(getattr(self, "bridge_monitor_interval", 60))
+        if window >= min_age:
+            raise ValueError(
+                f"bridge release re-drive window ({window:.0f}s = "
+                "bridge_release_redrive_max_attempts * bridge_release_redrive_interval_seconds "
+                "+ bridge_monitor_interval) must stay below "
+                f"bridge_refund_postfinality_min_age_seconds ({min_age:.0f}s) — otherwise a "
+                "refund can be admitted while a re-driven release is still pending"
+            )
+        return self
+
+    @model_validator(mode="after")
     def _warn_masked_state_transition_pins(self) -> ChainSettings:
         """Warn when an explicitly pinned rung can never take effect (#3994).
 

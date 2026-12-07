@@ -516,6 +516,10 @@ for _alert_counter in (
     "sync_reorgs_total",
     "sync_divergence_rejected_total",
     "block_version_stamp_mismatch_total",
+    # #4459: exhaustion flips the record to 'failed', dropping it off the
+    # confirmed-unsealed gauge — this counter is its only alert surface, so
+    # it must exist from process start or the first event cannot fire.
+    "bridge_finalizer_release_redrive_exhausted_total",
 ):
     metrics_registry.increment(_alert_counter, 0.0)
 
