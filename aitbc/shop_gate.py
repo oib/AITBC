@@ -24,6 +24,21 @@ lifetime and carries the secret in the ``X-Access-Secret`` header — the
 market endpoint accepts it there (query param still works for older
 callers). The client is created lazily on first use so importing this
 module never binds it to an event loop.
+
+AUDIT-VAR-LIB-SHOP-GATE-NO-SERVICE-OR-PROVIDER-BINDING-1 (#4384): a
+market-verified token used to buy work on ANY gated unit — a cheap job's
+token spent ollama/whisper/ffmpeg/hermes compute (residual of #1597 item
+6). The gate now also binds the verified job to this unit:
+
+- ``service_type`` (the offer's type, resolved market-side from the
+  priced ``SoftwareService`` row — never the caller-writable job column)
+  must be in ``SHOP_GATE_SERVICE_TYPES``, the comma-separated allowlist
+  each unit declares for what it serves (e.g. ``whisper`` on the whisper
+  unit, ``ollama,cloud_ollama`` on ollama-gate). Unset or empty refuses
+  every gated call — fail closed, same rule as the model binding.
+- ``provider_address`` must name a wallet this host signs for — the same
+  ``_provider_signing_key`` lookup billing uses — so a token minted for
+  another provider's offer cannot spend this unit's compute unbilled.
 """
 
 from __future__ import annotations
@@ -62,6 +77,11 @@ if "MARKET_VERIFY_URL" not in os.environ:
         _MARKET_VERIFY_DEFAULT,
     )
 VERIFY_TIMEOUT = float(os.environ.get("MARKET_VERIFY_TIMEOUT", "10"))
+# #4384: service_type values this unit serves — comma-separated, e.g.
+# SHOP_GATE_SERVICE_TYPES=whisper or ollama,cloud_ollama. Empty/unset
+# refuses every gated call: a unit that cannot name what it serves cannot
+# prove a job token belongs to it.
+SHOP_GATE_SERVICE_TYPES = frozenset(t.strip() for t in os.environ.get("SHOP_GATE_SERVICE_TYPES", "").split(",") if t.strip())
 # Billing reports are settlement input, not paid-work gating — a shorter
 # budget than the verify call so a slow market cannot stall job completion.
 BILLING_TIMEOUT = float(os.environ.get("MARKET_BILLING_TIMEOUT", "5"))
@@ -340,5 +360,19 @@ async def require_job_access(request: Request) -> dict[str, Any]:
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="access token not issued for this job",
+        )
+    # #4384: bind the token to THIS unit — service allowlist + provider
+    # wallet — so a cheap job's token cannot buy this unit's work.
+    service_type = job.get("service_type")
+    if not service_type or service_type not in SHOP_GATE_SERVICE_TYPES:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="access token is not for a service this unit serves",
+        )
+    provider_address = job.get("provider_address")
+    if not provider_address or _provider_signing_key(str(provider_address)) is None:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="access token is not for a provider this host signs for",
         )
     return job

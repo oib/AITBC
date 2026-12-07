@@ -36,9 +36,12 @@ def _patch_valid_job(monkeypatch) -> list[tuple[str, str]]:
 
     async def fake_verify(access_key, access_secret):
         verify_calls.append((access_key, access_secret))
-        return {"job_id": "job", "provider_address": "wallet"}
+        return {"job_id": "job", "service_type": "ffmpeg", "provider_address": "wallet"}
 
     monkeypatch.setattr(shop_gate, "_verify", fake_verify)
+    # #4384 service/provider binding — this fixture's job must pass it.
+    monkeypatch.setattr(shop_gate, "SHOP_GATE_SERVICE_TYPES", frozenset({"ffmpeg"}))
+    monkeypatch.setattr(shop_gate, "_provider_signing_key", lambda _addr: "0xkey")
     monkeypatch.setattr(ffmpeg_main, "_inflight", 0)
     return verify_calls
 

@@ -77,6 +77,9 @@ async def test_verify_response_carries_lock_and_unit_price() -> None:
     assert Decimal(str(tok["escrow_amount"])) == Decimal("2.5")
     assert Decimal(str(tok["unit_price"])) == Decimal("0.5")
     assert tok["price_unit"] == "per_audio_min"
+    # #4384: the offer's service_type rides the verify response so the shop
+    # gate can bind the token to the unit's service allowlist.
+    assert tok["service_type"] == "whisper"
 
 
 async def test_verify_response_pricing_fields_none_without_service_row() -> None:
@@ -93,6 +96,9 @@ async def test_verify_response_pricing_fields_none_without_service_row() -> None
     assert tok["escrow_amount"] is not None  # the lock is always known
     assert tok["unit_price"] is None
     assert tok["price_unit"] is None
+    # #4384: no priced row -> service_type is None, never the caller-writable
+    # job column — the gate fails closed on it.
+    assert tok["service_type"] is None
 
 
 async def test_verify_model_comes_from_offer_not_job_row() -> None:
@@ -117,7 +123,7 @@ async def test_verify_model_comes_from_offer_not_job_row() -> None:
         )
         created = await svc.create_market_job(
             {
-                "service_type": "ollama",
+                "service_type": "ffmpeg",  # caller-writable claim — the offer row says ollama
                 "model": "llama3.2:70b",  # caller-writable claim
                 "offer_id": "offer_cheap",
                 "plugin_id": "plug_cheap",
@@ -139,6 +145,8 @@ async def test_verify_model_comes_from_offer_not_job_row() -> None:
         tok = await svc.get_market_job_access_token("ak_modelbind", "sec_modelbind")
     assert tok is not None
     assert tok["model"] == "llama3.2:3b"
+    # #4384: service_type comes from the same offer row, not the job claim.
+    assert tok["service_type"] == "ollama"
 
 
 async def test_verify_model_none_without_service_row() -> None:

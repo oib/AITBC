@@ -179,9 +179,12 @@ _AUTH_HEADERS = {"X-Access-Key": "a" * 32, "X-Access-Secret": "secret", "X-Job-I
 
 def _admit_one_job(monkeypatch) -> None:
     async def fake_verify(access_key, access_secret):
-        return {"job_id": "job", "provider_address": "wallet"}
+        return {"job_id": "job", "service_type": "ffmpeg", "provider_address": "wallet"}
 
     monkeypatch.setattr(shop_gate, "_verify", fake_verify)
+    # #4384 service/provider binding — the mocked job must pass it.
+    monkeypatch.setattr(shop_gate, "SHOP_GATE_SERVICE_TYPES", frozenset({"ffmpeg"}))
+    monkeypatch.setattr(shop_gate, "_provider_signing_key", lambda _addr: "0xkey")
     monkeypatch.setattr(ffmpeg_main.app.state, "accelerator_error", None, raising=False)
     monkeypatch.setattr(ffmpeg_main, "_inflight", 0)
 

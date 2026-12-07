@@ -129,11 +129,15 @@ def client(whisper, tmp_path, monkeypatch):
     monkeypatch.setattr(whisper, "_model", _StubModel())
     # /transcribe sits behind the #803 per-job access gate; these tests are
     # about the upload bounds, not auth, so every request carries a token the
-    # patched verifier accepts for job-1.
+    # patched verifier accepts for job-1. #4384 adds the service/provider
+    # binding — configure the unit and a signable provider so the mocked
+    # job passes it.
     monkeypatch.setattr(
         "aitbc.shop_gate._verify",
-        AsyncMock(return_value={"job_id": "job-1"}),
+        AsyncMock(return_value={"job_id": "job-1", "service_type": "whisper", "provider_address": "0x" + "11" * 20}),
     )
+    monkeypatch.setattr("aitbc.shop_gate.SHOP_GATE_SERVICE_TYPES", frozenset({"whisper"}))
+    monkeypatch.setattr("aitbc.shop_gate._provider_signing_key", lambda _addr: "0xkey")
     # No `with`: the context manager runs the lifespan, which would load the model.
     return TestClient(whisper.app)
 

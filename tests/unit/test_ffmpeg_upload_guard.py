@@ -115,11 +115,15 @@ def client(ffmpeg, tmp_path, monkeypatch):
     monkeypatch.setattr(tempfile, "tempdir", str(tmp_path))
     monkeypatch.setattr(ffmpeg, "_run_cmd", _fake_run())
     # /process sits behind the #803 per-job access gate; these tests are about
-    # the upload bounds, not auth, so the verifier accepts job-1.
+    # the upload bounds, not auth, so the verifier accepts job-1. #4384 adds
+    # the service/provider binding — configure the unit and a signable
+    # provider so the mocked job passes it.
     monkeypatch.setattr(
         "aitbc.shop_gate._verify",
-        AsyncMock(return_value={"job_id": "job-1"}),
+        AsyncMock(return_value={"job_id": "job-1", "service_type": "ffmpeg", "provider_address": "0x" + "11" * 20}),
     )
+    monkeypatch.setattr("aitbc.shop_gate.SHOP_GATE_SERVICE_TYPES", frozenset({"ffmpeg"}))
+    monkeypatch.setattr("aitbc.shop_gate._provider_signing_key", lambda _addr: "0xkey")
     # Output is delivered via IPFS and the local file deleted (#799); stub the
     # pin call so no real kubo is needed.
     monkeypatch.setattr(ffmpeg, "_ipfs_add_file", lambda path, filename: "bafytestcid")
