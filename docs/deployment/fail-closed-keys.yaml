@@ -1,0 +1,105 @@
+# Fail-closed env-key manifest (#4423).
+#
+# A fail-closed key is read with an empty/unset default and the service
+# refuses work when it is empty (403/503). Such a key can ship unset while
+# health stays green and no example names it — #4413 (SHOP_GATE_SERVICE_TYPES
+# took the whole paid shop down), #4418, #4419, #4420 are the incident class.
+#
+# states:
+#   active            — enforced: every env_examples file must carry `NAME=`,
+#                       every documented_in file must name the key, and
+#                       fleet-config-check asserts presence per role.
+#   pending           — tracked but not yet provisioned (operator decision
+#                       outstanding); must name `issue:`. Not enforced.
+#   deliberately-unset — the unset state is the intended deployment; must
+#                       name `reason:`. Not enforced.
+#
+# scripts/ci/check-failclosed-keys.py enforces the active rows against this
+# repo; aitbc-ops scripts/monitoring/fleet-config-check.sh asserts fleet
+# presence for the same rows.
+version: 1
+keys:
+  - name: SHOP_GATE_SERVICE_TYPES
+    state: active
+    fails_closed: >-
+      aitbc/shop_gate.py binds paid job service types to this allowlist; an
+      empty/unset value fails closed with 403 on every paid job (#4413).
+    read_in: aitbc/shop_gate.py
+    units:
+      - aitbc-whisper.service
+      - aitbc-ffmpeg.service
+      - aitbc-hermes-agent.service
+      - aitbc-ollama-gate.service
+    env_examples:
+      - apps/whisper/whisper.env.example
+      - apps/ffmpeg/ffmpeg.env.example
+      - apps/hermes_agent/hermes.env.example
+      - apps/ollama_gate/ollama-gate.env.example
+    fleet_check: >-
+      aitbc-ops scripts/monitoring/fleet-config-check.sh — set and identical
+      across the four shop units on shop-role hosts (node2).
+    incident: "#4413"
+
+  - name: ENERGY_OPERATOR_ADDRESS
+    state: active
+    fails_closed: >-
+      protected energy-escrow creates fail closed (503) when unset; a
+      wrong-but-set address fails closed differently (422 per quote) (#4418).
+    read_in: apps/blockchain-node/src/aitbc_chain/rpc/escrow_routes.py
+    units:
+      - aitbc-blockchain-rpc.service
+      - aitbc-blockchain-rpc-island*.service
+    documented_in: docs/deployment/environment-configuration.md
+    fleet_check: >-
+      covered — fleet-config-check.sh ENERGY_OPERATOR_ADDRESS block asserts
+      set + running-env match + fleet-wide identity + coordinator-signer
+      equality on every aitbc-blockchain-rpc* unit (aitbc-ops af31318).
+    incident: "#4418"
+
+  - name: AGENT_ECONOMICS_OPERATOR_ADDRESS
+    state: active
+    fails_closed: >-
+      agent-economics operator routes 503 when unset
+      (rpc/agent_economics_auth.py operator_address()).
+    read_in: apps/blockchain-node/src/aitbc_chain/rpc/agent_economics_auth.py
+    units:
+      - aitbc-blockchain-rpc.service
+      - aitbc-blockchain-rpc-island*.service
+    documented_in: docs/deployment/environment-configuration.md
+    fleet_check: >-
+      fleet-config-check.sh — same rpc* presence contract as
+      ENERGY_OPERATOR_ADDRESS (added under #4423).
+    incident: "#4418"
+
+  - name: POOLHUB_MINER_REGISTRATION_KEY
+    state: pending
+    issue: "#4419"
+    fails_closed: >-
+      pool-hub first-time miner registration gate; unset refuses
+      registration (#4419 — operator decides whether live registration
+      should be open).
+    read_in: apps/pool-hub/src/poolhub/app/routers/miners.py
+    units:
+      - aitbc-pool-hub.service
+    fleet_check: pending operator provisioning decision (#4419).
+
+  - name: EDGE_ESCROW_PROVIDER_WALLET
+    state: pending
+    issue: "#4420"
+    fails_closed: >-
+      edge refuses paid escrow work when the provider wallet policy is
+      unset (#4420).
+    read_in: apps/edge/src/aitbc_edge/routers/serve.py
+    units:
+      - aitbc-edge.service
+    fleet_check: pending operator rollout (#4420).
+
+  - name: EDGE_MIN_ESCROW_AIT
+    state: pending
+    issue: "#4420"
+    fails_closed: >-
+      edge minimum-escrow floor; unset refuses paid escrow work (#4420).
+    read_in: apps/edge/src/aitbc_edge/routers/serve.py
+    units:
+      - aitbc-edge.service
+    fleet_check: pending operator rollout (#4420).
