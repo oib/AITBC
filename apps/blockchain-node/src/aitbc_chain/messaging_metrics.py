@@ -115,6 +115,43 @@ def note_read_client_error(route: str) -> None:
     read_client_errors_total.labels(route).inc()
 
 
+#: Fixed ``route`` label domain for the /rpc/messaging/* read counters —
+#: the ``@_observed("...")`` decorators in ``rpc/messaging.py``. Kept here
+#: (not in the router) so the metric module owns its label universe; a
+#: test pins the two sets equal.
+READ_ROUTES: tuple[str, ...] = (
+    "state",
+    "stats",
+    "topics",
+    "messages",
+    "votes",
+    "moderation",
+    "reputation",
+    "get",
+    "search",
+    "dm_inbox",
+    "dm_key",
+)
+
+
+def preinitialise_messaging_read_series() -> None:
+    """#4457: materialise every route child at 0 at import.
+
+    ``prometheus_client`` only creates a labelled child on first
+    ``.labels()`` — a counter born at 1 on its first event is invisible
+    to ``rate``/``increase`` (Prometheus cannot count a series' first
+    sample), so the first read error per route would never alert. Same
+    pattern as ``escrow_relay_metrics.preinitialise_escrow_relay_series``.
+    """
+    for route in READ_ROUTES:
+        reads_total.labels(route)
+        read_errors_total.labels(route)
+        read_client_errors_total.labels(route)
+
+
+preinitialise_messaging_read_series()
+
+
 def checkpoint_for(index_height: int) -> int:
     """Last full checkpoint at or below the index height."""
     return max(0, (index_height // CHECKPOINT_INTERVAL) * CHECKPOINT_INTERVAL)
