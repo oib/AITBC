@@ -47,6 +47,7 @@ from ..gates import (
 )
 from ..services.market_service import (
     AccessKeyConflict,
+    JobProviderBindingError,
     MarketService,
     ShopTokenOfferUnresolvable,
     _secret_matches,
@@ -228,6 +229,10 @@ async def create_market_job(
         # names resolves no software service, so verify could never answer
         # provider_address/service_type. 422, not 400: the buyer must fix
         # the offer reference, not the request shape.
+        return JSONResponse(status_code=422, content={"error": str(e)})
+    except JobProviderBindingError as e:
+        # #4458: a token job bound to an offer must name the offer's
+        # provider — semantically unprocessable, not a malformed request.
         return JSONResponse(status_code=422, content={"error": str(e)})
     except ValueError as e:
         logger.info("Rejecting market job creation: %s", e)

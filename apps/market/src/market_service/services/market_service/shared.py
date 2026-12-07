@@ -710,12 +710,40 @@ def escrow_addresses_match(left: Any, right: Any) -> bool:
         return str(left).strip().lower() == str(right).strip().lower()
 
 
+async def offer_provider_address(session: Any, offer_id: Any) -> str | None:
+    """#4458: the offer-listed provider a market job's escrow must pay.
+
+    ``MarketJob.provider_address`` is caller-writable at creation, so it
+    cannot decide who a locked escrow settles to. When ``offer_id``
+    resolves to exactly one local ``SoftwareService`` row (the same
+    offer_id/plugin_id lookup ``_offer_price_floor`` uses), that row's
+    ``provider_address`` is the authority. On-chain-only offers have no
+    local row and ambiguous duplicates resolve to None — callers then
+    keep the job column. Lookup failures degrade to None like
+    ``_offer_provider_address``: a hiccup must not break paid work.
+    """
+    if not offer_id:
+        return None
+    try:
+        stmt = select(SoftwareService).where(
+            (SoftwareService.offer_id == str(offer_id)) | (SoftwareService.plugin_id == str(offer_id))
+        )
+        services = (await session.execute(stmt)).scalars().all()
+    except _OPS_ERRORS as e:
+        logger.warning("Offer provider lookup failed for %s: %s", offer_id, e)
+        return None
+    if len(services) != 1:
+        return None
+    return services[0].provider_address or None
+
+
 def locked_escrow_matches(
     escrow: dict[str, Any],
     *,
     amount: Any,
     buyer_address: Any,
     provider_address: Any,
+    provider_required: bool = False,
 ) -> bool:
     """Bool form of the market escrow proof, shared by every caller.
 
@@ -724,6 +752,12 @@ def locked_escrow_matches(
     to the payment amount (skipped when the row carries no amount), and
     buyer/provider party binding where both sides name them. A mismatch
     denies (False) rather than raising, for read-only verify paths.
+
+    #4458: ``provider_required`` makes an absent ``provider`` field a
+    mismatch instead of a skip — callers pass it when the expected
+    provider comes from the offer's ``SoftwareService`` row, where the
+    lock MUST name the payee (an offer-bound lock with no provider is
+    not a valid settlement target).
     """
     state = str(escrow.get("state") or "").lower()
     if state not in ESCROW_LOCKED_STATES:
@@ -737,8 +771,13 @@ def locked_escrow_matches(
             return False
         if not locked.is_finite() or not expected.is_finite() or locked != expected:
             return False
-    for field, expected_addr in (("buyer", buyer_address), ("provider", provider_address)):
+    for field, expected_addr, required in (
+        ("buyer", buyer_address, False),
+        ("provider", provider_address, provider_required),
+    ):
         actual = escrow.get(field)
+        if required and not actual:
+            return False
         if actual and expected_addr and not escrow_addresses_match(actual, expected_addr):
             return False
     return True
