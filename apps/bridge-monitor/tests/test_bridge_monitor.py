@@ -73,6 +73,10 @@ def monitor(tmp_path, monkeypatch):
 
     with patch("bridge_monitor.main.EthereumRPCClient"), patch("bridge_monitor.main.get_price_oracle"):
         m = BridgeMonitor()
+    # #4381: an unreadable payout balance now defers payouts instead of
+    # paying uncapped — tests not about the cap/float paths get a readable
+    # float by default; cap tests patch _payout_wallet_balance explicitly.
+    m._payout_wallet_balance = lambda: 10**15
     return m
 
 
@@ -1386,9 +1390,11 @@ class TestPayoutHardening:
         assert "cap" in (dep["error_message"] or "")
         build.assert_not_called()
 
-    def test_cap_rpc_failure_fails_open(self, monitor):
-        """Balance unreadable → no cap verdict; payout proceeds (the float
-        check's warning covers the visibility loss)."""
+    def test_cap_balance_unknown_defers_without_cap(self, monitor):
+        """#4381: balance unreadable and no absolute cap → the fraction cap
+        cannot be evaluated, so the payout defers to PENDING_RETRY instead
+        of paying uncapped."""
+        from bridge_monitor.storage import get_deposit
 
         with (
             patch.object(monitor, "parse_ait_recipient", return_value="0x" + "d" * 40),
@@ -1396,10 +1402,15 @@ class TestPayoutHardening:
             patch.object(monitor, "_payout_wallet_balance", return_value=None),
             patch.object(monitor, "_payout_in_flight", return_value=False),
             patch.object(monitor, "_submit_payout", return_value=True) as submit,
+            patch.object(monitor, "_build_signed_transfer") as build,
         ):
             monitor.process_deposit("0xcap4", "0xfrom", Decimal("0.01"), "0xdata")
 
-        submit.assert_called_once()
+        submit.assert_not_called()
+        build.assert_not_called()
+        dep = get_deposit("0xcap4")
+        assert dep["status"] == BridgeDepositStatus.PENDING_RETRY.value
+        assert "cap unevaluated" in (dep["error_message"] or "")
 
     def test_absolute_cap_bites_below_fraction(self, monitor):
         """BRIDGE_MAX_PAYOUT_AIT=10 vs 1000-AIT float: a 100-AIT payout is
@@ -2595,14 +2606,15 @@ class TestNonFinitePayoutCaps2822:
 
         m = self._make_monitor(tmp_path, monkeypatch)
         m.max_payout_ait = Decimal("Infinity")
-        # Balance unreadable: the absolute cap is skipped (non-finite), the
-        # fraction check fails open — the point is no OverflowError escapes.
+        # Balance unreadable and no effective absolute cap: the verdict is
+        # "unknown" (#4381 — defer, not pay uncapped); the point is no
+        # OverflowError escapes either way.
         with patch.object(m, "_payout_wallet_balance", return_value=None):
-            exceeded, _ = m._exceeds_payout_cap(Decimal("1"))
-        assert exceeded is False
+            verdict, _ = m._exceeds_payout_cap(Decimal("1"))
+        assert verdict == "unknown"
         with patch.object(m, "_payout_wallet_balance", return_value=ait_to_units(1000)):
-            exceeded, _ = m._exceeds_payout_cap(Decimal("1"))
-        assert exceeded is False
+            verdict, _ = m._exceeds_payout_cap(Decimal("1"))
+        assert verdict == "ok"
 
 
 class TestTxHashCaseDedupe2823:

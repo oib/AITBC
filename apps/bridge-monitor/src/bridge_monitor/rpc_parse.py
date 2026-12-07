@@ -15,7 +15,8 @@ The failure direction matters per call site:
 - ``_account_nonce`` feeds the abandon proof — a fabricated 0 reads as
   "nonce not passed" and refuses the abandon (fail-closed).
 - ``_payout_wallet_balance`` feeds the payout cap — a fabricated 0 reads
-  as "balance unknown/empty" and blocks payouts (fail-closed).
+  as "balance unknown" and defers payouts to PENDING_RETRY (fail-closed,
+  #4381; an absolute BRIDGE_MAX_PAYOUT_AIT still bounds them).
 
 All three must agree on what "malformed" means so a response that one
 path rejects cannot be silently reinterpreted by another.
