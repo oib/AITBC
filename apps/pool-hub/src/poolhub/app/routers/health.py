@@ -12,6 +12,7 @@ from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from poolhub.repositories.miner_repository import MinerRepository
+from poolhub.settings import settings
 
 from ..deps import db_session_dep, redis_dep
 from ..prometheus import miners_online_gauge
@@ -105,4 +106,7 @@ async def health_endpoint(
         db_error=db_error,
         redis_error=redis_error,
         miners_error=miners_error,
+        # #4419: "configured" means first-time registration is key-gated;
+        # "unconfigured" means it 503s — a node that cannot admit miners.
+        miner_registration="configured" if settings.miner_registration_key else "unconfigured",
     )

@@ -2235,6 +2235,17 @@
               }
             ],
             "title": "Miners Error"
+          },
+          "miner_registration": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Miner Registration"
           }
         },
         "type": "object",

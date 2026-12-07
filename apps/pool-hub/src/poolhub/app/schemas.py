@@ -66,6 +66,11 @@ class HealthResponse(BaseModel):
     db_error: str | None = None
     redis_error: str | None = None
     miners_error: str | None = None
+    # #4419: first-time POST /v1/miners/register 503s when
+    # POOLHUB_MINER_REGISTRATION_KEY is unset — surface that on /health so a
+    # node that cannot admit new miners does not look healthy. Never carries
+    # the key value itself.
+    miner_registration: str | None = None
 
 
 class MetricsResponse(BaseModel):
