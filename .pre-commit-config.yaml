@@ -331,6 +331,31 @@ repos:
         pass_filenames: false
         always_run: true
         stages: [pre-push]
+  # Fail-open blocker-check ratchet (#4423) — AST scan for blocker-named
+  # functions whose except handler returns falsy (the #4379 shape), gated
+  # on a baseline so the known candidates triage down without blocking.
+  # Repo-wide scan, so pre-push like the other ratchets.
+  - repo: local
+    hooks:
+      - id: failopen-guards
+        name: failopen-guards-ratchet
+        entry: python3 scripts/ci/check-failopen-guards.py
+        language: system
+        pass_filenames: false
+        always_run: true
+        stages: [pre-push]
+  # Fail-closed env-key manifest gate (#4423) — every active row in
+  # docs/deployment/fail-closed-keys.yaml must be carried by its env
+  # examples / docs; the ops fleet-config-check asserts fleet presence.
+  - repo: local
+    hooks:
+      - id: failclosed-keys
+        name: failclosed-keys-manifest
+        entry: python3 scripts/ci/check-failclosed-keys.py
+        language: system
+        pass_filenames: false
+        always_run: true
+        stages: [pre-push]
   # Module-size ceiling ratchet (#1860) — same baseline+delta shape as c901.
   # Fails on NEW tracked .py files over 2000 lines and on growth of the
   # grandfathered offenders in scripts/ci/module-size-baseline.txt.
