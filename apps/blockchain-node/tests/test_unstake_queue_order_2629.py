@@ -31,7 +31,7 @@ from sqlmodel.pool import StaticPool
 from aitbc_chain.base_models import Stake, Transaction, _to_ait_address
 from aitbc_chain.config import settings
 from aitbc_chain.metadata import chain_metadata
-from aitbc_chain.mempool_common import MempoolEntry
+from aitbc_chain.mempool import get_mempool
 from aitbc_chain.models import Account
 from aitbc_chain.rpc import staking
 
@@ -196,18 +196,8 @@ async def test_unstake_withdrawn_with_pending_release_stays_refused(rpc_db):
     engine, queued, _monkeypatch = rpc_db
     _seed_account(engine)
     stake_id = _seed_matured_stake(engine, status="withdrawn")
-    with Session(engine) as session:
-        session.add(
-            MempoolEntry(
-                chain_id=CHAIN,
-                tx_hash="0x" + "ee" * 32,
-                content=json.dumps({"type": "STAKE_RELEASE", "payload": {"stake_id": str(stake_id)}}),
-                fee=0,
-                size_bytes=1,
-                received_at=1.0,
-            )
-        )
-        session.commit()
+    # #4379: pending copies live in the active mempool, not chain.db.
+    get_mempool().add({"type": "STAKE_RELEASE", "payload": {"stake_id": str(stake_id)}}, chain_id=CHAIN)
     queued.clear()
 
     with pytest.raises(HTTPException) as exc:
@@ -257,18 +247,8 @@ async def test_unstake_active_with_pending_release_refuses_without_queue(rpc_db)
     engine, queued, _monkeypatch = rpc_db
     _seed_account(engine)
     stake_id = _seed_matured_stake(engine)
-    with Session(engine) as session:
-        session.add(
-            MempoolEntry(
-                chain_id=CHAIN,
-                tx_hash="0x" + "bb" * 32,
-                content=json.dumps({"type": "STAKE_RELEASE", "payload": {"stake_id": str(stake_id)}}),
-                fee=0,
-                size_bytes=1,
-                received_at=1.0,
-            )
-        )
-        session.commit()
+    # #4379: pending copies live in the active mempool, not chain.db.
+    get_mempool().add({"type": "STAKE_RELEASE", "payload": {"stake_id": str(stake_id)}}, chain_id=CHAIN)
     queued.clear()
 
     with pytest.raises(HTTPException) as exc:

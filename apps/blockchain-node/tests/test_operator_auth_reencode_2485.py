@@ -25,12 +25,12 @@ from typing import Any
 import pytest
 from eth_keys import keys
 from eth_utils import keccak
-from sqlalchemy import create_engine, text
+from sqlalchemy import create_engine
 from sqlalchemy.pool import StaticPool
 from sqlmodel import Session
 
 from aitbc_chain.base_models import Account, Transaction
-from aitbc_chain.mempool_common import MempoolEntry
+from aitbc_chain.mempool import get_mempool
 from aitbc_chain.metadata import chain_metadata
 from aitbc_chain.protocol_escrow import bounty_escrow_address
 from aitbc_chain.rpc.transactions import _validate_transaction_admission
@@ -131,25 +131,9 @@ def _seal_tx(session: Session, tx: dict[str, Any], tx_hash: str = "0xsealed", he
 
 
 def _add_mempool_row(session: Session, tx: dict[str, Any], tx_hash: str = "0xpending") -> None:
-    session.exec(
-        text(
-            "CREATE TABLE IF NOT EXISTS mempool (chain_id TEXT NOT NULL, tx_hash TEXT NOT NULL, "
-            "content TEXT NOT NULL, fee BIGINT DEFAULT 0, size_bytes INTEGER DEFAULT 0, "
-            "received_at DOUBLE PRECISION NOT NULL, sender TEXT, nonce INTEGER, signed BOOLEAN, "
-            "PRIMARY KEY (chain_id, tx_hash))"
-        )
-    )
-    session.add(
-        MempoolEntry(
-            chain_id=CHAIN,
-            tx_hash=tx_hash,
-            content=json.dumps(tx, sort_keys=True),
-            fee=0,
-            size_bytes=0,
-            received_at=1.0,
-        )
-    )
-    session.commit()
+    """#4379: pending copies live in the active mempool (``get_mempool()``),
+    not the chain.db ``mempool`` table the probes used to read."""
+    get_mempool().add(dict(tx), chain_id=CHAIN, tx_hash=tx_hash)
 
 
 # --- re-encoded signature replay: sealed side ---

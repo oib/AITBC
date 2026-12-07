@@ -29,7 +29,7 @@ from sqlalchemy.orm import sessionmaker
 
 from aitbc_chain.base_models import AgentStakeRecord, Transaction, _to_ait_address
 from aitbc_chain.metadata import chain_metadata
-from aitbc_chain.mempool_common import MempoolEntry
+from aitbc_chain.mempool import get_mempool
 from aitbc_chain.rpc import agent_staking
 
 CHAIN = "test"
@@ -120,18 +120,9 @@ def _seed_tx(engine, *, tx_type: str, payload: dict[str, Any], recipient: str | 
 
 
 def _seed_pending_release(engine, *, to: str) -> None:
-    with Session(engine) as session:
-        session.add(
-            MempoolEntry(
-                chain_id=CHAIN,
-                tx_hash="0x" + "88" * 32,
-                content=json.dumps({"type": "STAKE_RELEASE", "to": to, "payload": {"agent_stake_id": SID}}),
-                fee=0,
-                size_bytes=1,
-                received_at=1.0,
-            )
-        )
-        session.commit()
+    """#4379: pending copies live in the active mempool (``get_mempool()``),
+    not the chain.db ``mempool`` table the probes used to read."""
+    get_mempool().add({"type": "STAKE_RELEASE", "to": to, "payload": {"agent_stake_id": SID}}, chain_id=CHAIN)
 
 
 def _stake_row(engine) -> AgentStakeRecord:

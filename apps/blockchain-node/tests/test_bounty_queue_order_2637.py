@@ -27,6 +27,7 @@ from sqlmodel.pool import StaticPool
 
 from aitbc_chain.base_models import BountyContract, BountySubmissionRecord, Transaction, _to_ait_address
 from aitbc_chain.config import settings
+from aitbc_chain.mempool import get_mempool
 from aitbc_chain.metadata import chain_metadata
 from aitbc_chain.models import Account
 from aitbc_chain.rpc import bounty
@@ -274,28 +275,12 @@ async def test_verify_idempotent_does_not_double_queue(rpc_db):
     queued.clear()
 
     # The stub records but does not persist a mempool row, so simulate the
-    # pending copy the heal check would see by checking the sealed path is
-    # not hit either — instead assert the response stays plain idempotent
-    # when a pending entry exists. Seed a MempoolEntry carrying the payout.
-    from aitbc_chain.mempool_common import MempoolEntry
-
-    with Session(engine) as session:
-        session.add(
-            MempoolEntry(
-                chain_id=CHAIN,
-                tx_hash="0x" + "ee" * 32,
-                content=json.dumps(
-                    {
-                        "type": "BOUNTY_PAYOUT",
-                        "payload": {"bounty_id": "b-h2", "submission_id": "sub-h2"},
-                    }
-                ),
-                fee=0,
-                size_bytes=1,
-                received_at=1.0,
-            )
-        )
-        session.commit()
+    # pending copy the heal check would see — #4379: pending copies live in
+    # the active mempool (``get_mempool()``), not the chain.db table.
+    get_mempool().add(
+        {"type": "BOUNTY_PAYOUT", "payload": {"bounty_id": "b-h2", "submission_id": "sub-h2"}},
+        chain_id=CHAIN,
+    )
 
     result = _verify("b-h2", "sub-h2")
     assert result["success"] is True
