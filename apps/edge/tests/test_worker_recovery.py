@@ -136,6 +136,49 @@ async def test_execute_and_store_keeps_cancelled_status(monkeypatch, engine):
         assert results[0].status == "completed"
 
 
+@pytest.mark.asyncio
+async def test_execute_and_store_refuses_pre_cancelled(monkeypatch, engine):
+    """#4403: a cancel committed between the queue poll and the claim must
+    win — the worker stops instead of running the request anyway."""
+    _patch_sessions(monkeypatch, engine, worker_mod)
+    await _add_request(engine, "req-pre-cancel", "cancelled")
+    called = []
+
+    async def _never(request):
+        called.append(request.request_id)
+        return {}, {}, 0.0, True, None
+
+    monkeypatch.setattr(worker_mod, "_execute_request", _never)
+    await _execute_and_store("req-pre-cancel")
+
+    assert called == []
+    assert (await _get_request(engine, "req-pre-cancel")).status == "cancelled"
+    async with AsyncSession(engine) as session:
+        results = (
+            (await session.execute(select(ComputeResult).where(ComputeResult.request_id == "req-pre-cancel"))).scalars().all()
+        )
+        assert results == []
+
+
+@pytest.mark.asyncio
+async def test_execute_and_store_refuses_already_running(monkeypatch, engine):
+    """#4403: the claim is strictly queued->running — a row another worker
+    already claimed is not executed twice."""
+    _patch_sessions(monkeypatch, engine, worker_mod)
+    await _add_request(engine, "req-running", "running")
+    called = []
+
+    async def _never(request):
+        called.append(request.request_id)
+        return {}, {}, 0.0, True, None
+
+    monkeypatch.setattr(worker_mod, "_execute_request", _never)
+    await _execute_and_store("req-running")
+
+    assert called == []
+    assert (await _get_request(engine, "req-running")).status == "running"
+
+
 # ---------------------------------------------------------------------------
 # #1641 — expired ComputeResult rows are purged
 # ---------------------------------------------------------------------------

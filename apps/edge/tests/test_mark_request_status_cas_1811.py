@@ -83,3 +83,24 @@ async def test_stale_failed_mark_does_not_regress_cancelled(monkeypatch, engine)
     assert await _mark_request_status("req-cancel", "failed", error="stale") is False
     row = await _get(engine, "req-cancel")
     assert row.status == "cancelled"
+
+
+@pytest.mark.asyncio
+async def test_from_statuses_scopes_the_queued_to_running_claim(monkeypatch, engine) -> None:
+    """#4403: the worker's claim passes ``("queued",)`` — a row already
+    running or cancelled loses instead of being overwritten."""
+    _patch_sessions(monkeypatch, engine)
+    await _add(engine, "req-q", "queued")
+    await _add(engine, "req-r", "running")
+    await _add(engine, "req-c", "cancelled")
+
+    assert await _mark_request_status("req-q", "running", from_statuses=("queued",)) is True
+    assert (await _get(engine, "req-q")).status == "running"
+    assert await _mark_request_status("req-r", "running", from_statuses=("queued",)) is False
+    assert (await _get(engine, "req-r")).status == "running"
+    assert await _mark_request_status("req-c", "running", from_statuses=("queued",)) is False
+    assert (await _get(engine, "req-c")).status == "cancelled"
+
+    # The default still admits every active state for terminal markers.
+    assert await _mark_request_status("req-r", "failed", error="boom") is True
+    assert (await _get(engine, "req-r")).status == "failed"
