@@ -131,10 +131,25 @@ setup_cors(app, allow_origins=settings.cors_origins)
 app.add_middleware(RequestValidationMiddleware, max_request_size=10 * 1024 * 1024)
 
 
+def _payment_policy_state() -> str:
+    """#4420: paid-compute admission state for /health, without leaking values.
+
+    ``/v1/serve/requests`` 503s "Edge payment policy is not configured" when
+    payment verification is on but either escrow key is unset — surfacing that
+    on /health lets monitoring alert before customers hit it. The provider
+    wallet is a payment destination and never leaves the service.
+    """
+    if not settings.require_payment_verification:
+        return "disabled"
+    if settings.edge_escrow_provider_wallet and settings.edge_min_escrow_ait is not None:
+        return "configured"
+    return "unconfigured"
+
+
 @app.get("/health")
 def health_check() -> dict[str, str]:
     """Health check endpoint"""
-    return create_simple_health_response("edge-api", version="0.1.0")
+    return create_simple_health_response("edge-api", version="0.1.0", payment_policy=_payment_policy_state())
 
 
 @app.get("/ready", response_model=None)

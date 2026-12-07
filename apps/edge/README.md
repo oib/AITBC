@@ -62,6 +62,7 @@ Paid compute admission is read-only validation before a request is enqueued; it 
 - Neither setting has a default. Paid compute returns HTTP 503 if either is missing or the provider wallet is malformed. An invalid floor is rejected when settings load.
 - The caller needs a signed JWT `wallet` claim matching the escrow buyer. That claim must come from wallet-authenticated agent login or another trusted issuer; Edge only consumes the verified claim.
 - `expected_amount` remains an optional caller-declared ceiling checked in addition to the operator floor. It cannot reduce or bypass `EDGE_MIN_ESCROW_AIT`.
+- `/health` reports the admission state as `payment_policy`: `configured`, `unconfigured` (verification on but a key is missing — paid requests 503), or `disabled` (`REQUIRE_PAYMENT_VERIFICATION=false`). The provider wallet value is never exposed. `apps/edge/edge.env.example` documents the full env file.
 
 ## Registered GPU inventory
 
