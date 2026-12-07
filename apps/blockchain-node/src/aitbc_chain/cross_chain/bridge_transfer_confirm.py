@@ -17,7 +17,7 @@ from ..state.state_transition import block_scoped_preregistered_for_next_block
 from ..logger import get_logger
 from ..models import Account, CrossChainTransfer, Transaction
 from .bridge_base import BridgeBase, _OPS_ERRORS
-from .bridge_transfer_reconcile import _parse_iso8601
+from .bridge_transfer_reconcile import _parse_iso8601, _remote_api_headers
 from .bridge_types import BridgeStatus, BridgeTransfer
 
 logger = get_logger(__name__)
@@ -492,18 +492,224 @@ class BridgeTransferConfirmMixin(BridgeBase):
                 raise ValueError(f"Refund not allowed yet: {elapsed:.0f}s since lock, minimum delay is {refund_delay}s")
 
     def _check_refund_postfinality_age(self, record: CrossChainTransfer) -> None:
-        """Enforce ``bridge_refund_postfinality_min_age_seconds`` on confirmed transfers (#2289)."""
+        """Enforce ``bridge_refund_postfinality_min_age_seconds`` on confirmed transfers (#2289).
+
+        #4459: the age is counted from ``max(confirm_time,
+        release_last_attempt_at)`` — a rejected BRIDGE_RELEASE is re-driven
+        for up to ``bridge_release_redrive_max_attempts`` spaced attempts,
+        and ``_refund_release_evidence`` sees only SEALED releases, so a
+        refund admitted while a re-driven credit is still pending can
+        double-pay with it. Each re-drive re-arms the gate: while attempts
+        keep firing the last-attempt stamp stays fresher than the age gate
+        and the refund stays refused; once the credit seals the sealed-
+        release evidence check refuses it outright.
+        """
         min_age = int(getattr(settings, "bridge_refund_postfinality_min_age_seconds", 3600))
         if min_age <= 0:
             return
         confirmed_at = record.confirm_time or record.lock_time or datetime.now(UTC)
         if confirmed_at.tzinfo is None:
             confirmed_at = confirmed_at.replace(tzinfo=UTC)
+        last_attempt = self._freshest_release_attempt_at(record)
+        if last_attempt is not None:
+            if last_attempt.tzinfo is None:
+                last_attempt = last_attempt.replace(tzinfo=UTC)
+            confirmed_at = max(confirmed_at, last_attempt)
         elapsed = (datetime.now(UTC) - confirmed_at).total_seconds()
         if elapsed < min_age:
             raise ValueError(
                 f"Transfer confirmed too recently to refund: {elapsed:.0f}s since confirm, minimum age is {min_age}s"
             )
+
+    def _freshest_release_attempt_at(self, record: CrossChainTransfer) -> datetime | None:
+        """#4459: freshest BRIDGE_RELEASE re-drive stamp visible to this node.
+
+        The re-drive stamps live on the TARGET-chain row; the source row
+        only carries them via the finalizer's best-effort mirror. When this
+        node also hosts the target store, read the stamp directly so a
+        failed or not-yet-run mirror cannot reopen the double-pay window.
+        Store errors propagate — same fail-closed posture as the sealed-
+        release evidence check that runs immediately after this gate.
+        """
+        freshest = record.release_last_attempt_at
+        target = record.target_chain
+        if not target or not self._chain_db_ready(target):
+            return freshest
+        with self._session_for(target) as t_session:
+            t_record = t_session.get(CrossChainTransfer, record.transfer_id)
+        t_last = t_record.release_last_attempt_at if t_record is not None else None
+        if t_last is None:
+            return freshest
+
+        def _norm(dt: datetime) -> datetime:
+            return dt if dt.tzinfo is not None else dt.replace(tzinfo=UTC)
+
+        if freshest is None or _norm(t_last) > _norm(freshest):
+            return t_last
+        return freshest
+
+    def _fetch_remote_tx(self, base_url: str, target: str, tx_hash: str) -> dict[str, Any] | str | None:
+        """GET ``{base}/rpc/transaction/{hash}?chain_id={target}``.
+
+        Returns the row dict, ``"absent"`` on a definitive HTTP 404 (the
+        target's own node has neither a sealed row nor a pooled entry),
+        or None on any other failure — unreachable and unparseable are
+        "cannot tell", never "absent".
+        """
+        import httpx
+
+        try:
+            with httpx.Client(timeout=5.0, headers=_remote_api_headers()) as client:
+                resp = client.get(
+                    f"{base_url}/rpc/transaction/{tx_hash}",
+                    params={"chain_id": target},
+                )
+        # remote evidence is strictly best-effort
+        except Exception:  # noqa: BLE001
+            return None
+        if resp.status_code == 404:
+            return "absent"
+        if resp.status_code != 200:
+            return None
+        try:
+            data = resp.json()
+        except Exception:  # noqa: BLE001
+            return None
+        return data if isinstance(data, dict) else None
+
+    def _remote_release_tx_verdict(self, base: str, target: str, tx_hash: str) -> str:
+        """Remote half of the liveness probe: ``"live"`` / ``"clear"`` / ``"unknown"``.
+
+        ``"absent"`` (definitive 404 on the target's own node) and a sealed
+        row both clear the *liveness* probe — the sealed-evidence check owns
+        the sealed verdict. ``None`` from the fetch is "cannot tell".
+        """
+        row = self._fetch_remote_tx(base, target, tx_hash)
+        if row == "absent":
+            return "clear"
+        if row is None:
+            return "unknown"
+        if isinstance(row, dict) and (row.get("state") == "pending" or str(row.get("status") or "").lower() == "rejected"):
+            return "live"
+        return "clear"
+
+    def _local_release_tx_live(self, target: str, tx_hash: str) -> str:
+        """``"live"`` / ``"clear"`` / ``"unknown"`` from this node's gossip-fed mempool."""
+        try:
+            from ..mempool import compute_tx_hash, get_mempool
+
+            for entry in get_mempool().list_transactions(chain_id=target):
+                entry_hash = getattr(entry, "tx_hash", None)
+                if entry_hash == tx_hash:
+                    return "live"
+                content = getattr(entry, "content", entry)
+                if entry_hash is None and isinstance(content, dict) and compute_tx_hash(content) == tx_hash:
+                    return "live"
+        except _OPS_ERRORS:
+            return "unknown"
+        return "clear"
+
+    def _target_release_tx_live(self, target: str, tx_hash: str, hosted: bool) -> str:
+        """``"live"`` / ``"clear"`` / ``"unknown"`` for the deterministic release hash.
+
+        The surfaces every host shares: the target chain's own tx view
+        (``/rpc/transaction/{hash}`` via ``CHAIN_SYNC_SOURCES`` — pending or
+        rejected each mean the credit is alive or re-drivable) and, when
+        this node hosts the target, its gossip-fed mempool. ``"unknown"``
+        is reserved for store-less hosts whose remote lookup failed — a
+        store-ful host keeps its local evidence and answers ``"clear"``.
+        """
+        base = self._remote_transfer_base(target)
+        if base:
+            remote = self._remote_release_tx_verdict(base, target, tx_hash)
+            if remote == "live" or not hosted:
+                return remote
+            # hosted + clear/unknown: the local mempool is still authoritative.
+        elif not hosted:
+            # No mapping: the documented store-less time gates apply.
+            return "clear"
+        return self._local_release_tx_live(target, tx_hash)
+
+    def _check_refund_release_liveness(self, record: CrossChainTransfer) -> None:
+        """#4459 rework: refuse while the deterministic release credit may
+        still seal — on evidence every host shares, not node-local stamps.
+
+        ``cross_chain_transfer`` rows and ``release_*`` stamps are
+        node-local: host A's re-drive never reaches host B's stores, and
+        once the re-driven hash is gossip-visible every OTHER host's
+        finalizer returns before stamping its own row — so in the normal
+        multi-host outcome only the re-driving host carries fresh stamps
+        and B's age gate counted from ``confirm_time`` alone. The refund
+        gate therefore probes what the fleet shares:
+
+        - the target chain's own tx view (``/rpc/transaction/{hash}`` via
+          ``CHAIN_SYNC_SOURCES``, or this node's gossip-fed mempool when it
+          hosts the target): ``pending`` or ``rejected`` means the credit
+          is live or re-drivable;
+        - this node's target-store record: a non-terminal row whose release
+          path can still re-drive with attempts remaining means the retry
+          program is still armed — every host runs its own finalizer, so
+          B's own armed state is the fleet-relevant lower bound. The
+          path guard mirrors the finalizer's (#4460): a ``legacy`` stamp —
+          or a pre-stamp row whose BRIDGE_RELEASE anchor persisted
+          ``value=0`` — is never re-driven, so a dead legacy credit stays
+          gauge-only rather than wedging the refund.
+        """
+        target = record.target_chain
+        tx_hash = record.target_tx_hash
+        if not target or not tx_hash:
+            return
+        hosted = self._chain_db_ready(target)
+        live = self._target_release_tx_live(target, tx_hash, hosted)
+        if live == "live":
+            raise ValueError(
+                f"Transfer {record.transfer_id} has a live BRIDGE_RELEASE credit on {target} "
+                "(pending or previously rejected) — refusing refund that could double-pay"
+            )
+        if live == "unknown":
+            raise ValueError(
+                f"Cannot verify release liveness for transfer {record.transfer_id} on {target}: "
+                "the target chain's tx view is unreachable — refusing refund fail-closed"
+            )
+        if not hosted:
+            return
+        with self._session_for(target) as t_session:
+            t_record = t_session.get(CrossChainTransfer, record.transfer_id)
+            if t_record is None or t_record.status in ("completed", "failed", "refunded"):
+                return
+            if self._release_redrive_armed(t_session, target, tx_hash, t_record):
+                raise ValueError(
+                    f"Transfer {record.transfer_id} release re-drive program is still armed on {target} "
+                    f"({int(t_record.release_attempts or 0)}/"
+                    f"{int(getattr(settings, 'bridge_release_redrive_max_attempts', 5))} attempts)"
+                    " — refusing refund that could double-pay"
+                )
+
+    @staticmethod
+    def _release_redrive_armed(t_session: Any, target: str, tx_hash: str, t_record: CrossChainTransfer) -> bool:
+        """True while the target record's re-drive program can still fire.
+
+        Mirrors the finalizer's eligibility guards (#4460): a ``legacy``
+        stamp — or a pre-stamp row whose BRIDGE_RELEASE anchor persisted
+        ``value=0`` — is never re-driven; the chain must currently run
+        block-scoped preregistered transactions; attempts must remain.
+        """
+        if t_record.release_path == "legacy":
+            return False
+        if t_record.release_path is None:
+            anchor = t_session.exec(
+                select(Transaction.value).where(
+                    Transaction.chain_id == target,
+                    Transaction.tx_hash == tx_hash,
+                )
+            ).first()
+            if anchor == 0:
+                return False
+        if not block_scoped_preregistered_for_next_block(t_session, target):
+            return False
+        attempts = int(t_record.release_attempts or 0)
+        max_attempts = int(getattr(settings, "bridge_release_redrive_max_attempts", 5))
+        return attempts < max_attempts
 
     def _refund_credit_legacy_nonce(self, session: Any, record: CrossChainTransfer, block_scoped: bool) -> int:
         """Return the locked amount to the sender on the legacy path.
@@ -651,8 +857,6 @@ class BridgeTransferConfirmMixin(BridgeBase):
 
             self._check_refund_lock_sealed(session, record, transfer_id)
             self._check_refund_delay(record)
-            if record.status == "confirmed":
-                self._check_refund_postfinality_age(record)
 
             # #2459/#2486: a sealed BRIDGE_RELEASE for this transfer on the
             # target chain means the payout already happened — refunding
@@ -678,6 +882,10 @@ class BridgeTransferConfirmMixin(BridgeBase):
                         release_hash,
                     )
                     raise ValueError(f"Transfer {transfer_id} already released on target chain {record.target_chain}")
+
+            if record.status == "confirmed":
+                self._check_refund_postfinality_age(record)
+                self._check_refund_release_liveness(record)
 
             # Return the locked amount to the sender (fee was already deducted at lock time)
             block_scoped = block_scoped_preregistered_for_next_block(session, record.source_chain)
