@@ -20,7 +20,7 @@ from pydantic_settings import SettingsConfigDict
 class Settings(ServiceSettings):
     """GPU service settings (v0.6.6)."""
 
-    model_config = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8", case_sensitive=False, extra="allow")
+    model_config = SettingsConfigDict(env_file=None, env_file_encoding="utf-8", case_sensitive=False, extra="allow")
 
     # API key for state-changing GPU market endpoints (shared with the CLI)
     auth_enabled: bool = True

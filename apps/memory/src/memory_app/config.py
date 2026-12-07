@@ -8,7 +8,7 @@ from aitbc_shared import ServiceSettings
 class Settings(ServiceSettings):
     """Memory service settings."""
 
-    model_config = SettingsConfigDict(env_file=".env", case_sensitive=False, extra="ignore")
+    model_config = SettingsConfigDict(env_file=None, case_sensitive=False, extra="ignore")
 
     service_name: str = "aitbc-memory"
     # Dormant app — no systemd unit is shipped or deployed (#4087), so there

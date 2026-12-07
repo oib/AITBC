@@ -52,14 +52,14 @@ class RedisConfig(BaseSettings):
     # silently did nothing while the unrelated ``URL`` env var (the app's own
     # database URL) leaked into ``redis.url``.
     model_config = SettingsConfigDict(
-        env_file=".env", env_file_encoding="utf-8", case_sensitive=False, extra="allow", env_prefix="REDIS_"
+        env_file=None, env_file_encoding="utf-8", case_sensitive=False, extra="allow", env_prefix="REDIS_"
     )
 
 
 class Settings(BaseAITBCConfig):
     """Unified application settings with environment-based configuration."""
 
-    model_config = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8", case_sensitive=False, extra="allow")
+    model_config = SettingsConfigDict(env_file=None, env_file_encoding="utf-8", case_sensitive=False, extra="allow")
 
     # Override defaults for coordinator-api
     app_name: str = Field(default="AITBC Coordinator API", description="Application name")

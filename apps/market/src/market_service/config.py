@@ -24,7 +24,7 @@ logger = logging.getLogger(__name__)
 class Settings(ServiceSettings):
     """Market service settings (v0.6.6)."""
 
-    model_config = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8", case_sensitive=False, extra="allow")
+    model_config = SettingsConfigDict(env_file=None, env_file_encoding="utf-8", case_sensitive=False, extra="allow")
 
     # API key for governance/admin endpoints (e.g. live parameter changes)
     auth_enabled: bool = True

@@ -19,7 +19,7 @@ class EdgeDatabaseConfig(DatabaseConfig):
 class Settings(ServiceSettings):
     """Edge API settings"""
 
-    model_config = SettingsConfigDict(env_file=".env", case_sensitive=False, extra="ignore")
+    model_config = SettingsConfigDict(env_file=None, case_sensitive=False, extra="ignore")
 
     # Override defaults for edge service
     service_name: str = "aitbc-edge"

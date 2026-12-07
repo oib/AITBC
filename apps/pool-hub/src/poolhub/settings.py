@@ -26,7 +26,7 @@ class ScoreWeights(BaseModel):
 
 
 class Settings(ServiceSettings):
-    model_config = SettingsConfigDict(env_prefix="poolhub_", env_file=".env", case_sensitive=False, extra="allow")
+    model_config = SettingsConfigDict(env_prefix="poolhub_", env_file=None, case_sensitive=False, extra="allow")
 
     app_name: str = "AITBC Pool Hub"
     # Bind address/port live in aitbc-pool-hub.service's uvicorn flags
