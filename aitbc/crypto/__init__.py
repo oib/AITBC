@@ -1,7 +1,20 @@
 """
 Cryptographic utilities for AITBC
 Provides encryption, signing, hashing, and security-related functions
+
+``transaction_service`` (the faucet/tx-signing service) is re-exported
+lazily (PEP 562, #4449): ``import aitbc.crypto`` no longer pulls the tx
+service's import graph for consumers that only need e.g. signature
+recovery. ``from aitbc.crypto import TransactionService`` and
+``aitbc.crypto.TransactionService`` keep working — the submodule is
+imported on first access. The TYPE_CHECKING import keeps the re-export
+fully typed for mypy.
 """
+
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from .transaction_service import FaucetTransactionService, TransactionService
 
 from .consensus_signing import (
     sign_block_hash,
@@ -79,7 +92,12 @@ from .tokens import (
     validate_api_key,
     validate_token_format,
 )
-from .transaction_service import FaucetTransactionService, TransactionService
+
+# name -> submodule that defines it
+_LAZY_EXPORTS = {
+    "FaucetTransactionService": "transaction_service",
+    "TransactionService": "transaction_service",
+}
 
 __all__ = [
     # Canonical signature recovery (V23-01..05)
@@ -153,3 +171,27 @@ __all__ = [
     "TenantKeyPolicy",
     "TenantKeyStatus",
 ]
+
+
+def __getattr__(name: str):
+    """PEP 562 lazy resolution for re-exports and submodules."""
+    import importlib
+
+    target = _LAZY_EXPORTS.get(name)
+    if target is not None:
+        value = getattr(importlib.import_module(f"{__name__}.{target}"), name)
+        globals()[name] = value
+        return value
+    # Preserve ``aitbc.crypto.<submodule>`` attribute access for leaf
+    # modules (signature_recovery, url helpers, ...) that were reachable
+    # once their submodule had been imported anywhere.
+    try:
+        return importlib.import_module(f"{__name__}.{name}")
+    except ModuleNotFoundError as exc:
+        if exc.name == f"{__name__}.{name}":
+            raise AttributeError(f"module {__name__!r} has no attribute {name!r}") from exc
+        raise
+
+
+def __dir__() -> list[str]:
+    return sorted(set(globals()) | set(__all__))
