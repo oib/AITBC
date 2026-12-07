@@ -151,3 +151,21 @@ async def test_absent_payout_account_mints(tmp_path: Path, monkeypatch):
     row = bridge_db.get_deposit_by_id(deposit_id)
     assert row["status"] == "verified"
     assert row["ait_tx_hash"] == "0xminted"
+
+
+@pytest.mark.asyncio
+async def test_unreadable_monitor_state_skips_mint(tmp_path: Path, monkeypatch):
+    """#4398: a locked/corrupt monitor-state read must fail CLOSED — the
+    accounts cannot be proven distinct, so no TRANSFER is submitted and
+    the row stays 'pending' for the stranded-row alert."""
+    bm, bridge_db, deposit_id, recipient, scripted = _arm(monkeypatch, tmp_path, None)
+
+    def _locked(key):
+        raise sqlite3.OperationalError("database is locked")
+
+    monkeypatch.setattr(bm, "get_monitor_state", _locked)
+
+    await bm._mint_deposit(deposit_id, recipient, Decimal("100"))
+
+    assert scripted.calls == []
+    assert bridge_db.get_deposit_by_id(deposit_id)["status"] == "pending"
