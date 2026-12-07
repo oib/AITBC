@@ -173,14 +173,18 @@ sudo logrotate -f /etc/logrotate.d/aitbc
 - Created with 0640 permissions (aitbc:aitbc)
 
 **Systemd Journal Configuration:**
-Configure journald retention in `/etc/systemd/journald.conf`:
+Fleet hosts carry a managed drop-in at `/etc/systemd/journald.conf.d/99-aitbc-journald.conf` (shipped from `aitbc-ops` `fleet/systemd/`; the `99-` prefix sorts last so it wins over any older local drop-in):
 
 ```ini
 [Journal]
-SystemMaxUse=1G
-SystemMaxFiles=100
-MaxRetentionSec=1month
+SystemMaxUse=500M
+MaxRetentionSec=1day
 ```
+
+Retention is **1 day** on every host (operator ruling, 7 Dec 2026 — the
+RAM/disk-tight containers set the bound). Incident evidence older than
+24h is archived by hand. Verify the effective value with
+`systemd-analyze cat-config systemd/journald.conf`.
 
 **LogsDirectory Directive:**
 Some services use `LogsDirectory=aitbc` in systemd service files to ensure log directory creation with proper permissions:
