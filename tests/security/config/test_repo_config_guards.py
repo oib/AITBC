@@ -205,3 +205,56 @@ def test_env_examples_carry_no_secret_material() -> None:
             elif _SECRET_VALUE.search(line):
                 offenders.append(f"{rel}:{i}: secret-named var with non-placeholder value")
     assert not offenders, "env examples carry secret-looking material:\n" + "\n".join(offenders)
+
+
+# ── #4439: unit secret scoping — p2p and event-bridge ────────────────
+
+
+def _unit_text(rel: str) -> str:
+    path = REPO_ROOT / rel
+    assert path.exists(), f"missing unit: {rel}"
+    return path.read_text()
+
+
+def test_p2p_unit_does_not_load_validator_secrets() -> None:
+    """``aitbc-blockchain-p2p`` is the gossip relay — it never signs
+    consensus messages, so ``validator-secrets.env`` (PROPOSER_KEY /
+    VALIDATOR_KEYS) must stay out of its environment. Hub already runs it
+    this way via a host-only drop-in; the repo unit must match so a fresh
+    install (hub1 failover, sandbox, setup.sh) does not hand signing keys
+    to the relay."""
+    text = _unit_text("apps/blockchain-node/aitbc-blockchain-p2p.service")
+    env_files = re.findall(r"^EnvironmentFile=.*$", text, re.MULTILINE)
+    assert not any("validator-secrets.env" in line for line in env_files), (
+        "p2p unit loads validator-secrets.env — the gossip relay must not see consensus-signing keys"
+    )
+    # hub parity: the drop-in keeps the cluster secrets bundle for p2p
+    assert any("blockchain-secrets.env" in line for line in env_files)
+
+
+def test_event_bridge_unit_loads_only_per_unit_env_for_gossip() -> None:
+    """``aitbc-blockchain-event-bridge`` is a localhost gossip subscriber —
+    it needs ``GOSSIP_BROADCAST_URL`` and nothing from the cluster secrets
+    bundle. The repo unit must source the per-unit ``%N.env`` file, not
+    ``blockchain-secrets.env`` (which carries VALIDATOR-adjacent RPC keys,
+    JWT_SECRET, etc.)."""
+    text = _unit_text("apps/blockchain-event-bridge/aitbc-blockchain-event-bridge.service")
+    env_files = re.findall(r"^EnvironmentFile=.*$", text, re.MULTILINE)
+    assert not any("blockchain-secrets.env" in line for line in env_files), (
+        "event-bridge unit loads blockchain-secrets.env — a fresh install would hand cluster secrets to a localhost subscriber"
+    )
+    assert any(re.search(r"%N\.env", line) for line in env_files), (
+        "event-bridge unit lacks the per-unit %N.env EnvironmentFile"
+    )
+
+
+def test_setup_credentials_backfills_event_bridge_gossip_url() -> None:
+    """``setup_credentials`` must consolidate ``GOSSIP_BROADCAST_URL`` into
+    ``aitbc-blockchain-event-bridge.env`` — with the secrets bundle off the
+    unit, a fresh install still needs the broadcast URL delivered."""
+    setup = (REPO_ROOT / "scripts/deployment/setup.sh").read_text()
+    m = re.search(r"^setup_credentials\(\) \{(.*?)^\}", setup, re.S | re.M)
+    assert m, "setup_credentials not found"
+    body = m.group(1)
+    assert "aitbc-blockchain-event-bridge.env" in body, "setup_credentials does not provision the event-bridge %N.env file"
+    assert re.search(r"GOSSIP_BROADCAST_URL", body)

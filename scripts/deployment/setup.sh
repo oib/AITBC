@@ -1568,6 +1568,29 @@ EOF
         done
     fi
 
+    # #4439: the event-bridge unit no longer loads blockchain-secrets.env —
+    # its gossip settings arrive via the per-unit %N.env file. Consolidate
+    # GOSSIP_BROADCAST_URL (the only var it needs beyond the shared
+    # non-secret files) so a fresh hub install keeps working. Old unit
+    # order was blockchain.env, node.env, -blockchain-secrets.env (later
+    # files won), so probe secrets first, then node.env, then the base.
+    local EB_ENV="${AITBC_ETC_DIR}/aitbc-blockchain-event-bridge.env"
+    if ! grep -q "^GOSSIP_BROADCAST_URL=" "$EB_ENV" 2>/dev/null; then
+        local _eb_line
+        for _shared_env in \
+            "${AITBC_ETC_DIR}/blockchain-secrets.env" \
+            "${AITBC_ETC_DIR}/node.env" \
+            "${AITBC_ETC_DIR}/blockchain.env"; do
+            [ -f "$_shared_env" ] || continue
+            _eb_line=$(grep "^GOSSIP_BROADCAST_URL=" "$_shared_env" 2>/dev/null | tail -1) || true
+            if [ -n "$_eb_line" ]; then
+                [ -f "$EB_ENV" ] || { touch "$EB_ENV"; chmod 600 "$EB_ENV"; }
+                printf '%s\n' "$_eb_line" >> "$EB_ENV"
+                break
+            fi
+        done
+    fi
+
     # Restore the caller's umask so secret-write scoping cannot leak into
     # later steps (venv creation, package installs, env files).
     umask "$_creds_umask"
