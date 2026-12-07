@@ -12,6 +12,9 @@ Environment=PYTHONPATH=/opt/aitbc:/opt/aitbc/apps/blockchain-node/src
 Environment="HOME=/var/lib/aitbc"
 Environment=RPC_BIND_HOST=127.0.0.1
 Environment=RPC_BIND_PORT=8302
+# #4440: same pin as node-island — keep ChainSettings off the main chain's
+# blockchain.env (see aitbc-blockchain-node-island.service).
+Environment=AITBC_CHAIN_ENV_FILE=/etc/aitbc/blockchain-island.env
 EnvironmentFile=-/etc/aitbc/blockchain-island.env
 EnvironmentFile=-/etc/aitbc/node-island.env
 EnvironmentFile=-/etc/aitbc/%N.env

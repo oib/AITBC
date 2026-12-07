@@ -258,3 +258,25 @@ def test_setup_credentials_backfills_event_bridge_gossip_url() -> None:
     body = m.group(1)
     assert "aitbc-blockchain-event-bridge.env" in body, "setup_credentials does not provision the event-bridge %N.env file"
     assert re.search(r"GOSSIP_BROADCAST_URL", body)
+
+
+# ── #4440: island units must pin ChainSettings off the main env file ──
+
+
+def test_island_units_pin_chain_env_file() -> None:
+    """``ChainSettings`` defaults its pydantic ``env_file`` to
+    ``/etc/aitbc/blockchain.env`` — the MAIN chain's file — so every repo
+    unit that runs ``aitbc_chain`` for an island chain must set
+    ``AITBC_CHAIN_ENV_FILE`` to the island env file. Without the pin,
+    main-chain flips (gossip auth, consensus heights, PBFT gates) leak
+    into the island at its next restart — the #4440/#4441 stall."""
+    island_units = [p for p in _SERVICE_FILES if "-island" in p.name and "aitbc_chain" in p.read_text(errors="replace")]
+    assert island_units, "expected repo island units running aitbc_chain"
+    for unit in island_units:
+        text = unit.read_text(errors="replace")
+        rel = unit.relative_to(REPO_ROOT).as_posix()
+        assert re.search(
+            r"^Environment=AITBC_CHAIN_ENV_FILE=/etc/aitbc/blockchain-island\.env\s*$",
+            text,
+            re.MULTILINE,
+        ), f"{rel}: island unit does not pin AITBC_CHAIN_ENV_FILE"
