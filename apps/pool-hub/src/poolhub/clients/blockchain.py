@@ -600,11 +600,59 @@ class PoolHubBlockchainClient:
                 nonce_state,
             )
 
+        job_id = f"epoch-{epoch_number}-{miner_id}"
+        if claim.submit_nonce is not None:
+            # #4461: a reclaimed 'retry' row still carries the original
+            # submit's nonce slot — route it through the same slot proof
+            # the sweep uses instead of the batch nonce cursor, which
+            # knows nothing about the pin, the foreign-held defer, or the
+            # post-nonce-read sealed recheck. A fresh claim has
+            # submit_nonce NULL and keeps the batched probe below.
+            nonce_result = await self._resubmit_nonce(claim, job_id=job_id, match_to=claim.recipient or wallet_address)
+            if isinstance(nonce_result, str):
+                # The slot-spent recheck found THIS payout already sealed —
+                # mark paid, submit nothing (same as the sweep path).
+                claim.status = "paid"
+                claim.tx_hash = nonce_result
+                claim.paid_at = datetime.now(UTC)
+                await session.commit()
+                return (
+                    {
+                        "miner_id": miner_id,
+                        "amount": amount,
+                        "tx_hash": nonce_result,
+                        "epoch": epoch_number,
+                        "status": "paid",
+                    },
+                    None,
+                )
+            if nonce_result is None:
+                # Slot foreign-held or unprovable — defer without a chain
+                # submit. The row stays 'pending' for the sweep to resolve.
+                return (
+                    {
+                        "miner_id": miner_id,
+                        "amount": amount,
+                        "epoch": epoch_number,
+                        "status": "deferred",
+                    },
+                    nonce_state,
+                )
+            outcome = await self._pay_claim(
+                session=session,
+                claim=claim,
+                wallet_address=wallet_address,
+                job_id=job_id,
+                nonce=nonce_result,
+            )
+            # The reclaimed nonce came from its own probe — the batch
+            # cursor cannot account for it; re-probe next iteration.
+            return outcome, None
+
         if nonce_state is None:
             nonce_state = await self._probe_reward_nonce_state()
         sealed_nonce, occupied = nonce_state
         nonce = _lowest_free_nonce(sealed_nonce, occupied)
-        job_id = f"epoch-{epoch_number}-{miner_id}"
         outcome = await self._pay_claim(
             session=session,
             claim=claim,
@@ -1003,10 +1051,11 @@ class PoolHubBlockchainClient:
             # locked at first compute, matching the bridge-monitor
             # convention ("a retry pays exactly that amount") — shares can
             # grow for LATER epochs but this epoch's obligation is fixed.
-            # tx_hash/recipient reset: _pay_claim re-derives both for the
-            # new nonce before submit.
-            existing.tx_hash = None
-            existing.recipient = None
+            # tx_hash/recipient/submit_nonce stay: they are the ORIGINAL
+            # submit's match keys — the #4461 slot proof's sealed recheck
+            # and any interim sweep must still recognise a tx that paid
+            # the pre-rotation recipient at the pinned nonce. _pay_claim
+            # re-derives all three for the new submit before broadcast.
             existing.paid_at = None
             existing.reconcile_attempts = (existing.reconcile_attempts or 0) + 1
             await session.flush()
@@ -1045,14 +1094,20 @@ class PoolHubBlockchainClient:
           resubmitted);
         - a sealed chain tx matching the payout's unique job_id marks the
           row ``paid`` with its tx_hash;
-        - neither means the payout provably never landed: the row becomes
-          ``retry`` and, while ``reconcile_attempts`` is below the cap, is
-          resubmitted immediately through :meth:`_pay_claim` — pinned to
-          the original submit's ``submit_nonce`` (#4431) so the retry
-          occupies the same nonce slot and cannot become a second payment
-          even if the absence verdict was wrong. At the cap the row stays
-          ``retry`` for operator attention — it is never silently dropped
-          and never paid twice.
+        - neither means the payout provably never landed: while
+          ``reconcile_attempts`` is below the cap the row is resubmitted
+          immediately through :meth:`_pay_claim` — the nonce comes from
+          the slot proof (:meth:`_resubmit_nonce`): the original submit's
+          ``submit_nonce`` is reused while its slot stays open (#4431 —
+          same (sender, nonce) admits one sealed tx, so a wrong absence
+          verdict cannot double-pay); a spent slot triggers a sealed
+          re-read AFTER the nonce probe that either marks the row paid
+          (#4461) or signs fresh; a foreign-held or unprovable slot
+          defers without burning an attempt. With no payable wallet the
+          row parks as ``retry`` for a later distribute reclaim — which
+          runs the same slot proof (#4461). At the cap the row becomes
+          ``exhausted`` — terminal and operator-only, never silently
+          dropped and never paid twice.
 
         Returns a per-outcome summary dict.
         """
@@ -1220,15 +1275,27 @@ class PoolHubBlockchainClient:
         ).scalar_one_or_none()
         if fresh_voided:
             return "deferred", False
-        # #4431/#4444: the resubmit nonce comes from the slot proof — pin the
-        # original submit's nonce while its slot is still open (same
-        # (sender, nonce) admits one sealed tx, so a wrong absence verdict
-        # cannot double-pay); once the slot is spent the pin is dead — the
-        # node refuses it stale and the row would burn its attempts unpaid —
-        # so sign fresh. A foreign-held or unprovable slot defers WITHOUT
-        # consuming an attempt — resolved before the claim mutation below.
-        # NULL (pre-#4431 rows) falls back to a fresh probe.
-        nonce = await self._resubmit_nonce(row)
+        # #4431/#4444/#4461: the resubmit nonce comes from the slot proof —
+        # pin the original submit's nonce while its slot is still open
+        # (same (sender, nonce) admits one sealed tx, so a wrong absence
+        # verdict cannot double-pay); once the slot is spent the pin is
+        # dead, but the proof re-reads the sealed state AFTER the nonce
+        # read and returns the hash when this payout's own tx landed in
+        # between — mark paid, submit nothing. A foreign-held or
+        # unprovable slot defers WITHOUT consuming an attempt — resolved
+        # before the claim mutation below. NULL (pre-#4431 rows) falls
+        # back to a fresh probe.
+        match_to = row.recipient or wallet_address
+        nonce = await self._resubmit_nonce(row, job_id=job_id, match_to=match_to)
+        if isinstance(nonce, str):
+            # #4461: the slot-spent recheck found THIS payout sealed —
+            # the "provably absent" verdict was stale. Mark paid; no
+            # resubmit, no attempt consumed.
+            row.status = "paid"
+            row.tx_hash = nonce
+            row.paid_at = datetime.now(UTC)
+            await session.commit()
+            return "paid", False
         if nonce is None:
             return "deferred", False
         row.status = "pending"
@@ -1243,18 +1310,23 @@ class PoolHubBlockchainClient:
         )
         return ("retry" if outcome["status"] == "failed" else "paid"), True
 
-    async def _resubmit_nonce(self, row: RewardPayout) -> int | None:
+    async def _resubmit_nonce(self, row: RewardPayout, *, job_id: str, match_to: str | None) -> int | str | None:
         """Nonce for a proven-absent resubmit (#4431 pin, #4444 slot proof).
 
-        Returns the nonce to sign at, or ``None`` to defer the resubmit a
+        Returns the nonce to sign at, a sealed ``tx_hash`` string when the
+        slot-spent recheck finds THIS payout already landed (#4461 — mark
+        the row paid, submit nothing), or ``None`` to defer the resubmit a
         cycle without burning an attempt:
 
         - ``submit_nonce`` NULL (pre-#4431 rows): fresh probe, the pre-fix
           behavior — there is no slot to prove.
         - Slot spent (``submit_nonce <`` sealed account nonce): the chain
-          moved past the pinned nonce and the sealed lookup already proved
-          THIS payout absent — the slot was consumed by another tx, so the
-          pin is dead. Sign at the lowest free nonce at/above sealed.
+          moved past the pinned nonce. The earlier sealed lookup ran BEFORE
+          the nonce read, so this payout's own tx may have sealed in
+          between — absent from the probed mempool but alive on another
+          validator (#4461). Re-run the sealed lookup NOW: found → return
+          its hash (caller marks paid); unknown → defer; absent → sign at
+          the lowest free nonce at/above sealed.
         - Slot held by a foreign pending tx (``submit_nonce`` in the
           mempool-occupied set): this payout's own tx was proven absent, so
           the occupant is someone else's — wait for it to seal or drop
@@ -1280,6 +1352,16 @@ class PoolHubBlockchainClient:
             return None
         slot = row.submit_nonce
         if slot < sealed:
+            # #4461: re-prove absence AFTER the nonce read — the payout's
+            # own tx can seal between the sweep's sealed lookup and this
+            # nonce read (it was absent from OUR mempool probe but alive
+            # on another validator). Signing fresh on the stale verdict
+            # would pay twice.
+            recheck = await self._find_sealed_reward_tx(row, job_id, match_to)
+            if isinstance(recheck, str):
+                return recheck
+            if isinstance(recheck, _LookupUnknown):
+                return None
             return _lowest_free_nonce(sealed, occupied)
         if slot in occupied:
             return None
