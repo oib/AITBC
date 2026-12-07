@@ -11,8 +11,8 @@ _MAX_MINER_CONCURRENCY = 64
 from typing import Any
 from uuid import uuid4
 
-from sqlalchemy import func
-from sqlmodel import Session, select
+from sqlalchemy import case, func, update
+from sqlmodel import Session, col, select
 
 from ..domain import Job, Miner, effective_concurrency, resolve_provider_kind
 from ...payments.provider_binding import WALLET_CAPABILITY_KEY
@@ -93,20 +93,54 @@ class MinerService:
         miner = self.session.get(Miner, miner_id)
         if miner is None:
             raise KeyError("miner not registered")
-        if miner.inflight >= effective_concurrency(miner):
+
+        # #4375: reserve the capacity slot atomically BEFORE claiming a
+        # job. The old read-check-write let N concurrent polls all pass
+        # the inflight gate on the same stale read — the per-job claim
+        # CAS serializes the job row, not the miner's slot — and each
+        # then wrote ``inflight += 1`` from that stale value (lost
+        # update: over-assignment AND an under-counted counter). The
+        # conditional UPDATE is the compare-and-swap on the slot
+        # itself; rowcount 0 means another poll took the last slot.
+        cap = effective_concurrency(miner)
+        reserved = self.session.execute(
+            update(Miner)
+            .where(col(Miner.id) == miner_id, col(Miner.inflight) < cap)
+            .values(inflight=Miner.inflight + 1)
+            .execution_options(synchronize_session=False)
+        )
+        if getattr(reserved, "rowcount", 0) != 1:
             return None
+        self.session.commit()
+        self.session.refresh(miner)
 
         job_service = JobService(self.session)
         job = job_service.acquire_next_job(miner)
         if not job:
+            self._release_poll_slot(miner_id)
             return None
 
-        miner.inflight += 1
         miner.last_heartbeat = datetime.now(UTC)
         miner.last_job_at = datetime.now(UTC)
         self.session.add(miner)
         self.session.commit()
         return job_service.to_assigned(job)
+
+    def _release_poll_slot(self, miner_id: str) -> None:
+        """#4375: return a reserved-but-unused poll slot.
+
+        Only called on a clean "no job available" — a claim exception
+        leaves the slot counted, which is the fail-safe direction (the
+        #4301 heartbeat recount heals it) rather than freeing a slot a
+        # just-claimed RUNNING job still occupies.
+        """
+        self.session.execute(
+            update(Miner)
+            .where(col(Miner.id) == miner_id)
+            .values(inflight=case((col(Miner.inflight) > 0, col(Miner.inflight) - 1), else_=0))
+            .execution_options(synchronize_session=False)
+        )
+        self.session.commit()
 
     def release(
         self,
