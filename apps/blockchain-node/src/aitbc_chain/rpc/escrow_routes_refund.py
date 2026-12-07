@@ -48,15 +48,24 @@ async def _refund_read_locked(
     """
     # Reconciliation/duplicate refund handling: a refund is only final when the
     # same job_id has an ESCROW_REFUND transaction on-chain.
-    row = _er._RefundRow(None, None, False, False)
     try:
         row = await _er.run_in_threadpool(_er._read_refund_row, job_id)
     except _er._DB_PROBE_ERRORS as e:
+        # #4404: an unreadable escrow row must not read as "not refunded,
+        # not released" — the guards below would be skipped and the route
+        # would settle on top of an unknown state. Fail closed; retry.
         _er._logger.warning("Failed to check escrow refund state: %s", e)
+        raise _er.HTTPException(
+            status_code=503,
+            detail="escrow state read failed; retry",
+            headers={"Retry-After": "5"},
+        ) from e
     record, locked_units = row.record, row.locked_units
     if row.refunded:
-        existing_refund = await _er._find_existing_refund(job_id)
-        refund_tx_hash = existing_refund or (record.refund_tx_hash if record else None)
+        # The stored hash answers the idempotent reply without a chain
+        # probe; the strict probe only runs when the row lacks one, and a
+        # probe outage refuses rather than risk a second refund.
+        refund_tx_hash = (record.refund_tx_hash if record else None) or await _er._find_existing_refund(job_id, strict=True)
         if refund_tx_hash:
             return {
                 "success": True,
@@ -82,7 +91,7 @@ async def _refund_read_locked(
         _er.EscrowState.EXPIRED,
     }:
         if contract.state == _er.EscrowState.REFUNDED:
-            existing_refund = await _er._find_existing_refund(job_id)
+            existing_refund = await _er._find_existing_refund(job_id, strict=True)
             if existing_refund:
                 return {
                     "success": True,

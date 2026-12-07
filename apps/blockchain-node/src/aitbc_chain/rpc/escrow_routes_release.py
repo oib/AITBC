@@ -118,7 +118,16 @@ async def _release_read_locked(
     except _er.HTTPException:
         raise
     except _er._DB_PROBE_ERRORS as e:
+        # #4404: an unreadable escrow row must not read as "no row" — the
+        # refunded/released/status guards below would be skipped and the
+        # route would settle on top of an unknown state. Fail closed; the
+        # caller retries.
         _er._logger.warning("Failed to check escrow release state: %s", e)
+        raise _er.HTTPException(
+            status_code=503,
+            detail="escrow state read failed; retry",
+            headers={"Retry-After": "5"},
+        ) from e
 
     contract_id = await _er._find_contract_id(mgr, job_id)
     if contract_id is None:

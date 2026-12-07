@@ -478,7 +478,21 @@ async def _find_existing_lock(job_id: str) -> str | None:
     return str(settled_hash) if settled_hash else None
 
 
-async def _find_existing_release(job_id: str) -> str | None:
+def _settlement_probe_unavailable(what: str, job_id: str) -> _er.HTTPException:
+    """503 for a settlement probe that could not answer (#4404).
+
+    ``strict`` callers gate a settle decision on the probe: an unanswered
+    lookup must not read as "no existing transaction" or a retry signs a
+    duplicate leg. Informational callers keep the quiet ``None``.
+    """
+    return _er.HTTPException(
+        status_code=503,
+        detail=f"{what} probe unavailable for job_id={job_id}; retry",
+        headers={"Retry-After": "5"},
+    )
+
+
+async def _find_existing_release(job_id: str, *, strict: bool = False) -> str | None:
     """Return the hash of an ESCROW_RELEASE already on-chain for ``job_id``, if any.
 
     A retry must never pay twice. Once a first attempt is mined the nonce check rejects
@@ -495,6 +509,8 @@ async def _find_existing_release(job_id: str) -> str | None:
             f"{_er._HUB_RPC_URL}/transactions?transaction_type=ESCROW_RELEASE&job_id={job_id}&limit={_er._RELEASE_LOOKUP_LIMIT}"
         )
         if r.status_code != 200:
+            if strict:
+                raise _settlement_probe_unavailable("ESCROW_RELEASE settled-tx", job_id)
             return None
         for tx in r.json() or []:
             # Re-check the payload: an older node without the job_id filter would
@@ -504,10 +520,12 @@ async def _find_existing_release(job_id: str) -> str | None:
                 return str(settled_hash) if settled_hash else None
     except _er._HTTP_PROBE_ERRORS as e:
         _er._logger.warning("ESCROW_RELEASE: settled-release lookup failed for job_id=%s: %s", job_id, e)
+        if strict:
+            raise _settlement_probe_unavailable("ESCROW_RELEASE settled-tx", job_id) from e
     return None
 
 
-async def _find_pending_escrow_tx(job_id: str, tx_type: str) -> str | None:
+async def _find_pending_escrow_tx(job_id: str, tx_type: str, *, strict: bool = False) -> str | None:
     """Return the canonical hash of a ``tx_type`` mempool entry for ``job_id``.
 
     The sealed-tx finders (``_find_existing_release``/``_find_existing_refund``)
@@ -525,6 +543,8 @@ async def _find_pending_escrow_tx(job_id: str, tx_type: str) -> str | None:
             timeout=5.0,
         )
         if r.status_code != 200:
+            if strict:
+                raise _settlement_probe_unavailable(f"{tx_type} pending-tx", job_id)
             return None
         for tx in r.json().get("transactions") or []:
             if not isinstance(tx, dict):
@@ -539,10 +559,12 @@ async def _find_pending_escrow_tx(job_id: str, tx_type: str) -> str | None:
             return mempool_response_tx_hash(tx)
     except _er._HTTP_PROBE_ERRORS as e:
         _er._logger.warning("%s: pending-tx lookup failed for job_id=%s: %s", tx_type, job_id, e)
+        if strict:
+            raise _settlement_probe_unavailable(f"{tx_type} pending-tx", job_id) from e
     return None
 
 
-async def _find_existing_refund(job_id: str) -> str | None:
+async def _find_existing_refund(job_id: str, *, strict: bool = False) -> str | None:
     """Return the hash of an ESCROW_REFUND already on-chain for ``job_id``, if any.
 
     Refund retries must be idempotent in the same way as releases: once a refund lands,
@@ -553,6 +575,8 @@ async def _find_existing_refund(job_id: str) -> str | None:
             f"{_er._HUB_RPC_URL}/transactions?transaction_type=ESCROW_REFUND&job_id={job_id}&limit={_er._RELEASE_LOOKUP_LIMIT}"
         )
         if r.status_code != 200:
+            if strict:
+                raise _settlement_probe_unavailable("ESCROW_REFUND settled-tx", job_id)
             return None
         for tx in r.json() or []:
             if tx_sealed_for_money(tx) and (tx.get("payload") or {}).get("job_id") == job_id:
@@ -560,6 +584,8 @@ async def _find_existing_refund(job_id: str) -> str | None:
                 return str(settled_hash) if settled_hash else None
     except _er._HTTP_PROBE_ERRORS as e:
         _er._logger.warning("ESCROW_REFUND: settled-refund lookup failed for job_id=%s: %s", job_id, e)
+        if strict:
+            raise _settlement_probe_unavailable("ESCROW_REFUND settled-tx", job_id) from e
     return None
 
 

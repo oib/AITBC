@@ -151,6 +151,7 @@ class TestSubmitterPayload:
 
         with (
             patch.object(escrow_routes, "_find_existing_release", new_callable=AsyncMock, return_value=None),
+            patch.object(escrow_routes, "_find_pending_escrow_tx", new_callable=AsyncMock, return_value=None),
             patch.object(escrow_routes, "_resolve_chain_account", new_callable=MagicMock, return_value=provider),
             patch.object(escrow_routes, "_settlement_signing_nonce", new_callable=AsyncMock, return_value=5),
             patch.object(
