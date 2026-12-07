@@ -173,7 +173,7 @@ sudo logrotate -f /etc/logrotate.d/aitbc
 - Created with 0640 permissions (aitbc:aitbc)
 
 **Systemd Journal Configuration:**
-Fleet hosts carry a managed drop-in at `/etc/systemd/journald.conf.d/99-aitbc-journald.conf` (shipped from `aitbc-ops` `fleet/systemd/`; the `99-` prefix sorts last so it wins over any older local drop-in):
+Fleet hosts carry a managed drop-in at `/etc/systemd/journald.conf.d/zz-aitbc-journald.conf` (shipped from `aitbc-ops` `fleet/systemd/`; the `zz-` prefix sorts after every letter-prefixed name — the earlier `99-` name sorted *before* `aitbc-cap.conf` and silently lost every conflict, #4454):
 
 ```ini
 [Journal]
