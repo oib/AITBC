@@ -795,6 +795,23 @@ def _init_balance_tracker() -> None:
         _app_logger.warning("Failed to initialize balance tracker: %s", e)
 
 
+def _init_lazy_counter_series() -> None:
+    """#4457: pre-materialise labelled counter children the fleet alerts
+    rate/increase over. A lazily-born series' first event is invisible to
+    Prometheus (no sample to count), so the known-label counters get their
+    children at 0 here; the open-label counters are covered rule-side by
+    series-birth clauses in aitbc_rules.yml."""
+    try:
+        from .messaging_metrics import preinitialise_messaging_read_series
+        from .metrics import preinitialise_broadcast_skip_series
+
+        preinitialise_messaging_read_series()
+        preinitialise_broadcast_skip_series()
+    # metric pre-init is non-fatal at startup
+    except Exception as e:  # noqa: BLE001
+        _app_logger.warning("Failed to pre-initialise metric series: %s", e)
+
+
 def _init_cross_chain_bridge() -> None:
     # Initialize cross-chain bridge (enables /rpc/bridge/* endpoints)
     try:
@@ -932,6 +949,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     proposers = _init_proposers(block_production_enabled)
     _init_balance_tracker()
     _init_cross_chain_bridge()
+    _init_lazy_counter_series()
 
     # Consolidated startup summary
     _app_logger.info(

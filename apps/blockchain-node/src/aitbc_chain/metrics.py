@@ -83,6 +83,23 @@ poa_broadcast_skipped_total = Counter(
     ["chain_id"],
 )
 
+
+def preinitialise_broadcast_skip_series() -> None:
+    """#4457: materialise the ``chain_id`` children at 0 at startup.
+
+    ``prometheus_client`` only creates a labelled child on first
+    ``.labels()`` — a counter born at 1 on its first event is invisible
+    to ``increase`` (Prometheus cannot count a series' first sample), so
+    the first skipped broadcast per chain would never alert. The label
+    domain is the configured chain set, known at startup; call from the
+    app lifespan once settings are loaded.
+    """
+    from .chain_isolation_metrics import known_chain_ids  # lazy: keeps metrics light
+
+    for chain_id in sorted(known_chain_ids()):
+        poa_broadcast_skipped_total.labels(chain_id=chain_id)
+
+
 # Mempool Metrics
 mempool_pending_count = Gauge(
     "blockchain_mempool_pending_count",
