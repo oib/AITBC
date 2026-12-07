@@ -316,6 +316,41 @@ def test_legacy_stamped_release_not_redriven_after_mode_switch(bridge, proposer_
     assert _unsealed_gauge(TARGET) == 1.0
 
 
+def test_legacy_stamped_release_without_anchor_row_not_redriven(bridge, proposer_account, engine, monkeypatch) -> None:
+    """#4460: the stamp alone must protect a legacy record whose anchor row
+    is gone entirely (row absent + empty mempool reads 'dead' to the
+    #4443 heuristic) — only ``release_path == 'legacy'`` stands between it
+    and a double-pay."""
+    transfer_id, proof = _locked_transfer(bridge, proposer_account, engine)
+    with patch("aitbc_chain.config.settings.bridge_block_signature_required", False):
+        confirmed = bridge.confirm_transfer(transfer_id, proof)
+    assert _record(engine, transfer_id).release_path == "legacy"
+    # Anchor row lost (DB repair, partial restore) — nothing for the
+    # value-0 fallback to see.
+    from aitbc_chain.models import Transaction
+
+    with Session(engine) as session:
+        row = session.exec(
+            select(Transaction).where(
+                Transaction.chain_id == TARGET,
+                Transaction.tx_hash == str(confirmed.target_tx_hash),
+            )
+        ).first()
+        assert row is not None
+        session.delete(row)
+        session.commit()
+
+    monkeypatch.setattr("aitbc_chain.config.settings.block_scoped_preregistered_transactions", True)
+    redrive_mempool = _FakeMempool()
+    monkeypatch.setattr("aitbc_chain.mempool.get_mempool", lambda: redrive_mempool)
+
+    assert bridge._finalize_confirmed_transfers(TARGET) == 0
+    assert redrive_mempool.added == []
+    record = _record(engine, transfer_id)
+    assert record.status == "confirmed"
+    assert record.release_attempts == 0
+
+
 def test_unstamped_value0_anchor_not_redriven_under_block_scoped(bridge, proposer_account, engine, monkeypatch) -> None:
     """#4460: a pre-stamp (release_path NULL) legacy confirm is caught by the
     value-0 BRIDGE_RELEASE anchor row — the legacy signature, since
