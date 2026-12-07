@@ -1377,6 +1377,11 @@ class _JobsMixin(_CoreMixin):
                 # offer resolves no service row gets None; the gate fails
                 # closed rather than binding nothing.
                 "model": (service.model or None) if service is not None else None,
+                # #4384: the offer's service_type, same source rule as
+                # ``model`` — the shop gate binds the token to the unit's
+                # service allowlist, so a caller-writable job column must
+                # never answer this. No priced row -> None -> gate refuses.
+                "service_type": service.service_type if service is not None else None,
                 "escrow_amount": str(payment.amount) if payment is not None else None,
                 "unit_price": str(service.price) if service is not None else None,
                 "price_unit": service.price_unit if service is not None else None,

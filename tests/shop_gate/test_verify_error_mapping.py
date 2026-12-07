@@ -172,8 +172,16 @@ def test_paid_route_verifier_5xx_answers_503() -> None:
     assert resp.status_code == 503
 
 
-def test_paid_route_valid_token_still_passes() -> None:
-    get = AsyncMock(return_value=_Resp(200, body={"job_id": _JOB}))
+def test_paid_route_valid_token_still_passes(monkeypatch: pytest.MonkeyPatch) -> None:
+    # #4384: a passing token must also satisfy the service/provider binding.
+    monkeypatch.setattr(shop_gate, "SHOP_GATE_SERVICE_TYPES", frozenset({"whisper"}))
+    monkeypatch.setattr(shop_gate, "_provider_signing_key", lambda _addr: "0xkey")
+    get = AsyncMock(
+        return_value=_Resp(
+            200,
+            body={"job_id": _JOB, "service_type": "whisper", "provider_address": "0x" + "11" * 20},
+        )
+    )
     client = TestClient(_app(), raise_server_exceptions=False)
     with (
         patch.object(shop_gate, "_verify_client", return_value=_client(get)),

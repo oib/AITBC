@@ -44,9 +44,12 @@ def client(monkeypatch):
     monkeypatch.setattr(ffmpeg_main, "report_request_billing", AsyncMock(return_value=True))
 
     async def fake_verify(access_key, access_secret):
-        return {"job_id": "test-job"}
+        return {"job_id": "test-job", "service_type": "ffmpeg", "provider_address": "wallet"}
 
     monkeypatch.setattr(shop_gate, "_verify", fake_verify)
+    # #4384 service/provider binding — the mocked job must pass it.
+    monkeypatch.setattr(shop_gate, "SHOP_GATE_SERVICE_TYPES", frozenset({"ffmpeg"}))
+    monkeypatch.setattr(shop_gate, "_provider_signing_key", lambda _addr: "0xkey")
     monkeypatch.setattr(ffmpeg_main.app.state, "accelerator_error", None, raising=False)
     monkeypatch.setattr(ffmpeg_main, "_inflight", 0)
 
