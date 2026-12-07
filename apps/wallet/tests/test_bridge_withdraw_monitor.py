@@ -396,6 +396,65 @@ class TestWithdrawPayoutCaps:
         assert get_withdrawal_by_ait_tx_hash(seed_withdrawal)["status"] == "insufficient_reserve"
 
     @pytest.mark.asyncio
+    async def test_fraction_cap_binds_available_not_gross(self, monitor_env, seed_withdrawal, monkeypatch):
+        """#4397: with a non-zero pending reserve the fraction cap must bind on
+        available float — a release sized between the gross and available caps
+        parks instead of claiming already-committed float."""
+        # balance 0.02; another pending withdrawal reserves 0.012 → available 0.008.
+        # fraction 0.5 → gross cap 0.01 (0.0045 passes), available cap 0.004 (fails).
+        insert_withdrawal(
+            ait_tx_hash="0xe" * 64,
+            from_address="0x1111111111111111111111111111111111111111",
+            eth_address="0x2222222222222222222222222222222222222222",
+            amount_ait=Decimal("10"),
+            fee_ait=Decimal("0.05"),
+            net_ait=Decimal("9.95"),
+            amount_eth=Decimal("0.012"),
+        )
+        self._stub_chain(monitor_env, monkeypatch, balance=Decimal("0.02"))
+        monkeypatch.setattr(monitor_env, "WITHDRAW_MAX_ETH_PER_TX", Decimal("10"))
+        monkeypatch.setattr(monitor_env, "WITHDRAW_MAX_ETH_PER_DAY", Decimal("10"))
+        monkeypatch.setattr(monitor_env, "WITHDRAW_MAX_PAYOUT_FRACTION", Decimal("0.5"))
+
+        with pytest.raises(monitor_env.ReserveQueuedError, match="PAYOUT_FRACTION"):
+            await monitor_env._release_eth_for_withdrawal(
+                withdrawal_id="withdrawal_abc",
+                ait_tx_hash=seed_withdrawal,
+                eth_address="0x2222222222222222222222222222222222222222",
+                amount_eth=Decimal("0.0045"),
+            )
+        assert get_withdrawal_by_ait_tx_hash(seed_withdrawal)["status"] == "insufficient_reserve"
+
+    @pytest.mark.asyncio
+    async def test_daily_cap_rechecked_inside_flock(self, monitor_env, seed_withdrawal, monkeypatch):
+        """#4397: the daily-cap committed sum is re-read inside the release
+        flock — a commit landing between the pre-check and the lock must
+        still park the row before anything is signed."""
+        self._stub_chain(monitor_env, monkeypatch)
+        monkeypatch.setattr(monitor_env, "WITHDRAW_MAX_ETH_PER_TX", Decimal("10"))
+        monkeypatch.setattr(monitor_env, "WITHDRAW_MAX_ETH_PER_DAY", Decimal("0.0015"))
+        monkeypatch.setattr(monitor_env, "WITHDRAW_MAX_PAYOUT_FRACTION", Decimal("1"))
+        # First read (pre-flock gate) sees headroom; the in-flock re-read sees
+        # a concurrent release already committed — the row must park.
+        reads = iter([Decimal("0"), Decimal("0.001")])
+        monkeypatch.setattr(monitor_env, "get_withdrawal_eth_committed_since", lambda since: next(reads))
+
+        async def _no_sign(*a, **kw):
+            raise AssertionError("signing reached despite in-flock daily-cap breach")
+
+        monkeypatch.setattr(monitor_env, "_eth_nonce", _no_sign)
+        monkeypatch.setattr(monitor_env, "_broadcast_release_tx", _no_sign)
+
+        with pytest.raises(monitor_env.ReserveQueuedError, match="MAX_ETH_PER_DAY"):
+            await monitor_env._release_eth_for_withdrawal(
+                withdrawal_id="withdrawal_abc",
+                ait_tx_hash=seed_withdrawal,
+                eth_address="0x2222222222222222222222222222222222222222",
+                amount_eth=Decimal("0.001"),
+            )
+        assert get_withdrawal_by_ait_tx_hash(seed_withdrawal)["status"] == "insufficient_reserve"
+
+    @pytest.mark.asyncio
     async def test_parked_row_released_by_drain_when_window_clears(self, monitor_env, monkeypatch):
         insert_withdrawal(
             ait_tx_hash="0xc" * 64,

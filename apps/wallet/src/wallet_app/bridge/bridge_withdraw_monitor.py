@@ -525,9 +525,13 @@ async def _enforce_release_caps(
             f"{amount_eth} ETH exceeds BRIDGE_WITHDRAW_MAX_ETH_PER_DAY={WITHDRAW_MAX_ETH_PER_DAY} "
             f"(committed {get_withdrawal_eth_committed_since(since)} ETH in 24h)"
         )
-    if amount_eth > balance * WITHDRAW_MAX_PAYOUT_FRACTION:
+    # #4397/#3353: the fraction binds on AVAILABLE float (balance minus the
+    # pending reserve), not the gross balance — sizing against gross lets a
+    # release claim float already committed to other lanes.
+    if amount_eth > available * WITHDRAW_MAX_PAYOUT_FRACTION:
         await _queue_reserve(
-            f"{amount_eth} ETH exceeds BRIDGE_MAX_PAYOUT_FRACTION={WITHDRAW_MAX_PAYOUT_FRACTION} of float {balance}"
+            f"{amount_eth} ETH exceeds BRIDGE_MAX_PAYOUT_FRACTION={WITHDRAW_MAX_PAYOUT_FRACTION} "
+            f"of available float {available}"
         )
     # ETH_WITHDRAW_MIN_RESERVE was parsed but never enforced on this lane —
     # the release must leave that much unreserved float behind.
@@ -595,6 +599,25 @@ async def _release_eth_for_withdrawal(
         # section across processes — an admin release-retry cannot collide
         # on the account nonce while this lane holds it.
         async with _eth_release_file_lock():
+            # #4397: the daily-cap committed sum was read before the flock —
+            # a concurrent release (another process, an admin retry) could
+            # have committed in between. Re-read inside the lock so the
+            # admission decision is serialized like the sell/exchange lanes
+            # (#3353).
+            since = (utc_now() - timedelta(hours=24)).isoformat()
+            committed = get_withdrawal_eth_committed_since(since)
+            if committed + amount_eth > WITHDRAW_MAX_ETH_PER_DAY:
+                reason = (
+                    f"{amount_eth} ETH exceeds BRIDGE_WITHDRAW_MAX_ETH_PER_DAY={WITHDRAW_MAX_ETH_PER_DAY} "
+                    f"(committed {committed} ETH in 24h)"
+                )
+                await _update_status_with_retry(
+                    ait_tx_hash,
+                    "insufficient_reserve",
+                    error=reason,
+                    expected_statuses=expected_statuses,
+                )
+                raise ReserveQueuedError(reason)
             if nonce is None:
                 nonce = await _eth_nonce(ETH_WALLET_ADDRESS)
             raw, eth_tx_hash = _sign_release_tx(account, eth_address, amount_eth, nonce, gas_price, gas_limit)
