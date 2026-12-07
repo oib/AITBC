@@ -55,6 +55,7 @@ from .bridge_db import (
     _ETH_DEPOSIT_STATUSES,
     _WITHDRAWAL_STATUSES,
     _money_str,
+    claim_deposit_mint,
     count_withdrawals,
     get_all_deposits,
     get_all_sell_locks,
@@ -135,7 +136,7 @@ def list_deposits(status: str | None = None, limit: int = 50, offset: int = 0) -
     List ETH deposits.
 
     Query parameters:
-    - status: Filter by status (pending, verified, completed, exchange_prepay, rejected, failed)
+    - status: Filter by status (pending, verified, minting, completed, exchange_prepay, rejected, failed)
     - limit: Maximum number of results (default: 50)
     - offset: Pagination offset (default: 0)
     """
@@ -195,6 +196,50 @@ def verify_deposit(
     return {"success": True, "message": "Deposit verified", "deposit_id": deposit["id"]}
 
 
+# A 'minting' claim older than this is treated as abandoned and may be
+# re-claimed (#4407): the claim only needs to outlive the claimant's
+# scan+sign+submit window (the dedup scan covers anything submitted
+# afterwards), so 15 minutes is generous. The verified-mint drain keeps
+# settling claimed rows that did submit.
+_MINT_CLAIM_STALE_SECONDS = 900.0
+
+
+@router.post("/deposits/{deposit_id}/mint-claim")
+def claim_deposit_mint_route(
+    deposit_id: str,
+    _admin: Annotated[None, Depends(require_admin_api_key)],
+) -> dict[str, Any]:
+    """Claim the deposit's AIT mint for one lane (#4407).
+
+    ``verified → 'minting'`` is the single-writer gate both mint lanes
+    (wallet auto-mint, CLI ``mint-ait``) must win before signing — two
+    lanes that both saw 'verified' would both pass the chain dedup scan
+    and double-pay. A 'minting' row whose claim is older than
+    ``_MINT_CLAIM_STALE_SECONDS`` is re-claimable (the previous claimant
+    died before submit; anything it did submit is still found by the
+    dedup scan's ``deposit_id`` tag). A fresh 'minting' claim loses with
+    409 — the other lane owns the mint.
+    """
+    deposit = get_deposit_by_id(deposit_id)
+    if not deposit:
+        deposit = get_deposit_by_tx_hash(deposit_id)
+
+    if not deposit:
+        raise HTTPException(status_code=404, detail="Deposit not found")
+
+    if deposit["status"] not in ("verified", "minting"):
+        raise HTTPException(
+            status_code=400,
+            detail=f"Deposit is not mint-claimable (status: {deposit['status']}); expected verified or minting",
+        )
+
+    stale_before = (utc_now() - timedelta(seconds=_MINT_CLAIM_STALE_SECONDS)).isoformat()
+    if not claim_deposit_mint(deposit["id"], stale_before=stale_before):
+        raise HTTPException(status_code=409, detail="Deposit mint already claimed by another lane")
+
+    return {"success": True, "message": "Deposit mint claimed", "deposit_id": deposit["id"], "status": "minting"}
+
+
 @router.post("/deposits/{deposit_id}/complete")
 def complete_deposit(
     deposit_id: str,
@@ -215,20 +260,26 @@ def complete_deposit(
     if not deposit:
         raise HTTPException(status_code=404, detail="Deposit not found")
 
-    if deposit["status"] != "verified":
-        raise HTTPException(status_code=400, detail="Deposit must be verified first")
+    if deposit["status"] == "completed":
+        # Idempotent: the verified-mint drain can settle a claimed row
+        # before the claimant's own /complete lands (#4407) — the mint is
+        # done either way, so a second complete is a no-op success.
+        return {"success": True, "message": "Deposit already completed", "deposit_id": deposit["id"]}
+
+    if deposit["status"] not in ("verified", "minting"):
+        raise HTTPException(status_code=400, detail="Deposit must be verified or minting first")
 
     tx_hash = (body or {}).get("tx_hash")
     if tx_hash is not None:
         tx_hash = str(tx_hash).strip()
         if not re.fullmatch(r"0x[0-9a-fA-F]{64}", tx_hash):
             raise HTTPException(status_code=400, detail="tx_hash must be a 0x-prefixed 32-byte hex hash")
-        # Record the hash while the row is still 'verified': a crash between
-        # this write and the status flip below leaves a resumable verified
-        # row that already names its payment.
-        update_deposit_tx_hash(deposit["id"], tx_hash, expected_statuses={"verified"})
+        # Record the hash while the row is still mintable: a crash between
+        # this write and the status flip below leaves a resumable row
+        # that already names its payment.
+        update_deposit_tx_hash(deposit["id"], tx_hash, expected_statuses={"verified", "minting"})
 
-    success = update_deposit_status(deposit["id"], "completed", expected_statuses={"verified"})
+    success = update_deposit_status(deposit["id"], "completed", expected_statuses={"verified", "minting"})
 
     if not success:
         # CAS lost to a concurrent writer — the row moved on, not a server fault.
@@ -259,17 +310,17 @@ def record_deposit_tx_hash(
     if not deposit:
         raise HTTPException(status_code=404, detail="Deposit not found")
 
-    if deposit["status"] != "verified":
+    if deposit["status"] not in ("verified", "minting"):
         raise HTTPException(
             status_code=400,
-            detail=f"Deposit must be verified before its mint hash is recorded (status: {deposit['status']})",
+            detail=f"Deposit must be verified or minting before its mint hash is recorded (status: {deposit['status']})",
         )
 
     tx_hash = str((body or {}).get("tx_hash") or "").strip()
     if not re.fullmatch(r"0x[0-9a-fA-F]{64}", tx_hash):
         raise HTTPException(status_code=400, detail="tx_hash must be a 0x-prefixed 32-byte hex hash")
 
-    if not update_deposit_tx_hash(deposit["id"], tx_hash, expected_statuses={"verified"}):
+    if not update_deposit_tx_hash(deposit["id"], tx_hash, expected_statuses={"verified", "minting"}):
         # CAS lost to a concurrent writer — the row moved on, not a server fault.
         raise HTTPException(status_code=409, detail="Deposit status changed concurrently")
 

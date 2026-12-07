@@ -21,6 +21,7 @@ from aitbc.utils.chain_id import resolve_chain_id
 from aitbc.crypto.signature_recovery import canonical_address
 
 from .bridge_db import (
+    claim_deposit_mint,
     get_deposit_by_tx_hash,
     get_deposit_scan_cursor,
     get_monitor_state,
@@ -992,7 +993,7 @@ async def _resolve_mint_tx_hash(row: dict[str, Any]) -> str | None:
     found = await _sealed_mint_tx_hash(deposit_id)
     if not found:
         return None
-    _persist_mint_tx_hash(deposit_id, found, {"verified"})
+    _persist_mint_tx_hash(deposit_id, found, {"verified", "minting"})
     return found
 
 
@@ -1041,13 +1042,13 @@ async def _settle_verified_mint(row: dict[str, Any]) -> str:
     except _ops_error_types():
         return "error"
     if verdict == "confirmed":
-        if update_deposit_status(deposit_id, "completed", expected_statuses={"verified"}):
+        if update_deposit_status(deposit_id, "completed", expected_statuses={"verified", "minting"}):
             logger.info("Auto-mint %s sealed — deposit %s completed", tx_hash, deposit_id)
             return "completed"
         logger.error("Auto-mint completed CAS lost for deposit %s (tx: %s) — row moved on", deposit_id, tx_hash)
         return "error"
     if verdict == "rejected":
-        if update_deposit_status(deposit_id, "failed", expected_statuses={"verified"}):
+        if update_deposit_status(deposit_id, "failed", expected_statuses={"verified", "minting"}):
             logger.error(
                 "Auto-mint %s REJECTED on-chain — deposit %s failed; nothing was paid, reconcile manually",
                 tx_hash,
@@ -1078,6 +1079,33 @@ async def _drain_verified_mints() -> dict[str, int]:
     return counts
 
 
+def _claim_mint_ownership(deposit_id: str) -> bool:
+    """pending→verified CAS (#1839) then the verified→'minting' claim
+    (#4407) — both must land before the nonce fetch and TRANSFER submit,
+    or a second writer's envelope double-mints.
+
+    'verified' is mintable vocabulary: without the claim a CLI mint-ait
+    (or a second auto-mint caller) could take the row between this
+    verify and the submit and both lanes would pass their dedup scans
+    and pay twice. The claim is strict verified-only — this lane has no
+    chain dedup scan, so it must never re-claim a 'minting' row that
+    could hold its own in-flight TRANSFER.
+    """
+    if not update_deposit_status(deposit_id, "verified", expected_statuses={"pending"}):
+        logger.warning(
+            "Deposit %s left 'pending' before the verify CAS — another writer owns it; aborting mint",
+            deposit_id,
+        )
+        return False
+    if not claim_deposit_mint(deposit_id):
+        logger.warning(
+            "Deposit %s mint claim lost right after verify — another lane owns the mint; aborting",
+            deposit_id,
+        )
+        return False
+    return True
+
+
 async def _mint_deposit(deposit_id: str, recipient: str, amount_ait: Decimal) -> None:
     """Verify, cap-check, sign, submit AIT transfer; seal settlement is
     the verified-mint drain's job (#3314)."""
@@ -1085,14 +1113,8 @@ async def _mint_deposit(deposit_id: str, recipient: str, amount_ait: Decimal) ->
     if not _mint_preflight_ok(deposit_id, genesis_address):
         return
 
-    # 1. Verify — CAS (#1839): if another writer already moved the row
-    # (admin action, a second mint caller), abort BEFORE the nonce fetch
-    # and TRANSFER submit, or the loser's envelope double-mints.
-    if not update_deposit_status(deposit_id, "verified", expected_statuses={"pending"}):
-        logger.warning(
-            "Deposit %s left 'pending' before the verify CAS — another writer owns it; aborting mint",
-            deposit_id,
-        )
+    # 1. Verify + mint claim (#4407) — see _claim_mint_ownership.
+    if not _claim_mint_ownership(deposit_id):
         return
 
     # 2. Account view — sealed nonce + balance in one read (#3314). The
@@ -1102,7 +1124,7 @@ async def _mint_deposit(deposit_id: str, recipient: str, amount_ait: Decimal) ->
         sealed_nonce, balance_units = await _mint_account_view(genesis_address or GENESIS_WALLET_ADDRESS)
     except _ops_error_types() as e:
         logger.error("Failed to fetch genesis account for auto-mint: %s", e)
-        update_deposit_status(deposit_id, "pending", expected_statuses={"pending", "verified"})
+        update_deposit_status(deposit_id, "pending", expected_statuses={"pending", "verified", "minting"})
         return
 
     # 3. Payout cap (#3314, the monitor's #2828 policy): an over-cap mint
@@ -1112,7 +1134,7 @@ async def _mint_deposit(deposit_id: str, recipient: str, amount_ait: Decimal) ->
     over_cap, cap_reason = _exceeds_mint_cap(amount_ait, balance_units, exclude_deposit_id=deposit_id)
     if over_cap:
         logger.critical("Auto-mint cap refused deposit %s: %s", deposit_id, cap_reason)
-        if not update_deposit_status(deposit_id, "failed", expected_statuses={"verified"}):
+        if not update_deposit_status(deposit_id, "failed", expected_statuses={"verified", "minting"}):
             logger.error(
                 "Auto-mint cap 'failed' write lost CAS for deposit %s — row moved on; reconcile needed",
                 deposit_id,
@@ -1187,7 +1209,7 @@ async def _mint_deposit(deposit_id: str, recipient: str, amount_ait: Decimal) ->
                 type(e).__name__,
                 e,
             )
-            if not update_deposit_status(deposit_id, "failed", expected_statuses={"pending", "verified"}):
+            if not update_deposit_status(deposit_id, "failed", expected_statuses={"pending", "verified", "minting"}):
                 logger.error(
                     "Auto-mint ambiguous-submit 'failed' write lost CAS for deposit %s — "
                     "row moved on; manual reconcile needed",
@@ -1201,7 +1223,7 @@ async def _mint_deposit(deposit_id: str, recipient: str, amount_ait: Decimal) ->
         # a paid deposit with no recorded hash. The CLI resume guard reads
         # deposit.ait_tx_hash first, so this alone closes the double-pay;
         # the deposit_id payload tag covers the chain-side lookup too.
-        _persist_mint_tx_hash(deposit_id, tx_hash, {"verified"})
+        _persist_mint_tx_hash(deposit_id, tx_hash, {"verified", "minting"})
 
         # 6. No 'completed' write here (#3314): mempool admission is not
         # payment — an evicted TRANSFER would read as paid. The row stays
@@ -1236,7 +1258,7 @@ def _resolve_mint_failure(deposit_id: str, submitted_tx_hash: str | None, exc: B
     """
     if submitted_tx_hash is None:
         # Pre-broadcast failure — nothing was sent, re-pending is safe.
-        update_deposit_status(deposit_id, "pending", expected_statuses={"pending", "verified"})
+        update_deposit_status(deposit_id, "pending", expected_statuses={"pending", "verified", "minting"})
         return
     logger.error(
         "Auto-mint for deposit %s failed AFTER broadcast of tx %s "
@@ -1248,7 +1270,7 @@ def _resolve_mint_failure(deposit_id: str, submitted_tx_hash: str | None, exc: B
         exc,
     )
     try:
-        failed_parked = update_deposit_status(deposit_id, "failed", expected_statuses={"pending", "verified"})
+        failed_parked = update_deposit_status(deposit_id, "failed", expected_statuses={"pending", "verified", "minting"})
         if not failed_parked:
             logger.error(
                 "Auto-mint post-submit 'failed' write lost CAS for deposit %s — "
@@ -1267,7 +1289,7 @@ def _resolve_mint_failure(deposit_id: str, submitted_tx_hash: str | None, exc: B
         return
     # #3310: keep the submitted hash on the row whatever state it landed
     # in — reconcile and any resume guard can adopt it.
-    _persist_mint_tx_hash(deposit_id, submitted_tx_hash, {"failed", "verified", "completed"})
+    _persist_mint_tx_hash(deposit_id, submitted_tx_hash, {"failed", "verified", "minting", "completed"})
 
 
 async def poll_once() -> dict[str, Any]:

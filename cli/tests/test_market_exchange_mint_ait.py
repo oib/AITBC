@@ -17,6 +17,7 @@ import pytest
 from click.testing import CliRunner
 
 from aitbc_cli.commands.market import exchange as ex
+from aitbc_cli.utils.http_client import NetworkError
 
 RECIPIENT = "0xCcCCccccCCCCcCCCCCCcCcCccCcCCCcCcccccccC"
 OPERATOR_WALLET = "0xDDdDddDdDdddDDddDDddDDDDdDdDDdDDdDDDDDDd"
@@ -100,6 +101,8 @@ class _WalletClient:
     mempool_nonces: list[int] = []
     complete_body: dict | None = None
     tx_hash_body: dict | None = None
+    mint_claim_calls: int = 0
+    claim_refuse: bool = False
 
     def __init__(self, base_url: str = "", timeout=30, api_key=None, **_):
         self.base_url = base_url
@@ -116,6 +119,14 @@ class _WalletClient:
         type(self).calls.append(("POST", endpoint))
         if endpoint.endswith("/verify"):
             return {"success": True}
+        if endpoint.endswith("/mint-claim"):
+            type(self).mint_claim_calls += 1
+            if type(self).claim_refuse:
+                resp = httpx.Response(409, json={"detail": "claimed"}, request=httpx.Request("POST", "http://wallet.test"))
+                raise NetworkError("POST request failed: 409 Client Error") from httpx.HTTPStatusError(
+                    "409 Client Error", request=resp.request, response=resp
+                )
+            return {"success": True, "status": "minting"}
         if endpoint.endswith("/tx-hash"):
             type(self).tx_hash_body = json
             return {"success": True}
@@ -133,6 +144,8 @@ def harness(monkeypatch):
     _WalletClient.calls = []
     _WalletClient.complete_body = None
     _WalletClient.tx_hash_body = None
+    _WalletClient.mint_claim_calls = 0
+    _WalletClient.claim_refuse = False
 
     cfg = _Config()
     monkeypatch.setattr(ex, "get_config", lambda: cfg)
@@ -462,6 +475,7 @@ def test_sealed_scan_pages_past_newer_transfers(harness, monkeypatch):
     assert not _posts(harness)
     assert _WalletClient.complete_body == {"tx_hash": SEALED_TX}
 
+
 # --- #4216: sender-scoped mempool read; full window = cannot tell --------
 
 
@@ -515,4 +529,73 @@ def test_pending_prior_transfer_still_wins_over_truncated_listing(harness, monke
     res = _run()
     assert res.exit_code != 0
     assert "still pending" in res.output
+    assert not _posts(harness)
+
+
+# --- #4407: single-writer mint claim before any signing ------------------
+
+
+def test_mint_claimed_before_transfer_submit(harness):
+    """The verified→'minting' CAS must land before the dedup scan/sign —
+    it is the only thing serializing two concurrent mint-ait runs."""
+    res = _run()
+    assert res.exit_code == 0, res.output
+    assert _WalletClient.mint_claim_calls == 1
+    order = [c[1] for c in _WalletClient.calls if c[0] == "POST"]
+    claim_at = order.index(f"/v1/exchange/deposits/{DEPOSIT_ID}/mint-claim")
+    txhash_at = order.index(f"/v1/exchange/deposits/{DEPOSIT_ID}/tx-hash")
+    assert claim_at < txhash_at
+    # And a transfer really was submitted after the claim.
+    assert _posts(harness)
+
+
+def test_claim_refused_aborts_before_signing(harness):
+    """A fresh 'minting' claim (another lane owns the mint) must stop the
+    run before the treasury account is even read, let alone signed."""
+    _WalletClient.claim_refuse = True
+    res = _run()
+    assert res.exit_code != 0
+    assert "already claimed" in res.output
+    assert not _posts(harness)
+    assert not any(c[1].endswith("/complete") for c in _WalletClient.calls)
+
+
+def test_claim_refusal_on_verified_resume_also_aborts(harness):
+    """The claim gates resumes too — a 'verified' row mid-mint elsewhere
+    is just as protected as a fresh one."""
+    _WalletClient.deposit = _deposit(status="verified")
+    _WalletClient.claim_refuse = True
+    res = _run()
+    assert res.exit_code != 0
+    assert "already claimed" in res.output
+    assert not _posts(harness)
+
+
+def test_minting_deposit_resumes_without_reverify(harness):
+    """A 'minting' row is mintable: the previous claimant died (or its
+    claim went stale) — this run re-claims and adopts via the dedup scan."""
+    _WalletClient.deposit = _deposit(status="minting")
+    res = _run()
+    assert res.exit_code == 0, res.output
+    assert not any(c[1].endswith("/verify") for c in _WalletClient.calls)
+    assert _WalletClient.mint_claim_calls == 1
+    assert _WalletClient.complete_body == {"tx_hash": SEALED_TX}
+
+
+def test_claim_server_refusal_aborts(harness, monkeypatch):
+    """A non-409 refusal (e.g. 400 on a non-mintable row) also stops the
+    run before signing."""
+
+    def refusing_post(self, endpoint, json=None, params=None, headers=None, **_):
+        _WalletClient.calls.append(("POST", endpoint))
+        if endpoint.endswith("/mint-claim"):
+            return {"success": False, "detail": "not mint-claimable"}
+        if endpoint.endswith("/verify"):
+            return {"success": True}
+        raise AssertionError(f"unexpected POST {endpoint}")
+
+    monkeypatch.setattr(_WalletClient, "post", refusing_post)
+    res = _run()
+    assert res.exit_code != 0
+    assert "Failed to claim" in res.output
     assert not _posts(harness)

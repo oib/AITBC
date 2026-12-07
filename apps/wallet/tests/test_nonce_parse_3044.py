@@ -189,9 +189,10 @@ class TestMintDepositNonce:
         assert len(posts) == 1
         assert posts[0]["nonce"] == 0
         # #3314: 'completed' is the drain's write after a confirmed seal —
-        # the submit leaves the row 'verified' with the hash recorded.
+        # the submit leaves the row mint-in-flight ('minting' since
+        # #4407) with the hash recorded.
         row = bridge_db.get_deposit_by_id(deposit_id)
-        assert row["status"] == "verified"
+        assert row["status"] == "minting"
         assert row["ait_tx_hash"]
 
     @pytest.mark.asyncio
@@ -203,7 +204,7 @@ class TestMintDepositNonce:
         assert len(posts) == 1
         assert posts[0]["nonce"] == 7
         row = bridge_db.get_deposit_by_id(deposit_id)
-        assert row["status"] == "verified"
+        assert row["status"] == "minting"
         assert row["ait_tx_hash"]
 
 

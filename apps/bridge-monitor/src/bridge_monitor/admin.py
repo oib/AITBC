@@ -192,12 +192,13 @@ def cmd_status(tx_hash: str, as_json: bool = False) -> int:
 # EXCHANGE_PREPAY are terminal records of other lanes (float top-up
 # audit rows, exchange prepay routing) — flipping any of them to
 # written_off would corrupt an audit trail that is not a lost deposit.
-# 'verified' (#1919) is the wallet side's mint-in-flight state —
-# outside BridgeDepositStatus, but a legitimate stranded-row target:
-# the detector alerts on it and the operator must be able to resolve
-# it deliberately (recipient/--unpaid-with-recipient guards still
-# apply, and a wallet-side TRANSFER may already have landed — check
-# the chain before writing off).
+# 'verified' (#1919) and 'minting' (#4407) are the wallet side's
+# mint-in-flight states — outside BridgeDepositStatus, but legitimate
+# stranded-row targets: the detector alerts on them and the operator
+# must be able to resolve them deliberately (recipient/
+# --unpaid-with-recipient guards still apply, and a wallet-side
+# TRANSFER may already have landed — check the chain before writing
+# off).
 _WRITE_OFF_SOURCES = frozenset(
     {
         BridgeDepositStatus.PENDING,
@@ -205,6 +206,7 @@ _WRITE_OFF_SOURCES = frozenset(
         BridgeDepositStatus.PENDING_RETRY,
         BridgeDepositStatus.SUBMITTED,
         "verified",
+        "minting",
     }
 )
 

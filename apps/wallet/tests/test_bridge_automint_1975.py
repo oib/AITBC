@@ -217,7 +217,9 @@ async def test_payload_carries_deposit_id_and_hash_recorded_pre_completed(tmp_pa
     assert _Rec.posted[0]["payload"]["deposit_id"] == deposit_id
 
     row = bridge_db.get_deposit_by_id(deposit_id)
-    assert row["status"] == "verified"
+    # #4407: post-submit the row sits 'minting' (the single-writer claim)
+    # with the hash recorded — 'completed' is still the drain's write.
+    assert row["status"] == "minting"
     assert row["ait_tx_hash"] == "0x" + "ab" * 32
 
     # The CLI resume guard's first branch reads the recorded hash — the
@@ -227,15 +229,15 @@ async def test_payload_carries_deposit_id_and_hash_recorded_pre_completed(tmp_pa
 
 @pytest.mark.asyncio
 async def test_post_submit_row_stays_verified_until_seal(tmp_path: Path, monkeypatch):
-    """#3314: after broadcast the row is 'verified' + hash — NEVER
-    'completed' on mempool admission. The drain owns the completed write
-    and only fires on a confirmed seal."""
+    """#3314: after broadcast the row is mint-in-flight ('minting' since
+    #4407) + hash — NEVER 'completed' on mempool admission. The drain
+    owns the completed write and only fires on a confirmed seal."""
     bm, bridge_db, deposit_id, recipient = _arm(monkeypatch, tmp_path, _Resp({"transaction_hash": "0x" + "cd" * 32}))
 
     await bm._mint_deposit(deposit_id, recipient, Decimal("100"))
 
     row = bridge_db.get_deposit_by_id(deposit_id)
-    assert row["status"] == "verified"
+    assert row["status"] == "minting"
     assert row["ait_tx_hash"] == "0x" + "cd" * 32
     assert row.get("completed_at") in (None, "")
 
@@ -390,8 +392,8 @@ class TestMintCaps:
 
         await bm._mint_deposit(deposit_id, recipient, Decimal("100"))
 
-        # cap ≈ 5000 AIT — the mint proceeds to 'verified' awaiting seal.
-        assert bridge_db.get_deposit_by_id(deposit_id)["status"] == "verified"
+        # cap ≈ 5000 AIT — the mint proceeds to 'minting' awaiting seal.
+        assert bridge_db.get_deposit_by_id(deposit_id)["status"] == "minting"
 
     @pytest.mark.asyncio
     async def test_balance_unknown_absolute_cap_still_binds(self, tmp_path: Path, monkeypatch):
@@ -425,7 +427,7 @@ class TestMintCaps:
         await bm._mint_deposit(deposit_id, recipient, Decimal("100"))
 
         # available ≈ 450 - 0(committed, self excluded) - fee; cap ≈ 224 ≥ 100
-        assert bridge_db.get_deposit_by_id(deposit_id)["status"] == "verified"
+        assert bridge_db.get_deposit_by_id(deposit_id)["status"] == "minting"
 
 
 class TestPendingNonceFloor:
