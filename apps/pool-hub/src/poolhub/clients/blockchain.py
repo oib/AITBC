@@ -814,6 +814,11 @@ class PoolHubBlockchainClient:
             # reason as the claim itself: durable before money moves.
             claim.tx_hash = self._expected_tx_hash(tx_data)
             claim.recipient = wallet_address
+            # #4431: persist the submit nonce with the rest of the pre-submit
+            # record — the reconcile resubmit reuses it so the retry occupies
+            # the SAME (sender, nonce) slot and can never become a second
+            # payment even if the "provably absent" verdict was wrong.
+            claim.submit_nonce = nonce
             # #3220: stamp the submit attempt BEFORE the chain call, in the
             # same durable commit as tx_hash/recipient — the reconcile
             # in-flight guard measures min-age from this, so a resubmitted
@@ -1034,15 +1039,20 @@ class PoolHubBlockchainClient:
         never reached a submit (#3220: resubmits and reclaims must restart
         the guard window, not inherit the first claim's age):
 
+        - a matching mempool entry means the tx is still in flight — the
+          row is left alone (#4431: checked FIRST so a tx that seals
+          mid-check is caught by the sealed read that follows, never
+          resubmitted);
         - a sealed chain tx matching the payout's unique job_id marks the
           row ``paid`` with its tx_hash;
-        - a matching mempool entry means the tx is still in flight — the
-          row is left alone;
         - neither means the payout provably never landed: the row becomes
           ``retry`` and, while ``reconcile_attempts`` is below the cap, is
-          resubmitted immediately through :meth:`_pay_claim`. At the cap
-          the row stays ``retry`` for operator attention — it is never
-          silently dropped and never paid twice.
+          resubmitted immediately through :meth:`_pay_claim` — pinned to
+          the original submit's ``submit_nonce`` (#4431) so the retry
+          occupies the same nonce slot and cannot become a second payment
+          even if the absence verdict was wrong. At the cap the row stays
+          ``retry`` for operator attention — it is never silently dropped
+          and never paid twice.
 
         Returns a per-outcome summary dict.
         """
@@ -1123,6 +1133,18 @@ class PoolHubBlockchainClient:
         # match — otherwise a proven-landed payout reads as absent and
         # gets resubmitted (double payment).
         match_to = row.recipient or expected_to
+        # #4431: mempool BEFORE sealed. The old order raced a tx that sealed
+        # between the two reads — the sealed lookup missed it (not yet
+        # sealed), the mempool lookup then missed it too (already gone from
+        # the pool), and the row read "provably absent" → resubmit → double
+        # pay. Mempool-first inverts the window: an in-flight tx is caught
+        # before it can seal, and anything that seals before the sealed read
+        # is found there.
+        pending = await self._find_pending_reward_tx(row, job_id, match_to)
+        if pending is None:
+            return "unknown", False
+        if pending:
+            return "still_pending", False
         sealed_tx_hash = await self._find_sealed_reward_tx(row, job_id, match_to)
         if isinstance(sealed_tx_hash, _LookupUnknown):
             return "unknown", False
@@ -1132,11 +1154,6 @@ class PoolHubBlockchainClient:
             row.paid_at = datetime.now(UTC)
             await session.commit()
             return "paid", False
-        pending = await self._find_pending_reward_tx(row, job_id, match_to)
-        if pending is None:
-            return "unknown", False
-        if pending:
-            return "still_pending", False
         # Provably absent from both the chain and the mempool: the payout
         # never landed. Bound the automatic retries; an exhausted row
         # becomes 'exhausted' — a terminal operator-only state the sweep
@@ -1183,7 +1200,13 @@ class PoolHubBlockchainClient:
         row.status = "pending"
         row.reconcile_attempts = (row.reconcile_attempts or 0) + 1
         await session.commit()  # durable before the chain submit (#2863)
-        nonce = await self._probe_reward_nonce()
+        # #4431: pin the resubmit to the ORIGINAL attempt's nonce. Same
+        # (sender, nonce) admits at most one sealed tx — if the "provably
+        # absent" verdict was wrong (sealed mid-check, mempool window edge)
+        # the node dedups/refuses the identical slot instead of paying a
+        # second tx at a fresh nonce. NULL (pre-#4431 rows) falls back to a
+        # fresh probe, the pre-fix behavior.
+        nonce = row.submit_nonce if row.submit_nonce is not None else await self._probe_reward_nonce()
         outcome = await self._pay_claim(
             session=session,
             claim=row,

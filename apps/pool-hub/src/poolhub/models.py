@@ -286,6 +286,12 @@ class RewardPayout(Base):
     # NULL on rows that have never reached a submit; the sweep falls back to
     # created_at for those.
     last_submitted_at: Mapped[dt.datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    # #4431: the signer nonce this payout's last submit used, stamped in the
+    # same pre-submit commit as tx_hash/recipient/last_submitted_at. The
+    # reconcile resubmit reuses it so the retry is the SAME nonce slot —
+    # same-signer+nonce admits at most one sealed tx, so even a wrong
+    # "provably absent" verdict can never pay twice.
+    submit_nonce: Mapped[int | None] = mapped_column(Integer, nullable=True)
 
 
 class RewardShare(Base):
