@@ -106,9 +106,10 @@ class TestOraclePairCap:
         feed.set_manual_price("BBB/USD", Decimal("2"))
         with pytest.raises(ValueError, match="pair cache is full"):
             feed.set_manual_price("CCC/USD", Decimal("3"))
-        # Updating an existing pair is still allowed at the cap.
+        # Updating an existing pair is still allowed at the cap. Since #4343
+        # manual sets live in _manual_overrides, not the fetch cache.
         feed.set_manual_price("AAA/USD", Decimal("9"))
-        assert feed._prices["AAA/USD"].price == Decimal("9")
+        assert feed._manual_overrides["AAA/USD"].price == Decimal("9")
 
 
 class TestDormantBounds:

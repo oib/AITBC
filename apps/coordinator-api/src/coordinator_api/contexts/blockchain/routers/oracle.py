@@ -47,6 +47,9 @@ class SetPriceRequest(BaseModel):
     price: Decimal
     confidence: float = 1.0
     source: str = "manual"
+    # #4343: operator-set override lifetime — the price is served ahead of
+    # automated feeds until this many seconds pass (default 24 h, max 30 d).
+    ttl_seconds: int = 24 * 3600
 
     @field_validator("confidence")
     @classmethod
@@ -55,6 +58,13 @@ class SetPriceRequest(BaseModel):
         # the feed and propagate to every price consumer.
         if not math.isfinite(v) or not 0.0 <= v <= 1.0:
             raise ValueError("confidence must be finite and within [0, 1]")
+        return v
+
+    @field_validator("ttl_seconds")
+    @classmethod
+    def _ttl_within_bounds(cls, v: int) -> int:
+        if not 60 <= v <= 30 * 24 * 3600:
+            raise ValueError("ttl_seconds must be within [60, 2592000]")
         return v
 
 
@@ -111,17 +121,21 @@ async def get_all_prices(request: Request) -> dict[str, Any]:
 @rate_limit(rate=30, per=60)
 async def set_price(request: Request, req: SetPriceRequest, user: AdminDep) -> dict[str, Any]:
     """
-    Set a manual-source price entry for a trading pair (admin function).
+    Set a manual price override for a trading pair (admin function).
 
-    This is a bounded cache entry, not a persistent override (#4343): the
-    feed serves it for up to 300 seconds (``max_age_seconds``), after
-    which automated feeds resume — and if upstream cannot produce a price
-    the pair answers as missing rather than serving the stale manual
-    value. The entry is in-memory only and is lost on restart.
+    The override is served ahead of the automated feeds until
+    ``ttl_seconds`` expires (default 24 h) and is persisted across
+    restarts — it is not a five-minute cache entry (#4343, #4377).
     """
     try:
         oracle = get_oracle_service()
-        result = await oracle.set_price(pair=req.pair, price=req.price, confidence=req.confidence, source=req.source)
+        result = await oracle.set_price(
+            pair=req.pair,
+            price=req.price,
+            confidence=req.confidence,
+            source=req.source,
+            ttl_seconds=req.ttl_seconds,
+        )
 
         return {"success": True, **result}
 

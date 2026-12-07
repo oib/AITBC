@@ -13,7 +13,7 @@ import asyncio
 import math
 from collections.abc import Callable
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from decimal import Decimal, InvalidOperation
 from enum import Enum
 from typing import Any
@@ -32,6 +32,16 @@ logger = get_logger(__name__)
 # so admin input cannot grow it forever. Fetched prices only ever cover the
 # small fixed feed/coin_map sets, so 100 leaves ample headroom.
 _MAX_ORACLE_PAIRS = 100
+
+# #4343: a manual price is an operator override, not a cache entry — it is
+# served ahead of upstream feeds until its operator-set expiry, and
+# OracleService persists it through RedisStateManager so a restart does not
+# silently drop it (the old code wrote it into the 300 s fetch cache, so it
+# lived five minutes and then the upstream price — or nothing — replaced it).
+_MANUAL_PRICE_NAMESPACE = "oracle_manual_price"
+_DEFAULT_MANUAL_TTL_SECONDS = 24 * 3600
+_MAX_MANUAL_TTL_SECONDS = 30 * 24 * 3600
+_MIN_MANUAL_TTL_SECONDS = 60
 
 # Expected failure surface for the price-feed helpers: filesystem/JSON,
 # data-shape, runtime, httpx transport/decoding errors and decimal parse
@@ -79,6 +89,48 @@ class PriceData:
             "round_id": self.round_id,
             "block_number": self.block_number,
         }
+
+
+@dataclass
+class _ManualOverride:
+    """An operator-set price served ahead of upstream until ``expires_at`` (#4343)."""
+
+    pair: str
+    price: Decimal
+    confidence: float
+    set_at: datetime
+    expires_at: datetime
+
+    def to_price_data(self) -> PriceData:
+        return PriceData(
+            pair=self.pair,
+            price=self.price,
+            source=PriceSource.manual,
+            timestamp=self.set_at,
+            confidence=self.confidence,
+        )
+
+    def to_doc(self) -> dict[str, Any]:
+        return {
+            "price": str(self.price),
+            "confidence": self.confidence,
+            "set_at": self.set_at.isoformat(),
+            "expires_at": self.expires_at.isoformat(),
+        }
+
+    @classmethod
+    def from_doc(cls, pair: str, doc: dict[str, Any]) -> _ManualOverride | None:
+        """Rebuild an override from a persisted doc; None when malformed."""
+        try:
+            return cls(
+                pair=pair,
+                price=Decimal(str(doc["price"])),
+                confidence=float(doc["confidence"]),
+                set_at=datetime.fromisoformat(str(doc["set_at"])),
+                expires_at=datetime.fromisoformat(str(doc["expires_at"])),
+            )
+        except (KeyError, TypeError, ValueError, InvalidOperation):
+            return None
 
 
 class ChainlinkAdapter:
@@ -193,6 +245,10 @@ class AggregatedPriceFeed:
         self._client = RequestIDPropagatingClient(timeout=10.0)
         self._prices: dict[str, PriceData] = {}
         self._last_update: dict[str, datetime] = {}
+        # #4343: operator overrides live apart from the fetch cache — they are
+        # served ahead of upstream until their own expiry, never bounded by
+        # the 300 s freshness window.
+        self._manual_overrides: dict[str, _ManualOverride] = {}
         self._update_interval = 300
         self._lock = asyncio.Lock()
         self.session = session
@@ -209,6 +265,11 @@ class AggregatedPriceFeed:
             PriceData or None if not available
         """
         async with self._lock:
+            override = self._manual_overrides.get(pair)
+            if override is not None:
+                if override.expires_at > datetime.now(UTC):
+                    return override.to_price_data()
+                del self._manual_overrides[pair]
             last_update = self._last_update.get(pair)
             if last_update:
                 age = (datetime.now(UTC) - last_update).total_seconds()
@@ -230,11 +291,16 @@ class AggregatedPriceFeed:
             return None
 
     async def get_all_prices(self) -> dict[str, PriceData]:
-        """Get all available prices"""
+        """Get all available prices, including live manual overrides (#4343)."""
         pairs = ["ETH/USD", "LINK/USD", "USDC/USD", "AITBC/USD"]
         for pair in pairs:
             await self.get_price(pair)
-        return dict(self._prices)
+        result = dict(self._prices)
+        now = datetime.now(UTC)
+        for pair, override in self._manual_overrides.items():
+            if override.expires_at > now:
+                result[pair] = override.to_price_data()
+        return result
 
     async def _fetch_price(self, pair: str) -> PriceData | None:
         """Fetch price from all sources"""
@@ -293,14 +359,15 @@ class AggregatedPriceFeed:
             logger.warning("CoinGecko API error for %s: %s", pair, e)
             return None
 
-    def set_manual_price(self, pair: str, price: Decimal, confidence: float = 1.0) -> PriceData:
-        """Set a manual price entry (admin).
+    def set_manual_price(
+        self, pair: str, price: Decimal, confidence: float = 1.0, ttl_seconds: int = _DEFAULT_MANUAL_TTL_SECONDS
+    ) -> PriceData:
+        """Set a manual price override (admin), served ahead of upstream feeds.
 
-        Writes a ``manual``-source entry into the same bounded cache the
-        automated feeds use (#4343): it is served for up to
-        ``max_age_seconds`` (300s default), after which upstream fetches
-        resume and may replace it — and it is lost on restart. It is a
-        short-lived admin cache entry, not a persistent feed override.
+        #4343/#4377: the override carries its own operator-set expiry instead of
+        borrowing the 300 s fetch-cache window — it no longer dies when the
+        next upstream fetch lands, and it is not bounded by ``max_age_seconds``.
+        OracleService persists it so a restart does not drop it.
         """
         # #2819: confidence propagates to every feed consumer — reject
         # non-finite or out-of-range values instead of storing them.
@@ -308,13 +375,28 @@ class AggregatedPriceFeed:
             raise ValueError(f"invalid oracle confidence {confidence!r}: must be a finite number")
         if not 0.0 <= confidence <= 1.0:
             raise ValueError(f"invalid oracle confidence {confidence!r}: must be within [0, 1]")
-        if pair not in self._prices and len(self._prices) >= _MAX_ORACLE_PAIRS:
+        if (
+            isinstance(ttl_seconds, bool)
+            or not isinstance(ttl_seconds, int)
+            or not _MIN_MANUAL_TTL_SECONDS <= ttl_seconds <= _MAX_MANUAL_TTL_SECONDS
+        ):
+            raise ValueError(
+                f"invalid oracle ttl_seconds {ttl_seconds!r}: must be an integer within "
+                f"[{_MIN_MANUAL_TTL_SECONDS}, {_MAX_MANUAL_TTL_SECONDS}]"
+            )
+        if pair not in self._manual_overrides and len(self._manual_overrides) >= _MAX_ORACLE_PAIRS:
             raise ValueError(f"oracle pair cache is full ({_MAX_ORACLE_PAIRS} pairs); refusing new pair {pair!r}")
-        data = PriceData(pair=pair, price=price, source=PriceSource.manual, timestamp=datetime.now(UTC), confidence=confidence)
-        self._prices[pair] = data
-        self._last_update[pair] = data.timestamp
-        logger.info("Manual price set: %s = %s", pair, price)
-        return data
+        now = datetime.now(UTC)
+        override = _ManualOverride(
+            pair=pair,
+            price=price,
+            confidence=float(confidence),
+            set_at=now,
+            expires_at=now + timedelta(seconds=ttl_seconds),
+        )
+        self._manual_overrides[pair] = override
+        logger.info("Manual price set: %s = %s (expires %s)", pair, price, override.expires_at.isoformat())
+        return override.to_price_data()
 
 
 class OracleService:
@@ -334,6 +416,10 @@ class OracleService:
         self._lock = asyncio.Lock()
         self._running = False
         self._update_task: asyncio.Task | None = None
+        # #4343: manual overrides persist through RedisStateManager (memory
+        # fallback when Redis is down); ``_store`` is injectable for tests.
+        self._store: Any = None
+        self._manual_overrides_loaded = False
 
     async def start(self) -> None:
         """Start background price updates"""
@@ -362,8 +448,40 @@ class OracleService:
                 logger.error("Price update error: %s", e)
                 await asyncio.sleep(10)
 
+    def _get_store(self) -> Any:
+        if self._store is None:
+            from coordinator_api.contexts.infrastructure.services.redis_state import RedisStateManager
+
+            self._store = RedisStateManager.get_instance_sync()
+        return self._store
+
+    async def _ensure_manual_overrides_loaded(self) -> None:
+        """Hydrate persisted manual overrides once per process (#4343)."""
+        if self._manual_overrides_loaded:
+            return
+        self._manual_overrides_loaded = True
+        try:
+            docs = await self._get_store().docs(_MANUAL_PRICE_NAMESPACE)
+        except _OPS_ERRORS as e:
+            logger.warning("Manual oracle override load failed: %s", e)
+            return
+        now = datetime.now(UTC)
+        loaded = 0
+        for pair, doc in docs.items():
+            override = _ManualOverride.from_doc(pair, doc)
+            if override is None:
+                logger.warning("Dropping malformed manual oracle override for %s", pair)
+                continue
+            if override.expires_at <= now:
+                continue
+            self.feed._manual_overrides[pair] = override
+            loaded += 1
+        if loaded:
+            logger.info("Loaded %d persisted manual oracle price override(s)", loaded)
+
     async def get_price(self, pair: str) -> dict[str, Any] | None:
         """Get current price for a pair"""
+        await self._ensure_manual_overrides_loaded()
         price = await self.feed.get_price(pair)
         if price:
             return price.to_dict()
@@ -371,13 +489,27 @@ class OracleService:
 
     async def get_all_prices(self) -> dict[str, dict[str, Any]]:
         """Get all available prices"""
+        await self._ensure_manual_overrides_loaded()
         prices = await self.feed.get_all_prices()
         return {pair: data.to_dict() for pair, data in prices.items()}
 
-    async def set_price(self, pair: str, price: Decimal, confidence: float = 1.0, source: str = "manual") -> dict[str, Any]:
-        """Set a manual price entry (admin) — a ~300s cache entry, not a
-        persistent override; see ``AggregatedPriceFeed.set_manual_price`` (#4343)."""
-        data = self.feed.set_manual_price(pair, price, confidence)
+    async def set_price(
+        self,
+        pair: str,
+        price: Decimal,
+        confidence: float = 1.0,
+        source: str = "manual",
+        ttl_seconds: int = _DEFAULT_MANUAL_TTL_SECONDS,
+    ) -> dict[str, Any]:
+        """Set price manually (admin function) — an override with operator-set expiry."""
+        data = self.feed.set_manual_price(pair, price, confidence, ttl_seconds=ttl_seconds)
+        override = self.feed._manual_overrides[pair]
+        try:
+            await self._get_store().set_doc(_MANUAL_PRICE_NAMESPACE, pair, override.to_doc(), ttl=ttl_seconds)
+        except _OPS_ERRORS as e:
+            # The in-memory override still serves this process; only the
+            # restart-survival half is lost — do not fail the admin call.
+            logger.warning("Manual oracle price persistence failed for %s: %s", pair, e)
         # Copy-on-read to avoid race condition during iteration
         async with self._lock:
             subscribers_copy = list(self._subscribers)

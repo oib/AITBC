@@ -57,13 +57,21 @@ async def test_stale_price_not_served_beyond_max_age(monkeypatch):
     """#2819: the stale-cache fallback is bounded by max_age_seconds — a
     price older than the bound is not served once upstream fetches fail."""
     feed = AggregatedPriceFeed()
-    feed.set_manual_price("ETH/USD", Decimal("3000"))
-    # Force staleness and a failing upstream: last_update far in the past ->
-    # _fetch_price runs, both sources return None, and the stale cached
-    # price must NOT be served.
+    # Seed the fetch cache directly — since #4343 a manual set creates an
+    # override (served ahead of upstream), not a cache entry, so it cannot
+    # exercise the stale-cache path.
+    feed._prices["ETH/USD"] = PriceData(
+        pair="ETH/USD",
+        price=Decimal("3000"),
+        source=PriceSource.aggregated,
+        timestamp=datetime(2020, 1, 1, tzinfo=UTC),
+        confidence=0.9,
+    )
+    feed._last_update["ETH/USD"] = datetime(2020, 1, 1, tzinfo=UTC)
+    # Failing upstream: _fetch_price runs, both sources return None, and the
+    # stale cached price must NOT be served.
     # (Post-#1361 the CoinGecko fallback is real — mock it to fail so the
     # test stays hermetic instead of depending on network availability.)
-    feed._last_update["ETH/USD"] = feed._last_update["ETH/USD"].replace(year=2020)
     monkeypatch.setattr(feed, "_fetch_from_api", AsyncMock(return_value=None))
     price = await feed.get_price("ETH/USD", max_age_seconds=1)
     assert price is None
