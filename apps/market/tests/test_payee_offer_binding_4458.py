@@ -187,13 +187,14 @@ async def test_token_job_on_offer_without_local_row_unbound() -> None:
 
 
 async def test_offer_provider_address_lookup() -> None:
-    """The shared resolver: unique row -> provider; none/ambiguous -> None."""
+    """The shared resolver: unique row -> (provider, 'resolved');
+    none -> 'absent'; #4465: ambiguous/error statuses fail closed."""
     await _seed_offer()
     async with get_session_context() as session:
-        assert await offer_provider_address(session, OFFER_ID) == OFFER_PROVIDER
-        assert await offer_provider_address(session, "no_such_offer") is None
-        assert await offer_provider_address(session, None) is None
-        assert await offer_provider_address(session, "") is None
+        assert await offer_provider_address(session, OFFER_ID) == (OFFER_PROVIDER, "resolved")
+        assert await offer_provider_address(session, "no_such_offer") == (None, "absent")
+        assert await offer_provider_address(session, None) == (None, "absent")
+        assert await offer_provider_address(session, "") == (None, "absent")
 
 
 # ---------------------------------------------------------------------------

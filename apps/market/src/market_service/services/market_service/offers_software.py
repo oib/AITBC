@@ -599,6 +599,9 @@ class _OffersSoftwareMixin(_CoreMixin):
             )
             if conflict is not None:
                 raise OfferIdConflictError(f"offer_id {offer_id} is already registered by plugin {conflict.plugin_id}")
+        # #4465: plugin_id and offer_id are ONE collision namespace — see
+        # _refuse_namespace_collision.
+        await self._refuse_namespace_collision(plugin_id, offer_id)
         if existing:
             # Ownership gate (the GPU_REGISTER check one layer up): a
             # valid signature proves who is asking, not who owns the row.
@@ -625,6 +628,50 @@ class _OffersSoftwareMixin(_CoreMixin):
             existing = service
             logger.info("Registered software service: %s", plugin_id)
         return existing
+
+    async def _refuse_namespace_collision(self, plugin_id: str, offer_id: Any) -> None:
+        """#4465: plugin_id and offer_id are ONE collision namespace.
+
+        The offer-provider authority resolves ``offer_id == X OR
+        plugin_id == X``, so a row whose plugin_id equals another row's
+        offer_id — or whose offer_id equals another row's plugin_id —
+        makes the authority ambiguous and reopens the self-dealt escrow
+        payee bypass. The row's own plugin_id/offer_id pair is exempt (a
+        self-consistent pair resolves to itself).
+        """
+        from sqlalchemy import select
+
+        from ...domain.market import SoftwareService
+
+        cross_plugin = (
+            (
+                await self.session.execute(
+                    select(SoftwareService)
+                    .where(SoftwareService.offer_id == plugin_id)  # type: ignore[arg-type]
+                    .where(SoftwareService.plugin_id != plugin_id)  # type: ignore[arg-type]
+                    .limit(1)
+                )
+            )
+            .scalars()
+            .first()
+        )
+        if cross_plugin is not None:
+            raise OfferIdConflictError(f"plugin_id {plugin_id} collides with offer_id of plugin {cross_plugin.plugin_id}")
+        if offer_id:
+            cross_offer = (
+                (
+                    await self.session.execute(
+                        select(SoftwareService)
+                        .where(SoftwareService.plugin_id == str(offer_id))  # type: ignore[arg-type]
+                        .where(SoftwareService.plugin_id != plugin_id)  # type: ignore[arg-type]
+                        .limit(1)
+                    )
+                )
+                .scalars()
+                .first()
+            )
+            if cross_offer is not None:
+                raise OfferIdConflictError(f"offer_id {offer_id} collides with plugin_id of plugin {cross_offer.plugin_id}")
 
     async def unregister_software_service(self, plugin_id: str, proof: dict[str, Any]) -> Any:
         """Unregister a software service.

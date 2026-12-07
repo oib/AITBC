@@ -882,7 +882,15 @@ class _JobsMixin(_CoreMixin):
         # only ever produce a job whose escrow can never verify (and whose
         # settlement would pay the wrong party).
         if job.access_key and job.offer_id:
-            offer_provider = await offer_provider_address(self.session, job.offer_id)
+            offer_provider, offer_status = await offer_provider_address(self.session, job.offer_id)
+            if offer_status in ("ambiguous", "error"):
+                # #4465: an ambiguous or failed authority lookup must fail
+                # closed — accepting the caller-writable column here is the
+                # self-dealt escrow bypass (plugin_id == offer_id collision
+                # degrades the resolver and the column names the attacker).
+                raise JobProviderBindingError(
+                    f"offer provider authority for {job.offer_id} is {offer_status} — cannot bind provider_address"
+                )
             if offer_provider and (
                 not job.provider_address or not escrow_addresses_match(job.provider_address, offer_provider)
             ):
