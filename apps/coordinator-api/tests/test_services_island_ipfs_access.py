@@ -74,14 +74,26 @@ class TestBlockHeight:
     def test_reads_max_height(self, chain_db: Path) -> None:
         assert svc.get_current_block_height(CHAIN_ID) == 100
 
-    def test_missing_db_returns_zero(self, data_dir: Path) -> None:
-        assert svc.get_current_block_height("ghost") == 0
+    def test_missing_db_returns_none(self, data_dir: Path) -> None:
+        # #4394: unknown height must stay unknown — 0 would compare as
+        # "before every expiry" and keep expired subscriptions active.
+        assert svc.get_current_block_height("ghost") is None
 
-    def test_corrupt_db_returns_zero(self, data_dir: Path) -> None:
+    def test_corrupt_db_returns_none(self, data_dir: Path) -> None:
         bad = data_dir / "bad" / "chain.db"
         bad.parent.mkdir(parents=True)
         bad.write_text("not sqlite")
-        assert svc.get_current_block_height("bad") == 0
+        assert svc.get_current_block_height("bad") is None
+
+    def test_null_head_returns_none(self, data_dir: Path) -> None:
+        """#4394: an empty block table (MAX → NULL) is an unknown head, not 0."""
+        db_dir = data_dir / "emptychain"
+        db_dir.mkdir(parents=True)
+        db = db_dir / "chain.db"
+        with sqlite3.connect(str(db)) as conn:
+            conn.execute("CREATE TABLE block (chain_id TEXT, height INTEGER)")
+            conn.commit()
+        assert svc.get_current_block_height("emptychain") is None
 
 
 class TestSubscriptionLookup:
@@ -118,6 +130,23 @@ class TestSubscriptionActive:
 
     def test_no_subscription_false(self, chain_db: Path) -> None:
         assert svc.is_ipfs_subscription_active(CHAIN_ID, "island-b", MEMBER) is False
+
+    def test_unreadable_height_refuses_active_subscription(self, chain_db: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+        """#4394: a subscription row is readable but the chain head is not —
+        the check must refuse (fail closed), not treat height as 0."""
+        monkeypatch.setattr(svc, "get_current_block_height", lambda _chain_id: None)
+        assert svc.is_ipfs_subscription_active(CHAIN_ID, ISLAND, MEMBER) is False
+
+    def test_height_reader_failure_denies_swarm_key(
+        self, chain_db: Path, swarm_key: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """#4394 end-to-end: get_member_swarm_key must not serve the private
+        key when the height read fails, even with valid sig+nonce+subscription."""
+        monkeypatch.setattr(svc, "verify_signature", lambda *a: True)
+        monkeypatch.setattr(svc, "get_current_block_height", lambda _chain_id: None)
+        nonce = svc.issue_swarm_key_nonce(CHAIN_ID, ISLAND, MEMBER)["nonce"]
+        with pytest.raises(PermissionError, match="No active IPFS subscription"):
+            svc.get_member_swarm_key(CHAIN_ID, ISLAND, MEMBER, nonce, "sig")
 
 
 class TestSwarmKeyDir:

@@ -69,21 +69,28 @@ def _connect_chain_db(db_path: Path) -> sqlite3.Connection:
     return conn
 
 
-def get_current_block_height(chain_id: str) -> int:
-    """Return the current chain head height from the chain DB."""
+def get_current_block_height(chain_id: str) -> int | None:
+    """Return the current chain head height, or None when it cannot be proven.
+
+    #4394: a missing chain DB, any read exception or a NULL head used to
+    collapse to 0 — and ``0 >= expires_at_block`` is false, so every expired
+    subscription compared as still active and ``/v1/ipfs/island/swarm-key``
+    served the private swarm key. An unreadable head must stay unknown so
+    callers can refuse instead of guessing height zero.
+    """
     db_path = _chain_db_path(chain_id)
     if not db_path.exists():
-        return 0
+        return None
     try:
         with closing(_connect_chain_db(db_path)) as conn:
             row = conn.execute(
                 "SELECT MAX(height) FROM block WHERE chain_id = ?",
                 (chain_id,),
             ).fetchone()
-            return row[0] or 0
+            return row[0] if row is not None and row[0] is not None else None
     except Exception:
         logger.exception("Failed to read chain head for %s", chain_id)
-        return 0
+        return None
 
 
 def get_ipfs_subscription(
@@ -128,6 +135,11 @@ def is_ipfs_subscription_active(
     if not subscription:
         return False
     current_height = get_current_block_height(chain_id)
+    if current_height is None:
+        # #4394: fail closed — an unreadable chain head cannot prove the
+        # subscription is unexpired, so the swarm key must not be served.
+        logger.warning("IPFS subscription check refused: chain head unreadable for %s", chain_id)
+        return False
     if current_height >= subscription["expires_at_block"]:
         logger.info(
             "IPFS subscription expired for %s on %s (expires %s, current %s)",
