@@ -202,14 +202,26 @@ class BridgeTransferFinalizerMixin(BridgeBase):
         target_tx_hash = record.target_tx_hash
         if not target_tx_hash:
             return
-        if not block_scoped_preregistered_for_next_block(session, chain_id):
+        # #4460: the legacy-path guard keys on the RECORD's release path,
+        # not the chain's current mode — a legacy confirm already moved the
+        # recipient balance, so re-driving its credit double-pays even when
+        # the chain now runs block-scoped. ``release_path`` is stamped at
+        # confirm; rows confirmed before the stamp existed fall back to the
+        # value-0 BRIDGE_RELEASE anchor row — the legacy signature, since
+        # block-scoped credits persist value=release_amount at apply.
+        if record.release_path == "legacy":
             return
-        row_status = session.exec(
-            select(Transaction.status).where(
+        anchor = session.exec(
+            select(Transaction).where(
                 Transaction.chain_id == chain_id,
                 Transaction.tx_hash == target_tx_hash,
             )
         ).first()
+        if record.release_path is None and anchor is not None and anchor.value == 0:
+            return
+        if not block_scoped_preregistered_for_next_block(session, chain_id):
+            return
+        row_status = anchor.status if anchor is not None else None
         dead = row_status == "rejected" if row_status is not None else not self._mempool_has_tx_hash(chain_id, target_tx_hash)
         if not dead:
             return
