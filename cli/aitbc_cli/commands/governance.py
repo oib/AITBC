@@ -77,10 +77,11 @@ def _get_governance_account(http_client: AITBCHTTPClient, address: str, chain_id
     """Fetch the on-chain account (nonce + balance) for the signing address."""
     try:
         return http_client.get(f"/rpc/account/{address}?chain_id={chain_id}")
-    # account lookup failure degrades to empty record
+    # #4406: degrading to {} made the signing path fabricate nonce 0 (and a
+    # zero voting-power snapshot) — a failed lookup must abort, not sign.
     except Exception as e:  # noqa: BLE001
         logger.debug("governance account lookup failed for %s: %s", address, type(e).__name__)
-        return {}
+        raise click.ClickException(f"cannot fetch account {address} on chain {chain_id}: {e}") from e
 
 
 def _abort_sealed_proposal_fetch(ctx: click.Context, proposal_id: str, exc: NetworkError) -> None:
@@ -149,12 +150,16 @@ def _sign_governance_tx(
     address = canonical_address(signer_address)
     if account is None:
         account = _get_governance_account(http_client, address, chain_id)
+    # #4406: refuse a missing nonce rather than sign at a fabricated 0.
+    nonce = account.get("nonce") if isinstance(account, dict) else None
+    if nonce is None:
+        raise click.ClickException(f"account {address} response carried no nonce — refusing to sign at a guessed nonce")
     tx = {
         "from": address,
         "to": address,
         "amount": 0,
         "fee": DEFAULT_TX_FEE_UNITS,
-        "nonce": int(account.get("nonce", 0) or 0),
+        "nonce": int(nonce),
         "payload": {"to": address, "amount": 0, "type": tx_type, **payload, "chain_id": chain_id},
         "type": tx_type,
         "chain_id": chain_id,

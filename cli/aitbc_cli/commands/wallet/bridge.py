@@ -788,10 +788,14 @@ def sell_lock(
     try:
         http_client = AITBCHTTPClient(base_url=rpc_url, timeout=15)
         account = http_client.get(f"/rpc/account/{from_address}")
-        nonce = account.get("nonce", 0)
     except Exception as e:
         error(f"Failed to fetch account nonce: {http_error_detail(e) or e}")
         raise click.Abort() from e
+    # #4406: a 200 without a nonce must not sign the sell-lock at nonce 0.
+    nonce = account.get("nonce") if isinstance(account, dict) else None
+    if nonce is None:
+        error(f"Account {from_address} response carried no nonce — refusing to sign at a guessed nonce")
+        raise click.Abort()
 
     amount_units = ait_to_units(Decimal(str(ait_amount_raw)))
     fee_units = ait_to_units(Decimal("0.01"))
