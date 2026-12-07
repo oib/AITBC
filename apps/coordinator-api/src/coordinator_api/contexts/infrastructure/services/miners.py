@@ -150,19 +150,31 @@ class MinerService:
         receipt_id: str | None = None,
     ) -> None:
         miner = self.session.get(Miner, miner_id)
-        if miner:
-            miner.inflight = max(0, miner.inflight - 1)
-            if success is True:
-                miner.jobs_completed += 1
-                if duration_ms is not None:
-                    miner.total_job_duration_ms += duration_ms
-                    miner.average_job_duration_ms = miner.total_job_duration_ms / max(miner.jobs_completed, 1)
-            elif success is False:
-                miner.jobs_failed += 1
-            if receipt_id:
-                miner.last_receipt_id = receipt_id
-            self.session.add(miner)
-            self.session.commit()
+        if miner is None:
+            return
+        # #4375: the decrement must be the same atomic UPDATE as the poll
+        # reservation — an ORM read-modify-write here reads a stale
+        # snapshot when it races a poll's +1 or another release, and the
+        # absolute write-back clobbers the concurrent update (lost
+        # update → phantom free slot → over-assignment). The cosmetic
+        # stats below stay ORM.
+        self.session.execute(
+            update(Miner)
+            .where(col(Miner.id) == miner_id)
+            .values(inflight=case((col(Miner.inflight) > 0, col(Miner.inflight) - 1), else_=0))
+            .execution_options(synchronize_session=False)
+        )
+        if success is True:
+            miner.jobs_completed += 1
+            if duration_ms is not None:
+                miner.total_job_duration_ms += duration_ms
+                miner.average_job_duration_ms = miner.total_job_duration_ms / max(miner.jobs_completed, 1)
+        elif success is False:
+            miner.jobs_failed += 1
+        if receipt_id:
+            miner.last_receipt_id = receipt_id
+        self.session.add(miner)
+        self.session.commit()
 
     def _running_job_count(self, miner_id: str) -> int:
         """Count the miner's RUNNING jobs — the server-side slot occupancy."""
