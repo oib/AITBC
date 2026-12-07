@@ -525,6 +525,22 @@ async def _find_existing_release(job_id: str, *, strict: bool = False) -> str | 
     return None
 
 
+def _pending_escrow_probe_url() -> str:
+    """Mempool probe URL for ``_find_pending_escrow_tx``.
+
+    #4446: every settlement leg is signed by the settlement account —
+    scope the page to that sender so a chain-wide mempool backlog cannot
+    push the match past the window. The full-window guard then measures
+    THIS sender's pending set, not the whole pool's; an unresolvable
+    address keeps the unscoped probe.
+    """
+    query = f"chain_id={_chain_id()}&limit={_er._FUNDING_LOCK_MEMPOOL_LIMIT}"
+    sender = _er._get_settlement_address()
+    if sender:
+        query += f"&sender={sender}"
+    return f"{_er._HUB_RPC_URL}/mempool?{query}"
+
+
 async def _find_pending_escrow_tx(job_id: str, tx_type: str, *, strict: bool = False) -> str | None:
     """Return the canonical hash of a ``tx_type`` mempool entry for ``job_id``.
 
@@ -538,10 +554,7 @@ async def _find_pending_escrow_tx(job_id: str, tx_type: str, *, strict: bool = F
     so it equals the ``transaction_hash`` the first submit returned.
     """
     try:
-        r = await _er.SharedHttpClient.get(
-            f"{_er._HUB_RPC_URL}/mempool?chain_id={_chain_id()}&limit={_er._FUNDING_LOCK_MEMPOOL_LIMIT}",
-            timeout=5.0,
-        )
+        r = await _er.SharedHttpClient.get(_pending_escrow_probe_url(), timeout=5.0)
         if r.status_code != 200:
             if strict:
                 raise _settlement_probe_unavailable(f"{tx_type} pending-tx", job_id)

@@ -19,6 +19,7 @@ import aitbc_chain.rpc.escrow_settlement_sweeper_scan as sweeper_scan
 
 JOB_ID = "job-probe-4432"
 SENDER = "0x" + "ab" * 20
+SETTLEMENT = "0x" + "cd" * 20
 
 
 @pytest.fixture(autouse=True)
@@ -97,6 +98,30 @@ async def test_find_pending_asks_node_cap_not_1000(monkeypatch):
     url = spy.call_args.args[0] if spy.call_args.args else spy.call_args.kwargs.get("url", "")
     assert "limit=500" in str(url)
     assert "limit=1000" not in str(url)
+
+
+@pytest.mark.asyncio
+async def test_find_pending_scopes_to_settlement_sender(monkeypatch):
+    """#4446: every settlement leg is signed by the settlement account —
+    the probe must pass sender= so the 500-entry page covers THAT sender's
+    pendings, not just the mempool head."""
+    monkeypatch.setattr(escrow_routes, "_get_settlement_address", lambda: SETTLEMENT)
+    spy = _patch_get(monkeypatch, _mempool([]))
+    await escrow_routes._find_pending_escrow_tx(JOB_ID, "ESCROW_LOCK")
+    url = str(spy.call_args.args[0])
+    assert f"sender={SETTLEMENT}" in url
+    assert "limit=500" in url
+
+
+@pytest.mark.asyncio
+async def test_find_pending_unresolvable_address_stays_unscoped(monkeypatch):
+    """No settlement address → no sender param; the probe keeps its
+    previous unscoped contract rather than guessing a sender."""
+    monkeypatch.setattr(escrow_routes, "_get_settlement_address", lambda: None)
+    spy = _patch_get(monkeypatch, _mempool([]))
+    await escrow_routes._find_pending_escrow_tx(JOB_ID, "ESCROW_LOCK")
+    url = str(spy.call_args.args[0])
+    assert "sender=" not in url
 
 
 # ------------------------------------------------ _mempool_nonce_floor
