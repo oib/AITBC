@@ -41,6 +41,9 @@ def _configure(monkeypatch, **over):
     # #4415: a configured paid gate — the allowlist check is covered by
     # test_allowlist_readiness_4415.py.
     monkeypatch.setattr(shop_gate, "SHOP_GATE_SERVICE_TYPES", frozenset({"hermes"}))
+    # #4416: signing path configured — covered by
+    # test_billing_signing_readiness_4416.py.
+    monkeypatch.setattr(hermes, "billing_signing_ready", lambda: True)
     for key, value in over.items():
         monkeypatch.setattr(hermes, key, value)
 
