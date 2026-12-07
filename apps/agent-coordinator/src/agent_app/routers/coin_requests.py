@@ -414,26 +414,55 @@ def _gate_request_status(request_id: str, status: Any, expires_at: Any) -> None:
         )
 
 
-def _gate_auto_execute_budget(request_id: str, approval_mode: str | None, amount: int) -> None:
-    """#3401 pay-time budget gate for ``approval_mode='automatic'`` rows.
+def _claim_for_execution(request_id: str, amount: int, approval_mode: str | None) -> str:
+    """#4388: pay-time budget gate and execution claim in ONE BEGIN IMMEDIATE.
 
-    ``decide`` approves cheaply — approval reserves nothing, so unpaid rows
-    cannot squat the budget — which moves the real bound here, where the
-    payment happens. Only grants that paid (or are paying) count, per
-    ``_auto_granted_since``. ``manual`` rows skip the gate: an operator's
-    approval is the authority. The check-then-claim gap is an advisory bound,
-    same as at registration — the per-IP rate limit caps the overshoot.
+    The old path summed paid auto-grants in its own session, released it,
+    then CAS-claimed the row in a third transaction — N concurrent executes
+    on different request_ids all read the same ``spent``, all passed the
+    budget, and all paid (the WS grant path already serializes this under
+    ``_budgeted_claim_coin_request``'s BEGIN IMMEDIATE, #1658). The claim
+    marker (``transaction_hash IS NOT NULL``) is exactly what
+    ``AUTO_GRANTED_SPEND_SQL`` counts as spent, so checking the budget
+    inside the same write-locked step that sets the marker makes a
+    concurrent execute's SUM already include the winner's in-flight claim.
+
+    ``manual`` rows skip the budget — an operator's approval is the
+    authority — but still claim under the same lock. Runs after the faucet
+    balance check deliberately: a claim taken before a 503 would strand
+    the row behind an ``EXECUTION_CLAIM_PREFIX`` marker with no submit
+    path to release it.
     """
-    if approval_mode != "automatic":
-        return
-    with get_db_session() as budget_session:
-        budget_ok, budget_reason = coin_request_policy.auto_execute_budget_allows(budget_session, amount)
-    if not budget_ok:
-        logger.warning("Execute refused: %s — %s", request_id, budget_reason)
-        raise HTTPException(
-            status_code=429,
-            detail=f"Automatic coin budget exhausted for {request_id}: {budget_reason}. Retry after the window slides.",
+    claim = f"{EXECUTION_CLAIM_PREFIX}{datetime.now(UTC).isoformat()}"
+    with get_db_session() as session:
+        session.connection().exec_driver_sql("BEGIN IMMEDIATE")
+        if approval_mode == "automatic":
+            budget_ok, budget_reason = coin_request_policy.auto_execute_budget_allows(session, amount)
+            if not budget_ok:
+                logger.warning("Execute refused: %s — %s", request_id, budget_reason)
+                raise HTTPException(
+                    status_code=429,
+                    detail=f"Automatic coin budget exhausted for {request_id}: {budget_reason}. Retry after the window slides.",
+                )
+        claimed = (
+            session.query(CoinRequest)
+            .filter(
+                CoinRequest.id == request_id,
+                CoinRequest.status == CoinRequestStatus.APPROVED,
+                CoinRequest.transaction_hash.is_(None),
+                # Re-check expiry inside the claim itself: the status read
+                # above and this UPDATE are not one transaction, so a request
+                # can cross its expires_at — or be swept to EXPIRED — in
+                # between (#1579).
+                (CoinRequest.expires_at.is_(None))
+                | (func.julianday(CoinRequest.expires_at) > func.julianday(datetime.now(UTC).replace(tzinfo=None))),
+            )
+            .update({"transaction_hash": claim}, synchronize_session=False)
         )
+        if not claimed:
+            logger.warning("Execute refused: request %s was claimed by a concurrent call", request_id)
+            raise HTTPException(status_code=409, detail=f"Coin request {request_id} is already being executed")
+    return claim
 
 
 def _prepare_attempt(tx_service: Any, request_id: str, claim: str, amount: int, recipient: str) -> tuple[str, dict]:
@@ -520,7 +549,6 @@ def remote_execute_coin_request(
     # already claimed or paid returned above — expiry never strands
     # reconciliation of a payment that already happened.
     _gate_request_status(req.request_id, status, expires_at)
-    _gate_auto_execute_budget(req.request_id, approval_mode, amount)
 
     _warn_on_mismatch(req, amount, recipient)
 
@@ -547,28 +575,10 @@ def remote_execute_coin_request(
         detail = f"Insufficient faucet balance: {format_ait(balance)} < {format_ait(total_required)}"
         raise HTTPException(status_code=503, detail=detail)
 
-    # Claim the request before signing anything. The WHERE clause is the guard: whichever
+    # #4388: budget gate + claim are one BEGIN IMMEDIATE transaction — see
+    # _claim_for_execution. The WHERE clause is still the guard: whichever
     # concurrent call updates a row wins, the other sees rowcount 0 and stops.
-    claim = f"{EXECUTION_CLAIM_PREFIX}{datetime.now(UTC).isoformat()}"
-    with get_db_session() as session:
-        claimed = (
-            session.query(CoinRequest)
-            .filter(
-                CoinRequest.id == req.request_id,
-                CoinRequest.status == CoinRequestStatus.APPROVED,
-                CoinRequest.transaction_hash.is_(None),
-                # Re-check expiry inside the claim itself: the status read
-                # above and this UPDATE are not one transaction, so a request
-                # can cross its expires_at — or be swept to EXPIRED — in
-                # between (#1579).
-                (CoinRequest.expires_at.is_(None))
-                | (func.julianday(CoinRequest.expires_at) > func.julianday(datetime.now(UTC).replace(tzinfo=None))),
-            )
-            .update({"transaction_hash": claim}, synchronize_session=False)
-        )
-    if not claimed:
-        logger.warning("Execute refused: request %s was claimed by a concurrent call", req.request_id)
-        raise HTTPException(status_code=409, detail=f"Coin request {req.request_id} is already being executed")
+    claim = _claim_for_execution(req.request_id, amount, approval_mode)
 
     try:
         # FAUCET_SIGNER_LOCK serialises nonce read→sign→submit against the
