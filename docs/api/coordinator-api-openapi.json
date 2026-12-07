@@ -41139,6 +41139,21 @@
             ],
             "title": "Buyer Lock Fee"
           },
+          "buyer_max_amount": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "string",
+                "pattern": "^(?!^[-+.]*$)[+-]?0*\\d*\\.?\\d*$"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Buyer Max Amount"
+          },
           "evm_tx_hash": {
             "anyOf": [
               {

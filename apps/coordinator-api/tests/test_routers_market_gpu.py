@@ -371,6 +371,107 @@ def test_buy_gpu_short_duration_clamps_ttl_and_escrow_timeout(
     assert job.constraints.get("min_vram_gb") is None
 
 
+def _fake_payment_ok(monkeypatch):
+    """Stub PaymentService.create_payment so a purchase reaches 'purchased'."""
+
+    async def fake_create_payment(self, client_id: str, job_id: str, payment_data) -> JobPayment:
+        return JobPayment(
+            id="pay_test",
+            job_id=job_id,
+            amount=payment_data.amount,
+            status="escrowed",
+            currency="AITBC",
+            payment_method="aitbc_token",
+        )
+
+    monkeypatch.setattr(PaymentService, "create_payment", fake_create_payment)
+
+
+def _buy_payload(available_gpu: str, **overrides):
+    payload = {
+        "buyer_id": "client1",
+        "gpu_id": available_gpu,
+        "duration_hours": 0.05,
+        "payment_method": "blockchain",
+        "protected": True,
+    }
+    payload.update(overrides)
+    return payload
+
+
+@pytest.mark.unit
+def test_buy_gpu_buyer_max_amount_below_quote_charge_is_422(
+    client, client_token, db_session, native_pricing, available_gpu, pricing_engine_override, monkeypatch
+):
+    """#4392: buyer_max_amount now reaches the server — a cap below the quote's
+    buyer charge refuses the purchase before any booking/payment side effects."""
+    _seed_energy(db_session)
+    quote_resp = client.post(
+        "/v1/market/gpu/quote",
+        headers={"Authorization": f"Bearer {client_token}"},
+        json={
+            "buyer_id": "client1",
+            "gpu_id": available_gpu,
+            "duration_hours": 0.05,
+            "gpu_count": 1,
+            "settlement_route": "native",
+        },
+    )
+    assert quote_resp.status_code == 200
+    _fake_payment_ok(monkeypatch)
+
+    resp = client.post(
+        "/v1/market/gpu/purchase",
+        headers={"Authorization": f"Bearer {client_token}"},
+        json=_buy_payload(available_gpu, energy_quote=quote_resp.json()["energy_quote"], buyer_max_amount="0"),
+    )
+    assert resp.status_code == 422
+    assert "buyer_max_amount" in resp.json()["detail"]
+
+
+@pytest.mark.unit
+def test_buy_gpu_buyer_max_amount_above_quote_charge_proceeds(
+    client, client_token, db_session, native_pricing, available_gpu, pricing_engine_override, monkeypatch
+):
+    """#4392: a cap above the buyer charge does not block the purchase."""
+    _seed_energy(db_session)
+    quote_resp = client.post(
+        "/v1/market/gpu/quote",
+        headers={"Authorization": f"Bearer {client_token}"},
+        json={
+            "buyer_id": "client1",
+            "gpu_id": available_gpu,
+            "duration_hours": 0.05,
+            "gpu_count": 1,
+            "settlement_route": "native",
+        },
+    )
+    assert quote_resp.status_code == 200
+    _fake_payment_ok(monkeypatch)
+
+    resp = client.post(
+        "/v1/market/gpu/purchase",
+        headers={"Authorization": f"Bearer {client_token}"},
+        json=_buy_payload(available_gpu, energy_quote=quote_resp.json()["energy_quote"], buyer_max_amount="1000"),
+    )
+    assert resp.status_code == 200
+    assert resp.json()["status"] == "purchased"
+
+
+@pytest.mark.unit
+def test_buy_gpu_buyer_max_amount_caps_dynamic_cost_without_quote(
+    client, client_token, db_session, native_pricing, available_gpu, pricing_engine_override
+):
+    """#4392: without an energy quote the cap binds the dynamic price × hours."""
+    resp = client.post(
+        "/v1/market/gpu/purchase",
+        headers={"Authorization": f"Bearer {client_token}"},
+        json=_buy_payload(available_gpu, duration_hours=1.0, buyer_max_amount="0.01"),
+    )
+    assert resp.status_code == 422
+    assert "buyer_max_amount" in resp.json()["detail"]
+
+
 def test_native_energy_profile_get(client, db_session, native_pricing):
     """Public read of a registered native energy profile."""
     _seed_energy(db_session)

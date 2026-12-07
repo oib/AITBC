@@ -334,6 +334,17 @@ class EVMContractClient:
         """Whether the agreement's provider consented (#3070)."""
         return bool(self._rental_view("providerAccepted", [agreement_id]))
 
+    def agreement_quote_digest(self, agreement_id: int) -> str:
+        """The energy-quote digest the agreement was created against (#4392).
+
+        ``createProtectedRental`` records ``_quoteDigest`` on-chain; the
+        coordinator's funding path requires it to equal the presented
+        quote's ``digest_sha256()``, so the CLI checks it before approving
+        funds — an agreement bound to a different quote must never be
+        funded by this buyer.
+        """
+        return str(self._rental_view("agreementQuoteDigest", [agreement_id]))
+
     def rental_duration_bounds(self) -> tuple[int, int]:
         """(minRentalDuration, maxRentalDuration) in seconds."""
         return int(self._rental_view("minRentalDuration")), int(self._rental_view("maxRentalDuration"))
