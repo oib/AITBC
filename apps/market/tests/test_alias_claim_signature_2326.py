@@ -52,11 +52,43 @@ def _headers(key: str) -> dict[str, str]:
     return {"X-Api-Key": key}
 
 
+_OFFER_ID = ""
+
+
+@pytest.fixture(autouse=True)
+async def _seed_token_offer():
+    """#4450: alias claims mint shop tokens — the job must name a resolvable
+    offer or create_market_job refuses it. Seed the provider's service row
+    once per test and hand its offer_id to _job_body."""
+    global _OFFER_ID
+    from decimal import Decimal
+
+    from market_service.domain.market import SoftwareService
+    from market_service.storage import get_session_context
+
+    offer_id = f"sw_offer_sig_{_uid()}"
+    async with get_session_context() as session:
+        session.add(
+            SoftwareService(
+                service_type="whisper",
+                model="base",
+                offer_id=offer_id,
+                plugin_id=f"plug_sig_{_uid()}",
+                provider_address="0x" + "22" * 20,
+                price=Decimal("0"),
+                price_unit="per_audio_min",
+            )
+        )
+        await session.commit()
+    _OFFER_ID = offer_id
+
+
 def _job_body(*, escrow_job_id: str | None = ESCROW_KEY, buyer: str, **extra) -> dict:
     payload = {"access_key": f"ak_{_uid()}", "access_secret": f"sec_{_uid()}"}
     if escrow_job_id:
         payload["escrow_job_id"] = escrow_job_id
     body = {
+        "offer_id": _OFFER_ID,
         "service_type": "whisper",
         "buyer_address": buyer,
         "provider_address": "0x" + "22" * 20,

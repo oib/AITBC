@@ -437,6 +437,100 @@ def _resolve_offer(ctx, offer_id_or_plugin_id: str) -> dict[str, Any]:
     raise click.Abort()
 
 
+def _shop_offer_fields(offer: dict[str, Any]) -> dict[str, Any]:
+    """Normalize a resolved offer/bid payload to the fields a shop token needs."""
+    service_type = str(offer.get("service_type") or "")
+    model = str(offer.get("model") or "")
+    plugin_id = str(offer.get("plugin_id") or "") or _compute_plugin_id(service_type, model)
+    return {
+        "offer_id": str(offer.get("offer_id") or ""),
+        "plugin_id": plugin_id,
+        "model": model,
+    }
+
+
+def _shop_gate_offer(
+    *,
+    offer_id: str | None = None,
+    provider_address: str | None = None,
+    service_type: str | None = None,
+    model: str | None = None,
+) -> dict[str, Any]:
+    """Resolve the offer a shop-gate token must name (#4450).
+
+    ``GET /v1/market/access/{key}`` answers ``provider_address``,
+    ``service_type`` and ``model`` from the job offer's ``SoftwareService``
+    row — a registration carrying no offer mints a token the gate 403s
+    after the buyer's escrow locked. An explicitly named ``offer_id``
+    resolves through the same market→chain lookup ``market run`` uses; a
+    bare provider+service_type pair finds the provider's live listing
+    (``GET /v1/market/offer``), preferring a provider-address match and an
+    exact model match. Returns ``{}`` when nothing resolves — the
+    registration then carries no offer and the market's 422 is the honest
+    refusal.
+    """
+    config = get_config()
+    hub_host = config.hub_discovery_url or "hub.aitbc.invalid"
+    hub_url = normalize_hub_base(hub_host) or hub_host
+    http_client = AITBCHTTPClient(base_url=hub_url, timeout=15)
+
+    if offer_id:
+        offer = _resolve_offer_from_market(http_client, offer_id) or _resolve_offer_from_blockchain(http_client, offer_id)
+        if offer:
+            return _shop_offer_fields(offer)
+        # Unresolved here still rides the raw id — the market's
+        # _require_known_offer validates it and the #4450 check refuses
+        # offers with no local service row, so a bogus id fails loudly.
+        return {"offer_id": str(offer_id)}
+
+    if not (provider_address and service_type):
+        return {}
+    return _provider_listing_offer(http_client, provider_address, service_type, model)
+
+
+def _provider_listing_offer(
+    http_client: AITBCHTTPClient,
+    provider_address: str,
+    service_type: str,
+    model: str | None,
+) -> dict[str, Any]:
+    """Pick the provider's live listing for ``service_type`` from
+    ``GET /v1/market/offer`` — provider-address match first, then exact
+    model, then deterministic plugin_id. ``{}`` when the catalog is
+    unreachable or lists nothing for this provider."""
+    try:
+        result = http_client.get("/v1/market/offer", params={"service_type": service_type})
+        offers = result.get("offers", []) if isinstance(result, dict) else []
+    # offer catalog unreachable — token registration degrades to no offer
+    except _JOBS_ERRORS as e:
+        logger.debug("shop-gate offer lookup failed: %s", type(e).__name__)
+        return {}
+    provider = provider_address.lower()
+    candidates: list[tuple[bool, dict[str, Any]]] = []
+    for offer in offers:
+        if not isinstance(offer, dict):
+            continue
+        if str(offer.get("service_type") or "") != service_type:
+            continue
+        if str(offer.get("status") or "active") not in ("", "active"):
+            continue
+        op = str(offer.get("provider_address") or "").lower()
+        nid = str(offer.get("node_id") or "").lower()
+        provider_hit = provider in op or provider in nid or op == provider or nid == provider
+        candidates.append((provider_hit, offer))
+    if not candidates:
+        return {}
+
+    # Provider match first, then exact model, then deterministic plugin_id.
+    def _rank(item: tuple[bool, dict[str, Any]]) -> tuple[int, int, str]:
+        hit, offer = item
+        model_hit = 0 if (model and str(offer.get("model") or "") == model) else 1
+        return (0 if hit else 1, model_hit, str(offer.get("plugin_id") or ""))
+
+    candidates.sort(key=_rank)
+    return _shop_offer_fields(candidates[0][1])
+
+
 def _track_coordinator_job(
     ctx: click.Context,
     job_id: str,

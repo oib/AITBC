@@ -141,13 +141,12 @@ def test_unpaid_transcribe_submit_mints_no_shop_access(mock_config, mock_http_cl
 
 
 @pytest.mark.unit
-def test_transcribe_submit_without_registration_still_submits(mock_config, mock_http_client):
-    """Market-service outage degrades to an unverifiable token (shop 401), not a submit failure.
-
-    #2322: creds are embedded pre-submit regardless — registration is
-    # deferred until the coordinator job id is known, so a dead market
-    # service can no longer strip them from the payload; the token simply
-    # never verifies.
+def test_transcribe_submit_without_registration_aborts_before_escrow(mock_config, mock_http_client):
+    """#4450 supersedes the #2321 degrade: a paid gated submit whose market
+    registration fails gets NO escrow — the token can never verify, so the
+    job would 403 at the shop with funds locked. The coordinator job is
+    already accepted; it expires unpaid instead. Creds are still embedded
+    pre-submit (#2322) — the payload assertion stays meaningful.
     """
     with patch(
         "aitbc_cli.commands.market.jobs._register_paid_market_job",
@@ -155,7 +154,7 @@ def test_transcribe_submit_without_registration_still_submits(mock_config, mock_
     ):
         result = _invoke_transcribe(**_PAID_ARGS)
 
-    assert result.exit_code == 0, result.output
+    assert result.exit_code != 0, result.output
     payload = mock_http_client["post"][0][2]["json"]["payload"]
     assert payload["access_key"]
     assert payload["market_job_id"]
@@ -184,3 +183,102 @@ def test_inference_submit_does_not_mint_shop_access(mock_config, mock_http_clien
     mock_register.assert_not_called()
     payload = mock_http_client["post"][0][2]["json"]["payload"]
     assert "access_key" not in payload
+
+
+@pytest.mark.unit
+def test_paid_transcribe_registers_with_resolved_offer(mock_config, mock_http_client):
+    """#4450: the shop token must name the provider's whisper offer — verify
+    answers provider_address/service_type/model from the offer's service
+    row, so an offerless registration mints a token the gate 403s."""
+    from unittest.mock import MagicMock
+
+    offer = {
+        "service_type": "whisper",
+        "model": "base",
+        "offer_id": "sw_offer_whisper",
+        "plugin_id": "whisper-base",
+        "provider_address": "0x" + "11" * 20,
+        "status": "active",
+    }
+    fake_market = MagicMock()
+    fake_market.get.return_value = {"offers": [offer]}
+    with (
+        patch(
+            "aitbc_cli.commands.market.jobs._register_paid_market_job",
+            return_value=("ak", "sec"),
+        ) as mock_register,
+        patch("aitbc_cli.commands.market.jobs.AITBCHTTPClient", return_value=fake_market),
+        patch(
+            "aitbc_cli.commands.market.jobs.get_config",
+            return_value=SimpleNamespace(hub_discovery_url="http://hub.local"),
+        ),
+    ):
+        result = _invoke_transcribe(**_PAID_ARGS)
+
+    assert result.exit_code == 0, result.output
+    offer_arg = mock_register.call_args.args[2]
+    assert offer_arg["offer_id"] == "sw_offer_whisper"
+    assert offer_arg["plugin_id"] == "whisper-base"
+    assert offer_arg["model"] == "base"
+
+
+@pytest.mark.unit
+def test_offer_bound_transcribe_registers_named_offer(mock_config, mock_http_client):
+    """#4450: an --offer-id submit resolves THAT offer for the token, not a
+    provider-listing guess."""
+    from unittest.mock import MagicMock
+
+    offer = {
+        "service_type": "whisper",
+        "model": "large-v3",
+        "offer_id": "sw_offer_named",
+        "plugin_id": "whisper-large-v3",
+        "provider_address": "0x" + "22" * 20,
+        "status": "active",
+    }
+    fake_market = MagicMock()
+    fake_market.get.return_value = {"offers": [offer]}
+    with (
+        patch(
+            "aitbc_cli.commands.market.jobs._register_paid_market_job",
+            return_value=("ak", "sec"),
+        ) as mock_register,
+        patch("aitbc_cli.commands.market.jobs.AITBCHTTPClient", return_value=fake_market),
+        patch(
+            "aitbc_cli.commands.market.jobs.get_config",
+            return_value=SimpleNamespace(hub_discovery_url="http://hub.local"),
+        ),
+    ):
+        result = _invoke_transcribe(**{"--offer-id": "sw_offer_named"})
+
+    assert result.exit_code == 0, result.output
+    offer_arg = mock_register.call_args.args[2]
+    assert offer_arg["offer_id"] == "sw_offer_named"
+    assert offer_arg["plugin_id"] == "whisper-large-v3"
+    assert offer_arg["model"] == "large-v3"
+
+
+@pytest.mark.unit
+def test_paid_transcribe_without_matching_offer_registers_offerless(mock_config, mock_http_client):
+    """#4450: no matching provider offer -> the registration carries no
+    offer and the market's 422 is the honest refusal (degraded token)."""
+    from unittest.mock import MagicMock
+
+    fake_market = MagicMock()
+    fake_market.get.return_value = {"offers": []}
+    with (
+        patch(
+            "aitbc_cli.commands.market.jobs._register_paid_market_job",
+            return_value=("ak", "sec"),
+        ) as mock_register,
+        patch("aitbc_cli.commands.market.jobs.AITBCHTTPClient", return_value=fake_market),
+        patch(
+            "aitbc_cli.commands.market.jobs.get_config",
+            return_value=SimpleNamespace(hub_discovery_url="http://hub.local"),
+        ),
+    ):
+        result = _invoke_transcribe(**_PAID_ARGS)
+
+    assert result.exit_code == 0, result.output
+    offer_arg = mock_register.call_args.args[2]
+    assert offer_arg.get("offer_id", "") == ""

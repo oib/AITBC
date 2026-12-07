@@ -304,6 +304,11 @@ def _hire_invoke(runner, client, extra_args):
         ),
         patch("aitbc_cli.utils.escrow.create_signed_escrow_lock", return_value=({"type": "ESCROW_LOCK"}, "sig")),
         patch("aitbc_cli.commands.agent_task._get_blockchain_rpc_url", return_value="http://rpc.local"),
+        # #4450: gated hires register the shop token BEFORE the escrow lock
+        # and abort when it fails — these tests exercise envelope signing,
+        # so stub the market-side registration.
+        patch("aitbc_cli.commands.market.jobs._shop_gate_offer", return_value={}),
+        patch("aitbc_cli.commands.market.jobs._register_paid_market_job", return_value={"job_id": "mkt-1"}),
     ):
         return runner.invoke(
             agent_task,
