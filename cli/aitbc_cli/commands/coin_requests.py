@@ -396,7 +396,7 @@ def _hold_execution_claim(ctx, session, req, why: str) -> None:
     """Persist an audit note for a retained claim, then leave the row
     APPROVED + claimed — never silently re-executable (#4390)."""
     req.audit_log = (req.audit_log or "") + (
-        f" | Execution claim {req.transaction_hash} held at {datetime.now(UTC).isoformat()} — {why}"
+        f" | Execution claim {req.transaction_hash} held at {datetime.now(UTC).isoformat()} — {why}; reconcile before retry"
     )
     session.commit()
 
