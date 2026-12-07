@@ -702,13 +702,25 @@ class BondSlashingService:
         nonce, and the submit retry covers the admitted-but-unlisted window)."""
         try:
             client = AITBCHTTPClient(timeout=5.0)
-            r = client.get(f"{self.blockchain_rpc_url}/mempool?chain_id={self.chain_id}&limit={_MEMPOOL_PROBE_LIMIT}")
+            r = client.get(
+                f"{self.blockchain_rpc_url}/rpc/mempool",
+                params={
+                    "chain_id": self.chain_id,
+                    "limit": _MEMPOOL_PROBE_LIMIT,
+                    "sender": sender,
+                },
+            )
         except (AITBCError, AttributeError, TypeError, ValueError) as e:
             logger.warning("Mempool nonce probe failed for %s: %s", sender, e)
             return None
+        transactions = r.get("transactions") if isinstance(r, dict) else None
+        if not isinstance(transactions, list) or len(transactions) >= _MEMPOOL_PROBE_LIMIT:
+            # Full or malformed window: the highest pending nonce could sit
+            # past the page — degrade like a probe failure.
+            return None
         pending = [
             tx["nonce"]
-            for tx in r.get("transactions") or []
+            for tx in transactions
             if isinstance(tx, dict)
             and str(tx.get("from") or tx.get("sender") or "").lower() == sender.lower()
             and isinstance(tx.get("nonce"), int)
@@ -1118,11 +1130,22 @@ class BondSlashingService:
         """
         try:
             client = AITBCHTTPClient(timeout=5.0)
-            r = client.get(f"{self.blockchain_rpc_url}/mempool?chain_id={self.chain_id}&limit={_MEMPOOL_PROBE_LIMIT}")
+            r = client.get(
+                f"{self.blockchain_rpc_url}/rpc/mempool",
+                params={
+                    "chain_id": self.chain_id,
+                    "limit": _MEMPOOL_PROBE_LIMIT,
+                    "sender": self.slash_authority,
+                },
+            )
         except (AITBCError, AttributeError, TypeError, ValueError) as e:
             logger.warning("Mempool probe failed reconciling pending slash %s: %s", row.id, e)
             return True
         txs = r.get("transactions") if isinstance(r, dict) else None
+        if not isinstance(txs, list) or len(txs) >= _MEMPOOL_PROBE_LIMIT:
+            # 'cannot tell' must not resubmit — a full window could hide
+            # this row's tx past the page.
+            return True
         expected_amount = ait_to_units(row.slash_amount_units) if row.slash_amount_units else None
         for tx in txs or []:
             if not isinstance(tx, dict) or tx.get("type") != "BOND_SLASH":

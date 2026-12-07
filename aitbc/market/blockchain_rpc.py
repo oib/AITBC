@@ -171,7 +171,7 @@ class BlockchainRPCClient:
         account = await self.get_account(address, chain_id)
         return int(account.get("nonce", 0))
 
-    async def get_mempool(self, chain_id: str | None = None, limit: int = 100) -> dict[str, Any]:
+    async def get_mempool(self, chain_id: str | None = None, limit: int = 100, sender: str | None = None) -> dict[str, Any]:
         """List pending mempool transactions.
 
         Calls GET /rpc/mempool. Returns the node's response dict
@@ -179,15 +179,27 @@ class BlockchainRPCClient:
         entry is the admitted transaction body plus response decorations,
         so ``from``/``sender``, ``nonce`` and ``payload`` are readable
         directly. Used for nonce-floor probes before signing (#3058).
+
+        ``sender`` scopes the listing server-side (#4216) so a low-fee
+        entry cannot hide behind the global fee-desc top-N; older nodes
+        ignore the param, so callers must still treat a full window
+        (``len(transactions) >= limit``) as "cannot tell".
         """
         params: dict[str, Any] = {"limit": limit}
         if chain_id:
             params["chain_id"] = chain_id
+        if sender:
+            params["sender"] = sender
         async with self._client() as client:
             resp = await client.get(f"{self._rpc_url}/rpc/mempool", params=params)
             resp.raise_for_status()
             data = resp.json()
-        return cast(dict[str, Any], data if isinstance(data, dict) else {"transactions": []})
+        if not isinstance(data, dict):
+            # A non-dict 200 body is a malformed answer, not an empty pool —
+            # returning {"transactions": []} would read as proven-absent
+            # downstream (#4425).
+            raise ValueError(f"mempool probe returned a non-dict body: {type(data).__name__}")
+        return cast(dict[str, Any], data)
 
     async def get_chain_height(self, chain_id: str | None = None) -> int:
         """Get the current sealed chain height.

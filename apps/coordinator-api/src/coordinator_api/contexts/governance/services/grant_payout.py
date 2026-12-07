@@ -265,12 +265,24 @@ class GrantPayoutService:
         failure is 'unknown', never 'absent'."""
         try:
             client = AITBCHTTPClient(timeout=5.0)
-            row = client.get(f"{self.blockchain_rpc_url}/mempool?chain_id={self.chain_id}&limit={_MEMPOOL_PROBE_LIMIT}")
+            row = client.get(
+                f"{self.blockchain_rpc_url}/rpc/mempool",
+                params={
+                    "chain_id": self.chain_id,
+                    "limit": _MEMPOOL_PROBE_LIMIT,
+                    "sender": self.treasury_address,
+                },
+            )
         except (AITBCError, AttributeError, TypeError, ValueError) as exc:
             logger.warning("Grant payout mempool reconcile probe failed: %s", exc)
             return "unknown", None
         transactions = row.get("transactions") if isinstance(row, dict) else None
-        if transactions is None:
+        if not isinstance(transactions, list):
+            return "unknown", None
+        if len(transactions) >= _MEMPOOL_PROBE_LIMIT:
+            # A full sender-scoped window cannot prove absence — a matching
+            # tx could sit past the page. 'absent' here would release the
+            # reservation and a re-disburse would pay twice (#4425).
             return "unknown", None
         for tx in transactions:
             if not isinstance(tx, dict) or tx.get("type") != "TRANSFER":
@@ -369,7 +381,10 @@ class GrantPayoutService:
             raise GrantPayoutError(f"grant payout submit rejected: {result}")
         tx_hash = result.get("transaction_hash") or result.get("tx_hash")
         if not tx_hash:
-            raise GrantPayoutError(f"grant payout submit returned no transaction hash: {result}")
+            # A 200 without a hash is the same post-send ambiguity as a
+            # transport failure — the tx may have been admitted. Route it
+            # through the reconcile path, never release the reservation.
+            raise GrantPayoutAmbiguousSubmit(f"grant payout submit returned no transaction hash: {result}")
         return str(tx_hash)
 
     async def _get_nonce(self, address: str) -> int:
@@ -404,14 +419,26 @@ class GrantPayoutService:
         probe fails (caller degrades to the sealed nonce)."""
         try:
             client = AITBCHTTPClient(timeout=5.0)
-            row = client.get(f"{self.blockchain_rpc_url}/mempool?chain_id={self.chain_id}&limit={_MEMPOOL_PROBE_LIMIT}")
+            row = client.get(
+                f"{self.blockchain_rpc_url}/rpc/mempool",
+                params={
+                    "chain_id": self.chain_id,
+                    "limit": _MEMPOOL_PROBE_LIMIT,
+                    "sender": sender,
+                },
+            )
         except (AITBCError, AttributeError, TypeError, ValueError) as exc:
             logger.warning("Grant payout mempool nonce probe failed for %s: %s", sender, exc)
             return None
         transactions = row.get("transactions") if isinstance(row, dict) else None
+        if not isinstance(transactions, list) or len(transactions) >= _MEMPOOL_PROBE_LIMIT:
+            # Full or malformed window: the highest pending nonce could sit
+            # past the page — degrade to the sealed floor like a probe
+            # failure rather than sign into an occupied slot.
+            return None
         pending = [
             tx["nonce"]
-            for tx in transactions or []
+            for tx in transactions
             if isinstance(tx, dict)
             and str(tx.get("from") or tx.get("sender") or "").lower() == sender.lower()
             and isinstance(tx.get("nonce"), int)

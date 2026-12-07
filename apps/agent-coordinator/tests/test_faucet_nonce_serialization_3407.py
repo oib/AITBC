@@ -199,3 +199,18 @@ def test_ws_sign_submit_blocks_while_lock_held(coin_request_env, monkeypatch):
     t.join(timeout=10)
     assert done.is_set()
     assert fake_tx.generate_signed_transaction.call_count == 1
+
+
+def test_nonce_probe_hits_rpc_mempool_path(monkeypatch):
+    """#4425: the nonce_view probe must call /rpc/mempool — the bare
+    /mempool path 404s on the node and silently degrades every grant to
+    the sealed nonce."""
+    svc, client = _service_with_nonce(
+        monkeypatch,
+        5,
+        _mempool_view({"from": "0xF5A930bBC90c15dB0bbf28f8485D18eEf24c3F43", "nonce": 5}),
+    )
+    svc.get_nonce("0xF5A930bBC90c15dB0bbf28f8485D18eEf24c3F43")
+    endpoints = [endpoint for endpoint, _params in client.calls]
+    assert "/rpc/mempool" in endpoints
+    assert "/mempool" not in [e for e in endpoints if e != "/rpc/mempool"]

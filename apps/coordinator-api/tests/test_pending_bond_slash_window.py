@@ -155,7 +155,7 @@ def _wire_submit(mock_client, tx_hash: str = "0xpending") -> None:
     """Route AITBCHTTPClient get/post to nonce probe + successful submit."""
     client = mock_client.return_value
 
-    def _get(url):
+    def _get(url, params=None, **_kw):
         if "/mempool" in url:
             return {"transactions": []}
         return {"nonce": 0}
@@ -913,7 +913,7 @@ async def test_ambiguous_submit_still_in_mempool_stays_executing(db_session, sla
     with patch(f"{SLASH_MODULE}.AITBCHTTPClient") as mock_client:
         client = mock_client.return_value
 
-        def _get(url):
+        def _get(url, params=None, **_kw):
             if "/mempool" in url:
                 return {"transactions": [submitted_body] if submitted_body else []}
             return {"nonce": 0}
