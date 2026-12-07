@@ -11,6 +11,10 @@ WorkingDirectory=/opt/aitbc
 Environment=PATH=/usr/bin:/usr/local/bin:/usr/bin:/bin
 Environment=PYTHONPATH=/opt/aitbc:/opt/aitbc/apps/blockchain-node/src
 Environment="HOME=/var/lib/aitbc"
+# #4440: ChainSettings' pydantic env_file defaults to /etc/aitbc/blockchain.env —
+# the MAIN chain's file — so without this pin every main-chain env flip leaks
+# into the island at the next restart. Pin the island env file instead.
+Environment=AITBC_CHAIN_ENV_FILE=/etc/aitbc/blockchain-island.env
 EnvironmentFile=/etc/aitbc/%N.env
 EnvironmentFile=/etc/aitbc/blockchain-island.env
 EnvironmentFile=/etc/aitbc/node-island.env

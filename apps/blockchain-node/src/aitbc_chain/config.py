@@ -450,6 +450,50 @@ class ChainSettings(ConsensusConfig, InfraConfig, BridgeConfig, SyncConfig, Node
         return self
 
     @model_validator(mode="after")
+    def _guard_chain_env_file_mismatch(self) -> ChainSettings:
+        """#4440: surface a CHAIN_ID disagreement between the pydantic
+        ``env_file`` and the effective settings.
+
+        ``env_file`` defaults to ``/etc/aitbc/blockchain.env`` — the MAIN
+        chain's file — so every ``ChainSettings`` key the process does not
+        set itself silently inherits main-chain values (the #4440 island
+        stall: the #4097 gossip-auth flip sat latent in the island units
+        until their next restart). A ``CHAIN_ID`` mismatch between the env
+        file and the effective settings is the signature of that leak, and
+        it is invisible in ``/proc/<pid>/environ``. Warn, don't refuse:
+        island units installed as file copies (#4437) only pick the unit
+        pin up after the operator replaces them, and a hard refusal would
+        strand their next restart.
+        """
+        import logging
+        import re
+
+        logger = logging.getLogger(__name__)
+        if _CHAIN_ENV_FILES:
+            logger.info("ChainSettings env_file: %s", ", ".join(_CHAIN_ENV_FILES))
+        env_chain_id = ""
+        for env_path in _CHAIN_ENV_FILES:
+            try:
+                lines = Path(env_path).read_text().splitlines()
+            except OSError:
+                continue
+            for line in lines:
+                m = re.match(r'^\s*(?:export\s+)?CHAIN_ID\s*=\s*"?([^"\n#]*)"?\s*$', line)
+                if m:
+                    env_chain_id = m.group(1).strip()
+        if env_chain_id and self.chain_id and env_chain_id != self.chain_id:
+            logger.error(
+                "ChainSettings env_file CHAIN_ID=%s disagrees with effective "
+                "chain_id=%s — settings keys absent from the process "
+                "environment are being inherited from the wrong chain's env "
+                "file (#4440). Pin AITBC_CHAIN_ENV_FILE to the chain's own "
+                "env file in the unit.",
+                env_chain_id,
+                self.chain_id,
+            )
+        return self
+
+    @model_validator(mode="after")
     def _pin_block_scoped_preregistered_transactions(self) -> ChainSettings:
         """Refuse ``BLOCK_SCOPED_PREREGISTERED_TRANSACTIONS=false`` at startup.
 
