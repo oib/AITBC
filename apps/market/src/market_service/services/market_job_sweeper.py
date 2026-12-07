@@ -34,6 +34,7 @@ from .market_service.shared import (
     escrow_addresses_match,
     escrow_key_claimed_by_job,
     locked_escrow_matches,
+    offer_provider_address,
     resolve_escrow_key,
 )
 
@@ -549,11 +550,16 @@ class MarketJobSweeper:
         except Exception as e:  # noqa: BLE001
             logger.debug("Pending-payment escrow check failed for job %s: %s", job.id, e)
             return False
+        # #4458: the lock's provider must be the offer's SoftwareService
+        # provider for offer-bound jobs — job.provider_address is
+        # caller-writable and cannot name the escrow payee.
+        offer_provider = await offer_provider_address(session, job.offer_id)
         if not escrow or not locked_escrow_matches(
             escrow,
             amount=payment.amount,
             buyer_address=job.buyer_address,
-            provider_address=job.provider_address,
+            provider_address=offer_provider or job.provider_address,
+            provider_required=bool(offer_provider),
         ):
             # #2442: only a confirmed-absent escrow feeds the dead-end
             # bound — a present-but-mismatched row is real locked money

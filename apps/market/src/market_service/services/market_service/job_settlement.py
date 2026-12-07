@@ -26,6 +26,7 @@ from .shared import (
     escrow_addresses_match,
     escrow_key_claimed_by_job,
     locked_escrow_matches,
+    offer_provider_address,
     resolve_escrow_key,
 )
 from .jobs import _JobsMixin
@@ -202,6 +203,21 @@ class _JobsSettlementMixin(_JobsMixin):
         (#2348) apply identical binding rules."""
         return escrow_addresses_match(left, right)
 
+    async def _escrow_provider_expectation(self, job: MarketJob) -> tuple[str | None, bool]:
+        """#4458: who this job's locked escrow must pay — ``(expected, required)``.
+
+        ``MarketJob.provider_address`` is caller-writable at creation, so
+        for offer-bound jobs the offer's ``SoftwareService`` row is the
+        authority and the lock must name it (``required=True`` — an absent
+        provider field is a mismatch, not a skip). Offers with no unique
+        local row fall back to the job column with the legacy optional
+        semantics.
+        """
+        offer_provider = await offer_provider_address(self.session, job.offer_id)
+        if offer_provider:
+            return offer_provider, True
+        return job.provider_address, False
+
     async def _require_locked_escrow(self, job: MarketJob, payment: MarketJobPayment) -> None:
         """#1564: the pending->escrowed flip needs on-chain escrow proof.
 
@@ -261,8 +277,14 @@ class _JobsSettlementMixin(_JobsMixin):
                 raise ValueError(f"On-chain escrow for job {escrow_key} has an unreadable amount") from e
             if not locked.is_finite() or locked != payment.amount:
                 raise ValueError(f"On-chain escrow amount {locked} does not match job payment amount {payment.amount}")
-        for field, expected in (("buyer", job.buyer_address), ("provider", job.provider_address)):
+        expected_provider, provider_required = await self._escrow_provider_expectation(job)
+        for field, expected, required in (
+            ("buyer", job.buyer_address, False),
+            ("provider", expected_provider, provider_required),
+        ):
             actual = escrow.get(field)
+            if required and not actual:
+                raise ValueError(f"On-chain escrow {field} is required for job {job.id}")
             if actual and expected and not self._addresses_match(actual, expected):
                 raise ValueError(f"On-chain escrow {field} does not match job {job.id}")
         return escrow
@@ -338,7 +360,14 @@ class _JobsSettlementMixin(_JobsMixin):
             return False
         if not escrow:
             return False
-        if not self._locked_escrow_matches(escrow, job, payment):
+        expected_provider, provider_required = await self._escrow_provider_expectation(job)
+        if not self._locked_escrow_matches(
+            escrow,
+            job,
+            payment,
+            provider_address=expected_provider,
+            provider_required=provider_required,
+        ):
             return False
         if (job.payload or {}).get("escrow_job_id") and not await self._alias_lock_binds_market_job(escrow, job):
             return False
@@ -382,20 +411,31 @@ class _JobsSettlementMixin(_JobsMixin):
         # deny the legitimate claimant its token.
         return await escrow_key_claimed_by_job(self.session, job, escrow_key)
 
-    def _locked_escrow_matches(self, escrow: dict, job: MarketJob, payment: MarketJobPayment) -> bool:
+    def _locked_escrow_matches(
+        self,
+        escrow: dict,
+        job: MarketJob,
+        payment: MarketJobPayment,
+        *,
+        provider_address: Any,
+        provider_required: bool,
+    ) -> bool:
         """Bool form of ``_require_locked_escrow``'s checks for the token path.
 
         Same locked-state whitelist, amount and party binding — but a mismatch
         denies the token (False) instead of raising, since this runs inside a
         read-only verify endpoint. Delegates to the shared
         ``locked_escrow_matches`` so the sweeper's pending-payment adoption
-        (#2348) applies identical rules.
+        (#2348) applies identical rules. #4458: ``provider_address`` /
+        ``provider_required`` carry the offer-bound expectation resolved by
+        ``_escrow_provider_expectation`` — never the raw job column.
         """
         if not locked_escrow_matches(
             escrow,
             amount=payment.amount,
             buyer_address=job.buyer_address,
-            provider_address=job.provider_address,
+            provider_address=provider_address,
+            provider_required=provider_required,
         ):
             return False
         # #2326 MARKET-ESCROW-SQUAT-1: an escrow_job_id alias claim must name
@@ -590,8 +630,12 @@ class _JobsSettlementMixin(_JobsMixin):
         is_release = expected_type == "ESCROW_RELEASE"
         payee_field = "provider_escrow_addr" if is_release else "buyer_escrow_addr"
         counterparty_field = "buyer_escrow_addr" if is_release else "provider_escrow_addr"
-        job_payee = job.provider_address if is_release else job.buyer_address
-        job_counterparty = job.buyer_address if is_release else job.provider_address
+        # #4458: the provider side of the settle binding is the offer's
+        # provider for offer-bound jobs — job.provider_address is
+        # caller-writable and cannot name the escrow payee.
+        provider_party, _ = await self._escrow_provider_expectation(job)
+        job_payee = provider_party if is_release else job.buyer_address
+        job_counterparty = job.buyer_address if is_release else provider_party
         expected_payee = self._canonical_address(str(job_payee or ""))
         expected_counterparty = self._canonical_address(str(job_counterparty or ""))
         payload_payee = payload.get(payee_field)

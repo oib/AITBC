@@ -57,6 +57,10 @@ class ShopTokenOfferUnresolvable(ValueError):
     after the buyer's escrow locked. Refused at registration instead."""
 
 
+class JobProviderBindingError(ValueError):
+    """#4458: a token job's provider_address must equal the offer's provider."""
+
+
 def _provider_delivery_confirmed(job: MarketJob) -> bool:
     """#2609: the provider's signed pin attestation is on record."""
     return bool((job.payload or {}).get("provider_confirmed"))
@@ -76,9 +80,11 @@ from .shared import (
     _secret_matches,
     _validated_job_ttl,
     active_rental_token_covers,
+    escrow_addresses_match,
     hash_access_secret,
     is_hashed_secret,
     max_page_size,
+    offer_provider_address,
 )
 
 from .core import _CoreMixin
@@ -869,6 +875,20 @@ class _JobsMixin(_CoreMixin):
             ).scalar_one_or_none()
             if clash is not None:
                 raise AccessKeyConflict(f"access_key already in use: {job.access_key}")
+        # #4458: a token record bound to an offer must name the offer's
+        # provider — job.provider_address is caller-writable and every
+        # escrow proof now binds the lock's payee to the offer's
+        # SoftwareService provider, so a missing or different column could
+        # only ever produce a job whose escrow can never verify (and whose
+        # settlement would pay the wrong party).
+        if job.access_key and job.offer_id:
+            offer_provider = await offer_provider_address(self.session, job.offer_id)
+            if offer_provider and (
+                not job.provider_address or not escrow_addresses_match(job.provider_address, offer_provider)
+            ):
+                raise JobProviderBindingError(
+                    f"provider_address must match the offer's provider {offer_provider} for token jobs"
+                )
         floor = await self._offer_price_floor(job)
         if floor is not None and payment.amount < floor:
             raise ValueError(f"payment amount {payment.amount} is below the offer's listed minimum {floor}")
