@@ -439,3 +439,96 @@ def test_resolve_encoder_vp9_cpu_maps_to_libvpx(monkeypatch) -> None:
     monkeypatch.setattr(ffmpeg_main, "_hw_accel", "none")
     assert ffmpeg_main._resolve_encoder("vp9") == "libvpx-vp9"
     assert ffmpeg_main._resolve_encoder("h264") == "libx264"
+
+
+# --- AUDIT-FF-WORK-NOT-BOUNDED-BY-PAID-LOCK-1 (#4401): work bounded by the lock ---
+
+
+def test_paid_processing_seconds_only_for_duration_metered_unit() -> None:
+    """per_processing_hour is the only unit settlement meters by runtime —
+    every other price_unit bills flat, so there is nothing to bound."""
+    job = {"price_unit": "per_processing_hour", "escrow_amount": "0.01", "unit_price": "1.0"}
+    assert ffmpeg_main._paid_processing_seconds(job) == 36.0
+    for unit in ("flat", "per_job", "per_output_gb", ""):
+        assert ffmpeg_main._paid_processing_seconds({**job, "price_unit": unit}) is None
+
+
+def test_paid_processing_seconds_missing_or_garbage_fields() -> None:
+    assert ffmpeg_main._paid_processing_seconds(None) is None
+    assert ffmpeg_main._paid_processing_seconds({}) is None
+    for job in (
+        {"price_unit": "per_processing_hour"},
+        {"price_unit": "per_processing_hour", "escrow_amount": "x", "unit_price": "1"},
+        {"price_unit": "per_processing_hour", "escrow_amount": "0", "unit_price": "1"},
+        {"price_unit": "per_processing_hour", "escrow_amount": "1", "unit_price": "0"},
+        {"price_unit": "per_processing_hour", "escrow_amount": "-1", "unit_price": "1"},
+    ):
+        assert ffmpeg_main._paid_processing_seconds(job) is None
+
+
+def test_process_refuses_input_beyond_paid_allowance(monkeypatch) -> None:
+    """A minimum-escrow job must not run an hour of GPU work: the probed
+    input duration is the processing estimate and the lock buys seconds —
+    refuse before ffmpeg spawns."""
+    captured: list[list[str]] = []
+
+    async def fake_run(cmd, timeout):
+        captured.append(list(cmd))
+        if cmd[0] == "ffprobe":
+            return subprocess.CompletedProcess(cmd, 0, "12.5\n", "")
+        if "-i" not in cmd:
+            return subprocess.CompletedProcess(cmd, 0, "cuda\n", "")
+        Path(cmd[-1]).write_bytes(b"out")
+        return subprocess.CompletedProcess(cmd, 0, "", "")
+
+    monkeypatch.setattr(ffmpeg_main, "_run_cmd", fake_run)
+    # 0.001 AIT / 1.0 AIT-per-hour = 3.6 covered seconds < 12.5s input.
+    job = {"price_unit": "per_processing_hour", "escrow_amount": "0.001", "unit_price": "1.0"}
+    with pytest.raises(Exception) as ei:
+        _process(job=job)
+    assert _http_status(ei.value) == 402
+    assert not any("-i" in c for c in captured)  # ffmpeg never spawned
+
+
+def test_process_admits_input_within_paid_allowance(monkeypatch) -> None:
+    """Same input, escrow covering 36s of processing — the transcode runs."""
+    _fake_ffmpeg_run(monkeypatch)
+    job = {"price_unit": "per_processing_hour", "escrow_amount": "0.01", "unit_price": "1.0"}
+    resp = _process(job=job)
+    assert resp.status_code == 200
+
+
+def test_process_flat_price_unit_has_no_duration_bound(monkeypatch) -> None:
+    """A flat-priced job bills the offer price regardless of runtime —
+    the paid-duration bound does not apply (same scoping as #4385)."""
+    _fake_ffmpeg_run(monkeypatch)
+    job = {"price_unit": "flat", "escrow_amount": "0.000001", "unit_price": "0.02"}
+    resp = _process(job=job)
+    assert resp.status_code == 200
+
+
+def test_process_unprobeable_input_skips_paid_bound(monkeypatch) -> None:
+    """ffprobe cannot say the input duration — like the #3760 truncation
+    check, the bound is skipped rather than failing unmeasurable media."""
+    probes = 0
+
+    async def fake_run(cmd, timeout):
+        nonlocal probes
+        if cmd[0] == "ffprobe":
+            probes += 1
+            if probes == 1:
+                return subprocess.CompletedProcess(cmd, 1, "", "")
+            return subprocess.CompletedProcess(cmd, 0, "12.5\n", "")
+        if "-i" not in cmd:
+            return subprocess.CompletedProcess(cmd, 0, "cuda\n", "")
+        Path(cmd[-1]).write_bytes(b"out")
+        return subprocess.CompletedProcess(cmd, 0, "", "")
+
+    monkeypatch.setattr(ffmpeg_main, "_run_cmd", fake_run)
+    monkeypatch.setattr(ffmpeg_main, "_ipfs_add_file", lambda path, name: "bafycid")
+    from unittest.mock import AsyncMock
+
+    monkeypatch.setattr(ffmpeg_main, "report_request_billing", AsyncMock(return_value=True))
+    job = {"price_unit": "per_processing_hour", "escrow_amount": "0.000001", "unit_price": "1.0"}
+    resp = _process(job=job)
+    assert resp.status_code == 200

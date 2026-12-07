@@ -15,6 +15,7 @@ import subprocess
 import tempfile
 import time
 from contextlib import asynccontextmanager, suppress
+from decimal import Decimal, InvalidOperation
 
 import uvicorn  # noqa: E402
 from fastapi import APIRouter, Depends, FastAPI, File, Form, HTTPException, Request, UploadFile  # noqa: E402
@@ -674,6 +675,52 @@ def _hash_file(path: str) -> str:
     return digest.hexdigest()
 
 
+def _paid_processing_seconds(job: dict[str, Any] | None) -> float | None:
+    """Seconds of processing the job's escrow covers at the offer's price.
+
+    #4401: ``/process`` read none of ``escrow_amount``/``unit_price``/
+    ``price_unit`` from the verified job, so a minimum-escrow job could run
+    an hour of GPU work — settlement clamps the bill to the lock and the
+    provider eats the difference. The market verify response carries the
+    locked amount and the offer's unit price (the same numbers settlement
+    clamps to), so the service can refuse input whose processing estimate
+    exceeds what was paid *before* spawning ffmpeg.
+
+    ``per_processing_hour`` is the ONLY duration-metered ffmpeg unit —
+    ``metered_actual_cost`` and the buyer CLI both bill every other
+    ``price_unit`` as the flat offer price regardless of runtime, so there
+    is no underbilling vector to bound for them (same scoping as whisper
+    #4385). Returns None when the job cannot price processing per hour or
+    the fields are absent — older market builds keep the previous
+    behaviour.
+    """
+    job = job or {}
+    if job.get("price_unit") != "per_processing_hour":
+        return None
+    try:
+        lock = Decimal(str(job.get("escrow_amount")))
+        price = Decimal(str(job.get("unit_price")))
+    except (InvalidOperation, ValueError, TypeError):
+        return None
+    if not lock.is_finite() or not price.is_finite() or lock <= 0 or price <= 0:
+        return None
+    return float(lock / price) * 3600
+
+
+def _refuse_unpaid_work(job: dict[str, Any] | None, input_duration: float | None) -> None:
+    """402 when the probed input's processing estimate exceeds the lock (#4401).
+
+    The container duration — not a buyer-written field — is the estimate; an
+    unprobeable input (None) skips the bound like the #3760 truncation check.
+    """
+    paid_seconds = _paid_processing_seconds(job)
+    if paid_seconds is not None and input_duration is not None and input_duration > paid_seconds:
+        raise HTTPException(
+            status_code=402,
+            detail=(f"input is {input_duration / 3600:.2f} processing hours; the job escrow covers {paid_seconds / 3600:.2f}"),
+        )
+
+
 def _check_output_truncation(input_duration: float | None, output_duration: float) -> None:
     """#3760: -fs stops muxing at the cap and ffmpeg still exits 0, so a
     truncated transcode is only visible by comparing the probed input
@@ -850,6 +897,7 @@ async def process_video(
         cmd = _build_ffmpeg_cmd(codec_key, bitrate_value, resolution_key, input_path, output_path)
 
         input_duration = await _media_duration(input_path)
+        _refuse_unpaid_work(job, input_duration)
 
         # Run FFmpeg raced against the disconnect watcher (#3761).
         output_duration = await _run_ffmpeg_with_disconnect_watch(cmd, output_path, watcher)
