@@ -2,6 +2,7 @@
 MarketService market-job lifecycle, escrow and settlement mixin.
 """
 
+import math
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal, InvalidOperation
 from typing import TYPE_CHECKING, Any
@@ -754,11 +755,35 @@ class _JobsMixin(_CoreMixin):
             return None
         quantity = Decimal("1")
         if (service.price_unit or "") == "per_day":
-            try:
-                quantity = max(Decimal("1"), Decimal(str((job.payload or {}).get("days"))))
-            except (InvalidOperation, ValueError):
-                quantity = Decimal("1")
+            quantity = self._per_day_billed_days(job)
         return unit_price * quantity
+
+    @staticmethod
+    def _per_day_billed_days(job: MarketJob) -> Decimal:
+        """#4386: the billed day count is the job's actual lifetime, not the
+        buyer-written ``payload.days``.
+
+        ``payload.days`` and ``expires_at`` are independent buyer inputs —
+        ``days=1`` with ``expires_at=+365d`` used to floor the escrow at one
+        day of price while the pin (and the shop token) lived a year. The
+        lifetime is ``expires_at - requested_at`` rounded up to whole days.
+        When no expiry was ever set there is no derivable lifetime and the
+        legacy ``payload.days`` claim is the only quantity left to floor
+        against.
+        """
+        expires_at = job.expires_at
+        requested_at = job.requested_at
+        if expires_at is not None and requested_at is not None:
+            try:
+                seconds = (expires_at - requested_at).total_seconds()
+            except TypeError:
+                seconds = -1.0
+            if seconds > 0:
+                return max(Decimal("1"), Decimal(math.ceil(seconds / 86400)))
+        try:
+            return max(Decimal("1"), Decimal(str((job.payload or {}).get("days"))))
+        except (InvalidOperation, ValueError):
+            return Decimal("1")
 
     async def create_market_job(self, data: dict[str, Any]) -> dict[str, Any]:
         """Create a MarketJob and MarketJobPayment for a software job."""

@@ -150,6 +150,10 @@ async def _job_fields(offer_id: str | None = None, **over) -> dict:
         "provider_address": _addr(PROVIDER_KEY),
         "payload": {"cid": f"Qm{_uid()}", "size": 10},
         "payment": {"amount": "1.0"},
+        # #4386: the per_day floor derives billed days from the job
+        # lifetime — pin a 1-day expiry so the floor stays one day of
+        # price unless a test overrides it.
+        "expires_at": datetime.now(UTC).replace(tzinfo=None) + timedelta(days=1),
     }
     if offer_id:
         data["offer_id"] = offer_id
@@ -255,6 +259,77 @@ class TestPaymentBoundToOfferPrice:
         offer_id = f"offer-{_uid()}"
         await _priced_offer(service, offer_id, "10")
         result = await service.create_market_job(await _job_fields(offer_id, payment={"amount": "10"}))
+        assert result["job_id"]
+
+    async def test_per_day_floor_follows_job_lifetime_not_payload_days(self, service):
+        """#4386: ``payload.days`` and ``expires_at`` are independent buyer
+        inputs — days=1 with a +365d expiry used to floor at one day of
+        price while the pin lived a year. The floor now derives billed days
+        from ``expires_at - requested_at`` rounded up."""
+        offer_id = f"offer-{_uid()}"
+        await _priced_offer(service, offer_id, "10")
+        now = datetime.now(UTC).replace(tzinfo=None)
+        fields = await _job_fields(
+            offer_id,
+            payload={"cid": f"Qm{_uid()}", "size": 10, "days": 1},
+            expires_at=now + timedelta(days=365),
+        )
+        with pytest.raises(ValueError, match="listed minimum"):
+            await service.create_market_job({**fields, "payment": {"amount": "10"}})
+        with pytest.raises(ValueError, match="listed minimum"):
+            await service.create_market_job({**fields, "payment": {"amount": "3649"}})
+        result = await service.create_market_job({**fields, "payment": {"amount": "3650"}})
+        assert result["job_id"]
+
+    async def test_per_day_floor_rounds_partial_day_up(self, service):
+        """#4386: a 36-hour job bills two days — the lifetime rounds up, it
+        never rounds down in the buyer's favour."""
+        offer_id = f"offer-{_uid()}"
+        await _priced_offer(service, offer_id, "10")
+        now = datetime.now(UTC).replace(tzinfo=None)
+        with pytest.raises(ValueError, match="listed minimum"):
+            await service.create_market_job(
+                await _job_fields(
+                    offer_id,
+                    payload={"cid": f"Qm{_uid()}", "size": 10, "days": 1},
+                    expires_at=now + timedelta(hours=36),
+                    payment={"amount": "10"},
+                )
+            )
+        result = await service.create_market_job(
+            await _job_fields(
+                offer_id,
+                payload={"cid": f"Qm{_uid()}", "size": 10, "days": 1},
+                expires_at=now + timedelta(hours=36),
+                payment={"amount": "20"},
+            )
+        )
+        assert result["job_id"]
+
+    async def test_per_day_floor_without_derivable_lifetime_uses_days_claim(self, service):
+        """#4386: an expiry at/before requested_at yields no positive
+        lifetime, so the legacy ``payload.days`` claim remains the floor
+        quantity (every other job gets ttl_seconds' 30-day default)."""
+        offer_id = f"offer-{_uid()}"
+        await _priced_offer(service, offer_id, "10")
+        now = datetime.now(UTC).replace(tzinfo=None)
+        with pytest.raises(ValueError, match="listed minimum"):
+            await service.create_market_job(
+                await _job_fields(
+                    offer_id,
+                    payload={"cid": f"Qm{_uid()}", "size": 10, "days": 3},
+                    expires_at=now - timedelta(hours=1),
+                    payment={"amount": "20"},
+                )
+            )
+        result = await service.create_market_job(
+            await _job_fields(
+                offer_id,
+                payload={"cid": f"Qm{_uid()}", "size": 10, "days": 3},
+                expires_at=now - timedelta(hours=1),
+                payment={"amount": "30"},
+            )
+        )
         assert result["job_id"]
 
     async def test_unpriced_offer_unaffected(self, service):
