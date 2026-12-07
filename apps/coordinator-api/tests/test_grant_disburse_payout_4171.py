@@ -16,6 +16,7 @@ from fastapi.testclient import TestClient
 from sqlmodel import Session
 
 from aitbc.auth import create_access_token
+from aitbc.exceptions import AmbiguousRequestError, NetworkError
 from coordinator_api.contexts.developer.domain.developer import Developer
 from coordinator_api.contexts.governance.domain.grant import (
     GrantMilestone,
@@ -25,6 +26,7 @@ from coordinator_api.contexts.governance.domain.grant import (
 )
 from coordinator_api.contexts.governance.routers.grants import get_grant_payout_service
 from coordinator_api.contexts.governance.services.grant_payout import (
+    GrantPayoutAmbiguousSubmit,
     GrantPayoutError,
     GrantPayoutService,
 )
@@ -68,12 +70,21 @@ def _seed(session: Session) -> tuple[GrantProposal, GrantMilestone]:
 class _FakePayout:
     """Stand-in for GrantPayoutService — no chain, scripted outcomes."""
 
-    def __init__(self, *, configured: bool = True, seal: bool = True, submit_exc: Exception | None = None):
+    def __init__(
+        self,
+        *,
+        configured: bool = True,
+        seal: bool = True,
+        submit_exc: Exception | None = None,
+        reconcile: tuple[str, str | None] = ("absent", None),
+    ):
         self.configured = configured
         self.treasury_address = TREASURY if configured else ""
         self._seal = seal
         self._submit_exc = submit_exc
+        self._reconcile = reconcile
         self.submitted: list[dict[str, Any]] = []
+        self.reconciled: list[dict[str, Any]] = []
 
     async def submit_transfer(self, **kwargs: Any) -> str:
         self.submitted.append(kwargs)
@@ -83,6 +94,10 @@ class _FakePayout:
 
     async def find_submitted_transfer(self, **kwargs: Any) -> str | None:
         return None
+
+    async def reconcile_ambiguous_submit(self, **kwargs: Any) -> tuple[str, str | None]:
+        self.reconciled.append(kwargs)
+        return self._reconcile
 
     async def wait_for_seal(self, tx_hash: str) -> bool:
         return self._seal
@@ -153,6 +168,83 @@ def test_disburse_submit_failure_releases_reservation(payout_client) -> None:
 
 
 @pytest.mark.unit
+def test_disburse_ambiguous_submit_sealed_probe_recovers(payout_client) -> None:
+    """#4382: ambiguous submit + sealed probe hit -> recovered hash, normal flow."""
+    client, session = payout_client
+    grant, milestone = _seed(session)
+    recovered = "0x" + "22" * 32
+    _override_payout(
+        _FakePayout(
+            submit_exc=GrantPayoutAmbiguousSubmit("timeout after send"),
+            reconcile=("sealed", recovered),
+        )
+    )
+    resp = client.post(f"{BASE}/{grant.id}/disburse", json={"milestone_id": milestone.id}, headers=_admin())
+    assert resp.status_code == 200, resp.text
+    session.expire_all()
+    fresh_m = session.get(GrantMilestone, milestone.id)
+    assert fresh_m.status == MilestoneStatus.PAID
+    assert fresh_m.evidence["disbursement"]["tx_hash"] == recovered
+
+
+@pytest.mark.unit
+def test_disburse_ambiguous_submit_pending_keeps_reservation(payout_client) -> None:
+    """#4382: ambiguous submit + mempool hit -> 504, reservation stays DISBURSING."""
+    client, session = payout_client
+    grant, milestone = _seed(session)
+    fake = _FakePayout(
+        submit_exc=GrantPayoutAmbiguousSubmit("timeout after send"),
+        reconcile=("pending", "0x" + "33" * 32),
+    )
+    _override_payout(fake)
+    resp = client.post(f"{BASE}/{grant.id}/disburse", json={"milestone_id": milestone.id}, headers=_admin())
+    assert resp.status_code == 504
+    session.expire_all()
+    fresh_m = session.get(GrantMilestone, milestone.id)
+    assert fresh_m.status == MilestoneStatus.DISBURSING
+    assert fresh_m.evidence["disbursement"]["tx_hash"] == "0x" + "33" * 32
+    assert session.get(GrantProposal, grant.id).payout_reserved_amount == Decimal("40")
+    assert fake.reconciled  # the reconcile probe actually ran
+
+
+@pytest.mark.unit
+def test_disburse_ambiguous_submit_unknown_keeps_reservation(payout_client) -> None:
+    """#4382: ambiguous submit + unreadable probes -> 503, reservation kept."""
+    client, session = payout_client
+    grant, milestone = _seed(session)
+    _override_payout(
+        _FakePayout(
+            submit_exc=GrantPayoutAmbiguousSubmit("timeout after send"),
+            reconcile=("unknown", None),
+        )
+    )
+    resp = client.post(f"{BASE}/{grant.id}/disburse", json={"milestone_id": milestone.id}, headers=_admin())
+    assert resp.status_code == 503
+    session.expire_all()
+    fresh_m = session.get(GrantMilestone, milestone.id)
+    assert fresh_m.status == MilestoneStatus.DISBURSING
+    assert session.get(GrantProposal, grant.id).payout_reserved_amount == Decimal("40")
+
+
+@pytest.mark.unit
+def test_disburse_ambiguous_submit_absent_releases(payout_client) -> None:
+    """#4382: ambiguous submit + both probes clean -> release, 502."""
+    client, session = payout_client
+    grant, milestone = _seed(session)
+    _override_payout(
+        _FakePayout(
+            submit_exc=GrantPayoutAmbiguousSubmit("timeout after send"),
+            reconcile=("absent", None),
+        )
+    )
+    resp = client.post(f"{BASE}/{grant.id}/disburse", json={"milestone_id": milestone.id}, headers=_admin())
+    assert resp.status_code == 502
+    session.expire_all()
+    assert session.get(GrantMilestone, milestone.id).status == MilestoneStatus.APPROVED
+    assert session.get(GrantProposal, grant.id).payout_reserved_amount == Decimal("0")
+
+
+@pytest.mark.unit
 def test_disburse_unsealed_keeps_disbursing_reservation(payout_client) -> None:
     client, session = payout_client
     grant, milestone = _seed(session)
@@ -211,3 +303,83 @@ def test_payout_service_unconfigured_without_env(monkeypatch: pytest.MonkeyPatch
     monkeypatch.delenv("GRANT_TREASURY_PRIVATE_KEY", raising=False)
     svc = GrantPayoutService()
     assert svc.configured is False
+
+
+def _bare_payout_service() -> GrantPayoutService:
+    svc = GrantPayoutService.__new__(GrantPayoutService)
+    svc.treasury_address = TREASURY
+    svc.treasury_private_key = "0x" + "01" * 32
+    return svc
+
+
+@pytest.mark.asyncio
+async def test_submit_ambiguous_request_maps_to_ambiguous_submit_no_retry(monkeypatch: pytest.MonkeyPatch) -> None:
+    """#4382: a post-send AmbiguousRequestError must surface as
+    GrantPayoutAmbiguousSubmit and must NOT be retried (the tx may be pooled)."""
+    svc = _bare_payout_service()
+    calls = {"submit": 0}
+
+    async def _nonce(_addr: str) -> int:
+        return 7
+
+    def _sign(_tx: dict[str, Any]) -> str:
+        return "sig"
+
+    async def _submit(_tx: dict[str, Any], _sig: str) -> str:
+        calls["submit"] += 1
+        raise AmbiguousRequestError("post-send timeout")
+
+    monkeypatch.setattr(svc, "_get_nonce", _nonce)
+    monkeypatch.setattr(svc, "_sign_tx", _sign)
+    monkeypatch.setattr(svc, "_submit_tx", _submit)
+    with pytest.raises(GrantPayoutAmbiguousSubmit):
+        await svc._submit_with_nonce_retry({"nonce": 0})
+    assert calls["submit"] == 1
+
+
+@pytest.mark.asyncio
+async def test_submit_definite_network_error_releases_as_plain_error(monkeypatch: pytest.MonkeyPatch) -> None:
+    """#4382: a definite pre-send NetworkError stays GrantPayoutError —
+    the route releases the reservation without probing."""
+    svc = _bare_payout_service()
+
+    async def _nonce(_addr: str) -> int:
+        return 7
+
+    def _sign(_tx: dict[str, Any]) -> str:
+        return "sig"
+
+    async def _submit(_tx: dict[str, Any], _sig: str) -> str:
+        raise NetworkError("connection refused")
+
+    monkeypatch.setattr(svc, "_get_nonce", _nonce)
+    monkeypatch.setattr(svc, "_sign_tx", _sign)
+    monkeypatch.setattr(svc, "_submit_tx", _submit)
+    with pytest.raises(GrantPayoutError) as excinfo:
+        await svc._submit_with_nonce_retry({"nonce": 0})
+    assert not isinstance(excinfo.value, GrantPayoutAmbiguousSubmit)
+
+
+@pytest.mark.asyncio
+async def test_submit_nonce_refusal_still_retries_once(monkeypatch: pytest.MonkeyPatch) -> None:
+    """#4382: nonce-refusal retry behaviour is unchanged — two refusals
+    surface as a definite GrantPayoutError."""
+    svc = _bare_payout_service()
+    calls = {"submit": 0}
+
+    async def _nonce(_addr: str) -> int:
+        return calls["submit"] + 1
+
+    def _sign(_tx: dict[str, Any]) -> str:
+        return "sig"
+
+    async def _submit(_tx: dict[str, Any], _sig: str) -> str:
+        calls["submit"] += 1
+        raise NetworkError("nonce slot already used")
+
+    monkeypatch.setattr(svc, "_get_nonce", _nonce)
+    monkeypatch.setattr(svc, "_sign_tx", _sign)
+    monkeypatch.setattr(svc, "_submit_tx", _submit)
+    with pytest.raises(GrantPayoutError, match="refused on nonce twice"):
+        await svc._submit_with_nonce_retry({"nonce": 0})
+    assert calls["submit"] == 2

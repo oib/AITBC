@@ -24503,6 +24503,16 @@
                 }
               }
             }
+          },
+          "503": {
+            "description": "grant payout submit outcome unknown and reconcile probes unreadable for milestone {milestone.id} \u2014 reservation stays DISBURSING, reconcile manually before retrying",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
           }
         }
       }
