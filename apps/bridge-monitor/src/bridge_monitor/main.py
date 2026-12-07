@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+import math
 import os
 import sys
 from decimal import Decimal, InvalidOperation
@@ -120,6 +121,36 @@ def _positive_finite_prices(eth_usd: object, ait_usd: object) -> tuple[Decimal, 
     if eth_price <= 0 or ait_price <= 0:
         return None
     return eth_price, ait_price
+
+
+def _bridge_price_max_age() -> float:
+    """Max age in seconds a price feed may reach before payouts defer.
+
+    Mirrors the wallet lanes' ``BRIDGE_PRICE_MAX_AGE`` gate (#3316/#4396).
+    """
+    try:
+        value = float(os.getenv("BRIDGE_PRICE_MAX_AGE", "7200"))
+    except (TypeError, ValueError):
+        return 7200.0
+    # float("nan") parses; every `age > max_age` comparison against NaN is
+    # False, which would silently disable the stale-feed gate.
+    if not math.isfinite(value) or value <= 0:
+        logger.warning("Invalid BRIDGE_PRICE_MAX_AGE=%r — using 7200", os.getenv("BRIDGE_PRICE_MAX_AGE"))
+        return 7200.0
+    return value
+
+
+def _price_result_age(result) -> float:
+    """Age of an oracle answer in seconds, clamped at 0.
+
+    ``PriceResult`` always carries ``timestamp``/``age_seconds``; results
+    without a clock (incomplete test doubles) report age 0 — the freshness
+    gate only bites on real oracle answers.
+    """
+    try:
+        return max(0.0, float(result.age_seconds()))
+    except (AttributeError, TypeError, ValueError):
+        return 0.0
 
 
 class BridgeMonitor(BridgeMonitorRuntime):
@@ -322,18 +353,46 @@ class BridgeMonitor(BridgeMonitorRuntime):
             return decoded.split(":", 1)[1].strip() or None
         return None
 
+    def _fetch_fresh_prices(self) -> tuple[Decimal | None, Decimal | None]:
+        """ETH/USD and AIT/USD only when both oracle answers are younger
+        than ``BRIDGE_PRICE_MAX_AGE`` (#4396).
+
+        ``calculate_ait_amount`` prices real payouts; the shared oracle
+        serves Chainlink answers up to ``CHAINLINK_MAX_AGE_SECONDS`` (3
+        days), which the wallet lanes already refuse via
+        ``get_eth_prices_fresh`` (#3316). Returns ``(None, None)`` when
+        either feed is missing or stale — callers treat that exactly like
+        "oracle unavailable" and defer the deposit to PENDING_RETRY.
+        """
+        eth_result = self.price_oracle.get_price("ETH", "USD")
+        ait_result = self.price_oracle.get_price("AIT", "USD")
+        if eth_result is None or ait_result is None:
+            return None, None
+        max_age = _bridge_price_max_age()
+        feed_age = max(_price_result_age(eth_result), _price_result_age(ait_result))
+        if feed_age > max_age:
+            logger.warning(
+                "Price feed stale: age %.0fs > BRIDGE_PRICE_MAX_AGE %.0fs — deferring payout pricing",
+                feed_age,
+                max_age,
+            )
+            return None, None
+        return eth_result.price, ait_result.price
+
     def calculate_ait_amount(self, eth_amount: Decimal, eth_usd=None, ait_usd=None) -> Decimal | None:
         """Calculate AIT amount based on ETH amount and oracle prices.
 
-        Accepts pre-fetched prices to avoid redundant oracle calls.
+        Accepts pre-fetched prices to avoid redundant oracle calls; prices
+        it fetches itself come through :meth:`_fetch_fresh_prices` so a
+        stale Chainlink answer can never price a payout (#4396).
         """
         try:
-            if eth_usd is None:
-                eth_usd_result = self.price_oracle.get_price("ETH", "USD")
-                eth_usd = eth_usd_result.price if eth_usd_result else None
-            if ait_usd is None:
-                ait_usd_result = self.price_oracle.get_price("AIT", "USD")
-                ait_usd = ait_usd_result.price if ait_usd_result else None
+            if eth_usd is None or ait_usd is None:
+                fresh_eth, fresh_ait = self._fetch_fresh_prices()
+                if eth_usd is None:
+                    eth_usd = fresh_eth
+                if ait_usd is None:
+                    ait_usd = fresh_ait
             if eth_usd is None or ait_usd is None:
                 logger.error("Cannot get prices for ETH/USD or AIT/USD")
                 return None
@@ -595,11 +654,10 @@ class BridgeMonitor(BridgeMonitorRuntime):
         no-price / below-minimum gates. Returns (ait_amount, eth_usd,
         ait_usd); ait_amount None means the deposit was already resolved
         (retry-queued or FAILED) and the caller must return."""
-        # Fetch oracle prices once for both calculation and storage
-        eth_usd_result = self.price_oracle.get_price("ETH", "USD")
-        ait_usd_result = self.price_oracle.get_price("AIT", "USD")
-        eth_usd = eth_usd_result.price if eth_usd_result else None
-        ait_usd = ait_usd_result.price if ait_usd_result else None
+        # Fetch oracle prices once for both calculation and storage —
+        # freshness-gated (#4396): a stale feed reads as unavailable and the
+        # deposit defers to PENDING_RETRY like any oracle outage.
+        eth_usd, ait_usd = self._fetch_fresh_prices()
         ait_amount = self.calculate_ait_amount(eth_amount, eth_usd=eth_usd, ait_usd=ait_usd)
         if not ait_amount:
             # Temporary failure (oracle/RPC outage): keep the recipient and
@@ -1085,10 +1143,7 @@ class BridgeMonitor(BridgeMonitorRuntime):
         # permanent). Fetch prices explicitly so the row records
         # which inputs produced the amount.
         try:
-            eth_usd_result = self.price_oracle.get_price("ETH", "USD")
-            ait_usd_result = self.price_oracle.get_price("AIT", "USD")
-            eth_usd = eth_usd_result.price if eth_usd_result else None
-            ait_usd = ait_usd_result.price if ait_usd_result else None
+            eth_usd, ait_usd = self._fetch_fresh_prices()
             ait_amount = self.calculate_ait_amount(Decimal(d["eth_amount"]), eth_usd=eth_usd, ait_usd=ait_usd)
         # per-retry containment — failure marks the row for another retry
         except Exception as e:  # noqa: BLE001
