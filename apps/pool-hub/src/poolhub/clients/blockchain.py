@@ -1110,6 +1110,29 @@ class PoolHubBlockchainClient:
                 summary[outcome] += 1
         if summary["checked"]:
             logger.info("Reward payout reconciliation: %s", summary)
+        # #4444: 'exhausted' rows are terminal and unpaid — publish the live
+        # count so an alert can fire instead of the row parking silently.
+        # Lazy import: poolhub.app.__init__ pulls in the FastAPI app, which
+        # imports this module — a top-level import would cycle.
+        try:
+            from poolhub.app.prometheus import reward_payouts_exhausted_gauge
+
+            exhausted_rows = (
+                (
+                    await session.execute(
+                        select(RewardPayout).where(
+                            RewardPayout.chain_id == self._chain_id,
+                            RewardPayout.status == "exhausted",
+                        )
+                    )
+                )
+                .scalars()
+                .all()
+            )
+            reward_payouts_exhausted_gauge.set(len(exhausted_rows))  # ratchet: unawaited-async — Gauge.set is sync
+        except _OPS_ERRORS + (ImportError,) as e:
+            # Metrics are a side channel — they must never break the sweep.
+            logger.warning("exhausted-payout gauge update failed: %s", e)
         return summary
 
     async def _reconcile_row(
@@ -1197,16 +1220,20 @@ class PoolHubBlockchainClient:
         ).scalar_one_or_none()
         if fresh_voided:
             return "deferred", False
+        # #4431/#4444: the resubmit nonce comes from the slot proof — pin the
+        # original submit's nonce while its slot is still open (same
+        # (sender, nonce) admits one sealed tx, so a wrong absence verdict
+        # cannot double-pay); once the slot is spent the pin is dead — the
+        # node refuses it stale and the row would burn its attempts unpaid —
+        # so sign fresh. A foreign-held or unprovable slot defers WITHOUT
+        # consuming an attempt — resolved before the claim mutation below.
+        # NULL (pre-#4431 rows) falls back to a fresh probe.
+        nonce = await self._resubmit_nonce(row)
+        if nonce is None:
+            return "deferred", False
         row.status = "pending"
         row.reconcile_attempts = (row.reconcile_attempts or 0) + 1
         await session.commit()  # durable before the chain submit (#2863)
-        # #4431: pin the resubmit to the ORIGINAL attempt's nonce. Same
-        # (sender, nonce) admits at most one sealed tx — if the "provably
-        # absent" verdict was wrong (sealed mid-check, mempool window edge)
-        # the node dedups/refuses the identical slot instead of paying a
-        # second tx at a fresh nonce. NULL (pre-#4431 rows) falls back to a
-        # fresh probe, the pre-fix behavior.
-        nonce = row.submit_nonce if row.submit_nonce is not None else await self._probe_reward_nonce()
         outcome = await self._pay_claim(
             session=session,
             claim=row,
@@ -1215,6 +1242,48 @@ class PoolHubBlockchainClient:
             nonce=nonce,
         )
         return ("retry" if outcome["status"] == "failed" else "paid"), True
+
+    async def _resubmit_nonce(self, row: RewardPayout) -> int | None:
+        """Nonce for a proven-absent resubmit (#4431 pin, #4444 slot proof).
+
+        Returns the nonce to sign at, or ``None`` to defer the resubmit a
+        cycle without burning an attempt:
+
+        - ``submit_nonce`` NULL (pre-#4431 rows): fresh probe, the pre-fix
+          behavior — there is no slot to prove.
+        - Slot spent (``submit_nonce <`` sealed account nonce): the chain
+          moved past the pinned nonce and the sealed lookup already proved
+          THIS payout absent — the slot was consumed by another tx, so the
+          pin is dead. Sign at the lowest free nonce at/above sealed.
+        - Slot held by a foreign pending tx (``submit_nonce`` in the
+          mempool-occupied set): this payout's own tx was proven absent, so
+          the occupant is someone else's — wait for it to seal or drop
+          rather than sign a guaranteed-stale pin.
+        - Slot state unprovable (nonce or occupied probe failed): defer —
+          signing blind could pin a stale nonce (burned attempt) or reuse
+          an occupied slot.
+        - Otherwise the slot is open: keep the #4431 pin.
+        """
+        if row.submit_nonce is None:
+            return await self._probe_reward_nonce()
+        signer = self._signer_address
+        if not signer:
+            # No signer address — the slot cannot be proven; defer.
+            return None
+        try:
+            sealed = await self._rpc.get_nonce(signer, self._chain_id)
+            occupied = await self._mempool_occupied_nonces(signer)
+        except _OPS_ERRORS as e:
+            logger.warning("nonce-slot probe failed for %s epoch %s: %s", row.miner_id, row.epoch_number, e)
+            return None
+        if occupied is None:
+            return None
+        slot = row.submit_nonce
+        if slot < sealed:
+            return _lowest_free_nonce(sealed, occupied)
+        if slot in occupied:
+            return None
+        return slot
 
     async def _find_sealed_reward_tx(
         self, row: RewardPayout, job_id: str, expected_to: str | None = None
