@@ -147,6 +147,42 @@ class TestSecureAuditLogger:
             assert report["audit_report"]["statistics"]["total_entries"] == 2
 
 
+class TestAuditLogDirOverride:
+    """#4378: AITBC_AUDIT_LOG_DIR redirects the trail so tests/dry-runs never
+    append to the real ~/.aitbc/audit hash chain; the default is unchanged."""
+
+    def test_env_override_selects_log_dir(self, tmp_path, monkeypatch):
+        target = tmp_path / "env-audit"
+        monkeypatch.setenv("AITBC_AUDIT_LOG_DIR", str(target))
+        logger = SecureAuditLogger()
+        assert logger.log_dir == target
+        assert logger.log_file == target / "audit_secure.jsonl"
+        logger.log("env_action", {}, "u")
+        assert logger.log_file.exists()
+
+    def test_explicit_log_dir_beats_env(self, tmp_path, monkeypatch):
+        monkeypatch.setenv("AITBC_AUDIT_LOG_DIR", str(tmp_path / "env-audit"))
+        logger = SecureAuditLogger(log_dir=tmp_path / "explicit")
+        assert logger.log_dir == tmp_path / "explicit"
+
+    def test_default_is_home_aitbc_audit(self, tmp_path, monkeypatch):
+        monkeypatch.delenv("AITBC_AUDIT_LOG_DIR", raising=False)
+        home = tmp_path / "home"
+        home.mkdir()
+        monkeypatch.setenv("HOME", str(home))
+        logger = SecureAuditLogger()
+        assert logger.log_dir == home / ".aitbc" / "audit"
+        assert logger.log_dir.exists()
+
+    def test_empty_env_falls_back_to_default(self, tmp_path, monkeypatch):
+        monkeypatch.setenv("AITBC_AUDIT_LOG_DIR", "")
+        home = tmp_path / "home"
+        home.mkdir()
+        monkeypatch.setenv("HOME", str(home))
+        logger = SecureAuditLogger()
+        assert logger.log_dir == home / ".aitbc" / "audit"
+
+
 class TestConvenienceFunctions:
     """Test convenience functions"""
 
