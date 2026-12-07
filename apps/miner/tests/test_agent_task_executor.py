@@ -155,6 +155,47 @@ class TestQuoting:
         assert "not this provider" in executor["sent"][0][1]["reason"]
 
 
+class TestPayeeResolution:
+    """#4400: with MINER_WALLET_ADDRESS unset the escrow payee comes from the
+    signing key's derived address; with neither configured the payee checks
+    fail closed instead of skipping."""
+
+    def test_rejects_when_no_wallet_and_no_key(self, executor, monkeypatch):
+        monkeypatch.setattr(ate, "_fetch_inbox", lambda *a, **k: [_msg("m1", "task_request", _task_request())])
+        monkeypatch.setattr(ate, "_service_ready", lambda s: True)
+        monkeypatch.setattr(ate, "_task_escrow_status", lambda t: _locked_escrow())
+        stats = ate.sweep_once("", PRICE_TABLE)
+        assert stats["rejected"] == 1
+        assert "payee" in executor["sent"][0][1]["reason"]
+
+    def test_payee_derived_from_signing_key(self, executor, monkeypatch):
+        pk, addr = _new_keypair()
+        monkeypatch.setenv("AGENT_SIGNING_KEY", pk)
+        monkeypatch.setattr(ate, "_fetch_inbox", lambda *a, **k: [_msg("m1", "task_request", _task_request())])
+        monkeypatch.setattr(ate, "_service_ready", lambda s: True)
+        monkeypatch.setattr(ate, "_task_escrow_status", lambda t: _locked_escrow(agent=addr))
+        stats = ate.sweep_once("", PRICE_TABLE)
+        assert stats["quoted"] == 1
+
+    def test_derived_payee_still_rejects_other_agent(self, executor, monkeypatch):
+        pk, _addr = _new_keypair()
+        monkeypatch.setenv("AGENT_SIGNING_KEY", pk)
+        monkeypatch.setattr(ate, "_fetch_inbox", lambda *a, **k: [_msg("m1", "task_request", _task_request())])
+        monkeypatch.setattr(ate, "_service_ready", lambda s: True)
+        monkeypatch.setattr(ate, "_task_escrow_status", lambda t: _locked_escrow(agent=PROVIDER))
+        stats = ate.sweep_once("", PRICE_TABLE)
+        assert stats["rejected"] == 1
+        assert "not this provider" in executor["sent"][0][1]["reason"]
+
+    def test_accept_gate_dead_without_payee(self):
+        assert ate._escrow_accept_gate("t-1", _locked_escrow(), "") == "dead"
+
+    def test_accept_gate_ready_with_derived_payee(self, monkeypatch):
+        pk, addr = _new_keypair()
+        monkeypatch.setenv("AGENT_SIGNING_KEY", pk)
+        assert ate._escrow_accept_gate("t-1", _locked_escrow(agent=addr), "") == "ready"
+
+
 class TestExecution:
     def _setup_accept(self, executor, monkeypatch, task_id="t-1"):
         """Pre-quote a task in executor state and queue a task_accept."""

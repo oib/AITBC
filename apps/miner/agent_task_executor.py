@@ -399,6 +399,21 @@ def _provider_signing_key(provider_wallet: str) -> str | None:
     return key
 
 
+def _provider_payee_address(provider_wallet: str) -> str | None:
+    """The address an escrow must pay this miner, or ``None`` when unknowable.
+
+    #4400: ``MINER_WALLET_ADDRESS`` unset used to skip the payee checks
+    entirely (``if provider_wallet and ...``), so a task whose escrow paid
+    another agent was accepted and run unpaid. When the env is empty the
+    signing key's derived address is the payee; when neither exists there
+    is no identity to check against and callers must fail closed.
+    """
+    if provider_wallet:
+        return provider_wallet
+    _key, address = _signing_material("")
+    return address
+
+
 def _sign_req_payload(payload: dict[str, Any], private_key: str) -> str:
     """secp256k1 over ``keccak256("aitbc-agent-req-v1:" + canonical_json(payload))``."""
     from aitbc.crypto.agent_envelope import domain_digest
@@ -1115,7 +1130,10 @@ def _escrow_reject_reason(task_id: str, provider_wallet: str, offer: dict[str, A
     if not _escrow_lock_confirmed(escrow):
         return "escrow lock not anchored on-chain (no tx_hash_lock/contract_id)"
     agent = str(escrow.get("agent") or "")
-    if provider_wallet and agent.lower() != provider_wallet.lower():
+    payee = _provider_payee_address(provider_wallet)
+    if payee is None:
+        return "cannot verify escrow payee: no provider wallet or signing key configured"
+    if agent.lower() != payee.lower():
         return f"escrow pays {agent}, not this provider"
     try:
         amount = int(escrow.get("amount") or 0)
@@ -1352,8 +1370,9 @@ def _escrow_accept_gate(task_id: str, escrow: dict[str, Any] | None, provider_wa
             escrow,
         )
         return "dead"
-    if provider_wallet and str(escrow.get("agent") or "").lower() != provider_wallet.lower():
-        logger.warning("Task %s escrow agent %s != our wallet %s", task_id, escrow.get("agent"), provider_wallet)
+    payee = _provider_payee_address(provider_wallet)
+    if payee is None or str(escrow.get("agent") or "").lower() != payee.lower():
+        logger.warning("Task %s escrow agent %s != our wallet %r", task_id, escrow.get("agent"), payee)
         return "dead"
     # HIGH-3: mempool admission is not funding — only a sealed lock is.
     # ``lock_sealed`` absent (older coordinator) reads as not-proven → waiting.
