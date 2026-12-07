@@ -44,6 +44,7 @@ _load_env_file("/etc/aitbc/blockchain.env")
 _load_env_file("/etc/aitbc/blockchain-secrets.env")
 _load_env_file("/etc/aitbc/node.env", override=True)
 
+from aitbc import coin_request_claims as _coin_claims  # noqa: E402
 from aitbc.crypto import TransactionService  # noqa: E402
 from aitbc.db import get_db_session, init_db  # noqa: E402
 from aitbc.models import CoinRequest, CoinRequestStatus  # noqa: E402
@@ -695,6 +696,71 @@ def reconcile(ctx, rpc_url, annotate, chain_id):
         click.echo("Re-run with --annotate to record these, or `reopen <id>` to make one executable again.")
 
 
+def _claim_marker_verdict(req, claim: str, rpc_url: str) -> tuple[str, str | None]:
+    """Classify a ``claiming:`` marker for ``reopen`` (#4389).
+
+    Runs the same chain/mempool scan the service's claim recovery uses
+    (``aitbc.coin_request_claims``) so reopen cannot re-arm a request
+    whose signed attempt already reached the chain. Returns
+    ``(verdict, found_hash)`` where verdict is ``"paid"`` (the attempt's
+    tx was found on chain), ``"unknown"`` (the scan could not prove
+    absence — unreachable node, unhashable match, no faucet sender),
+    ``"live"`` (nothing found yet but the claim may still belong to an
+    in-flight attempt) or ``"clear"`` (stale claim, nothing on chain).
+    """
+    nonce = _coin_claims.claim_nonce(claim)
+    age = _coin_claims.claim_age_seconds(claim)
+    live = age is None or age < _coin_claims.EXECUTION_CLAIM_LIVE_SECONDS
+    if nonce is None:
+        # A bare claim was written before signing finished — nothing was
+        # ever submitted, but a LIVE one may belong to a signer mid-flight.
+        return ("live" if live else "clear", None)
+    found = _coin_claims.scan_claimed_attempt_on_chain(
+        str(req.id),
+        nonce,
+        int(req.amount or 0),
+        str(req.wallet_address or ""),
+        rpc_url=rpc_url,
+    )
+    if found == "keep":
+        return "unknown", None
+    if found:
+        return "paid", found
+    return ("live" if live else "clear"), None
+
+
+def _reopen_claim_marker(ctx, req, claim: str, rpc_url: str, force: bool) -> str:
+    """Reopen path for a ``claiming:`` marker (#4389): refuse unless the
+    chain proves the claimed attempt never landed (or ``--force``), and
+    return the audit-log detail describing what actually happened."""
+    verdict, found_hash = _claim_marker_verdict(req, claim, rpc_url)
+    if verdict == "paid" and not force:
+        abort(
+            ctx,
+            f"Refusing to reopen: the claimed attempt {found_hash} is on chain at {rpc_url}. "
+            "This request may already be paid — reconcile it instead of reopening.",
+        )
+    if verdict == "unknown" and not force:
+        abort(ctx, "Refusing to reopen: could not confirm with the chain whether the claimed attempt landed.")
+    if verdict == "live" and not force:
+        abort(
+            ctx,
+            "Refusing to reopen: the claim marker is still live — an execute attempt may be "
+            "in flight. Retry once it ages out, or pass --force if you have reconciled by hand.",
+        )
+    if verdict == "paid":
+        click.echo(f"Refusing to reopen: claimed attempt {found_hash} is on chain.")
+        click.echo("--force given; reopening a request whose claimed attempt reached the chain.")
+        return f"cleared claim marker {claim} despite on-chain attempt {found_hash} (--force)"
+    if verdict == "unknown":
+        click.echo("--force given; reopening a claim marker the chain could not verify.")
+        return f"cleared claim marker {claim} despite unverifiable chain state (--force)"
+    if verdict == "live":
+        click.echo("--force given; reopening a still-live claim marker.")
+        return f"cleared live claim marker {claim} (--force)"
+    return f"cleared stale claim marker {claim} (no matching payout on chain at {rpc_url})"
+
+
 @coin_requests.command(
     epilog="""Examples:
 
@@ -723,7 +789,13 @@ def reopen(ctx, request_id, rpc_url, force, chain_id):
             return
 
         tx_hash = str(req.transaction_hash)
-        if not tx_hash.startswith("claiming:"):
+        if tx_hash.startswith(_coin_claims.EXECUTION_CLAIM_PREFIX):
+            # #4389: a claim marker is not a hash — the hub may have signed
+            # and submitted a payout that never got its hash recorded.
+            # Re-arming on the marker alone can pay twice, so run the same
+            # chain/mempool scan the service's claim recovery uses.
+            audit_detail = _reopen_claim_marker(ctx, req, tx_hash, rpc_url, force)
+        else:
             settled = _chain_tx_is_sealed(rpc_url, tx_hash, chain_id)
             if settled is None and not force:
                 abort(ctx, "Refusing to reopen: could not confirm with the chain whether this was paid.")
@@ -734,8 +806,9 @@ def reopen(ctx, request_id, rpc_url, force, chain_id):
                     return
                 click.echo(f"Refusing to reopen: {tx_hash} is settled on chain. This request was paid.")
                 click.echo("--force given; reopening a request the chain says was paid.")
+            audit_detail = f"cleared {tx_hash} (not settled on chain at {rpc_url})"
 
-        entry = f" | Reopened {datetime.now(UTC).isoformat()}: cleared {tx_hash} (not settled on chain at {rpc_url})"
+        entry = f" | Reopened {datetime.now(UTC).isoformat()}: {audit_detail}"
         req.audit_log = (req.audit_log or "") + entry
         req.transaction_hash = None
         click.echo(f"Reopened {request_id}. It is executable again — the hub will pay it if you execute it.")
