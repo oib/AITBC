@@ -581,9 +581,22 @@ async def test_stale_executing_reclaim_via_chain_point_read(db_session, slash_en
     }
     monkeypatch.setattr(BlockchainService, "get_bond", lambda self, bond_id: chain_record)
 
+    # #4447: the reclaim now proves the landing via this row's own sealed
+    # BOND_SLASH (payload pending_id) — the tagged tx below is that proof.
     with patch(f"{SLASH_MODULE}.AITBCHTTPClient") as mock_client:
+        client = mock_client.return_value
+        client.get_json.return_value = [
+            {
+                "tx_hash": "0xlanded",
+                "type": "BOND_SLASH",
+                "status": "confirmed",
+                "block_height": 100,
+                "payload": {"bond_id": "bond-test", "pending_id": pending.id},
+            }
+        ]
+        client.get.return_value = {"transactions": []}
         counts = await BondSlashingService(db_session).execute_due_pending()
-        mock_client.assert_not_called()  # reconciled, never resubmitted
+        client.post.assert_not_called()  # reconciled, never resubmitted
 
     assert counts["reconciled"] == 1
     pending = _pending_rows(db_session)[0]
@@ -621,8 +634,17 @@ async def test_stale_executing_not_landed_returns_to_pending(db_session, slash_e
 
     # #4207: the reclaim also probes the mempool for this row's in-flight
     # submit — empty here, so the row is safe to return to pending.
+    # #4447: the sealed-tx scan runs first — empty list, no own/untagged tx.
     with patch(f"{SLASH_MODULE}.AITBCHTTPClient") as mock_client:
-        mock_client.return_value.get.return_value = {"transactions": []}
+        client = mock_client.return_value
+        client.get_json.return_value = []
+
+        def _get(url, params=None, **_kw):
+            if "/mempool" in url:
+                return {"transactions": []}
+            return {"nonce": 0}
+
+        client.get.side_effect = _get
         counts = await BondSlashingService(db_session).execute_due_pending()
     assert counts["retried"] == 1
     pending = _pending_rows(db_session)[0]
@@ -896,8 +918,20 @@ async def test_ambiguous_submit_leaves_executing_and_reclaim_settles(db_session,
     }
     monkeypatch.setattr(BlockchainService, "get_bond", lambda self, bond_id: chain_record)
     with patch(f"{SLASH_MODULE}.AITBCHTTPClient") as mock_client2:
+        client2 = mock_client2.return_value
+        # #4447: the sealed scan must find THIS row's tagged BOND_SLASH.
+        client2.get_json.return_value = [
+            {
+                "tx_hash": "0xlanded",
+                "type": "BOND_SLASH",
+                "status": "confirmed",
+                "block_height": 100,
+                "payload": {"bond_id": "bond-test", "pending_id": pending.id},
+            }
+        ]
+        client2.get.return_value = {"transactions": []}
         counts = await BondSlashingService(db_session).execute_due_pending()
-        mock_client2.assert_not_called()
+        client2.post.assert_not_called()
     assert counts["reconciled"] == 1
     pending = _pending_rows(db_session)[0]
     assert pending.status == PendingBondSlashStatus.EXECUTED.value
@@ -976,3 +1010,277 @@ async def test_claim_commit_visible_to_other_sessions(db_session, db_engine, sla
         assert seen.status == PendingBondSlashStatus.EXECUTING.value
         assert seen.claimed_at is not None
         assert seen.attempts == 1
+
+
+# ---------------------------------------------------------------------------
+# #4447: reclaim must match THIS row's sealed BOND_SLASH by pending_id —
+# a sibling's slash on the same bond must not satisfy the amount-drop
+# heuristic.
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_reclaim_sibling_tagged_slash_does_not_execute_row(db_session, slash_env, monkeypatch):
+    """#4447 audit scenario: this row's ambiguous submit never landed, but a
+    SIBLING's tagged BOND_SLASH (different pending_id) dropped the bond
+    amount — the amount-drop heuristic must NOT mark this row EXECUTED.
+    With the sealed scan proving no own/untagged tx and an empty mempool,
+    the row returns to PENDING for a fresh submit."""
+    miner = _miner(db_session)
+    job = _bonded_job(db_session)
+    job.assigned_miner_id = miner.id
+    db_session.add(job)
+    db_session.commit()
+    _provider_bond(db_session, miner.id, amount="10")
+
+    await BondSlashingService(db_session).slash(job, SlashingCondition.BAD_RESULT, "bad")
+    pending = _pending_rows(db_session)[0]
+    pending.status = PendingBondSlashStatus.EXECUTING.value
+    pending.claimed_at = _utcnow() - timedelta(seconds=3600)
+    db_session.add(pending)
+    db_session.commit()
+
+    # The bond point-read shows a drop + recorded hash — but they belong to
+    # the sibling's 10% downtime slash, not this row's 30% bad_result one.
+    chain_record = {
+        "success": True,
+        "bond_id": "bond-test",
+        "provider": PROVIDER_WALLET,
+        "amount": int(Decimal("9") * UNITS_PER_AIT),
+        "status": "active",
+        "slashed_tx_hash": "0xsibling",
+    }
+    monkeypatch.setattr(BlockchainService, "get_bond", lambda self, bond_id: chain_record)
+
+    sibling_tx = {
+        "tx_hash": "0xsibling",
+        "type": "BOND_SLASH",
+        "status": "confirmed",
+        "block_height": 100,
+        "payload": {"bond_id": "bond-test", "pending_id": "ps_sibling0001", "amount": 1},
+    }
+    with patch(f"{SLASH_MODULE}.AITBCHTTPClient") as mock_client:
+        client = mock_client.return_value
+        client.get_json.return_value = [sibling_tx]
+
+        def _get(url, params=None, **_kw):
+            if "/mempool" in url:
+                return {"transactions": []}
+            return {"nonce": 0}
+
+        client.get.side_effect = _get
+        counts = await BondSlashingService(db_session).execute_due_pending()
+
+    assert counts["retried"] == 1
+    assert counts["reconciled"] == 0
+    pending = _pending_rows(db_session)[0]
+    assert pending.status == PendingBondSlashStatus.PENDING.value
+    assert pending.submitted_tx_hash != "0xsibling"
+
+
+@pytest.mark.asyncio
+async def test_reclaim_own_tagged_tx_executes_with_own_hash(db_session, slash_env, monkeypatch):
+    """#4447: a sealed BOND_SLASH carrying THIS row's pending_id is definitive
+    proof of landing — it settles the row even when the bond point-read
+    shows no amount drop (e.g. amount unreadable or a later top-up)."""
+    miner = _miner(db_session)
+    job = _bonded_job(db_session)
+    job.assigned_miner_id = miner.id
+    db_session.add(job)
+    db_session.commit()
+    _provider_bond(db_session, miner.id, amount="10")
+
+    await BondSlashingService(db_session).slash(job, SlashingCondition.BAD_RESULT, "bad")
+    pending = _pending_rows(db_session)[0]
+    pending.status = PendingBondSlashStatus.EXECUTING.value
+    pending.claimed_at = _utcnow() - timedelta(seconds=3600)
+    db_session.add(pending)
+    db_session.commit()
+
+    # No drop, no recorded hash — the old heuristic would resubmit; the
+    # tagged sealed tx is the proof the slash DID land.
+    chain_record = {
+        "success": True,
+        "bond_id": "bond-test",
+        "provider": PROVIDER_WALLET,
+        "amount": int(Decimal("10") * UNITS_PER_AIT),
+        "status": "active",
+        "slashed_tx_hash": None,
+    }
+    monkeypatch.setattr(BlockchainService, "get_bond", lambda self, bond_id: chain_record)
+
+    own_tx = {
+        "tx_hash": "0xownslash",
+        "type": "BOND_SLASH",
+        "status": "confirmed",
+        "block_height": 100,
+        "payload": {"bond_id": "bond-test", "pending_id": pending.id},
+    }
+    with patch(f"{SLASH_MODULE}.AITBCHTTPClient") as mock_client:
+        client = mock_client.return_value
+        client.get_json.return_value = [own_tx]
+        client.get.return_value = {"transactions": []}
+        counts = await BondSlashingService(db_session).execute_due_pending()
+        client.post.assert_not_called()
+
+    assert counts["reconciled"] == 1
+    pending = _pending_rows(db_session)[0]
+    assert pending.status == PendingBondSlashStatus.EXECUTED.value
+    assert pending.submitted_tx_hash == "0xownslash"
+
+
+@pytest.mark.asyncio
+async def test_reclaim_untagged_legacy_tx_keeps_amount_drop_heuristic(db_session, slash_env, monkeypatch):
+    """#4447: rows whose tx predates the pending_id tag have no per-row
+    identity — an untagged sealed BOND_SLASH matching bond+amount keeps the
+    bond-level amount-drop heuristic as the only available evidence."""
+    from aitbc.utils.units import ait_to_units
+
+    miner = _miner(db_session)
+    job = _bonded_job(db_session)
+    job.assigned_miner_id = miner.id
+    db_session.add(job)
+    db_session.commit()
+    _provider_bond(db_session, miner.id, amount="10")
+
+    await BondSlashingService(db_session).slash(job, SlashingCondition.BAD_RESULT, "bad")
+    pending = _pending_rows(db_session)[0]
+    pending.status = PendingBondSlashStatus.EXECUTING.value
+    pending.claimed_at = _utcnow() - timedelta(seconds=3600)
+    db_session.add(pending)
+    db_session.commit()
+
+    chain_record = {
+        "success": True,
+        "bond_id": "bond-test",
+        "provider": PROVIDER_WALLET,
+        "amount": int(Decimal("7") * UNITS_PER_AIT),
+        "status": "active",
+        "slashed_tx_hash": "0xlegacy",
+    }
+    monkeypatch.setattr(BlockchainService, "get_bond", lambda self, bond_id: chain_record)
+
+    legacy_tx = {
+        "tx_hash": "0xlegacy",
+        "type": "BOND_SLASH",
+        "status": "confirmed",
+        "block_height": 100,
+        "payload": {
+            "bond_id": "bond-test",
+            "amount": ait_to_units(pending.slash_amount_units),
+        },
+    }
+    with patch(f"{SLASH_MODULE}.AITBCHTTPClient") as mock_client:
+        client = mock_client.return_value
+        client.get_json.return_value = [legacy_tx]
+        client.get.return_value = {"transactions": []}
+        counts = await BondSlashingService(db_session).execute_due_pending()
+        client.post.assert_not_called()
+
+    assert counts["reconciled"] == 1
+    pending = _pending_rows(db_session)[0]
+    assert pending.status == PendingBondSlashStatus.EXECUTED.value
+    assert pending.submitted_tx_hash == "0xlegacy"
+
+
+@pytest.mark.asyncio
+async def test_reclaim_sealed_scan_failure_stays_executing(db_session, slash_env, monkeypatch):
+    """#4447: 'cannot tell' must not fall back to the amount-drop heuristic —
+    a failed sealed scan keeps the row EXECUTING even when the bond amount
+    dropped (the drop could be a sibling's)."""
+    miner = _miner(db_session)
+    job = _bonded_job(db_session)
+    job.assigned_miner_id = miner.id
+    db_session.add(job)
+    db_session.commit()
+    _provider_bond(db_session, miner.id, amount="10")
+
+    await BondSlashingService(db_session).slash(job, SlashingCondition.BAD_RESULT, "bad")
+    pending = _pending_rows(db_session)[0]
+    pending.status = PendingBondSlashStatus.EXECUTING.value
+    pending.claimed_at = _utcnow() - timedelta(seconds=3600)
+    db_session.add(pending)
+    db_session.commit()
+
+    chain_record = {
+        "success": True,
+        "bond_id": "bond-test",
+        "provider": PROVIDER_WALLET,
+        "amount": int(Decimal("7") * UNITS_PER_AIT),
+        "status": "active",
+        "slashed_tx_hash": "0xwhatever",
+    }
+    monkeypatch.setattr(BlockchainService, "get_bond", lambda self, bond_id: chain_record)
+
+    from aitbc.exceptions import AITBCError
+
+    with patch(f"{SLASH_MODULE}.AITBCHTTPClient") as mock_client:
+        client = mock_client.return_value
+        client.get_json.side_effect = AITBCError("node unreachable")
+
+        def _get(url, params=None, **_kw):
+            if "/mempool" in url:
+                return {"transactions": []}
+            return {"nonce": 0}
+
+        client.get.side_effect = _get
+        counts = await BondSlashingService(db_session).execute_due_pending()
+
+    assert counts["skipped"] == 1
+    assert counts["reconciled"] == 0
+    pending = _pending_rows(db_session)[0]
+    assert pending.status == PendingBondSlashStatus.EXECUTING.value
+
+
+@pytest.mark.asyncio
+async def test_reclaim_reverted_tagged_tx_does_not_execute_row(db_session, slash_env, monkeypatch):
+    """#4447: a BOND_SLASH that sealed but REVERTED at apply (status='failed'
+    with a block_height) carries the pending_id yet moved no value — it is
+    not proof of landing; the row must return to PENDING, not EXECUTED."""
+    miner = _miner(db_session)
+    job = _bonded_job(db_session)
+    job.assigned_miner_id = miner.id
+    db_session.add(job)
+    db_session.commit()
+    _provider_bond(db_session, miner.id, amount="10")
+
+    await BondSlashingService(db_session).slash(job, SlashingCondition.BAD_RESULT, "bad")
+    pending = _pending_rows(db_session)[0]
+    pending.status = PendingBondSlashStatus.EXECUTING.value
+    pending.claimed_at = _utcnow() - timedelta(seconds=3600)
+    db_session.add(pending)
+    db_session.commit()
+
+    chain_record = {
+        "success": True,
+        "bond_id": "bond-test",
+        "provider": PROVIDER_WALLET,
+        "amount": int(Decimal("10") * UNITS_PER_AIT),
+        "status": "active",
+        "slashed_tx_hash": None,
+    }
+    monkeypatch.setattr(BlockchainService, "get_bond", lambda self, bond_id: chain_record)
+
+    reverted_tx = {
+        "tx_hash": "0xreverted",
+        "type": "BOND_SLASH",
+        "status": "failed",
+        "block_height": 100,
+        "payload": {"bond_id": "bond-test", "pending_id": pending.id},
+    }
+    with patch(f"{SLASH_MODULE}.AITBCHTTPClient") as mock_client:
+        client = mock_client.return_value
+        client.get_json.return_value = [reverted_tx]
+
+        def _get(url, params=None, **_kw):
+            if "/mempool" in url:
+                return {"transactions": []}
+            return {"nonce": 0}
+
+        client.get.side_effect = _get
+        counts = await BondSlashingService(db_session).execute_due_pending()
+
+    assert counts["retried"] == 1
+    assert counts["reconciled"] == 0
+    pending = _pending_rows(db_session)[0]
+    assert pending.status == PendingBondSlashStatus.PENDING.value
