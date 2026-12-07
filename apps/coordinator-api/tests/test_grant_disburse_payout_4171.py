@@ -531,3 +531,132 @@ async def test_reconcile_bad_recipient_is_unknown(monkeypatch: pytest.MonkeyPatc
         to_address="not-an-address", amount_ait=RECONCILE_AMOUNT, milestone_id=RECONCILE_MILESTONE
     )
     assert (state, tx_hash) == ("unknown", None)
+
+
+# ---------------------------------------------------------------------------
+# #4466: sealed probe must page sender+recipient history — a milestone payout
+# hidden behind a full newest page is "unknown", never "absent".
+# ---------------------------------------------------------------------------
+
+
+def _paged_chain_client(
+    monkeypatch: pytest.MonkeyPatch,
+    pages: list[list[dict[str, Any]]],
+    calls: list[dict[str, Any]] | None = None,
+) -> None:
+    """Serve ``pages`` in order, one per ``get_json`` call, asserting the
+    ``before_id`` cursor each request carries."""
+
+    state = {"n": 0}
+
+    class _Client:
+        def __init__(self, timeout: float | None = None) -> None:
+            pass
+
+        def get_json(self, url: str, params: dict | None = None) -> Any:
+            if calls is not None and params is not None:
+                calls.append(dict(params))
+            idx = state["n"]
+            state["n"] += 1
+            return pages[min(idx, len(pages) - 1)]
+
+        def get(self, url: str, params: dict | None = None) -> Any:
+            return {"transactions": []}
+
+    monkeypatch.setattr(
+        "coordinator_api.contexts.governance.services.grant_payout.AITBCHTTPClient",
+        _Client,
+    )
+
+
+def _noise_row(tx_id: int) -> dict[str, Any]:
+    return {
+        "transaction_id": tx_id,
+        "tx_hash": f"0xnoise{tx_id}",
+        "payload": {"milestone_id": "other-milestone", "amount": _units()},
+    }
+
+
+@pytest.mark.asyncio
+async def test_reconcile_sealed_payout_hidden_behind_newer_rows_is_unknown(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """#4466 core pin: 20+ newer same-recipient TRANSFERs push the milestone
+    payout past every page the scan reaches. The old newest-20 page read
+    this as 'absent' and released the reservation -> double payout."""
+    from coordinator_api.contexts.governance.services.grant_payout import (
+        _SEALED_SCAN_MAX_PAGES,
+        _SEALED_SCAN_PAGE_SIZE,
+    )
+
+    svc = _reconcile_payout_service()
+    # Every page full of non-matching rows, payout never found -> cap hit.
+    full_page = [_noise_row(i) for i in range(_SEALED_SCAN_PAGE_SIZE)]
+    _paged_chain_client(monkeypatch, pages=[full_page] * _SEALED_SCAN_MAX_PAGES)
+    state, tx_hash = await svc.reconcile_ambiguous_submit(
+        to_address=RECIPIENT, amount_ait=RECONCILE_AMOUNT, milestone_id=RECONCILE_MILESTONE
+    )
+    assert (state, tx_hash) == ("unknown", None)
+
+
+@pytest.mark.asyncio
+async def test_reconcile_sealed_pages_until_short_page_then_absent(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Full first page -> walk with before_id -> short second page proves
+    the history is exhausted -> 'absent' is now honest."""
+    from coordinator_api.contexts.governance.services.grant_payout import _SEALED_SCAN_PAGE_SIZE
+
+    svc = _reconcile_payout_service()
+    calls: list[dict[str, Any]] = []
+    page1 = [_noise_row(1000 - i) for i in range(_SEALED_SCAN_PAGE_SIZE)]
+    page2 = [_noise_row(50), _noise_row(49)]  # short page -> exhausted
+    _paged_chain_client(monkeypatch, pages=[page1, page2], calls=calls)
+    state, tx_hash = await svc.reconcile_ambiguous_submit(
+        to_address=RECIPIENT, amount_ait=RECONCILE_AMOUNT, milestone_id=RECONCILE_MILESTONE
+    )
+    assert (state, tx_hash) == ("absent", None)
+    # Second request must carry the before_id cursor = min id of page 1.
+    assert len(calls) == 2
+    assert "before_id" not in calls[0]
+    assert calls[1]["before_id"] == str(min(r["transaction_id"] for r in page1))
+
+
+@pytest.mark.asyncio
+async def test_reconcile_sealed_payout_found_on_later_page(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The milestone payout sitting on page 2+ is found — paging recovers
+    what the single newest-20 page would have missed."""
+    from coordinator_api.contexts.governance.services.grant_payout import _SEALED_SCAN_PAGE_SIZE
+
+    svc = _reconcile_payout_service()
+    page1 = [_noise_row(1000 - i) for i in range(_SEALED_SCAN_PAGE_SIZE)]
+    page2 = [_noise_row(500), _sealed_row("0xsealed-old") | {"transaction_id": 499}]
+    _paged_chain_client(monkeypatch, pages=[page1, page2])
+    state, tx_hash = await svc.reconcile_ambiguous_submit(
+        to_address=RECIPIENT, amount_ait=RECONCILE_AMOUNT, milestone_id=RECONCILE_MILESTONE
+    )
+    assert (state, tx_hash) == ("sealed", "0xsealed-old")
+
+
+@pytest.mark.asyncio
+async def test_reconcile_sealed_full_page_without_cursor_is_unknown(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A full page with no transaction_id gives no cursor — the scan can
+    never prove absence past it, so it must stop 'unknown', not loop or
+    claim 'absent'."""
+    from coordinator_api.contexts.governance.services.grant_payout import _SEALED_SCAN_PAGE_SIZE
+
+    svc = _reconcile_payout_service()
+    full_page = [
+        {"tx_hash": f"0xn{i}", "payload": {"milestone_id": "other", "amount": _units()}} for i in range(_SEALED_SCAN_PAGE_SIZE)
+    ]
+    calls: list[dict[str, Any]] = []
+    _paged_chain_client(monkeypatch, pages=[full_page], calls=calls)
+    state, tx_hash = await svc.reconcile_ambiguous_submit(
+        to_address=RECIPIENT, amount_ait=RECONCILE_AMOUNT, milestone_id=RECONCILE_MILESTONE
+    )
+    assert (state, tx_hash) == ("unknown", None)
+    assert len(calls) == 1  # stopped at the uncursorable full page
