@@ -327,9 +327,78 @@ def _load_executable_request(ctx, session, request_id):
         return None
 
     if req.transaction_hash:
+        if str(req.transaction_hash).startswith(_EXECUTION_CLAIM_PREFIX):
+            abort(
+                ctx,
+                f"Request {request_id} has an execution claim in flight ({req.transaction_hash}) — "
+                "reconcile it (coin-requests reconcile/reopen, or the hub's execute path) before retrying.",
+            )
         abort(ctx, f"Request {request_id} already executed (tx hash: {req.transaction_hash}).")
         return None
     return req
+
+
+# Same marker the hub's /execute writes (#4390): `claiming:<iso>[:nonce=N]`.
+# The hub's replay path (_recover_claimed_attempt) parses exactly this shape,
+# so a CLI-held claim reconciles identically whichever side retries first.
+_EXECUTION_CLAIM_PREFIX = "claiming:"
+
+
+def _claim_local_execution(ctx, session, req, signed_tx) -> str:
+    """#4390: CAS-claim the request before submit — the same guard the hub's
+    /execute takes. Without it two concurrent executes (or a retry after an
+    ambiguous submit) both pass the ``transaction_hash IS NULL`` read and
+    both pay.
+
+    The claim carries the attempt nonce and the signed envelope is persisted
+    in the same write, so a crash between submit and record still leaves
+    enough for reconcile. Commits immediately — the claim must be visible
+    to a concurrent execute before this process submits anything.
+    """
+    nonce = signed_tx.get("nonce") if isinstance(signed_tx, dict) else None
+    claim = f"{_EXECUTION_CLAIM_PREFIX}{datetime.now(UTC).isoformat()}"
+    if nonce is not None:
+        claim += f":nonce={nonce}"
+    claimed = (
+        session.query(CoinRequest)
+        .filter(
+            CoinRequest.id == req.id,
+            CoinRequest.status == CoinRequestStatus.APPROVED,
+            CoinRequest.transaction_hash.is_(None),
+            (CoinRequest.expires_at.is_(None)) | (CoinRequest.expires_at > datetime.now(UTC).replace(tzinfo=None)),
+        )
+        .update(
+            {"transaction_hash": claim, "signed_transaction": json.dumps(signed_tx)},
+            synchronize_session=False,
+        )
+    )
+    if not claimed:
+        abort(ctx, f"Request {req.id} was claimed by a concurrent execution — reconcile before retrying.")
+    session.commit()
+    req.transaction_hash = claim
+    return claim
+
+
+def _release_local_claim(ctx, session, req, claim) -> None:
+    """Release OUR claim after a definite refusal — CAS on the marker so a
+    newer claim is never cleared. The row stays APPROVED and executable."""
+    released = (
+        session.query(CoinRequest)
+        .filter(CoinRequest.id == req.id, CoinRequest.transaction_hash == claim)
+        .update({"transaction_hash": None, "signed_transaction": None}, synchronize_session=False)
+    )
+    if released:
+        session.commit()
+        req.transaction_hash = None
+
+
+def _hold_execution_claim(ctx, session, req, why: str) -> None:
+    """Persist an audit note for a retained claim, then leave the row
+    APPROVED + claimed — never silently re-executable (#4390)."""
+    req.audit_log = (req.audit_log or "") + (
+        f" | Execution claim {req.transaction_hash} held at {datetime.now(UTC).isoformat()} — {why}"
+    )
+    session.commit()
 
 
 def _hub_faucet_api_key(ctx) -> str:
@@ -485,43 +554,54 @@ def _sign_local_transfer(ctx, tx_service, req):
     return signed_tx
 
 
-def _submit_signed_tx(ctx, tx_service, req, signed_tx) -> None:
-    """POST the signed transaction; update the request on success."""
+def _submit_signed_tx(ctx, tx_service, req, signed_tx, session) -> None:
+    """POST the signed transaction; reconcile-safe outcomes (#4390).
+
+    Success records the tx hash. An ambiguous failure — a post-send timeout
+    or 5xx the node may have accepted, or a 200 with no hash — KEEPS the
+    claim and signed envelope for reconcile instead of reverting to an
+    executable state (the old PENDING flip let a retry pay twice). Only a
+    definite refusal — 4xx, or a failure proven pre-send — releases the
+    claim so the request stays payable.
+    """
+    from ..utils.http_client import AITBCHTTPClient
+    from aitbc.exceptions import AmbiguousRequestError
+
+    http_client = AITBCHTTPClient(base_url=tx_service.rpc_url, timeout=30)
     try:
-        from ..utils.http_client import AITBCHTTPClient
-
-        http_client = AITBCHTTPClient(base_url=tx_service.rpc_url, timeout=30)
         result = http_client.post("/rpc/transaction", json=signed_tx)
-        tx_hash = result.get("transaction_hash")
-
-        if tx_hash:
-            # Update database with transaction hash
-            req.transaction_hash = tx_hash
-            req.signed_transaction = json.dumps(signed_tx)
-            audit_entry = f" | Transaction executed at {datetime.now(UTC).isoformat()} | Hash: {tx_hash}"
-            req.audit_log = (req.audit_log or "") + audit_entry
-
-            click.echo(f"Transaction submitted successfully: {tx_hash}")
-            click.echo(f"Amount: {format_ait(req.amount) if req.amount is not None else 'N/A'} to {req.wallet_address}")
-
-            # Send notification to sender
-            notification_content = f"Coin request {req.id} EXECUTED. Transaction hash: {tx_hash}. Amount: {format_ait(req.amount) if req.amount is not None else 'N/A'}."
-            send_agent_notification(req.sender if req.sender else "unknown", notification_content)
-        else:
-            # Revert to PENDING on failure
-            req.status = CoinRequestStatus.PENDING
-            audit_entry = f" | Execution failed: no transaction hash returned at {datetime.now(UTC).isoformat()}"
-            req.audit_log = (req.audit_log or "") + audit_entry
-            abort(ctx, "Transaction submission failed - no hash returned")
-
-    except CLIError:
-        raise
+    except AmbiguousRequestError as e:
+        _hold_execution_claim(ctx, session, req, "submit outcome unknown — the node may have accepted it")
+        abort(
+            ctx,
+            "Transaction submit outcome is unknown — the node may have accepted it. "
+            "The execution claim is retained; reconcile before retrying.",
+            from_exception=e,
+        )
     except _OPS_ERRORS as e:
-        # Revert to PENDING on failure
-        req.status = CoinRequestStatus.PENDING
-        audit_entry = f" | Execution failed: {str(e)} at {datetime.now(UTC).isoformat()}"
-        req.audit_log = (req.audit_log or "") + audit_entry
+        _release_local_claim(ctx, session, req, req.transaction_hash)
         abort(ctx, f"Error submitting transaction: {e}", from_exception=e)
+
+    tx_hash = result.get("transaction_hash")
+    if not tx_hash:
+        # A 200 without a hash is the same ambiguous class the hub treats as
+        # a kept claim — the node may still have mempool-accepted the tx.
+        _hold_execution_claim(ctx, session, req, "node returned no transaction hash")
+        abort(ctx, "Transaction submission returned no hash — outcome unknown; claim retained for reconcile.")
+        return
+
+    # Update database with transaction hash
+    req.transaction_hash = tx_hash
+    req.signed_transaction = json.dumps(signed_tx)
+    audit_entry = f" | Transaction executed at {datetime.now(UTC).isoformat()} | Hash: {tx_hash}"
+    req.audit_log = (req.audit_log or "") + audit_entry
+
+    click.echo(f"Transaction submitted successfully: {tx_hash}")
+    click.echo(f"Amount: {format_ait(req.amount) if req.amount is not None else 'N/A'} to {req.wallet_address}")
+
+    # Send notification to sender
+    notification_content = f"Coin request {req.id} EXECUTED. Transaction hash: {tx_hash}. Amount: {format_ait(req.amount) if req.amount is not None else 'N/A'}."
+    send_agent_notification(req.sender if req.sender else "unknown", notification_content)
 
 
 @coin_requests.command(
@@ -562,7 +642,10 @@ def execute(ctx, request_id, assume_yes):
         signed_tx = _sign_local_transfer(ctx, tx_service, req)
         if signed_tx is None:
             return
-        _submit_signed_tx(ctx, tx_service, req, signed_tx)
+        # #4390: claim (committed) before submit — a concurrent execute or a
+        # retry after an ambiguous submit loses the CAS and never pays twice.
+        _claim_local_execution(ctx, session, req, signed_tx)
+        _submit_signed_tx(ctx, tx_service, req, signed_tx, session)
 
 
 @coin_requests.command(
