@@ -418,6 +418,8 @@ def test_tx_hash_record_failure_still_completes(harness, monkeypatch):
             return {"success": False, "detail": "refused"}
         if endpoint.endswith("/verify"):
             return {"success": True}
+        if endpoint.endswith("/mint-claim"):
+            return {"success": True, "status": "minting"}
         if endpoint.endswith("/complete"):
             type(self).complete_body = json
             return {"success": True}

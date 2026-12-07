@@ -72,13 +72,17 @@ class TestVocabularyMap:
         assert stranded_eligible == {"pending", "processing"}
 
     def test_wallet_lifecycle_states_documented(self):
-        """'verified' is wallet mint-in-flight (never auto-paid — double-
-        mint risk); 'rejected' is the wallet's operator-terminal state."""
-        assert WALLET_LIFECYCLE_STATUSES == frozenset({"verified", "rejected"})
+        """'verified'/'minting' are wallet mint-in-flight (never auto-paid
+        — double-mint risk); 'rejected' is the wallet's operator-terminal
+        state."""
+        assert WALLET_LIFECYCLE_STATUSES == frozenset({"verified", "minting", "rejected"})
         assert "rejected" in DEPOSIT_TERMINAL_STATUSES
-        # 'verified' is NOT terminal — the stranded detector must see it.
+        # 'verified'/'minting' are NOT terminal — the stranded detector
+        # must see them.
         assert "verified" not in DEPOSIT_TERMINAL_STATUSES
+        assert "minting" not in DEPOSIT_TERMINAL_STATUSES
         assert "verified" not in DEPOSIT_WORKLIST_STATUSES
+        assert "minting" not in DEPOSIT_WORKLIST_STATUSES
 
 
 class TestWriteTimeGuards:
