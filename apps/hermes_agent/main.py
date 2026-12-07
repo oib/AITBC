@@ -31,6 +31,7 @@ from aitbc.health_checks import create_simple_health_response  # noqa: E402
 from aitbc.middleware import register_request_validation_error_handler  # noqa: E402
 from aitbc.shop_gate import (  # noqa: E402
     MARKET_VERIFY_URL,
+    billing_signing_ready,
     report_request_billing,
     require_job_access,
     service_types_allowlist,
@@ -404,6 +405,11 @@ def _paid_run_config_failures() -> list[str]:
     # run can never succeed, so readiness must name it.
     if not service_types_allowlist():
         failures.append("service_types_allowlist")
+    # #4416: the unit runs as aitbc-hermes, which cannot read the provider
+    # wallet dir — it can neither sign billing reports (#2365) nor pass the
+    # #4384 provider binding. Same coarse check ollama-gate's /health uses.
+    if not billing_signing_ready():
+        failures.append("billing_signing")
     return failures
 
 

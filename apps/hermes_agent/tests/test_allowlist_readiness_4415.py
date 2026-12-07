@@ -34,6 +34,9 @@ def _configure(monkeypatch):
     monkeypatch.setattr(hermes, "_HERMES_ALLOWED_PROVIDERS", [])
     monkeypatch.setattr(hermes, "_HERMES_ALLOWED_TOOLSETS", [])
     monkeypatch.setattr(hermes, "_HERMES_RUN_API_KEY", "")
+    # #4416: signing path configured — covered by
+    # test_billing_signing_readiness_4416.py.
+    monkeypatch.setattr(hermes, "billing_signing_ready", lambda: True)
 
 
 def test_ready_503_names_empty_allowlist(monkeypatch):
