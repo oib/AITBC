@@ -800,6 +800,7 @@ _NAME_TO_MODULE = {
     "_ETH_DEPOSIT_STATUSES": "bridge_db_deposits",
     "update_deposit_status": "bridge_db_deposits",
     "update_deposit_tx_hash": "bridge_db_deposits",
+    "claim_deposit_mint": "bridge_db_deposits",
     "get_deposit_by_tx_hash": "bridge_db_deposits",
     "get_deposit_by_id": "bridge_db_deposits",
     "get_all_deposits": "bridge_db_deposits",

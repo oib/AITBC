@@ -151,11 +151,12 @@ class BridgeDepositStatus(StrEnum):
 # The two vocabularies overlap only partially:
 #   shared:        pending, completed, failed, exchange_prepay
 #   monitor-only:  processing, pending_retry, submitted, written_off, funding
-#   wallet-only:   verified, rejected
+#   wallet-only:   verified, minting, rejected
 # 'verified' means the wallet auto-mint verify CAS already won — its
 # TRANSFER may be in flight or may already have landed, so the monitor
-# must NEVER pay or retry these rows (double-mint). 'rejected' is the
-# wallet's operator-terminal state. Neither belongs to a monitor
+# must NEVER pay or retry these rows (double-mint). 'minting' (#4407) is
+# the same mint-in-flight state after the single-writer claim. 'rejected'
+# is the wallet's operator-terminal state. None belongs to a monitor
 # worklist; the stranded-row detector below is the visibility net.
 #
 # Row ownership (#3040): the wallet watcher writes its rows with
@@ -192,10 +193,12 @@ DEPOSIT_WORKLIST_STATUSES: frozenset[str] = frozenset(
 )
 # Wallet-side lifecycle states: outside BridgeDepositStatus entirely.
 # 'verified' is a mint-in-flight intermediate (possibly already paid
-# wallet-side); 'rejected' is operator-terminal. The monitor treats both
-# as foreign-owned — never pays, never retries — and the stranded
-# detector alerts when one outlives its horizon.
-WALLET_LIFECYCLE_STATUSES: frozenset[str] = frozenset({"verified", "rejected"})
+# wallet-side); 'minting' is the same state after the #4407 single-writer
+# claim — a CLI mint-ait or auto-mint holds it and its TRANSFER may be in
+# flight or landed; 'rejected' is operator-terminal. The monitor treats
+# all three as foreign-owned — never pays, never retries — and the
+# stranded detector alerts when one outlives its horizon.
+WALLET_LIFECYCLE_STATUSES: frozenset[str] = frozenset({"verified", "minting", "rejected"})
 
 
 def _coerce_deposit_status(status: object) -> BridgeDepositStatus:

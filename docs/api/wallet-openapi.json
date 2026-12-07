@@ -613,7 +613,7 @@
           "exchange"
         ],
         "summary": "List Deposits",
-        "description": "List ETH deposits.\n\nQuery parameters:\n- status: Filter by status (pending, verified, completed, exchange_prepay, rejected, failed)\n- limit: Maximum number of results (default: 50)\n- offset: Pagination offset (default: 0)",
+        "description": "List ETH deposits.\n\nQuery parameters:\n- status: Filter by status (pending, verified, minting, completed, exchange_prepay, rejected, failed)\n- limit: Maximum number of results (default: 50)\n- offset: Pagination offset (default: 0)",
         "operationId": "list_deposits_v1_exchange_deposits_get",
         "parameters": [
           {
@@ -809,6 +809,81 @@
         }
       }
     },
+    "/v1/exchange/deposits/{deposit_id}/mint-claim": {
+      "post": {
+        "tags": [
+          "exchange"
+        ],
+        "summary": "Claim Deposit Mint Route",
+        "description": "Claim the deposit's AIT mint for one lane (#4407).\n\n``verified \u2192 'minting'`` is the single-writer gate both mint lanes\n(wallet auto-mint, CLI ``mint-ait``) must win before signing \u2014 two\nlanes that both saw 'verified' would both pass the chain dedup scan\nand double-pay. A 'minting' row whose claim is older than\n``_MINT_CLAIM_STALE_SECONDS`` is re-claimable (the previous claimant\ndied before submit; anything it did submit is still found by the\ndedup scan's ``deposit_id`` tag). A fresh 'minting' claim loses with\n409 \u2014 the other lane owns the mint.",
+        "operationId": "claim_deposit_mint_route_v1_exchange_deposits__deposit_id__mint_claim_post",
+        "parameters": [
+          {
+            "name": "deposit_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Deposit Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Claim Deposit Mint Route V1 Exchange Deposits  Deposit Id  Mint Claim Post"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Deposit is not mint-claimable (status: {deposit['status']}); expected verified or minting",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Deposit not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Deposit mint already claimed by another lane",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/v1/exchange/deposits/{deposit_id}/complete": {
       "post": {
         "tags": [
@@ -870,7 +945,7 @@
             }
           },
           "400": {
-            "description": "Deposit must be verified first / tx_hash must be a 0x-prefixed 32-byte hex hash",
+            "description": "Deposit must be verified or minting first / tx_hash must be a 0x-prefixed 32-byte hex hash",
             "content": {
               "application/json": {
                 "schema": {
@@ -963,7 +1038,7 @@
             }
           },
           "400": {
-            "description": "Deposit must be verified before its mint hash is recorded (status: {deposit['status']}) / tx_hash must be a 0x-prefixed 32-byte hex hash",
+            "description": "Deposit must be verified or minting before its mint hash is recorded (status: {deposit['status']}) / tx_hash must be a 0x-prefixed 32-byte hex hash",
             "content": {
               "application/json": {
                 "schema": {

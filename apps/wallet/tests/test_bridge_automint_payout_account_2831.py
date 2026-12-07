@@ -131,9 +131,10 @@ async def test_distinct_payout_account_mints(tmp_path: Path, monkeypatch):
 
     assert scripted.calls != []
     # #3314: 'completed' is the drain's write after a confirmed seal —
-    # the submit leaves the row 'verified' with the hash recorded.
+    # the submit leaves the row mint-in-flight ('minting' since #4407)
+    # with the hash recorded.
     row = bridge_db.get_deposit_by_id(deposit_id)
-    assert row["status"] == "verified"
+    assert row["status"] == "minting"
     assert row["ait_tx_hash"] == "0xminted"
 
 
@@ -147,9 +148,10 @@ async def test_absent_payout_account_mints(tmp_path: Path, monkeypatch):
 
     assert scripted.calls != []
     # #3314: 'completed' is the drain's write after a confirmed seal —
-    # the submit leaves the row 'verified' with the hash recorded.
+    # the submit leaves the row mint-in-flight ('minting' since #4407)
+    # with the hash recorded.
     row = bridge_db.get_deposit_by_id(deposit_id)
-    assert row["status"] == "verified"
+    assert row["status"] == "minting"
     assert row["ait_tx_hash"] == "0xminted"
 
 

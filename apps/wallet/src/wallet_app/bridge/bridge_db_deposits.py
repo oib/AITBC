@@ -273,7 +273,7 @@ def get_pending_deposits(limit: int = 500, offset: int = 0) -> list[dict[str, An
 # deliberate (admin write-off / manual-payout / wallet-side completion),
 # never an automatic monitor payout — a 'verified' row's wallet-side
 # TRANSFER may already have landed.
-_ETH_DEPOSIT_STATUSES = frozenset({"pending", "verified", "completed", "exchange_prepay", "rejected", "failed"})
+_ETH_DEPOSIT_STATUSES = frozenset({"pending", "verified", "minting", "completed", "exchange_prepay", "rejected", "failed"})
 
 
 def update_deposit_status(deposit_id: str, status: str, *, expected_statuses: Collection[str] | None = None) -> bool:
@@ -295,7 +295,9 @@ def update_deposit_status(deposit_id: str, status: str, *, expected_statuses: Co
     # caller input; `status` itself is bound as a ? parameter.
     now = utc_now_iso()
     params: tuple[str, ...]
-    if status == "verified":
+    if status in ("verified", "minting"):
+        # 'minting' stamps verified_at too: the column doubles as the mint
+        # claim time for claim_deposit_mint's stale re-claim (#4407).
         query = "UPDATE eth_deposits SET status = ?, verified_at = ? WHERE id = ?"
         params = (status, now, deposit_id)
     elif status == "completed":
@@ -347,16 +349,59 @@ def update_deposit_tx_hash(deposit_id: str, ait_tx_hash: str, *, expected_status
     return rows_affected > 0
 
 
+def claim_deposit_mint(deposit_id: str, *, stale_before: str | None = None) -> bool:
+    """CAS the deposit's mint to one lane (#4407).
+
+    ``verified → 'minting'`` is the single-writer gate every mint lane
+    (wallet auto-mint, CLI ``mint-ait``) must win before signing: two
+    lanes that both see 'verified' would both pass the dedup scan and
+    double-pay. The claim also restamps ``verified_at`` — it doubles as
+    the claim time.
+
+    ``stale_before`` (ISO timestamp) additionally lets a caller re-claim a
+    'minting' row whose claim has outlived it — the recovery path for a
+    lane that died between claim and submit. Callers whose lane cannot
+    re-derive an in-flight transfer from chain state (the auto-mint lane
+    has no dedup scan) MUST pass ``None``: a stale 'minting' row may hold
+    a submitted TRANSFER, and re-claiming it would mint twice.
+    rowcount 0 -> False (another lane owns the mint, or the row is not
+    mint-claimable).
+    """
+    now = utc_now_iso()
+    if stale_before is None:
+        query = "UPDATE eth_deposits SET status = 'minting', verified_at = ? WHERE id = ? AND status = 'verified'"
+        params: tuple[str, ...] = (now, deposit_id)
+    else:
+        query = (
+            "UPDATE eth_deposits SET status = 'minting', verified_at = ? "
+            "WHERE id = ? AND (status = 'verified' "
+            "OR (status = 'minting' AND (verified_at IS NULL OR verified_at < ?)))"
+        )
+        params = (now, deposit_id, stale_before)
+    conn = _connect_db()
+    try:
+        cursor = conn.cursor()
+        cursor.execute(query, params)
+        conn.commit()
+        rows_affected = cursor.rowcount
+    finally:
+        conn.close()
+    return rows_affected > 0
+
+
 def get_verified_mint_rows(limit: int = 50) -> list[dict[str, Any]]:
-    """'verified' wallet-owned rows — the auto-mint lane's seal-settlement
-    worklist (#3314).
+    """'verified'/'minting' wallet-owned rows — the auto-mint lane's
+    seal-settlement worklist (#3314, extended to claimed rows by #4407).
 
     A row lands here after the TRANSFER submit with ``ait_tx_hash``
     recorded; rows without one are pre-#3310 legacy or a lost best-effort
     hash write — the drain resolves those on-chain by the ``deposit_id``
-    payload tag instead. ``owner IS NULL`` legacy rows stay listed, same
-    convention as ``get_pending_deposits``. Oldest first: a stuck row must
-    not starve newer mints out of the bounded page.
+    payload tag instead. 'minting' rows are included: a claimed row whose
+    submit already happened still owes seal settlement, and a claimed row
+    still pre-submit resolves to 'pending' here (no hash, no sealed match)
+    rather than being touched. ``owner IS NULL`` legacy rows stay listed,
+    same convention as ``get_pending_deposits``. Oldest first: a stuck row
+    must not starve newer mints out of the bounded page.
     """
     conn = _connect_db()
     cursor = conn.cursor()
@@ -365,7 +410,7 @@ def get_verified_mint_rows(limit: int = 50) -> list[dict[str, Any]]:
         """
         SELECT id, tx_hash, amount_ait, status, created_at, recipient, ait_tx_hash
         FROM eth_deposits
-        WHERE status = 'verified' AND (owner IS NULL OR owner = 'wallet')
+        WHERE status IN ('verified', 'minting') AND (owner IS NULL OR owner = 'wallet')
         ORDER BY created_at ASC
         LIMIT ?
         """,
@@ -391,11 +436,13 @@ def get_verified_mint_rows(limit: int = 50) -> list[dict[str, Any]]:
 
 def sum_pending_mint_ait(exclude_deposit_id: str) -> Decimal:
     """AIT committed to non-terminal wallet mint rows ('pending' +
-    'verified') — the auto-mint cap's committed term (#3314, mirroring the
-    dedicated monitor's ``sum_committed_ait`` #2828).
+    'verified' + 'minting') — the auto-mint cap's committed term (#3314,
+    mirroring the dedicated monitor's ``sum_committed_ait`` #2828;
+    'minting' added by #4407 — a claimed row is paid-or-paying too).
 
-    Both statuses are owed: 'pending' rows will be minted by this lane and
-    'verified' rows are paid-or-paying. ``exclude_deposit_id`` drops the
+    All three statuses are owed: 'pending' rows will be minted by this
+    lane, 'verified' rows are paid-or-paying, and 'minting' rows are
+    claimed mid-mint. ``exclude_deposit_id`` drops the
     row being evaluated so a retry does not double-count itself. Summed in
     Python — sqlite SUM() over the NUMERIC-text column loses Decimal
     exactness, and the worklists are small by construction.
@@ -406,7 +453,7 @@ def sum_pending_mint_ait(exclude_deposit_id: str) -> Decimal:
     cursor.execute(
         """
         SELECT amount_ait FROM eth_deposits
-        WHERE status IN ('pending', 'verified')
+        WHERE status IN ('pending', 'verified', 'minting')
           AND (owner IS NULL OR owner = 'wallet')
           AND id != ?
         """,

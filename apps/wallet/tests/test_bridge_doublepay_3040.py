@@ -220,7 +220,8 @@ class TestPostSubmitNeverRePends:
         _SealClient.tx_status = {tx_hash: {"status": "confirmed", "block_height": 9}}
 
         await bm._mint_deposit(deposit_id, recipient, Decimal("100"))
-        assert bridge_db.get_deposit_by_id(deposit_id)["status"] == "verified"
+        # #4407: post-submit the row sits 'minting' (the claim) awaiting seal.
+        assert bridge_db.get_deposit_by_id(deposit_id)["status"] == "minting"
 
         real_update = bm.update_deposit_status
 
@@ -235,7 +236,7 @@ class TestPostSubmitNeverRePends:
 
         assert counts["error"] == 1
         row = bridge_db.get_deposit_by_id(deposit_id)
-        assert row["status"] == "verified"
+        assert row["status"] == "minting"
         assert deposit_id not in {d["id"] for d in bridge_db.get_pending_deposits()}
 
     @pytest.mark.asyncio
@@ -259,7 +260,7 @@ class TestPostSubmitNeverRePends:
         await bm._mint_deposit(deposit_id, recipient, Decimal("100"))
 
         row = bridge_db.get_deposit_by_id(deposit_id)
-        assert row["status"] == "verified"
+        assert row["status"] == "minting"
         assert not row.get("ait_tx_hash")
 
         # Restore the real writer for the drain's recovery persist.
@@ -273,10 +274,11 @@ class TestPostSubmitNeverRePends:
         assert row["ait_tx_hash"] == tx_hash
 
     @pytest.mark.asyncio
-    async def test_drain_write_failures_stay_verified(self, tmp_path, monkeypatch):
+    async def test_drain_write_failures_stay_minting(self, tmp_path, monkeypatch):
         """Even the drain's terminal writes can hit the lock — the row
-        then stays 'verified': still not re-mintable, still not adoptable
-        by the monitor (WALLET_LIFECYCLE), visible to the stranded alert."""
+        then stays 'minting' (#4407): still not re-mintable, still not
+        adoptable by the monitor (WALLET_LIFECYCLE), visible to the
+        stranded alert."""
         bm, bridge_db, _db_path, deposit_id, recipient = _arm_mint(
             monkeypatch, tmp_path, _Resp({"transaction_hash": "0xpaid3040"})
         )
@@ -298,7 +300,7 @@ class TestPostSubmitNeverRePends:
 
         assert counts["error"] == 1
         row = bridge_db.get_deposit_by_id(deposit_id)
-        assert row["status"] == "verified"
+        assert row["status"] == "minting"
         assert deposit_id not in {d["id"] for d in bridge_db.get_pending_deposits()}
 
     @pytest.mark.asyncio

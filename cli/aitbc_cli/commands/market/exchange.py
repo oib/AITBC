@@ -19,7 +19,7 @@ from ...utils import DECIMAL, error, info, success, warning
 from ...utils.wallet_loader import load_wallet_for_payment
 from aitbc.ethereum_rpc import EthereumRPCClient
 from aitbc.utils import ait_to_units
-from ...utils.http_client import AITBCHTTPClient, NetworkError, get_logger
+from ...utils.http_client import AITBCHTTPClient, NetworkError, get_logger, server_answered_status
 
 # Initialize logger
 logger = get_logger(__name__)
@@ -156,11 +156,13 @@ def _mintable_deposit(client: AITBCHTTPClient, deposit_id: str) -> dict:
 
     'verified' counts: a run that verified the deposit and then failed
     before completing must be resumable, or the row strands forever
-    (#2545).
+    (#2545). 'minting' counts too: it is the single-writer mint claim
+    (#4407) — a resumed run re-claims it (the server re-claims stale
+    claims and refuses fresh ones) instead of minting unclaimed.
     """
     deposit = client.get(f"/v1/exchange/deposits/{deposit_id}")
-    if deposit["status"] not in ("pending", "verified"):
-        error(f"Deposit is not mintable (current status: {deposit['status']}); expected pending or verified")
+    if deposit["status"] not in ("pending", "verified", "minting"):
+        error(f"Deposit is not mintable (current status: {deposit['status']}); expected pending, verified or minting")
         raise click.Abort()
     return deposit
 
@@ -175,7 +177,7 @@ def _confirm_mint(deposit: dict) -> bool:
 
 
 def _verify_deposit(client: AITBCHTTPClient, deposit_id: str, status: str) -> None:
-    if status == "verified":
+    if status in ("verified", "minting"):
         info("Deposit already verified; resuming the mint")
         return
     verify_response = client.post(f"/v1/exchange/deposits/{deposit_id}/verify")
@@ -183,6 +185,35 @@ def _verify_deposit(client: AITBCHTTPClient, deposit_id: str, status: str) -> No
         error(f"Failed to verify deposit: {verify_response}")
         raise click.Abort()
     success(f"Deposit verified: {deposit_id}")
+
+
+def _claim_mint(client: AITBCHTTPClient, deposit_id: str) -> None:
+    """Take the deposit's single-writer mint claim (#4407).
+
+    Two concurrent ``mint-ait`` runs (or one racing the wallet auto-mint)
+    both used to see 'verified', both pass the chain dedup scan before
+    either submitted, and both sign — a double payment. The server-side
+    ``verified → 'minting'`` CAS is the gate: exactly one lane wins; a
+    fresh 'minting' claim answers 409 and this run aborts before signing.
+    A stale claim (the previous claimant died pre-submit) is re-claimable
+    server-side — anything it did submit is still adopted by the dedup
+    scan's ``deposit_id`` tag.
+    """
+    try:
+        resp = client.post(f"/v1/exchange/deposits/{deposit_id}/mint-claim")
+    except NetworkError as e:
+        if server_answered_status(e) == 409:
+            error(
+                f"Deposit {deposit_id} mint is already claimed by another lane "
+                "(a concurrent mint-ait or the wallet auto-mint); retry after it "
+                "finishes — a stale claim becomes re-claimable on its own"
+            )
+        else:
+            error(f"Mint claim request failed: {e}")
+        raise click.Abort() from e
+    if not (isinstance(resp, dict) and resp.get("success")):
+        error(f"Failed to claim deposit mint: {resp}")
+        raise click.Abort()
 
 
 def _mint_recipient(deposit: dict) -> str:
@@ -623,6 +654,7 @@ def mint_ait(ctx, deposit_id: str):
         _treasury_preflight(config, deposit)
 
         _verify_deposit(client, deposit_id, deposit["status"])
+        _claim_mint(client, deposit_id)
         tx_hash = _transfer_ait(config, deposit, deposit_amount_ait, recipient)
         _record_mint_tx_hash(client, deposit_id, tx_hash)
         _wait_tx_sealed(tx_hash, config)
