@@ -290,26 +290,38 @@ class BridgeTransferConfirmMixin(BridgeBase):
         except (SQLAlchemyError, OSError):
             logger.exception("Failed to update source-chain bridge record for %s", transfer_id)
 
-    def _release_credit_admitted(self, session: Any, target_chain: str, transfer_id: str) -> bool:
-        """#4430: True when this transfer's ``BRIDGE_RELEASE`` is already
-        admitted — a ``Transaction`` row (sealed or preregistered, any
-        ``block_height``) or a pending mempool entry.
+    def _release_credit_admitted(self, session: Any, target_chain: str, transfer_id: str) -> str | None:
+        """#4430: the ``tx_hash`` of this transfer's already-admitted
+        ``BRIDGE_RELEASE`` credit, or ``None`` when no live credit exists.
 
         The dedup is on ``transfer_id`` inside the payload, not on
         ``tx_hash``: a credit minted under a different hash (pre-#4430
         time-based hashes, a foreign relayer's confirm) still counts, so a
-        retry can never mint a second credit for the same transfer.
+        retry can never mint a second credit for the same transfer — and
+        the returned hash is the one that actually exists, so the record's
+        ``target_tx_hash`` always resolves to a real row for the finalizer
+        (#4430 respin, auditor c118693 point 2).
+
+        ``status='rejected'`` rows do NOT count (c118693 point 1): a
+        drained credit the apply path refused is dead — resubmitting the
+        same deterministic hash is supported, ``_persist_rejected_txs``
+        flips the row back to ``confirmed`` when it seals. Sealed rows
+        (``block_height`` set) win over unsealed ones.
         """
         tid_col = Transaction.payload["transfer_id"].as_string()
-        row = session.exec(
-            select(Transaction.id).where(
+        rows = session.exec(
+            select(Transaction.tx_hash, Transaction.block_height).where(
                 Transaction.chain_id == target_chain,
                 Transaction.type == "BRIDGE_RELEASE",
+                Transaction.status != "rejected",
                 tid_col == transfer_id,
             )
-        ).first()
-        if row is not None:
-            return True
+        ).all()
+        if rows:
+            sealed = sorted(str(h) for h, height in rows if height is not None)
+            if sealed:
+                return sealed[0]
+            return str(sorted(str(h) for h, _ in rows)[0])
         try:
             from ..mempool import get_mempool
 
@@ -322,13 +334,13 @@ class BridgeTransferConfirmMixin(BridgeBase):
                 if not isinstance(payload, dict):
                     payload = content
                 if content.get("type") == "BRIDGE_RELEASE" and payload.get("transfer_id") == transfer_id:
-                    return True
+                    return str(entry.tx_hash)
         except _OPS_ERRORS:
             # The deterministic hash still dedups our own retry via
             # mempool.add's tx_hash check — a mempool read failure must not
             # stall confirms on the legacy path, which never touches it.
             logger.debug("Mempool release-dedup probe failed for %s", transfer_id, exc_info=True)
-        return False
+        return None
 
     def confirm_transfer(self, transfer_id: str, proof: dict[str, Any]) -> BridgeTransfer:
         """
@@ -370,15 +382,21 @@ class BridgeTransferConfirmMixin(BridgeBase):
             # nothing deduped, so a retry after a failed commit or kill
             # credited the recipient twice.
             target_tx_hash = hashlib.sha256(f"{transfer_id}:{record.target_chain}".encode()).hexdigest()
-            if self._release_credit_admitted(session, target_chain, transfer_id):
+            admitted_hash = self._release_credit_admitted(session, target_chain, transfer_id)
+            if admitted_hash is not None:
                 # A previous attempt already admitted this transfer's release
                 # (sealed row, preregistered credit, or pending mempool
                 # entry) — finalize the bookkeeping only; re-crediting
-                # double-pays.
+                # double-pays. Store the hash that actually exists: a credit
+                # admitted under a different hash (pre-#4430 time-based,
+                # foreign relayer) must not leave target_tx_hash pointing at
+                # a row that never seals (#4430 respin, c118693 point 2).
+                target_tx_hash = admitted_hash
                 logger.info(
-                    "Bridge release for %s already admitted on %s — finalizing record only",
+                    "Bridge release for %s already admitted on %s as %s — finalizing record only",
                     transfer_id[:16],
                     target_chain,
+                    admitted_hash[:16],
                 )
             else:
                 release_nonce = self._release_nonce_for_mode(session, record, release_amount, block_scoped)
