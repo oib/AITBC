@@ -9,15 +9,14 @@ satisfied and the energy floor is whatever ``tbp_watts`` and
 path, this route had no operator-signature check at all.
 
 These tests cover the guard that closes that gap: the exact predicate
-``escrow_routes.create_escrow`` applies before calling ``evaluate_quote``,
+``escrow_routes.create_escrow`` applies before calling ``evaluate_quote``.
 
-    operator = _energy_operator_address()
-    if operator and not quote.verify_operator_signature(operator): reject
-
-The guard is deliberately a no-op while ``ENERGY_OPERATOR_ADDRESS`` is unset,
-which is the deployed state on every host today. Setting that one variable
-arms this gate and the coordinator's ``settings.energy_operator_address``
-check together.
+Since #4380 the gate fails closed: an unset ``ENERGY_OPERATOR_ADDRESS``
+refuses the protected create with 503 rather than skipping the check —
+a self-attested quote can no longer fund an escrow just because the
+operator address was never configured. Setting the variable arms the
+signature check; the coordinator's ``settings.energy_operator_address``
+gate reads the same variable.
 
 Replacing ``to_profile()``/``to_rate()`` with an authoritative oracle read is a
 separate change; a valid signature makes the embedded terms *attributable*, it
@@ -50,10 +49,10 @@ ATTACKER_KEY = "0x" + "22" * 32
 
 def _sign(quote: EnergyQuote, private_key: str) -> EnergyQuote:
     """Attach a real secp256k1 operator signature over the quote digest."""
-    signature = sign_transaction_hash(quote.digest_sha256().hex(), private_key)
+    signature_hex = sign_transaction_hash(quote.digest_sha256().hex(), private_key)
     return quote.with_operator_signature(
         operator_address=derive_ethereum_address(private_key),
-        operator_signature=signature,
+        operator_signature=bytes.fromhex(signature_hex.removeprefix("0x")),
     )
 
 
@@ -95,9 +94,13 @@ def unsigned_quote() -> EnergyQuote:
 
 
 def _gate_rejects(quote: EnergyQuote) -> bool:
-    """Apply the guard's predicate exactly as ``create_escrow`` applies it."""
+    """Apply the guard's predicate exactly as ``create_escrow`` applies it.
+
+    #4380: unset operator address refuses (503 at the route); a set address
+    refuses any quote whose signature does not recover to it (422).
+    """
     operator = _energy_operator_address()
-    return bool(operator) and not quote.verify_operator_signature(operator)
+    return not operator or not quote.verify_operator_signature(operator)
 
 
 def test_address_unset_by_default(monkeypatch) -> None:
@@ -112,15 +115,11 @@ def test_address_is_read_per_call(monkeypatch) -> None:
     assert _energy_operator_address() == "0xAbCdEf"
 
 
-def test_unsigned_quote_passes_when_gate_disabled(monkeypatch, unsigned_quote) -> None:
-    """Unset address keeps today's behaviour: unsigned quotes still fund.
-
-    This is what makes the change safe to deploy to hosts that do not yet set
-    ``ENERGY_OPERATOR_ADDRESS`` -- it must not break existing escrow flows.
-    """
+def test_unsigned_quote_rejected_when_address_unset(monkeypatch, unsigned_quote) -> None:
+    """#4380: unset ENERGY_OPERATOR_ADDRESS refuses — the check is no longer skipped."""
     monkeypatch.delenv("ENERGY_OPERATOR_ADDRESS", raising=False)
     assert unsigned_quote.operator_signature is None
-    assert not _gate_rejects(unsigned_quote)
+    assert _gate_rejects(unsigned_quote)
 
 
 def test_unsigned_quote_rejected_when_gate_enabled(monkeypatch, unsigned_quote) -> None:
@@ -142,6 +141,41 @@ def test_operator_signed_quote_accepted(monkeypatch, unsigned_quote) -> None:
     monkeypatch.setenv("ENERGY_OPERATOR_ADDRESS", derive_ethereum_address(OPERATOR_KEY))
     signed = _sign(unsigned_quote, OPERATOR_KEY)
     assert not _gate_rejects(signed)
+
+
+def test_breakdown_refuses_503_when_operator_unset(monkeypatch, unsigned_quote) -> None:
+    """#4380: the route helper fails closed — 503, not a skipped check."""
+    from fastapi import HTTPException
+
+    from aitbc_chain.rpc import escrow_routes as routes
+
+    monkeypatch.delenv("ENERGY_OPERATOR_ADDRESS", raising=False)
+    with pytest.raises(HTTPException) as excinfo:
+        routes._approved_energy_quote_breakdown(unsigned_quote, 86400)
+    assert excinfo.value.status_code == 503
+    assert "ENERGY_OPERATOR_ADDRESS" in excinfo.value.detail
+
+
+def test_breakdown_refuses_422_on_bad_signature(monkeypatch, unsigned_quote) -> None:
+    """Configured operator + unsigned/forged quote still refuses at 422."""
+    from fastapi import HTTPException
+
+    from aitbc_chain.rpc import escrow_routes as routes
+
+    monkeypatch.setenv("ENERGY_OPERATOR_ADDRESS", derive_ethereum_address(OPERATOR_KEY))
+    with pytest.raises(HTTPException) as excinfo:
+        routes._approved_energy_quote_breakdown(unsigned_quote, 86400)
+    assert excinfo.value.status_code == 422
+
+
+def test_breakdown_accepts_operator_signed_quote(monkeypatch, unsigned_quote) -> None:
+    """Configured operator + valid signature reaches the funding evaluation."""
+    from aitbc_chain.rpc import escrow_routes as routes
+
+    monkeypatch.setenv("ENERGY_OPERATOR_ADDRESS", derive_ethereum_address(OPERATOR_KEY))
+    signed = _sign(unsigned_quote, OPERATOR_KEY)
+    breakdown = routes._approved_energy_quote_breakdown(signed, 86400)
+    assert breakdown is not None
 
 
 def test_tampering_after_signing_is_rejected(monkeypatch, unsigned_quote) -> None:
@@ -184,5 +218,7 @@ def test_route_actually_applies_the_gate() -> None:
     gate_source = inspect.getsource(routes._approved_energy_quote_breakdown)
     assert "_energy_operator_address()" in gate_source
     assert "verify_operator_signature" in gate_source
+    # #4380: the unset-operator branch must refuse before the signature check.
+    assert "status_code=503" in gate_source
     # The guard must run before the funding evaluation, not after it.
     assert gate_source.index("verify_operator_signature") < gate_source.index("evaluate_quote(")

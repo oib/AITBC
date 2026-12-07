@@ -29,6 +29,7 @@ import pytest
 from fastapi import HTTPException
 
 import aitbc_chain.rpc.escrow_routes as escrow_routes
+from aitbc.crypto.crypto import derive_ethereum_address, sign_transaction_hash
 from aitbc.market.energy_pricing import (
     EnergyProfile,
     EnergyQuote,
@@ -46,6 +47,10 @@ NODE_WALLET = "0x" + "c" * 40
 BUYER = "0x" + "b" * 40
 PROVIDER = "0x" + "a" * 40
 JOB_ID = "job-ratewin-001"
+# #4380: protected creates fail closed without a configured operator, so the
+# rate-window tests run with one set and every quote operator-signed.
+OPERATOR_KEY = "0x" + "11" * 32
+OPERATOR_ADDRESS = derive_ethereum_address(OPERATOR_KEY)
 
 
 def _quote(rate_observed_at: int) -> EnergyQuote:
@@ -67,7 +72,7 @@ def _quote(rate_observed_at: int) -> EnergyQuote:
         source_kind="operator_reference",
         enabled=True,
     )
-    return build_minimum_quote(
+    quote = build_minimum_quote(
         profile=profile,
         rate=rate,
         buyer=BUYER,
@@ -80,6 +85,16 @@ def _quote(rate_observed_at: int) -> EnergyQuote:
         settlement_route=SettlementRoute.NATIVE,
         gpu_count=1,
         duration_seconds=3600,
+        # operator_address is a signed field — it must be present before the
+        # digest is computed or the signature verifies against the wrong hash.
+        operator_address=OPERATOR_ADDRESS,
+    )
+    # The digest excludes operator_signature, so sign the built quote directly.
+    # sign_transaction_hash returns hex; the quote field is raw bytes.
+    signature_hex = sign_transaction_hash(quote.digest_sha256().hex(), OPERATOR_KEY)
+    return quote.with_operator_signature(
+        operator_address=OPERATOR_ADDRESS,
+        operator_signature=bytes.fromhex(signature_hex.removeprefix("0x")),
     )
 
 
@@ -120,7 +135,7 @@ def _session_scope() -> MagicMock:
 @pytest.fixture
 def route(monkeypatch):
     """Patch every collaborator create_escrow touches except the energy gate."""
-    monkeypatch.delenv("ENERGY_OPERATOR_ADDRESS", raising=False)
+    monkeypatch.setenv("ENERGY_OPERATOR_ADDRESS", OPERATOR_ADDRESS)
     monkeypatch.setattr(escrow_routes, "_NODE_WALLET", NODE_WALLET)
     # Keyed like a settlement node — the create guard refuses on keyless nodes.
     monkeypatch.setattr(
