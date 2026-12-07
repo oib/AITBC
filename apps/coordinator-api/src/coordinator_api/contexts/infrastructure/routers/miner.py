@@ -347,10 +347,13 @@ async def poll(
 
 async def _maybe_slash_bond(session: Session, job: Job, condition: str, evidence: str) -> None:
     """G5: slash the miner's bond when a bonded job fails verification."""
-    if not (job.constraints and job.constraints.get("bond_required")):
-        return
+    # #4383: dispatch's full predicate — a threshold-forced or
+    # COORDINATOR_BOND_REQUIRE bond carries no constraint flag to read.
+    from ...infrastructure.services.jobs import bond_required_for_job
     from ...market.services.bond_slashing import BondSlashingService, SlashingCondition
 
+    if not await run_in_threadpool(bond_required_for_job, session, job):
+        return
     await BondSlashingService(session).slash(job, SlashingCondition(condition), evidence)
 
 

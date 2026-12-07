@@ -118,13 +118,13 @@ def _provider_bond(db_session, provider_id: str, amount: str = "10", bond_id: st
     return bond
 
 
-def test_job_bond_required_reads_constraints():
+def test_job_bond_required_reads_constraints(db_session):
     job = Job(constraints={"bond_required": True})
-    assert _job_bond_required(job)
+    assert _job_bond_required(db_session, job)
     job = Job(constraints={"bond_required": False})
-    assert not _job_bond_required(job)
+    assert not _job_bond_required(db_session, job)
     job = Job(constraints=None)
-    assert not _job_bond_required(job)
+    assert not _job_bond_required(db_session, job)
 
 
 def test_slash_amount_computed_deterministically():

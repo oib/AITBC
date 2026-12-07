@@ -119,8 +119,12 @@ async def _adjudicate_one_dispute(
     if not settled:
         return "skipped", {"payment_id": payment.id, "job_id": job.id, "reason": "refund did not settle on-chain"}
 
-    # Slash the bond if one was posted
-    if job.constraints and job.constraints.get("bond_required"):
+    # Slash the bond if one was posted. #4383: dispatch's full predicate —
+    # a threshold-forced or COORDINATOR_BOND_REQUIRE bond has no constraint flag.
+    from ..services.jobs import bond_required_for
+
+    bond_was_required = bond_required_for(job, payment)
+    if bond_was_required:
         await BondSlashingService(session).slash(job, SlashingCondition.FRAUD, reason)
 
     job.payment_status = payment.status
@@ -132,7 +136,7 @@ async def _adjudicate_one_dispute(
         "payment_id": payment.id,
         "job_id": job.id,
         "outcome": "refund",
-        "bond_slashed": bool(job.constraints and job.constraints.get("bond_required")),
+        "bond_slashed": bond_was_required,
         "evidence": evidence,
     }
 
@@ -458,7 +462,11 @@ async def resolve_dispute(
     # against the provider and the refund has actually settled. Slashing before the
     # settlement check would burn the bond for a refund that never happened, and the
     # ruling stays re-issuable on a 502, so the order matters.
-    if req.outcome == "refund" and job.constraints and job.constraints.get("bond_required"):
+    # #4383: dispatch's full predicate — threshold-forced and
+    # COORDINATOR_BOND_REQUIRE bonds carry no constraint flag.
+    from ..services.jobs import bond_required_for
+
+    if req.outcome == "refund" and bond_required_for(job, payment):
         from ...market.services.bond_slashing import BondSlashingService, SlashingCondition
 
         await BondSlashingService(session).slash(job, SlashingCondition.FRAUD, req.reason)

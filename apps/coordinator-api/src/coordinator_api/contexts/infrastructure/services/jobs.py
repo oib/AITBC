@@ -119,7 +119,7 @@ def _lock_client_for_inflight_cap(session: Session, client_id: str) -> None:
         )
 
 
-def _bond_required_for(job: Job, payment: JobPayment | None = None) -> bool:
+def bond_required_for(job: Job, payment: JobPayment | None = None) -> bool:
     """Return True if the job requires a performance bond check."""
     constraints = Constraints.from_record(job.constraints) if isinstance(job.constraints, dict) else Constraints()
     if constraints.bond_required:
@@ -131,6 +131,16 @@ def _bond_required_for(job: Job, payment: JobPayment | None = None) -> bool:
     if job.payment_amount is not None and _BOND_THRESHOLD_AIT >= 0:
         return job.payment_amount >= _BOND_THRESHOLD_AIT
     return False
+
+
+def bond_required_for_job(session: Session, job: Job) -> bool:
+    """``bond_required_for`` plus the persisted payment row (#4383).
+
+    Slash/sweep/adjudication callers only hold the job; the payment lookup
+    keeps the threshold path identical to the dispatch-time decision.
+    """
+    payment = session.get(JobPayment, job.payment_id) if job.payment_id else None
+    return bond_required_for(job, payment)
 
 
 # G4: a job whose escrow never locked must not be handed to a miner. The
@@ -1330,7 +1340,7 @@ class JobService:
         return self._constraint_block_reason(job, miner, payment) is None
 
     def _bond_check_allows(self, job: Job, miner: Miner, constraints: Constraints, payment: JobPayment | None) -> bool:
-        if not _bond_required_for(job, payment):
+        if not bond_required_for(job, payment):
             return True
         # #1926: the local ProviderBond row is a projection refreshed on
         # writes — re-verify it against chain before trusting it for a

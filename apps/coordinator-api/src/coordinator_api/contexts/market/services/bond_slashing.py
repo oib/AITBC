@@ -171,8 +171,16 @@ class SlashRule:
     min_offenses: int = 1
 
 
-def _job_bond_required(job: Job) -> bool:
-    return bool(job.constraints and job.constraints.get("bond_required"))
+def _job_bond_required(session: Session, job: Job) -> bool:
+    """#4383: the same predicate dispatch uses, not just the constraint flag.
+
+    ``COORDINATOR_BOND_REQUIRE`` and the payment-amount threshold force a bond
+    the client never stamped in ``constraints``; reading only the flag left
+    those jobs undispatchable-checked but un-slashable.
+    """
+    from ...infrastructure.services.jobs import bond_required_for_job
+
+    return bond_required_for_job(session, job)
 
 
 def _compute_slash_amount(bond: ProviderBond, condition: SlashingCondition) -> int:
@@ -313,7 +321,7 @@ class BondSlashingService:
             logger.warning("Bond slashing is not configured; skipping slash for job %s", job.id)
             return {"slashed": False, "reason": "slashing not configured"}
 
-        if not _job_bond_required(job):
+        if not await run_in_threadpool(_job_bond_required, self.session, job):
             return {"slashed": False, "reason": "job does not require a bond"}
 
         bond = await run_in_threadpool(self._bond_for_job, job)
