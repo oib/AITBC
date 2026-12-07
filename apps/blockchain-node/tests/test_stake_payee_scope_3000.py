@@ -41,7 +41,7 @@ from sqlmodel.pool import StaticPool
 from aitbc_chain.base_models import Block, Stake, Transaction, _to_ait_address
 from aitbc_chain.config import settings
 from aitbc_chain.metadata import chain_metadata
-from aitbc_chain.mempool_common import MempoolEntry
+from aitbc_chain.mempool import get_mempool
 from aitbc_chain.models import Account
 from aitbc_chain.rpc import staking
 
@@ -189,6 +189,8 @@ def _add_release_tx(
 
 
 def _add_pending_release(session: Session, *, label: str, to: str | None, stake_id_payload: Any = STAKE_ID) -> None:
+    """#4379: pending copies live in the active mempool (``get_mempool()``),
+    not the chain.db ``mempool`` table the probes used to read."""
     content: dict[str, Any] = {
         "type": "STAKE_RELEASE",
         "from": staking.stake_escrow_address(),
@@ -196,17 +198,7 @@ def _add_pending_release(session: Session, *, label: str, to: str | None, stake_
     }
     if to is not None:
         content["to"] = _to_ait_address(to)
-    session.add(
-        MempoolEntry(
-            chain_id=CHAIN,
-            tx_hash="0x" + keccak(f"pending-{label}".encode()).hex()[:64],
-            content=json.dumps(content),
-            fee=0,
-            size_bytes=1,
-            received_at=1.0,
-        )
-    )
-    session.commit()
+    get_mempool().add(content, chain_id=CHAIN)
 
 
 def _stake_row(engine, stake_id: int) -> Stake:

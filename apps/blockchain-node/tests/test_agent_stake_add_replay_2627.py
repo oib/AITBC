@@ -33,7 +33,7 @@ from sqlalchemy.orm import sessionmaker
 
 from aitbc_chain.base_models import AgentStakeMemo, AgentStakeRecord, Transaction, _to_ait_address
 from aitbc_chain.metadata import chain_metadata
-from aitbc_chain.mempool_common import MempoolEntry
+from aitbc_chain.mempool import get_mempool
 from aitbc_chain.models import Account
 from aitbc_chain.rpc import agent_staking
 
@@ -67,7 +67,7 @@ def engine():
 @pytest.fixture
 def armed(engine, monkeypatch):
     """session_scope on the test engine, armed transfers, and a queue spy
-    that also persists a MempoolEntry so pending-detection sees it."""
+    that also persists a mempool entry so pending-detection sees it."""
     monkeypatch.setenv("AGENT_ECONOMICS_OPERATOR_ADDRESS", OP_ADDR)
     factory = sessionmaker(class_=Session, bind=engine, expire_on_commit=False)
 
@@ -83,18 +83,8 @@ def armed(engine, monkeypatch):
     def _queue(**kwargs):
         queued.append(kwargs)
         content = {"type": kwargs["tx_type"], "payload": kwargs.get("payload") or {}}
-        with factory() as session:
-            session.add(
-                MempoolEntry(
-                    chain_id=CHAIN,
-                    tx_hash="0x" + keccak(json.dumps(content, sort_keys=True).encode()).hex()[:64],
-                    content=json.dumps(content),
-                    fee=0,
-                    size_bytes=1,
-                    received_at=1.0,
-                )
-            )
-            session.commit()
+        # #4379: the pending copy the probes see lives in the active mempool.
+        get_mempool().add(content, chain_id=CHAIN)
         return "0x" + "ab" * 32
 
     monkeypatch.setattr(agent_staking, "queue_protocol_transfer", _queue)

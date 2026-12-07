@@ -264,3 +264,16 @@ def _blockchain_node_in_memory(monkeypatch) -> None:
     monkeypatch.setattr(settings, "mempool_db_url", "")
     monkeypatch.setattr(settings, "gossip_priority_enabled", False)
     monkeypatch.setattr(_gossip_broker, "set_backend", _set_backend_and_capture)
+
+
+@pytest.fixture(autouse=True)
+def _fresh_mempool_store():
+    """#4379: pending-copy probes read ``get_mempool()`` — hand each test a
+    fresh implicit in-memory pool so seeded pending rows cannot leak
+    across tests through the module-global ``_MEMPOOL``."""
+    from aitbc_chain import mempool as _mempool_mod
+
+    previous = _mempool_mod._MEMPOOL
+    _mempool_mod._MEMPOOL = _mempool_mod.InMemoryMempool()
+    yield
+    _mempool_mod._MEMPOOL = previous

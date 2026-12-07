@@ -8,7 +8,6 @@ mask a sealed transition. Precedence: RELEASE > UNBOND > local row > LOCK.
 
 from __future__ import annotations
 
-import json
 from datetime import UTC, datetime, timedelta
 
 import pytest
@@ -16,7 +15,7 @@ from sqlalchemy import create_engine
 from sqlmodel import Session, select
 
 from aitbc_chain.base_models import AgentStakeRecord, _to_ait_address
-from aitbc_chain.mempool_common import MempoolEntry
+from aitbc_chain.mempool import get_mempool
 from aitbc_chain.metadata import chain_metadata
 from aitbc_chain.models import Transaction
 from fastapi import HTTPException
@@ -183,17 +182,9 @@ def test_guard_completed_local_sealed_unbond_pending_release_idempotent(engine):
     with Session(engine) as session:
         _row(session, "completed")
         _sealed(session, "STAKE_UNBOND")
-        session.add(
-            MempoolEntry(
-                chain_id=CHAIN,
-                tx_hash="0x" + "5" * 64,
-                content=json.dumps({"type": "STAKE_RELEASE", "to": STAKER, "payload": {"agent_stake_id": SID}}),
-                fee=0,
-                size_bytes=1,
-                received_at=1.0,
-            )
-        )
         session.commit()
+        # #4379: pending copies live in the active mempool, not chain.db.
+        get_mempool().add({"type": "STAKE_RELEASE", "to": STAKER, "payload": {"agent_stake_id": SID}}, chain_id=CHAIN)
         out = _canonical_guard(session, CHAIN, SID, "complete", owner=STAKER)
         assert out["status"] == "completed" and out["idempotent"] is True
 

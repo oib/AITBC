@@ -52,7 +52,7 @@ from aitbc_chain.base_models import (
     _to_ait_address,
 )
 from aitbc_chain.metadata import chain_metadata
-from aitbc_chain.mempool_common import MempoolEntry
+from aitbc_chain.mempool import get_mempool
 from aitbc_chain.models import Account
 from aitbc_chain.rpc import agent_staking, bounty
 from aitbc_chain.state import block_deltas
@@ -312,24 +312,16 @@ def test_agent_lock_in_flight_scoped_sealed_and_pending(engine):
         payload={"agent_stake_id": SID},
         value=AMOUNT,
     )
+    # #4379: pending copies live in the active mempool, not chain.db.
+    get_mempool().add(
+        {
+            "type": "STAKE_LOCK",
+            "from": _to_ait_address(FOREIGN),
+            "payload": {"agent_stake_id": SID},
+        },
+        chain_id=CHAIN,
+    )
     with Session(engine) as session:
-        session.add(
-            MempoolEntry(
-                chain_id=CHAIN,
-                tx_hash="0x" + keccak(b"pending-foreign").hex()[:64],
-                content=json.dumps(
-                    {
-                        "type": "STAKE_LOCK",
-                        "from": _to_ait_address(FOREIGN),
-                        "payload": {"agent_stake_id": SID},
-                    }
-                ),
-                fee=0,
-                size_bytes=1,
-                received_at=1.0,
-            )
-        )
-        session.commit()
         assert agent_staking._agent_lock_in_flight(session, CHAIN, SID, USER) is None
         assert agent_staking._agent_lock_in_flight(session, CHAIN, SID, FOREIGN) == "sealed"
 
