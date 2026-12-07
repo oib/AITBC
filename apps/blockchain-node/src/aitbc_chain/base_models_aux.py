@@ -38,6 +38,11 @@ class CrossChainTransfer(ChainBase, table=True):
     # Cross-chain swaps set this to the quoted/converted amount so a swap
     # cannot silently deliver bridge semantics at a different rate.
     release_amount: int | None = None
+    # #4443: re-drive bookkeeping for a 'confirmed' record whose release
+    # credit was rejected at apply. Auto-added to existing chain.db files by
+    # _migrate_existing_columns like the GAP-47 columns.
+    release_attempts: int = Field(default=0)
+    release_last_attempt_at: datetime | None = None
 
 
 class CrossChainSwap(ChainBase, table=True):

@@ -87,6 +87,13 @@ class BridgeConfig(BaseModel):
     # #2289: a 'confirmed' transfer is refundable only once it is at least this
     # many seconds old, so a sender cannot refund out from under an in-flight release.
     bridge_refund_postfinality_min_age_seconds: int = 3600
+    # #4443: a 'confirmed' transfer whose BRIDGE_RELEASE was rejected at apply
+    # is re-driven by the finalizer — resubmitted under the same deterministic
+    # hash, at most this many times, spaced by the interval below. Exhausted
+    # attempts mark the record 'failed' (terminal; the source row stays
+    # refundable).
+    bridge_release_redrive_max_attempts: int = 5
+    bridge_release_redrive_interval_seconds: int = 300
     # Maximum per-lock amount in compute units. 0 = unlimited in
     # development only: production nodes refuse locks when this is unset
     # (fail-closed, see BridgeTransferMixin._enforce_lock_cap). The
