@@ -12,7 +12,7 @@ settling claimed rows that did submit.
 from __future__ import annotations
 
 import sqlite3
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
 
@@ -36,6 +36,12 @@ from wallet_app.settings import settings
 _TEST_KEY = "mint-claim-test-key"
 _TX_HASH = "0x" + "ef" * 32
 _STALE = "2000-01-01T00:00:00+00:00"
+_CLAIM_TTL_SECONDS = 900.0
+
+
+def _stale_before() -> str:
+    """The route's stale cutoff: claims older than the TTL re-claim."""
+    return (datetime.now(UTC) - timedelta(seconds=_CLAIM_TTL_SECONDS)).isoformat()
 
 
 @pytest.fixture
@@ -55,8 +61,13 @@ def client(db, monkeypatch):
     return TestClient(app)
 
 
+_deposit_seq = 0
+
+
 def _deposit(status: str = "verified") -> str:
-    deposit_id = insert_deposit("0xeth1", "0xfrom", Decimal("0.1"), Decimal("100"), recipient="0x" + "c" * 40)
+    global _deposit_seq
+    _deposit_seq += 1
+    deposit_id = insert_deposit(f"0xeth{_deposit_seq}", "0xfrom", Decimal("0.1"), Decimal("100"), recipient="0x" + "c" * 40)
     if status != "pending":
         assert update_deposit_status(deposit_id, status)
     return deposit_id
@@ -92,8 +103,8 @@ def test_fresh_minting_claim_refuses_second_lane(db):
     deposit_id = _deposit("verified")
     assert claim_deposit_mint(deposit_id)
     # A second lane — even one asking for stale re-claim — loses while the
-    # claim is fresh.
-    assert not claim_deposit_mint(deposit_id, stale_before=datetime.now(UTC).isoformat())
+    # claim is fresh (verified_at is now, far newer than the cutoff).
+    assert not claim_deposit_mint(deposit_id, stale_before=_stale_before())
     assert get_deposit_by_id(deposit_id)["status"] == "minting"
 
 
@@ -101,7 +112,7 @@ def test_stale_minting_claim_is_reclaimable(db):
     deposit_id = _deposit("verified")
     assert claim_deposit_mint(deposit_id)
     _backdate_claim(db, deposit_id)
-    assert claim_deposit_mint(deposit_id, stale_before=datetime.now(UTC).isoformat())
+    assert claim_deposit_mint(deposit_id, stale_before=_stale_before())
     # The re-claim restamps verified_at — the row is fresh again.
     assert get_deposit_by_id(deposit_id)["verified_at"] != _STALE
 
@@ -118,7 +129,7 @@ def test_strict_claim_never_reclaims_minting(db):
 def test_claim_refuses_non_mintable_statuses(db):
     for status in ("pending", "completed", "failed"):
         deposit_id = _deposit(status)
-        assert not claim_deposit_mint(deposit_id, stale_before=datetime.now(UTC).isoformat())
+        assert not claim_deposit_mint(deposit_id, stale_before=_stale_before())
         assert get_deposit_by_id(deposit_id)["status"] == status
 
 
