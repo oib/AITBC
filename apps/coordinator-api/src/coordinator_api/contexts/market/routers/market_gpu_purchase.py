@@ -113,6 +113,55 @@ async def _resolve_purchase_terms(
     return start_time, duration_hours, end_time, current_price, total_cost, supplied_quote
 
 
+def _quote_buyer_charge_units(quote: EnergyQuote) -> int:
+    """The buyer's charge in the quote's settlement units — the same figure
+    the CLI signs and pays (``compute_settlement_breakdown``'s
+    ``buyer_charge_units``), recomputed server-side so the cap binds what
+    the buyer actually spends, not the provider-side principal."""
+    from aitbc.market.energy_pricing import (
+        SettlementRoute,
+        compute_evm_buyer_charge,
+        compute_native_gross_units,
+    )
+
+    net = quote.net_energy_floor_units
+    if quote.settlement_route == SettlementRoute.EVM:
+        return compute_evm_buyer_charge(net, quote.fee_basis_points)
+    return compute_native_gross_units(net, quote.fee_basis_points)
+
+
+def _enforce_buyer_cap(request: GPUBuyRequest, total_cost: Decimal, supplied_quote: EnergyQuote | None) -> None:
+    """#4392: enforce ``buyer_max_amount`` — the buyer's explicit spend cap
+    in AIT that the request model used to drop on the floor.
+
+    With a supplied quote the buyer pays ``buyer_charge_units`` at the
+    quote's ``settlement_unit_scale``; without one the computed
+    ``total_cost`` is already AIT-denominated. Runs before any booking or
+    payment side effects.
+    """
+    cap = request.buyer_max_amount
+    if cap is None:
+        return
+    if supplied_quote is not None:
+        charge_units = _quote_buyer_charge_units(supplied_quote)
+        cap_units = cap * Decimal(supplied_quote.settlement_unit_scale)
+        if Decimal(charge_units) > cap_units:
+            raise HTTPException(
+                status_code=http_status.HTTP_422_UNPROCESSABLE_ENTITY,
+                detail=(
+                    f"energy quote buyer charge "
+                    f"{units_to_token(charge_units, supplied_quote.settlement_unit_scale)} AIT "
+                    f"exceeds buyer_max_amount {cap} AIT"
+                ),
+            )
+        return
+    if total_cost > cap:
+        raise HTTPException(
+            status_code=http_status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail=f"purchase cost {total_cost} AIT exceeds buyer_max_amount {cap} AIT",
+        )
+
+
 async def _create_purchase_booking(
     session: Session,
     request: GPUBuyRequest,
@@ -515,6 +564,7 @@ async def buy_gpu(
     start_time, duration_hours, end_time, current_price, total_cost, supplied_quote = await _resolve_purchase_terms(
         request, gpu, engine
     )
+    _enforce_buyer_cap(request, total_cost, supplied_quote)
     booking = await _create_purchase_booking(
         session,
         request,

@@ -229,6 +229,11 @@ class GPUBuyRequest(BaseModel):
     buyer_lock_signature: str | None = None
     buyer_lock_nonce: int | None = None
     buyer_lock_fee: int | None = None
+    # #4392: the buyer's explicit spend cap in AIT. The CLI has sent this on
+    # every buy since the quote flow existed, but GPUBuyRequest had no such
+    # field so pydantic dropped it and the cap never reached the server.
+    # Enforced in buy_gpu before any booking/payment side effects.
+    buyer_max_amount: Decimal | None = None
 
     @model_validator(mode="after")
     def _lock_signature_needs_nonce(self):

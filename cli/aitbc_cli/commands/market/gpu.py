@@ -531,6 +531,11 @@ def _buy_native(
 
     # Confirm the funding action.
     charge_ait = Decimal(str(breakdown["buyer_charge_units"])) / Decimal(str(parsed.settlement_unit_scale))
+    # #4392: enforce --max-ait locally — the server now checks it too, but
+    # refusing here means the buyer never signs a lock above their cap.
+    if max_ait is not None and charge_ait > max_ait:
+        error(f"Quote charge {charge_ait:.6f} AIT exceeds --max-ait {max_ait} AIT — refusing to lock")
+        sys.exit(1)
     if not yes:
         click.confirm(
             f"This will lock {charge_ait:.6f} AIT ({breakdown['buyer_charge_units']} units) "
@@ -627,6 +632,7 @@ def _buy_evm(
     if to_canonical(agreement[2]) != to_canonical(buyer_address):  # consumer field
         error(f"Agreement consumer {agreement[2]} does not match buyer {buyer_address}")
         sys.exit(1)
+    _verify_evm_agreement_binding(evm, agreement, agreement_id, parsed, breakdown, max_ait)
     # #3070: startRental now requires the named provider's on-chain consent
     # (acceptAgreement). Fail early with an actionable message instead of a
     # reverted startRental tx.
@@ -1091,6 +1097,43 @@ def _evm_agreement_id(quote_dict) -> int:
         error("EVM buy requires evm_agreement_id in the quote or --agreement-id")
         sys.exit(1)
     return int(agreement_id)
+
+
+def _verify_evm_agreement_binding(evm, agreement, agreement_id: int, parsed, breakdown, max_ait) -> None:
+    """#4392: refuse to fund an agreement that isn't bound to this quote.
+
+    ``startRental`` pulls ``price + platformFee`` from the buyer, so before
+    approving anything verify what the coordinator's funding path will
+    re-check anyway: the on-chain ``agreementQuoteDigest`` must equal this
+    quote's digest, the agreement total must equal the quote's buyer charge
+    (the same figure ``compute_settlement_breakdown`` shows the buyer), and
+    ``--max-ait`` caps the spend.
+    """
+    onchain_digest = evm.agreement_quote_digest(agreement_id).lower().removeprefix("0x")
+    if onchain_digest != parsed.digest_sha256().hex().lower():
+        error(
+            f"Agreement {agreement_id} is bound to a different energy quote "
+            f"(on-chain digest {onchain_digest[:16]}… != quote {parsed.digest_sha256().hex()[:16]}…) — refusing to fund it"
+        )
+        sys.exit(1)
+
+    decimals = evm.get_token_decimals()
+    expected_total = int(breakdown["buyer_charge_units"])
+    agreement_total = int(agreement[4]) + int(agreement[7])  # price + platformFee
+    if agreement_total != expected_total:
+        error(
+            f"Agreement {agreement_id} total {agreement_total} != quote buyer charge "
+            f"{expected_total} — refusing to fund a mismatched agreement"
+        )
+        sys.exit(1)
+    if max_ait is not None:
+        cap_units = int(Decimal(str(max_ait)) * (Decimal(10) ** decimals))
+        if agreement_total > cap_units:
+            error(
+                f"Agreement {agreement_id} charge {agreement_total / (10**decimals):.6f} AIT "
+                f"exceeds --max-ait {max_ait} AIT — refusing to fund it"
+            )
+            sys.exit(1)
 
 
 def _run_evm_rental_txs(evm, config, agreement, agreement_id: int, buyer_address, private_key):
