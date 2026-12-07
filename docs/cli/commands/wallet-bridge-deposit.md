@@ -2,7 +2,7 @@
 
 # `aitbc wallet bridge deposit`
 
-Deposit ETH to the bridge and receive AITBC on the hub.
+Deposit ETH to the bridge and receive AITBC on the hub. Dry run by default: prints the server-returned instructions after checking them against what was asked for. `--confirm` resolves the wallet password, signs and broadcasts once.
 
 ## Usage
 
@@ -17,6 +17,7 @@ aitbc wallet bridge deposit [OPTIONS]
 | `--amount` | decimal | — | yes | ETH amount to deposit. |
 | `--wallet-name` | text | — | no | Source wallet name for ETH signing. |
 | `--eth-rpc-url` | text | — | no | Ethereum RPC URL. |
+| `--confirm` | flag | `false` | no | Sign and broadcast the deposit (default: dry run — prints the plan, moves nothing) |
 | `--password-stdin` | flag | `false` | no | Read the wallet password from one line of standard input |
 | `--password-file` | file | — | no | Path to a file containing only the wallet password (mode 0600, owned by you) |
 | `--password` | text | — | no | Wallet password (deprecated: visible in process lists and shell history; prefer --password-stdin or --password-file) |
