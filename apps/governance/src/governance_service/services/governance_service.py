@@ -5,7 +5,7 @@ Governance service for managing governance operations
 import asyncio
 import time
 from datetime import UTC, datetime, timedelta
-from decimal import Decimal
+from decimal import Decimal, InvalidOperation
 import logging
 from typing import Any, cast
 
@@ -54,6 +54,26 @@ def _voting_window(blocks: int) -> timedelta:
     sealed ``voting_ends_block`` window the CLI signs.
     """
     return timedelta(seconds=blocks * settings.block_time_seconds)
+
+
+def _usable_circulating_ait(supply: Any) -> Decimal | None:
+    """#4387: the circulating figure from a supply reply, or None when the
+    reply cannot prove a positive amount — missing key, null, zero,
+    negative, non-numeric, non-finite, or a non-dict body. Callers treat
+    None as 'unreadable' (unreachable quorum / no early close), never as 0.
+    """
+    if not isinstance(supply, dict):
+        return None
+    raw = supply.get("circulating_ait")
+    if raw is None or raw == "":
+        return None
+    try:
+        value = Decimal(str(raw))
+    except (InvalidOperation, ValueError):
+        return None
+    if not value.is_finite() or value <= 0:
+        return None
+    return value
 
 
 logger = logging.getLogger(__name__)
@@ -569,8 +589,6 @@ class GovernanceService(_VotesMixin, _ExecutionMixin):
         pct = settings.emergency_quorum_percent if is_emergency else settings.quorum_percent
         try:
             supply = await self._blockchain.get_circulating_supply(proposal.chain_id)
-            circulating = Decimal(str(supply.get("circulating_ait") or "0"))
-            height = supply.get("height")
         except _OPS_ERRORS as e:
             logger.warning(
                 "circulating-supply query failed for proposal %s; quorum set unreachable: %s",
@@ -583,6 +601,24 @@ class GovernanceService(_VotesMixin, _ExecutionMixin):
                 "quorum_supply_error": str(e),
             }
             return
+        # #4387: a reply that carries no usable circulating figure is as
+        # unreadable as a transport failure — ``or "0"`` used to turn a
+        # missing/null/zero ``circulating_ait`` into quorum_required = 0,
+        # which one yes vote satisfies. Mirror _early_close_irreversible,
+        # which already refuses circulating <= 0.
+        circulating = _usable_circulating_ait(supply)
+        if circulating is None:
+            logger.warning(
+                "circulating-supply reply for proposal %s has no usable circulating_ait; quorum set unreachable",
+                proposal.proposal_id,
+            )
+            proposal.quorum_required = self._QUORUM_UNREACHABLE
+            proposal.proposal_metadata = {
+                **(proposal.proposal_metadata or {}),
+                "quorum_supply_error": f"missing/non-positive circulating_ait in reply: {supply!r}"[:500],
+            }
+            return
+        height = supply.get("height") if isinstance(supply, dict) else None
         proposal.quorum_required = (circulating * Decimal(str(pct)) / Decimal(100)).quantize(Decimal("0.00000001"))
         if height is not None:
             proposal.snapshot_block = int(height)
@@ -1017,10 +1053,10 @@ class GovernanceService(_VotesMixin, _ExecutionMixin):
         """
         try:
             supply = await self._blockchain.get_circulating_supply(proposal.chain_id)
-            circulating = Decimal(str(supply.get("circulating_ait") or "0"))
         except _OPS_ERRORS:
             return False
-        if circulating <= 0:
+        circulating = _usable_circulating_ait(supply)
+        if circulating is None:
             return False
         cast = proposal.yes_votes + proposal.no_votes + proposal.votes_abstain
         remaining = max(Decimal("0"), circulating * 2 - cast)
