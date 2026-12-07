@@ -265,7 +265,6 @@ def _stake_release_state(session: Session, chain_id: str, stake_id: Any, address
     if any(_to_ait_address(str(tx.recipient or "")) == owner for tx in releases):
         return "sealed"
     if protocol_transfer_pending(
-        session,
         chain_id,
         "STAKE_RELEASE",
         {"stake_id": str(stake_id)},

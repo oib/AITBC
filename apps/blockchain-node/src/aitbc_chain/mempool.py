@@ -242,6 +242,23 @@ class InMemoryMempool:
         with self._lock:
             return list(self._get_chain_transactions(chain_id).values())[:limit]
 
+    def pending_tx_contents(self, chain_id: str, *, contains: str | None = None) -> list[dict[str, Any]]:
+        """Parsed pending tx bodies for ``chain_id`` — the pending-copy probe view (#4379).
+
+        ``contains`` is a literal substring pre-filter applied to the
+        serialized body before parsing (the in-memory analogue of the SQL
+        ``LIKE '%…%'`` pre-filter, #3843); ``%``/``_`` carry no wildcard
+        meaning here.
+        """
+        with self._lock:
+            entries = list(self._get_chain_transactions(chain_id).values())
+        out: list[dict[str, Any]] = []
+        for entry in entries:
+            if contains is not None and contains not in json.dumps(entry.content):
+                continue
+            out.append(entry.content)
+        return out
+
     def drain(self, max_count: int, max_bytes: int, chain_id: str | None = None) -> list[PendingTransaction]:
         from .config import settings
 

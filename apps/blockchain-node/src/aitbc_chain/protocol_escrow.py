@@ -515,7 +515,7 @@ def protocol_auth_identity_sealed(session: Any, chain_id: str, identity: str) ->
     return False
 
 
-def protocol_auth_identity_pending(session: Any, chain_id: str, identity: str) -> bool:
+def protocol_auth_identity_pending(chain_id: str, identity: str) -> bool:
     """True when a mempool entry already carries this auth identity (#2485).
 
     Closes the pending-copy race at admission: a second envelope reusing a
@@ -525,32 +525,29 @@ def protocol_auth_identity_pending(session: Any, chain_id: str, identity: str) -
     it later drops the authorization is free again; the authoritative
     one-shot burn stays with sealed rows (``protocol_auth_identity_sealed``)
     and the v29 same-block set.
-    """
-    import json as _json
 
+    #4379: probes the *active* mempool (``get_mempool()``), not the
+    chain.db session — the live pool is Postgres on most hosts and the
+    chain.db ``mempool`` table is empty there. A read failure fails closed
+    (True): callers cannot prove no pending copy exists, so they must
+    refuse rather than risk a double-submit.
+    """
     if not identity or ":" not in identity:
         return False
     try:
-        from sqlmodel import select
+        from .mempool import get_mempool
 
-        from .mempool_common import MempoolEntry
-
-        rows = session.exec(select(MempoolEntry.content).where(MempoolEntry.chain_id == chain_id)).all()
-    # mempool table absent (tests/minimal schemas): no pending copies exist
+        rows = get_mempool().pending_tx_contents(chain_id)
+    # mempool unreadable: cannot prove absence of a pending copy — fail closed
     except Exception:  # noqa: BLE001
-        return False
-    for content in rows:
-        try:
-            tx = _json.loads(content) if isinstance(content, str) else content
-        except (TypeError, ValueError):
-            continue
-        if isinstance(tx, dict) and _auth_identity_of_payload(tx.get("payload")) == str(identity):
+        return True
+    for tx in rows:
+        if _auth_identity_of_payload(tx.get("payload")) == str(identity):
             return True
     return False
 
 
 def protocol_transfer_pending(
-    session: Any,
     chain_id: str,
     tx_type: str,
     payload_match: dict[str, Any],
@@ -573,28 +570,25 @@ def protocol_transfer_pending(
     field still counts as a match — failing toward "pending" is the safe
     direction (a spurious 409 is retryable; a missed own-release match is a
     double payout).
-    """
-    import json as _json
 
+    #4379: probes the *active* mempool (``get_mempool()``), not the
+    chain.db session — the live pool is Postgres on most hosts and the
+    chain.db ``mempool`` table is empty there. A read failure fails closed
+    (True): callers cannot prove no pending copy exists.
+    """
     if not payload_match or any(not _PAYLOAD_KEY_RE.fullmatch(str(k)) for k in payload_match):
         return False
     if tx_match is not None and any(not _PAYLOAD_KEY_RE.fullmatch(str(k)) for k in tx_match):
         return False
     try:
-        from sqlmodel import select
+        from .mempool import get_mempool
 
-        from .mempool_common import MempoolEntry
-
-        rows = session.exec(select(MempoolEntry.content).where(MempoolEntry.chain_id == chain_id)).all()
-    # mempool table absent (tests/minimal schemas): no pending copies exist
+        rows = get_mempool().pending_tx_contents(chain_id)
+    # mempool unreadable: cannot prove absence of a pending copy — fail closed
     except Exception:  # noqa: BLE001
-        return False
-    for content in rows:
-        try:
-            tx = _json.loads(content) if isinstance(content, str) else content
-        except (TypeError, ValueError):
-            continue
-        if not isinstance(tx, dict) or tx.get("type") != tx_type:
+        return True
+    for tx in rows:
+        if tx.get("type") != tx_type:
             continue
         if tx_match and any(tx.get(k) is not None and str(tx.get(k)) != str(v) for k, v in tx_match.items()):
             continue

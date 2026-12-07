@@ -505,8 +505,7 @@ def _admission_protocol_auth_gate(session: Any, chain_id: str, tx_data: dict[str
 
         identity = tx_auth_identity(tx_data)
         if identity is not None and (
-            protocol_auth_identity_sealed(session, chain_id, identity)
-            or protocol_auth_identity_pending(session, chain_id, identity)
+            protocol_auth_identity_sealed(session, chain_id, identity) or protocol_auth_identity_pending(chain_id, identity)
         ):
             raise ValueError("payload.auth authorization already used")
         return

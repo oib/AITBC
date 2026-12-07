@@ -6,7 +6,7 @@ from datetime import UTC, datetime
 from typing import Any
 
 from fastapi import HTTPException, Request
-from sqlmodel import Session, col, func, select
+from sqlmodel import Session, func, select
 
 from aitbc.rate_limiting import rate_limit
 
@@ -94,7 +94,6 @@ def _optional_deadline_height(payload: dict[str, Any]) -> int | None:
 
 
 def _bounty_flow_tx_pending(
-    session: Any,
     chain_id: str,
     tx_type: str,
     bounty_id: str,
@@ -108,34 +107,27 @@ def _bounty_flow_tx_pending(
     fields (``from``/``to``) for payload keys that are not globally unique
     (#3025) — an envelope field the entry does not carry cannot disprove
     ownership, so it still counts as pending (fail-safe toward "exists").
+
+    #4379: probes the *active* mempool (``get_mempool()``), not the
+    chain.db session — the live pool is Postgres on most hosts and the
+    chain.db ``mempool`` table is empty there. A read failure fails closed
+    (True): callers cannot prove no pending copy exists.
     """
-    import json as _json
-
     try:
-        from sqlmodel import select
+        from ..mempool import get_mempool
 
-        from ..mempool_common import MempoolEntry
-
-        # #3843: pre-filter on the "bounty_id" JSON key so the scan is
-        # proportional to bounty-keyed entries, not pool size. Lossless —
-        # a row can only match when payload.bounty_id equals the id, and
-        # any serialized object carrying that key contains the literal
-        # substring regardless of separators/escaping.
-        rows = session.exec(
-            select(MempoolEntry.content).where(
-                MempoolEntry.chain_id == chain_id,
-                col(MempoolEntry.content).like('%"bounty_id"%'),
-            )
-        ).all()
-    # mempool table absent (tests/minimal schemas): no pending copies exist
+        # #3843: ``contains`` pushes the "bounty_id" key filter into the
+        # store so the scan is proportional to bounty-keyed entries, not
+        # pool size. Lossless — a row can only match when
+        # payload.bounty_id equals the id, and any serialized object
+        # carrying that key contains the literal substring regardless of
+        # separators/escaping.
+        rows = get_mempool().pending_tx_contents(chain_id, contains='"bounty_id"')
+    # mempool unreadable: cannot prove absence of a pending copy — fail closed
     except Exception:  # noqa: BLE001
-        return False
-    for content in rows:
-        try:
-            tx = _json.loads(content) if isinstance(content, str) else content
-        except (TypeError, ValueError):
-            continue
-        if not isinstance(tx, dict) or tx.get("type") != tx_type:
+        return True
+    for tx in rows:
+        if tx.get("type") != tx_type:
             continue
         if tx_match and any(tx.get(k) is not None and str(tx.get(k)) != str(v) for k, v in tx_match.items()):
             continue
@@ -171,7 +163,7 @@ def _bounty_flow_tx_exists(
         tx_match["from"] = _to_ait_address(str(sender))
     if recipient is not None:
         tx_match["to"] = _to_ait_address(str(recipient))
-    return _bounty_flow_tx_pending(session, chain_id, tx_type, bounty_id, tx_match or None)
+    return _bounty_flow_tx_pending(chain_id, tx_type, bounty_id, tx_match or None)
 
 
 def _heal_missing_outflow(

@@ -54,7 +54,6 @@ def _agent_lock_in_flight(session: Session, chain_id: str, stake_id: str, owner:
     if confirmed_lock_txs(session, chain_id, "STAKE_LOCK", "agent_stake_id", stake_id, sender=owner):
         return "sealed"
     if protocol_transfer_pending(
-        session,
         chain_id,
         "STAKE_LOCK",
         {"agent_stake_id": str(stake_id)},
@@ -191,7 +190,6 @@ def _canonical_guard(
                 # release instead of stranding the principal.
                 release_owner = owner or record.staker_address
                 if protocol_transfer_pending(
-                    session,
                     chain_id,
                     "STAKE_RELEASE",
                     {"agent_stake_id": str(stake_id)},
@@ -595,7 +593,6 @@ def _reconcile_agent_topup(
         "request_id": request_id or "",
     }
     match_pending = protocol_transfer_pending(
-        session,
         chain_id,
         "STAKE_LOCK",
         match,
@@ -651,7 +648,7 @@ def _queue_unbond_marker_and_flip(
     # Same unscoped-UNBOND residual as _resync_stake_to_unbonding: the
     # marker's envelope is escrow→escrow, so a foreign pending marker under
     # a colliding agent_stake_id still counts (#3025).
-    marker_pending = protocol_transfer_pending(session, chain_id, "STAKE_UNBOND", {"agent_stake_id": str(stake_id)})
+    marker_pending = protocol_transfer_pending(chain_id, "STAKE_UNBOND", {"agent_stake_id": str(stake_id)})
     tx_hash = None
     if not marker_pending:
         tx_hash = queue_protocol_transfer(
@@ -841,7 +838,6 @@ def complete_agent_stake(request: Request, stake_id: str, body: dict[str, Any]) 
             }
         require_signed_transfer_values(payload, to=user, amount=amount)
         if protocol_transfer_pending(
-            session,
             chain_id,
             "STAKE_RELEASE",
             {"agent_stake_id": str(stake_id)},
