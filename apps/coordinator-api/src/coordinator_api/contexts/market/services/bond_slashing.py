@@ -339,41 +339,123 @@ class BondSlashingService:
         window = _appeal_window_seconds(condition)
         if window is not None and window > 0:
             return await self._enqueue_pending_slash(job, bond, condition, evidence, window)
-        return await self._execute_slash_now(job, bond, condition, evidence)
+        return await self._execute_immediate_slash(job, bond, condition, evidence)
 
-    async def _execute_slash_now(
+    async def _execute_immediate_slash(
         self, job: Job, bond: ProviderBond, condition: SlashingCondition, evidence: str
     ) -> dict[str, Any]:
-        """The pre-#2976 inline path: prepare, build, submit, record."""
+        """#4429: the immediate path (fraud, kill-switch, 0s window) records the
+        same durable ``pending_bond_slash`` marker as the windowed executor —
+        claimed to EXECUTING before the chain submit — so an ambiguous submit
+        answer leaves a row ``_reclaim_stale_executing`` reconciles from chain
+        truth + the ``pending_id`` mempool probe, instead of an unrecorded
+        slash that a re-run submits again. No eligibility suspension is
+        written: the immediate path never froze it, and
+        ``_post_execute_pending`` only lifts a suspension the detector wrote.
+        """
+        row, early = await self._record_immediate_pending(job, bond, condition, evidence)
+        if early is not None:
+            return early
+        if row is None:
+            return {"slashed": False, "reason": "slash marker unavailable"}
+        outcome, recorded = await self._execute_pending_row(row)
+        if outcome == "executed" and recorded is not None:
+            return {**recorded, "pending_id": row.id}
+        if outcome == "ambiguous":
+            return {
+                "slashed": False,
+                "reason": "slash submit outcome ambiguous — left executing for chain-truth reclaim",
+                "pending_id": row.id,
+            }
+        if outcome == "skipped":
+            return {
+                "slashed": False,
+                "reason": "slash submit already in flight",
+                "pending_id": row.id,
+            }
+        # moot / retried / failed — the row carries last_error; surface it so
+        # callers see the same failure detail the inline path returned, and
+        # the durable row lets the sweeper retry or fail it bounded.
+        detail = row.last_error or outcome
+        return {
+            "slashed": False,
+            "reason": detail,
+            "error": detail,
+            "pending_id": row.id,
+        }
+
+    async def _record_immediate_pending(
+        self,
+        job: Job,
+        bond: ProviderBond,
+        condition: SlashingCondition,
+        evidence: str,
+    ) -> tuple[PendingBondSlash | None, dict[str, Any] | None]:
+        """#4429: write the durable marker row for an immediate slash — the
+        ``_enqueue_pending_slash`` shape minus the appeal window and minus the
+        eligibility suspension (immediate slashes never froze eligibility).
+        ``window_ends_at`` is now, so the row is due for the same inline
+        ``_execute_pending_row`` claim — and, if this process dies first, for
+        the sweeper's ``execute_due_pending`` pass.
+
+        Returns ``(row, None)`` on success or ``(None, early-exit result)`` —
+        an open row for the same (job, condition) or a ``_prepare_slash``
+        refusal, neither of which creates a second chain submit.
+        """
+        open_row = self._open_pending_for(job.id, condition)
+        if open_row is not None:
+            return None, {
+                "slashed": False,
+                "reason": "slash already pending",
+                "pending_id": open_row.id,
+            }
         prepared = await self._prepare_slash(job, bond, condition)
         if isinstance(prepared, dict):
-            return prepared
-        slash_amount, provider, bond_id, expected_amount, expected_updated_at, bond_pk = prepared
+            return None, prepared
+        slash_amount, _provider, bond_id, _expected_amount, _expected_updated_at, bond_pk = prepared
 
-        tx = self._build_slash_tx(bond_id, provider, slash_amount)
-        try:
-            result = await self._submit_slash_tx(tx, job.id)
-        except NetworkError as e:
-            logger.error("Network error submitting BOND_SLASH for job %s: %s", job.id, e)
-            return {"slashed": False, "reason": "network error", "error": str(e)}
-        except _OPS_ERRORS as e:
-            logger.error("Failed to submit BOND_SLASH for job %s: %s", job.id, e)
-            return {"slashed": False, "reason": "transaction error", "error": str(e)}
-        if result is None:
-            return {"slashed": False, "reason": "nonce refused twice"}
-
-        return self._record_slash_result(
-            job.id,
-            bond,
-            condition,
-            evidence,
-            bond_id,
-            slash_amount,
-            result,
-            expected_amount=expected_amount,
-            expected_updated_at=expected_updated_at,
+        now = utcnow()
+        pending = PendingBondSlash(
+            job_id=job.id,
+            bond_id=bond_id,
             bond_pk=bond_pk,
+            provider_id=bond.provider_id,
+            condition=condition.value,
+            slash_rate=str(_SLASH_RATES.get(condition, Decimal("0.10"))),
+            slash_amount_units=slash_amount,
+            pre_slash_amount_units=ait_to_units(bond.amount),
+            evidence=evidence,
+            suspension_event_id=suspension_event_id(bond) or "",
+            detected_at=now,
+            window_ends_at=now,
         )
+        self.session.add(pending)
+        try:
+            # sync Session (sqlmodel)
+            self.session.commit()  # ratchet: unawaited-async
+        except IntegrityError:
+            # sync Session (sqlmodel)
+            # Lost the dedup race — the partial unique index rejected the
+            # second open row for this (job, condition); report the winner.
+            self.session.rollback()  # ratchet: unawaited-async
+            winner = self._open_pending_for(job.id, condition)
+            logger.info(
+                "Immediate bond slash for job %s lost dedup race; open row is %s",
+                job.id,
+                winner.id if winner else "<unknown>",
+            )
+            return None, {
+                "slashed": False,
+                "reason": "slash already pending",
+                "pending_id": winner.id if winner else "",
+            }
+        logger.info(
+            "Immediate bond slash for job %s recorded as %s (%s)",
+            job.id,
+            pending.id,
+            condition.value,
+        )
+        return pending, None
 
     def _open_pending_for(self, job_id: str, condition: SlashingCondition) -> PendingBondSlash | None:
         """#2995: the open (pending/executing) row for this job+condition, if any."""
@@ -820,7 +902,8 @@ class BondSlashingService:
             ).all()
         )
         for row in due_rows:
-            counts[await self._execute_pending_row(row)] += 1
+            outcome, _recorded = await self._execute_pending_row(row)
+            counts[outcome] += 1
         return counts
 
     def _claim_pending(self, row: PendingBondSlash) -> bool:
@@ -871,10 +954,15 @@ class BondSlashingService:
             )
         ).first()
 
-    async def _execute_pending_row(self, row: PendingBondSlash) -> str:
-        """Claim and execute one due row; returns the outcome bucket."""
+    async def _execute_pending_row(self, row: PendingBondSlash) -> tuple[str, dict[str, Any] | None]:
+        """Claim and execute one due row.
+
+        Returns ``(outcome bucket, recorded slash result)`` — the recorded
+        dict is populated only on ``"executed"`` so the #4429 immediate path
+        can hand the caller the same result shape the inline path returned.
+        """
         if not self._claim_pending(row):
-            return "skipped"
+            return "skipped", None
         try:
             return await self._run_claimed_pending(row)
         except AmbiguousRequestError as e:
@@ -890,17 +978,21 @@ class BondSlashingService:
                 row.job_id,
                 e,
             )
-            return "ambiguous"
+            return "ambiguous", None
         except NetworkError as e:
             logger.error("Network error executing pending bond slash %s: %s", row.id, e)
-            return self._record_attempt_failure(row, e)
+            return self._record_attempt_failure(row, e), None
         except _OPS_ERRORS as e:
             logger.error("Failed to execute pending bond slash %s: %s", row.id, e)
-            return self._record_attempt_failure(row, e)
+            return self._record_attempt_failure(row, e), None
 
-    async def _run_claimed_pending(self, row: PendingBondSlash) -> str:
-        """Submit+record body for a claimed row — mirrors _execute_slash_now
-        but takes the detection-time amount snapshot off the row."""
+    async def _run_claimed_pending(self, row: PendingBondSlash) -> tuple[str, dict[str, Any] | None]:
+        """Submit+record body for a claimed row — the ONLY BOND_SLASH submit
+        path since #4429 (windowed rows wait out their appeal window; the
+        immediate path claims its marker row inline). Takes the
+        detection-time amount snapshot off the row and stamps the row id into
+        the tx payload so the reclaim's mempool probe can tell this row's
+        in-flight submit apart from a compound sibling's on the same bond."""
         bond = self._bond_for_pending(row)
         slashable = {
             ProviderBondStatus.ACTIVE.value,
@@ -911,18 +1003,18 @@ class BondSlashingService:
             self._finish_pending(row, PendingBondSlashStatus.CANCELLED, last_error="bond no longer slashable")
             # sync Session (sqlmodel)
             self.session.commit()  # ratchet: unawaited-async
-            return "moot"
+            return "moot", None
         await run_in_threadpool(self.session.refresh, bond)
         slash_amount = min(row.slash_amount_units, int(bond.amount))
         if slash_amount <= 0:
             self._finish_pending(row, PendingBondSlashStatus.CANCELLED, last_error="bond amount exhausted")
             # sync Session (sqlmodel)
             self.session.commit()  # ratchet: unawaited-async
-            return "moot"
+            return "moot", None
         miner = self.session.get(Miner, row.provider_id)
         provider = _bond_payout_wallet(bond, miner)
         if not provider:
-            return self._record_attempt_failure(row, RuntimeError("miner has no wallet"))
+            return self._record_attempt_failure(row, RuntimeError("miner has no wallet")), None
 
         expected_amount, expected_updated_at, bond_pk = bond.amount, bond.updated_at, bond.id
         bond_id = bond.bond_id or row.bond_id
@@ -931,7 +1023,7 @@ class BondSlashingService:
         tx = self._build_slash_tx(bond_id, provider, slash_amount, pending_id=row.id)
         result = await self._submit_slash_tx(tx, row.job_id or row.id)
         if result is None:
-            return self._record_attempt_failure(row, RuntimeError("nonce refused twice"))
+            return self._record_attempt_failure(row, RuntimeError("nonce refused twice")), None
 
         recorded = self._record_slash_result(
             row.job_id,
@@ -950,7 +1042,7 @@ class BondSlashingService:
         # sync Session (sqlmodel)
         self.session.commit()  # ratchet: unawaited-async
         self._post_execute_pending(row)
-        return "executed"
+        return "executed", recorded
 
     def _finish_pending(
         self,

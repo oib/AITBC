@@ -297,7 +297,11 @@ async def test_fraud_executes_immediately_no_pending_row(db_session, slash_env):
         result = await BondSlashingService(db_session).slash(job, SlashingCondition.FRAUD, "fraud")
 
     assert result["slashed"] is True
-    assert _pending_rows(db_session) == []
+    # #4429: the immediate path still submits inline but leaves the durable
+    # EXECUTED marker row — the ambiguous-submit reconcile record.
+    rows = _pending_rows(db_session)
+    assert [r.status for r in rows] == [PendingBondSlashStatus.EXECUTED.value]
+    assert result["pending_id"] == rows[0].id
     db_session.refresh(bond)
     assert bond.amount == Decimal("5")
 
@@ -317,7 +321,8 @@ async def test_kill_switch_restores_immediate_execution(db_session, slash_env, m
         result = await BondSlashingService(db_session).slash(job, SlashingCondition.DOWNTIME, "silent")
 
     assert result["slashed"] is True
-    assert _pending_rows(db_session) == []
+    rows = _pending_rows(db_session)
+    assert [r.status for r in rows] == [PendingBondSlashStatus.EXECUTED.value]
 
 
 @pytest.mark.asyncio
@@ -335,7 +340,8 @@ async def test_zero_window_executes_immediately(db_session, slash_env, monkeypat
         result = await BondSlashingService(db_session).slash(job, SlashingCondition.BAD_RESULT, "bad")
 
     assert result["slashed"] is True
-    assert _pending_rows(db_session) == []
+    rows = _pending_rows(db_session)
+    assert [r.status for r in rows] == [PendingBondSlashStatus.EXECUTED.value]
 
 
 # ---------------------------------------------------------------------------
