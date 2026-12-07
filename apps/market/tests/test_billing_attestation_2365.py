@@ -28,6 +28,7 @@ from decimal import Decimal
 from uuid import uuid4
 
 import pytest
+from aitbc.utils.units import units_to_ait
 from fastapi.testclient import TestClient
 from market_service.domain.market import MarketJob, MarketJobPayment, SoftwareService
 from market_service.services.market_job_sweeper import MarketJobSweeper
@@ -399,6 +400,40 @@ async def test_attested_release_amount_none_for_unpriceable_metrics() -> None:
         assert await attested_release_amount(session, job, payment) is None
 
 
+async def test_attested_release_amount_zero_usage_bills_minimum_unit() -> None:
+    """#4399: eval_count=0 is a priced zero, not 'unpriceable' — the release
+    must bill the minimum compute-unit (the node refuses amount<=0 and
+    sub-unit amounts) and let the change pass refund the lock, not release
+    the full lock to the provider."""
+    job_id, _ = await _seed_job(price="0.0073", payment_amount="1.0")
+    await _record(job_id, {"eval_count": Decimal("0")}, final=True)
+    async with get_session_context() as session:
+        job = await session.get(MarketJob, job_id)
+        payment = await session.get(MarketJobPayment, job.payment_id)
+        assert job is not None and payment is not None
+        billed = await attested_release_amount(session, job, payment)
+        assert billed == units_to_ait(1)
+        assert billed is not None and billed < payment.amount
+
+
+async def test_attested_release_amount_sub_unit_cost_floors_to_one_unit() -> None:
+    """#4399: a positive cost that quantizes below one compute-unit hits the
+    same node-side refusal — floor it at one unit too."""
+    job_id, _ = await _seed_job(
+        service_type="whisper",
+        model="whisper-1",
+        price_unit="per_audio_min",
+        price="0.00000001",
+        payment_amount="1.0",
+    )
+    await _record(job_id, {"duration_minutes": Decimal("1")}, final=True)
+    async with get_session_context() as session:
+        job = await session.get(MarketJob, job_id)
+        payment = await session.get(MarketJobPayment, job.payment_id)
+        assert job is not None and payment is not None
+        assert await attested_release_amount(session, job, payment) == units_to_ait(1)
+
+
 # ---------------------------------------------------------------------------
 # Settlement paths — release_escrow body carries the attested amount
 # ---------------------------------------------------------------------------
@@ -432,6 +467,21 @@ async def test_release_market_job_payment_full_lock_without_attestation() -> Non
         await svc.release_market_job_payment(job_id)
     # No attested billing -> body is None -> the node bills the whole lock.
     assert rpc.calls == [(job_id, None)]
+
+
+async def test_release_market_job_payment_zero_usage_sends_minimum_unit() -> None:
+    """#4399 end-to-end: an eval_count=0 attestation releases one
+    compute-unit, not the full lock and not an amount the node refuses."""
+    job_id, _ = await _seed_job(price="0.0073", payment_amount="1.0")
+    await _record(job_id, {"eval_count": Decimal("0")}, final=True)
+    async with get_session_context() as session:
+        svc = MarketService(session)
+        rpc = _ReleaseStub()
+        svc._rpc_client = rpc  # type: ignore[assignment]
+        out = await svc.release_market_job_payment(job_id)
+    assert out["state"] == "RELEASED"
+    assert len(rpc.calls) == 1
+    assert Decimal(str(rpc.calls[0][1]["amount"])) == units_to_ait(1)
 
 
 async def _age_for_sweep(job_id: str) -> None:

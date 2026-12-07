@@ -15,9 +15,12 @@ which was buyer-tamperable and therefore unusable for partial release
 The attested amount is clamped to the locked payment amount: a provider
 report can only ever reduce the charge below the estimate, never exceed it.
 Anything that cannot be priced (unknown service type, missing metric,
-missing SoftwareService row, non-positive result) returns ``None`` and the
+missing SoftwareService row, negative result) returns ``None`` and the
 caller falls back to the full-lock release — the estimate is the agreed
-ceiling and the provider did serve the work.
+ceiling and the provider did serve the work. A priced cost of zero — an
+``eval_count=0`` attestation — is a real price, not 'unpriceable': the
+release bills the minimum compute-unit and the node's change pass refunds
+the rest (#4399).
 """
 
 from __future__ import annotations
@@ -31,6 +34,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlmodel import col, select
 
 from aitbc.aitbc_logging import get_logger
+from aitbc.utils.units import ait_to_units, units_to_ait
 
 from ...domain.market import MarketJob, MarketJobPayment, SoftwareService
 
@@ -229,7 +233,7 @@ async def attested_release_amount(
         )
         return None
     cost = metered_actual_cost(job.service_type or service.service_type, service.price_unit, price, metrics)
-    if cost is None or not cost.is_finite() or cost <= 0:
+    if cost is None or not cost.is_finite() or cost < 0:
         logger.warning(
             "Job %s attested billing could not be priced (service_type=%s price_unit=%s metrics=%s) — releasing full lock",
             job.id,
@@ -239,6 +243,12 @@ async def attested_release_amount(
         )
         return None
     billed = min(cost, payment.amount)
+    # #4399: the node refuses amount<=0 and sub-unit amounts, so a priced
+    # zero (eval_count=0 attestation) or a cost that quantizes below one
+    # compute-unit cannot go out as-is — bill the minimum unit and let the
+    # change pass refund the remainder instead of releasing the full lock.
+    if ait_to_units(billed) == 0:
+        billed = min(units_to_ait(1), payment.amount)
     logger.info(
         "Job %s attested billing: metrics=%s price=%s/%s -> billed %s AIT (locked %s)",
         job.id,
