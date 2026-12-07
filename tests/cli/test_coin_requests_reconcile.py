@@ -221,6 +221,151 @@ def test_reopening_an_unexecuted_request_is_a_no_op(db, chain) -> None:
         _run("reopen", "--request-id", "req-lost", "--rpc-url", RPC)
 
 
+# --- reopen of a claiming: marker (#4389) ---------------------------------------
+#
+# A claim marker is not a hash: the hub may have signed and submitted a
+# payout that never got its hash recorded. Reopen must run the same
+# chain/mempool scan the service's claim recovery uses before re-arming
+# the request — the old code skipped the check entirely.
+
+GENERATOR = "0xF5A930bBC90c15dB0bbf28f8485D18eEf24c3F43"  # faucet sender
+WALLET = "0xe0383C465aF763F2489B61Ec169bB06E485DAB95"  # db fixture recipient
+NONCE = 7
+
+
+def _claim(age_seconds: float, nonce: int | None = NONCE) -> str:
+    stamped = (datetime.now(UTC) - timedelta(seconds=age_seconds)).isoformat()
+    claim = f"claiming:{stamped}"
+    return f"{claim}:nonce={nonce}" if nonce is not None else claim
+
+
+def _seed_claim(request_id: str, claim: str) -> None:
+    with agent_db.get_db_session() as session:
+        row = session.query(CoinRequest).filter(CoinRequest.id == request_id).first()
+        row.transaction_hash = claim
+
+
+def _mempool_entry() -> dict:
+    """A real /rpc/mempool entry: flat tx body, no tx_hash."""
+    return {
+        "from": GENERATOR,
+        "to": WALLET,
+        "amount": 100,
+        "fee": 10,
+        "nonce": NONCE,
+        "type": "TRANSFER",
+        "signature": "0xsig",
+        "chain_id": "test-chain",
+    }
+
+
+class _FakeTxService:
+    genesis_address = GENERATOR
+    rpc_url = RPC
+
+
+@pytest.fixture
+def claim_chain(monkeypatch):
+    """Point the shared claim scan at a fake faucet service + chain client."""
+    state = {"mempool": [], "sealed": [], "error": None}
+
+    class _Client:
+        def __init__(self, *_a, **_k) -> None:
+            pass
+
+        def get_json(self, path, params=None):
+            if state["error"]:
+                raise state["error"]
+            if path == "/rpc/mempool":
+                return {"transactions": list(state["mempool"])}
+            if path == "/rpc/transactions":
+                return list(state["sealed"])
+            return {}
+
+    monkeypatch.setattr("aitbc.network.AITBCHTTPClient", _Client, raising=False)
+    monkeypatch.setattr("aitbc.crypto.FaucetTransactionService", _FakeTxService, raising=False)
+    return state
+
+
+def test_reopen_refuses_claim_marker_whose_attempt_is_in_mempool(db, claim_chain) -> None:
+    """The claimed nonce+sender+recipient+amount is sitting in the mempool —
+    reopening would sign a second payout for the same request."""
+    claim_chain["mempool"] = [_mempool_entry()]
+    _seed_claim("req-lost", _claim(age_seconds=400))
+
+    with pytest.raises(CLIError, match="Refusing to reopen"):
+        _run("reopen", "--request-id", "req-lost", "--rpc-url", RPC)
+
+    assert _hash_of("req-lost") is not None
+    assert _hash_of("req-lost").startswith("claiming:")
+
+
+def test_reopen_force_clears_claim_marker_with_onchain_attempt(db, claim_chain) -> None:
+    claim_chain["mempool"] = [_mempool_entry()]
+    _seed_claim("req-lost", _claim(age_seconds=400))
+
+    result = _run("reopen", "--request-id", "req-lost", "--rpc-url", RPC, "--force")
+
+    assert "--force given" in result.output
+    assert _hash_of("req-lost") is None
+    with agent_db.get_db_session() as session:
+        row = session.query(CoinRequest).filter(CoinRequest.id == "req-lost").first()
+        assert "on-chain attempt" in (row.audit_log or "")
+
+
+def test_reopen_refuses_claim_marker_when_chain_cannot_be_reached(db, claim_chain) -> None:
+    """An unreachable node must not read as 'the attempt never landed'."""
+    claim_chain["error"] = RuntimeError("connection refused")
+    _seed_claim("req-lost", _claim(age_seconds=400))
+
+    with pytest.raises(CLIError, match="could not confirm"):
+        _run("reopen", "--request-id", "req-lost", "--rpc-url", RPC)
+
+    assert _hash_of("req-lost").startswith("claiming:")
+
+
+def test_reopen_refuses_a_live_claim_marker(db, claim_chain) -> None:
+    """A fresh claim may belong to an execute attempt still in flight."""
+    _seed_claim("req-lost", _claim(age_seconds=10))
+
+    with pytest.raises(CLIError, match="still live"):
+        _run("reopen", "--request-id", "req-lost", "--rpc-url", RPC)
+
+    assert _hash_of("req-lost").startswith("claiming:")
+
+
+def test_reopen_clears_a_stale_claim_marker_with_empty_chain(db, claim_chain) -> None:
+    _seed_claim("req-lost", _claim(age_seconds=400))
+
+    result = _run("reopen", "--request-id", "req-lost", "--rpc-url", RPC)
+
+    assert "Reopened" in result.output
+    assert _hash_of("req-lost") is None
+    with agent_db.get_db_session() as session:
+        row = session.query(CoinRequest).filter(CoinRequest.id == "req-lost").first()
+        assert "stale claim marker" in (row.audit_log or "")
+
+
+def test_reopen_clears_a_stale_bare_claim_marker(db, claim_chain) -> None:
+    """A bare claim was written before signing finished — nothing was ever
+    submitted, so a stale one is safe to clear without a chain scan."""
+    _seed_claim("req-lost", _claim(age_seconds=400, nonce=None))
+
+    result = _run("reopen", "--request-id", "req-lost", "--rpc-url", RPC)
+
+    assert "Reopened" in result.output
+    assert _hash_of("req-lost") is None
+
+
+def test_reopen_refuses_a_live_bare_claim_marker(db, claim_chain) -> None:
+    _seed_claim("req-lost", _claim(age_seconds=10, nonce=None))
+
+    with pytest.raises(CLIError, match="still live"):
+        _run("reopen", "--request-id", "req-lost", "--rpc-url", RPC)
+
+    assert _hash_of("req-lost").startswith("claiming:")
+
+
 def test_created_at_default_is_naive_utc() -> None:
     """SHARED-MODELS-UTCNOW-1 (#1443): the default must stay naive-UTC (the
     expiry queries rely on naive string ordering) but must not use the
