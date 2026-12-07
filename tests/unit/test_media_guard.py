@@ -155,7 +155,8 @@ def test_whisper_probe_opens_with_the_guard_and_the_endpoint_refuses_an_unprobea
     monkeypatch.setattr(mod, "_decode_audio_guarded", lambda path: object())
 
     async def fake_require_job_access(request):
-        return {"job_id": "j"}
+        # #4385: the verified job must name the loaded model.
+        return {"job_id": "j", "model": mod._model_name}
 
     # The whisper gate middleware calls require_job_access(request)
     # directly — a dependency_overrides entry never reaches it (#4258).

@@ -438,7 +438,9 @@ def test_transcribe_reports_duration_minutes_billing(monkeypatch) -> None:
             "X-Job-Id": "job-W1",
         }
     )
-    request.state.whisper_job = {"provider_address": "0xProvider1"}
+    # #4385: the verified job must name the loaded model — a model-less job
+    # is refused before billing is ever reported.
+    request.state.whisper_job = {"provider_address": "0xProvider1", "model": whisper_main._model_name}
     _transcribe(request=request)
     report.assert_awaited_once()
     call = report.await_args
