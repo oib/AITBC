@@ -23,6 +23,10 @@ miners_online_gauge = Gauge(
     "poolhub_miners_online",
     "Number of miners considered online",
 )
+reward_payouts_exhausted_gauge = Gauge(
+    "poolhub_reward_payouts_exhausted",
+    "Reward payout rows parked 'exhausted' — automatic reconcile retries spent, miner unpaid until operator action (#4444)",
+)
 
 
 def render_metrics() -> tuple[str, str]:
@@ -37,3 +41,4 @@ def reset_metrics() -> None:
     match_latency_seconds._count.set(0)  # type: ignore[attr-defined]
     match_latency_seconds._samples = []  # type: ignore[assignment]
     miners_online_gauge._value.set(0)
+    reward_payouts_exhausted_gauge._value.set(0)

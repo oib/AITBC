@@ -192,13 +192,14 @@ class TestResubmitNoncePin:
         with (
             _absent_mempool(),
             _absent_sealed(client),
-            patch.object(client._rpc, "get_nonce", new_callable=AsyncMock) as get_nonce,
+            # #4444 slot proof: sealed 0 <= slot 7 and the slot is
+            # unoccupied — the pin still applies.
+            patch.object(client._rpc, "get_nonce", new_callable=AsyncMock, return_value=0),
             patch.object(client._rpc, "submit_transaction", new_callable=AsyncMock, side_effect=fake_submit),
         ):
             summary = await client.reconcile_payouts(session)
 
         assert summary["paid"] == 1
-        get_nonce.assert_not_awaited()  # pinned — no fresh probe
         assert len(submitted) == 1
         assert submitted[0]["nonce"] == 7
         # Deterministic hash: the pinned resubmit reproduces the ORIGINAL
