@@ -69,6 +69,7 @@ from __future__ import annotations
 import asyncio
 import os as os
 from datetime import UTC, datetime
+from decimal import Decimal
 from typing import NamedTuple as NamedTuple
 
 from sqlmodel import select as select
@@ -450,6 +451,36 @@ def _load_change_candidates(now: datetime) -> tuple[list[_ChangeCandidate], dict
     return candidates, sel
 
 
+async def _locked_refund_leg(
+    job_id: str,
+    buyer_address: str,
+    provider_address: str,
+    amount_ait: Decimal,
+    contract_id: str,
+    authority: str,
+) -> tuple[str | None, str]:
+    """Probe→sign→submit one settlement refund leg under the job's escrow lock (#4405).
+
+    Returns ``(tx_hash, outcome)``: ``submitted``/``failed`` carry the submit
+    result; ``deferred`` means the proposer-mempool guard refused this tick;
+    ``busy`` means a route holds the job's ``escrow_mutation`` lock and the
+    caller should try the next candidate. The lock is what makes the A6c
+    re-probe meaningful: ``_settlement_signing_nonce`` reads sealed *and*
+    mempool state (#781), so a route settlement of the same job can no
+    longer slip a same-window leg between this probe and the POST — the
+    old "sealed-only nonce" rationale for skipping the lock is stale.
+    """
+    try:
+        async with escrow_routes.escrow_mutation(job_id, session_scope):
+            pending = await _proposer_pending_txs()
+            if pending is None or _pending_blocks_authority(pending, authority):
+                return None, "deferred"
+            tx_hash = await escrow_routes._submit_refund_tx(buyer_address, provider_address, amount_ait, job_id, contract_id)
+            return tx_hash, "submitted" if tx_hash else "failed"
+    except escrow_routes.EscrowBusy:
+        return None, "busy"
+
+
 async def _submit_change_candidates(
     candidates: list[_ChangeCandidate], stats: dict[str, int], authority: str, dry_run: bool, now_ts: float
 ) -> None:
@@ -471,26 +502,29 @@ async def _submit_change_candidates(
             )
             stats["dry_run"] += 1
             continue
-        # A6c: re-probe immediately before signing — the earlier check is
-        # a stale snapshot by the time this candidate is reached. The
-        # residual race is a route release landing between this probe and
-        # the POST below; it cannot be closed by a lock around sign+POST
-        # either, because _get_account_nonce reads sealed state only —
-        # a second leg signed while the first is still pending would read
-        # the same sealed nonce and collide anyway. Pending or probe
-        # failure means no authority leg can be signed this tick — done.
-        pending = await _proposer_pending_txs()
-        if pending is None or _pending_blocks_authority(pending, authority):
-            stats["deferred_pending"] += 1
-            return
+        # A6c + #4405: re-probe and submit under the job's escrow_mutation
+        # lock — the earlier pending check is a stale snapshot by signing
+        # time, and the lock serialises this probe→sign→POST window against
+        # a route release/refund of the same job. _settlement_signing_nonce
+        # reads sealed+mempool state, so a concurrent leg is seen and the
+        # second signer takes a fresh nonce rather than colliding.
         contract_id = await escrow_routes._find_contract_id(get_escrow_manager(), cand.job_id)
-        tx_hash = await escrow_routes._submit_refund_tx(
+        tx_hash, outcome = await _locked_refund_leg(
+            cand.job_id,
             cand.buyer_address,
             cand.provider_address,
             units_to_ait(cand.owed_units),
-            cand.job_id,
             contract_id or "",
+            authority,
         )
+        if outcome == "busy":
+            # A route holds this job's lock — a settlement is in flight;
+            # defer and try the next candidate.
+            stats["deferred_pending"] += 1
+            continue
+        if outcome == "deferred":
+            stats["deferred_pending"] += 1
+            return
         if tx_hash:
             _logger.info(
                 "ESCROW change pass submitted job_id=%s owed=%s tx=%s",
@@ -645,20 +679,23 @@ async def _submit_orphan_candidates(
             )
             stats["dry_run"] += 1
             continue
-        # Same re-probe as the change pass (A6c): the pending snapshot is
-        # stale by signing time; a fresh authority/escrow leg in the
-        # proposer mempool means no second settlement leg this tick.
-        pending = await _proposer_pending_txs()
-        if pending is None or _pending_blocks_authority(pending, authority):
-            stats["deferred_pending"] += 1
-            return
-        tx_hash = await escrow_routes._submit_refund_tx(
+        # Same locked re-probe as the change pass (#4405): probe→sign→POST
+        # runs under the job's escrow_mutation so a route settlement of the
+        # same job cannot interleave a same-window leg.
+        tx_hash, outcome = await _locked_refund_leg(
+            cand.job_id,
             cand.buyer_address,
             cand.provider_address,
             units_to_ait(cand.owed_units),
-            cand.job_id,
             "",
+            authority,
         )
+        if outcome == "busy":
+            stats["deferred_pending"] += 1
+            continue
+        if outcome == "deferred":
+            stats["deferred_pending"] += 1
+            return
         if tx_hash:
             _logger.info(
                 "ESCROW orphan-refund pass submitted job_id=%s owed=%s tx=%s",

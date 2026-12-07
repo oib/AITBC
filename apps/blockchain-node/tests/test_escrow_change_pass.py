@@ -819,3 +819,74 @@ def test_unproven_outside_baseline_still_counts(session):
     assert candidates == []
     assert stats["deferred_unproven"] == 1
     assert stats["deferred_unproven_baseline"] == 0
+
+
+# ------------------------------------------------------------ #4405 lock pins
+
+
+@pytest.mark.asyncio
+async def test_refund_submit_runs_under_escrow_mutation(session, monkeypatch):
+    """#4405: probe→sign→submit runs inside the job's escrow_mutation, so a
+    route settlement of the same job cannot interleave a same-window leg."""
+    from aitbc_chain.rpc import escrow_routes
+
+    _metered_chain(session)
+    _row(session)
+    _patch_pass_session(monkeypatch, session)
+    submit = _patch_route(monkeypatch, {JOB: LOCK - RELEASE})
+    monkeypatch.setattr(ess, "_proposer_pending_txs", AsyncMock(return_value=[]))
+
+    real_mutation = escrow_routes.escrow_mutation
+    entered: list[str] = []
+    submits_inside: list[int] = []
+
+    def _spy(job_id, scope):
+        cm = real_mutation(job_id, scope)
+
+        class _Wrap:
+            async def __aenter__(self):
+                result = await cm.__aenter__()
+                entered.append(job_id)
+                return result
+
+            async def __aexit__(self, *exc):
+                submits_inside.append(submit.await_count)
+                return await cm.__aexit__(*exc)
+
+        return _Wrap()
+
+    monkeypatch.setattr(escrow_routes, "escrow_mutation", _spy)
+    stats = await ess._change_pass_once(NOW)
+    assert stats["submitted"] == 1
+    assert entered == [JOB]
+    assert submits_inside == [1]
+
+
+@pytest.mark.asyncio
+async def test_escrow_busy_defers_candidate(session, monkeypatch):
+    """#4405: EscrowBusy (a route settlement holds the job lock) defers the
+    candidate without probing or submitting."""
+    from aitbc_chain.rpc import escrow_routes
+
+    _metered_chain(session)
+    _row(session)
+    _patch_pass_session(monkeypatch, session)
+    submit = _patch_route(monkeypatch, {JOB: LOCK - RELEASE})
+    pending_probe = AsyncMock(return_value=[])
+    monkeypatch.setattr(ess, "_proposer_pending_txs", pending_probe)
+
+    class _Busy:
+        async def __aenter__(self):
+            raise escrow_routes.EscrowBusy(JOB)
+
+        async def __aexit__(self, *exc):
+            return False
+
+    monkeypatch.setattr(escrow_routes, "escrow_mutation", lambda *a, **k: _Busy())
+    stats = await ess._change_pass_once(NOW)
+    assert stats["deferred_pending"] == 1
+    assert stats["submitted"] == 0
+    # The pass-level pending snapshot still runs once; the per-candidate
+    # re-probe inside the lock is what EscrowBusy skips.
+    assert pending_probe.await_count == 1
+    submit.assert_not_awaited()
