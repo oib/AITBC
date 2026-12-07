@@ -43,6 +43,12 @@ class CrossChainTransfer(ChainBase, table=True):
     # _migrate_existing_columns like the GAP-47 columns.
     release_attempts: int = Field(default=0)
     release_last_attempt_at: datetime | None = None
+    # #4460: which release path confirm took — 'legacy' moved the recipient
+    # balance at confirm (a second credit would double-pay), 'block_scoped'
+    # leaves the credit solely in the mempool. NULL on rows confirmed before
+    # the stamp existed; the finalizer falls back to the value-0
+    # BRIDGE_RELEASE anchor row as the legacy signature for those.
+    release_path: str | None = Field(default=None)
 
 
 class CrossChainSwap(ChainBase, table=True):

@@ -84,9 +84,12 @@ def _seed_release_row(
     tx_hash: str = "0x" + "ee" * 32,
     block_height: int | None = 11,
     status: str = "confirmed",
+    value: int = 0,
 ) -> None:
     """A BRIDGE_RELEASE Transaction row naming ``transfer_id`` — the artifact
-    a committed (or sealed) previous attempt leaves behind."""
+    a committed (or sealed) previous attempt leaves behind. ``value`` defaults
+    to the legacy anchor shape (0: the credit already moved at confirm);
+    block-scoped credits persist ``value=release_amount`` at apply."""
     with Session(engine) as session:
         session.add(
             Transaction(
@@ -95,7 +98,7 @@ def _seed_release_row(
                 sender="bridge_release",
                 recipient=RECIPIENT,
                 payload={"type": "BRIDGE_RELEASE", "transfer_id": transfer_id, "amount": AMOUNT},
-                value=0,
+                value=value,
                 fee=0,
                 nonce=0,
                 timestamp=datetime.now(UTC).isoformat(),

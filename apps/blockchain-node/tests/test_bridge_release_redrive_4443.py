@@ -274,6 +274,103 @@ def test_release_rows_still_deduped_after_redrive(bridge, proposer_account, engi
     assert len(_release_rows(engine, transfer_id)) == 1
 
 
+def test_confirm_stamps_block_scoped_release_path(bridge, proposer_account, engine, monkeypatch) -> None:
+    """#4460: confirm records which release path it took — the re-drive
+    guard keys on the record, not the chain's current mode."""
+    transfer_id, proof = _locked_transfer(bridge, proposer_account, engine)
+    mempool = _FakeMempool()
+    _confirm_block_scoped(bridge, transfer_id, proof, monkeypatch, mempool)
+    assert _record(engine, transfer_id).release_path == "block_scoped"
+
+
+def test_confirm_stamps_legacy_release_path(bridge, proposer_account, engine) -> None:
+    """#4460: the legacy confirm stamps 'legacy' — balance already moved."""
+    transfer_id, proof = _locked_transfer(bridge, proposer_account, engine)
+    with patch("aitbc_chain.config.settings.bridge_block_signature_required", False):
+        bridge.confirm_transfer(transfer_id, proof)
+    assert _record(engine, transfer_id).release_path == "legacy"
+
+
+def test_legacy_stamped_release_not_redriven_after_mode_switch(bridge, proposer_account, engine, monkeypatch) -> None:
+    """#4460 auditor scenario: a record confirmed on the LEGACY path (balance
+    already moved) is still 'confirmed' when its anchor row reads rejected —
+    and the chain now runs block-scoped. The record's own release_path must
+    keep it out of the re-drive; the old current-mode check would have
+    re-driven it as a real credit and double-paid."""
+    transfer_id, proof = _locked_transfer(bridge, proposer_account, engine)
+    with patch("aitbc_chain.config.settings.bridge_block_signature_required", False):
+        confirmed = bridge.confirm_transfer(transfer_id, proof)  # legacy: fixture default
+    assert _record(engine, transfer_id).release_path == "legacy"
+    _reject_release_row(engine, str(confirmed.target_tx_hash), transfer_id)
+
+    # The chain has since moved to block-scoped — exactly the auditor's gap.
+    monkeypatch.setattr("aitbc_chain.config.settings.block_scoped_preregistered_transactions", True)
+    redrive_mempool = _FakeMempool()
+    monkeypatch.setattr("aitbc_chain.mempool.get_mempool", lambda: redrive_mempool)
+
+    assert bridge._finalize_confirmed_transfers(TARGET) == 0
+    assert redrive_mempool.added == []
+    record = _record(engine, transfer_id)
+    assert record.status == "confirmed"
+    assert record.release_attempts == 0
+    assert _unsealed_gauge(TARGET) == 1.0
+
+
+def test_unstamped_value0_anchor_not_redriven_under_block_scoped(bridge, proposer_account, engine, monkeypatch) -> None:
+    """#4460: a pre-stamp (release_path NULL) legacy confirm is caught by the
+    value-0 BRIDGE_RELEASE anchor row — the legacy signature, since
+    block-scoped credits persist value=release_amount at apply."""
+    transfer_id, _proof = _locked_transfer(bridge, proposer_account, engine)
+    deterministic = _deterministic_hash(transfer_id)
+    with Session(engine) as session:
+        record = session.get(CrossChainTransfer, transfer_id)
+        assert record is not None
+        record.status = "confirmed"
+        record.target_tx_hash = deterministic
+        record.confirm_time = datetime.now(UTC)
+        # release_path deliberately left NULL — a pre-#4460 row.
+        session.add(record)
+        session.commit()
+    _seed_release_row(engine, transfer_id, tx_hash=deterministic, block_height=None, status="rejected", value=0)
+
+    monkeypatch.setattr("aitbc_chain.config.settings.block_scoped_preregistered_transactions", True)
+    redrive_mempool = _FakeMempool()
+    monkeypatch.setattr("aitbc_chain.mempool.get_mempool", lambda: redrive_mempool)
+
+    assert bridge._finalize_confirmed_transfers(TARGET) == 0
+    assert redrive_mempool.added == []
+    record = _record(engine, transfer_id)
+    assert record.status == "confirmed"
+    assert record.release_attempts == 0
+
+
+def test_unstamped_nonzero_anchor_still_redrives(bridge, proposer_account, engine, monkeypatch) -> None:
+    """#4460 counterpart: a pre-stamp BLOCK-SCOPED record (rejected credit
+    row carries value=release_amount, no legacy signature) must still be
+    re-driven — the guard must not regress the #4443 feature for rows
+    confirmed before the stamp existed."""
+    transfer_id, _proof = _locked_transfer(bridge, proposer_account, engine)
+    deterministic = _deterministic_hash(transfer_id)
+    with Session(engine) as session:
+        record = session.get(CrossChainTransfer, transfer_id)
+        assert record is not None
+        record.status = "confirmed"
+        record.target_tx_hash = deterministic
+        record.confirm_time = datetime.now(UTC)
+        session.add(record)
+        session.commit()
+    _seed_release_row(engine, transfer_id, tx_hash=deterministic, block_height=None, status="rejected", value=5000)
+
+    monkeypatch.setattr("aitbc_chain.config.settings.block_scoped_preregistered_transactions", True)
+    monkeypatch.setattr("aitbc_chain.config.settings.bridge_release_redrive_interval_seconds", 0)
+    redrive_mempool = _FakeMempool()
+    monkeypatch.setattr("aitbc_chain.mempool.get_mempool", lambda: redrive_mempool)
+
+    assert bridge._finalize_confirmed_transfers(TARGET) == 0
+    assert redrive_mempool.added == [deterministic]
+    assert _record(engine, transfer_id).release_attempts == 1
+
+
 def _unsealed_gauge(chain_id: str) -> float:
     safe = f"bridge_transfers_confirmed_unsealed_{chain_id}".replace("-", "_")
     for line in metrics_registry.render_prometheus().splitlines():

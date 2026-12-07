@@ -407,6 +407,13 @@ class BridgeTransferConfirmMixin(BridgeBase):
                     record, transfer_id, proof_hash, release_amount, release_nonce, target_tx_hash, block_scoped
                 )
             record.status = "confirmed"
+            # #4460: stamp the release path on the record itself — the
+            # finalizer's re-drive guard must not depend on the chain's
+            # CURRENT mode, which can differ from the mode this confirm ran
+            # under (a legacy-confirmed record evaluated after the chain
+            # moved to block-scoped would otherwise be re-driven as a real
+            # credit and double-pay).
+            record.release_path = "block_scoped" if block_scoped else "legacy"
             record.target_tx_hash = target_tx_hash
             record.proof_hash = proof_hash
             record.confirm_time = datetime.now(UTC)
