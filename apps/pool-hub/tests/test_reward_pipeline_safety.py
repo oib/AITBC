@@ -332,6 +332,12 @@ class TestReconciliation:
                 new_callable=AsyncMock,
                 return_value=[_sealed_reward_tx("miner-1", 5000, session.default_wallet, "0xfound")],
             ),
+            # #4431: mempool is probed FIRST now — empty pool, then sealed.
+            patch(
+                "aitbc.market.blockchain_rpc.BlockchainRPCClient.get_mempool",
+                new_callable=AsyncMock,
+                return_value=_mempool(),
+            ),
             patch.object(client._rpc, "submit_transaction", new_callable=AsyncMock) as submit,
         ):
             summary = await client.reconcile_payouts(session)
@@ -581,6 +587,12 @@ class TestSealedMatcherRealShape:
                 new_callable=AsyncMock,
                 return_value=[_sealed_reward_tx("miner-1", 5000, session.default_wallet, tx_hash=sealed_hash)],
             ),
+            # #4431: mempool is probed FIRST now — empty pool, then sealed.
+            patch(
+                "aitbc.market.blockchain_rpc.BlockchainRPCClient.get_mempool",
+                new_callable=AsyncMock,
+                return_value=_mempool(),
+            ),
             patch.object(client._rpc, "submit_transaction", new_callable=AsyncMock) as submit,
         ):
             summary = await client.reconcile_payouts(session)
@@ -709,6 +721,12 @@ class TestSealedMatcherRealShape:
                 return_value=_sealed_reward_tx("miner-1", 5000, session.default_wallet, tx_hash=exact_hash),
             ),
             patch.object(client._rpc, "query_transactions", new_callable=AsyncMock) as qt,
+            # #4431: mempool is probed FIRST now — empty pool, then sealed.
+            patch(
+                "aitbc.market.blockchain_rpc.BlockchainRPCClient.get_mempool",
+                new_callable=AsyncMock,
+                return_value=_mempool(),
+            ),
             patch.object(client._rpc, "submit_transaction", new_callable=AsyncMock) as submit,
         ):
             summary = await client.reconcile_payouts(session)
@@ -732,6 +750,12 @@ class TestSealedMatcherRealShape:
 
         with (
             patch.object(client._rpc, "query_transactions", new_callable=AsyncMock, return_value=[tx]),
+            # #4431: mempool is probed FIRST now — empty pool, then sealed.
+            patch(
+                "aitbc.market.blockchain_rpc.BlockchainRPCClient.get_mempool",
+                new_callable=AsyncMock,
+                return_value=_mempool(),
+            ),
             patch.object(client._rpc, "submit_transaction", new_callable=AsyncMock) as submit,
         ):
             summary = await client.reconcile_payouts(session)
