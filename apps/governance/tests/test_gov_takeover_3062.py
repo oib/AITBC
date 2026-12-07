@@ -172,6 +172,30 @@ async def test_supply_failure_leaves_unreachable_quorum() -> None:
         assert "quorum_supply_error" in (proposal.proposal_metadata or {})
 
 
+# #4387: an HTTP-200 supply reply that carries no usable circulating figure
+# must fail closed like a transport error — ``or "0"`` used to store
+# quorum_required = 0, which a single yes vote satisfies.
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "supply",
+    [
+        {"circulating_ait": "0", "height": 1},
+        {"circulating_ait": "-5", "height": 1},
+        {"circulating_ait": "not-a-number", "height": 1},
+        {"circulating_ait": None, "height": 1},
+        {"height": 1},  # key missing entirely
+        "not-a-dict",
+    ],
+)
+async def test_unusable_supply_reply_leaves_unreachable_quorum(supply) -> None:
+    chain = _Chain(supply=supply)
+    async with _svc(chain) as svc:
+        proposal = await _create_proposal(svc)
+        assert proposal.quorum_required == GovernanceService._QUORUM_UNREACHABLE
+        assert proposal.quorum_required != 0
+        assert "quorum_supply_error" in (proposal.proposal_metadata or {})
+
+
 # ------------------------------------------------------- voting power
 
 
