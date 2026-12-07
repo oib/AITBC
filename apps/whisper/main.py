@@ -468,9 +468,15 @@ def _paid_audio_seconds(job: dict[str, Any] | None) -> float | None:
     while decoding 30. The market verify response now carries the locked
     amount and the offer's unit price, so the service can refuse decoded
     audio that costs more than was paid *before* running the model. Returns
-    None when the job cannot price audio per minute (flat-price offers have
-    no underbilling vector) or the fields are absent — older market builds
-    simply keep the previous behaviour.
+    None when the job cannot price audio per minute or the fields are
+    absent — older market builds simply keep the previous behaviour.
+
+    #4385: ``per_audio_min`` is the ONLY duration-metered whisper unit —
+    market ``metered_actual_cost`` and the buyer CLI both bill every other
+    ``price_unit`` as the flat offer price regardless of decoded length, so
+    there is no underbilling vector to bound for them. Refusing those jobs
+    would break legitimate flat-price offers; the bound stays scoped to the
+    one unit where decoded seconds can exceed what was paid.
     """
     job = job or {}
     if job.get("price_unit") != "per_audio_min":
@@ -614,16 +620,25 @@ def _model_binding_error(job: dict[str, Any] | None, form_model: str | None) -> 
     verified model must be the model this instance actually loaded, and a
     caller-supplied ``model`` field must agree with it — the same binding
     ollama_gate applies (APIGW-OLLAMA-DEPTH2-1, #1613). Returns the refusal
-    detail, or None when the request may proceed. Jobs minted before the
-    market verify response carried ``model`` have nothing to bind against;
-    a form ``model`` claiming anything but the loaded model is still
-    refused rather than silently swapped."""
-    paid_model = (job or {}).get("model")
-    if paid_model and form_model and form_model != paid_model:
+    detail, or None when the request may proceed.
+
+    #4385: fail closed when the verified job names no model — the same rule
+    ollama_gate adopted in #4042. The market resolves ``model`` from the
+    offer's SoftwareService row, so a missing value means the offer could
+    not be resolved and there is nothing honest to bind against; previously
+    ``requested = paid_model or form_model`` let a model-less token run
+    whatever the form claimed at the offer's price. ``job`` itself is None
+    only for direct/test invocations that bypass the auth middleware —
+    production /transcribe always carries the verified job."""
+    if job is None:
+        return None
+    paid_model = job.get("model")
+    if not isinstance(paid_model, str) or not paid_model:
+        return "paid job does not name a model"
+    if form_model and form_model != paid_model:
         return "model does not match the paid job"
-    requested = paid_model or form_model
-    if requested and requested != _model_name:
-        return f"model '{requested}' is not served by this instance (loaded: '{_model_name}')"
+    if paid_model != _model_name:
+        return f"model '{paid_model}' is not served by this instance (loaded: '{_model_name}')"
     return None
 
 

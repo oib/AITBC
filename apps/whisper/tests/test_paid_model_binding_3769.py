@@ -38,11 +38,15 @@ def test_binding_helper_matrix(monkeypatch):
     # form model contradicts the paid job -> refused
     err = whisper._model_binding_error({"model": "base"}, "large-v3")  # noqa: SLF001
     assert err == "model does not match the paid job"
-    # legacy job without a model: form model must still match the loaded one
-    assert whisper._model_binding_error({}, "base") is None  # noqa: SLF001
-    err = whisper._model_binding_error({}, "large-v3")  # noqa: SLF001
-    assert err and "large-v3" in err
-    # nothing requested at all -> serve the loaded model
+    # #4385: a verified job that names no model fails closed — the same rule
+    # ollama_gate adopted in #4042; previously the form model decided alone.
+    for job in ({}, {"model": None}, {"model": ""}, {"model": 7}):
+        err = whisper._model_binding_error(job, "base")  # noqa: SLF001
+        assert err == "paid job does not name a model"
+        err = whisper._model_binding_error(job, None)  # noqa: SLF001
+        assert err == "paid job does not name a model"
+    # nothing requested at all (no verified job — direct/test path) -> serve
+    # the loaded model
     assert whisper._model_binding_error(None, None) is None  # noqa: SLF001
 
 
@@ -84,6 +88,15 @@ def test_paid_model_mismatch_refused_before_spool(monkeypatch):
     with pytest.raises(HTTPException) as ei:
         _call(monkeypatch, job={"model": "large-v3"})
     assert ei.value.status_code == 403
+
+
+def test_model_less_paid_job_refused_before_spool(monkeypatch):
+    """#4385: a verified job carrying no model is refused — the offer could
+    not be resolved, so there is nothing honest to bind against."""
+    with pytest.raises(HTTPException) as ei:
+        _call(monkeypatch, job={"provider_address": "0xP"})
+    assert ei.value.status_code == 403
+    assert "does not name a model" in ei.value.detail
 
 
 def test_deterministic_and_seed_refused_loudly(monkeypatch):
