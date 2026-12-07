@@ -198,13 +198,15 @@ def _provider_binding_blocks_dispatch(
 ) -> str | None:
     """Return why this miner must not take this job, or None if it may.
 
-    Only escrowed jobs carry a payee to protect. Unpriced work has none, and every
-    other payment state is already refused by :func:`_payment_blocks_dispatch`.
+    Only payments in a dispatchable state (``escrowed``/``confirmed`` —
+    #3070 made confirmed EVM rentals dispatchable) carry a payee to
+    protect. Unpriced work has none, and every other payment state is
+    already refused by :func:`_payment_blocks_dispatch`.
     """
     if not _PROVIDER_BINDING_REQUIRE:
         return None
     payment = payment if payment is not None else (session.get(JobPayment, job.payment_id) if job.payment_id else None)
-    if not job.payment_id or payment is None or payment.status != "escrowed":
+    if not job.payment_id or payment is None or payment.status not in _PAYMENT_DISPATCHABLE_STATES:
         return None
     provider = (payment.meta_data or {}).get("provider_address")
     if not provider:
