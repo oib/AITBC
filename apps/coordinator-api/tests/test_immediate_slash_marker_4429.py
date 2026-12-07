@@ -214,8 +214,21 @@ async def test_fraud_ambiguous_submit_leaves_executing_marker(db_session, slash_
     }
     monkeypatch.setattr(BlockchainService, "get_bond", lambda self, bond_id: chain_record)
     with patch(f"{SLASH_MODULE}.AITBCHTTPClient") as mock_client2:
+        client2 = mock_client2.return_value
+        # #4447: the reclaim proves the landing via this row's own sealed
+        # BOND_SLASH (payload pending_id) — the tagged tx is that proof.
+        client2.get_json.return_value = [
+            {
+                "tx_hash": "0xlanded",
+                "type": "BOND_SLASH",
+                "status": "confirmed",
+                "block_height": 100,
+                "payload": {"bond_id": "bond-test", "pending_id": row.id},
+            }
+        ]
+        client2.get.return_value = {"transactions": []}
         counts = await BondSlashingService(db_session).execute_due_pending()
-        mock_client2.assert_not_called()
+        client2.post.assert_not_called()
     assert counts["reconciled"] == 1
     row = _pending_rows(db_session)[0]
     assert row.status == PendingBondSlashStatus.EXECUTED.value

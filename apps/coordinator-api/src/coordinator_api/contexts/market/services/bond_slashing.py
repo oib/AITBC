@@ -23,6 +23,7 @@ from aitbc.crypto.signature_recovery import canonical_address
 from aitbc.exceptions import AITBCError, AmbiguousRequestError, NetworkError
 from aitbc.network import AITBCHTTPClient
 from aitbc.utils.chain_id import resolve_chain_id
+from aitbc.utils.tx_status import tx_sealed_for_money
 from aitbc.utils.units import ait_to_units
 from sqlalchemy import update as sa_update
 from sqlalchemy.exc import IntegrityError
@@ -79,6 +80,10 @@ _OPS_ERRORS: tuple[type[BaseException], ...] = (
 _slash_nonce: int | None = None
 _slash_nonce_lock = asyncio.Lock()
 _MEMPOOL_PROBE_LIMIT = 100
+# #4447: the reclaim's sealed-tx scan is sender+type scoped, so a small
+# window suffices — slash txs are rare and newest-first ordering keeps the
+# row's own submit near the head. A full window is "cannot tell".
+_SEALED_SLASH_SCAN_LIMIT = 100
 
 
 def _is_nonce_refusal(exc: Exception) -> bool:
@@ -1159,10 +1164,27 @@ class BondSlashingService:
         except _OPS_ERRORS as e:
             logger.warning("Chain point-read failed reconciling pending slash %s: %s", row.id, e)
             return "skipped"
-        if self._chain_shows_slash(chain, row):
-            observed = ""
+        # #4447: the bond-level heuristics in _chain_shows_slash (amount
+        # drop, recorded slash hash) are satisfied by ANY slash on the bond —
+        # a 10% downtime sibling landing after this row's ambiguous 50%
+        # fraud submit used to mark the fraud row EXECUTED though its own
+        # tx never reached the chain. Match this row's own sealed BOND_SLASH
+        # by payload pending_id first (sender+type query); the heuristic
+        # survives only when an UNTAGGED legacy tx could be this row's.
+        scan = await run_in_threadpool(self._sealed_slash_scan, row)
+        if scan is None:
+            logger.info(
+                "Pending slash %s sealed-tx scan inconclusive; staying executing for the next reclaim",
+                row.id,
+            )
+            return "skipped"
+        observed = str(scan.get("own_hash") or "")
+        landed = bool(observed)
+        if not landed and scan.get("untagged_for_bond") and self._chain_shows_slash(chain, row):
+            landed = True
             if isinstance(chain, dict):
                 observed = str(chain.get("slashed_tx_hash") or "")
+        if landed:
             now = utcnow()
             result = self.session.execute(
                 sa_update(PendingBondSlash)
@@ -1209,6 +1231,62 @@ class BondSlashingService:
             self.session.commit()  # ratchet: unawaited-async
             return "retried"
         return "skipped"
+
+    def _sealed_slash_scan(self, row: PendingBondSlash) -> dict[str, Any] | None:
+        """Scan the slash authority's sealed ``BOND_SLASH`` txs for THIS row.
+
+        Returns ``{"own_hash": str | None, "untagged_for_bond": bool}`` —
+        ``own_hash`` is the tx_hash of a sealed tx whose payload carries
+        this row's ``pending_id`` (#4207 per-violation identity); a sibling
+        row's tagged tx never satisfies it. ``untagged_for_bond`` marks a
+        sealed tx with no ``pending_id`` that matches this row's bond (and
+        amount when computable) — the only shape the legacy amount-drop
+        heuristic may still claim. ``None`` means "cannot tell" (probe
+        failure or a full window): the caller keeps the row executing
+        rather than resubmit on a guess.
+        """
+        try:
+            client = AITBCHTTPClient(timeout=5.0)
+            # /rpc/transactions answers a bare list — get_json, not get
+            # (which raises TypeError on array bodies).
+            txs = client.get_json(
+                f"{self.blockchain_rpc_url}/rpc/transactions",
+                params={
+                    "chain_id": self.chain_id,
+                    "transaction_type": "BOND_SLASH",
+                    "sender": self.slash_authority,
+                    "limit": _SEALED_SLASH_SCAN_LIMIT,
+                },
+            )
+        except (AITBCError, AttributeError, TypeError, ValueError) as e:
+            logger.warning("Sealed slash scan failed reconciling pending slash %s: %s", row.id, e)
+            return None
+        if not isinstance(txs, list) or len(txs) >= _SEALED_SLASH_SCAN_LIMIT:
+            return None
+        expected_amount = ait_to_units(row.slash_amount_units) if row.slash_amount_units else None
+        own_hash: str | None = None
+        untagged_for_bond = False
+        for tx in txs:
+            if not isinstance(tx, dict):
+                continue
+            # A sealed-but-reverted apply (status='failed' with a height) or
+            # an admission 'rejected' row moved no value — only a confirmed
+            # seal can be this row's slash.
+            if not tx_sealed_for_money(tx):
+                continue
+            payload = tx.get("payload") or {}
+            tag = str(payload.get("pending_id") or "")
+            if tag:
+                if tag == row.id and own_hash is None:
+                    own_hash = str(tx.get("tx_hash") or "") or None
+                continue
+            # Untagged legacy tx: bond + slash amount is the best identity.
+            if str(payload.get("bond_id") or "") != row.bond_id:
+                continue
+            if expected_amount is not None and payload.get("amount") != expected_amount:
+                continue
+            untagged_for_bond = True
+        return {"own_hash": own_hash, "untagged_for_bond": untagged_for_bond}
 
     def _mempool_shows_pending_slash(self, row: PendingBondSlash) -> bool:
         """True when the signer's mempool still holds THIS row's BOND_SLASH.
