@@ -145,9 +145,19 @@ async def _execute_request(
 
 
 async def _mark_request_status(
-    request_id: str, status: str, started_at: datetime | None = None, error: str | None = None
+    request_id: str,
+    status: str,
+    started_at: datetime | None = None,
+    error: str | None = None,
+    from_statuses: tuple[str, ...] = _REQUEST_ACTIVE_STATUSES,
 ) -> bool:
-    """Conditionally update the status of a compute request (#1811 CAS)."""
+    """Conditionally update the status of a compute request (#1811 CAS).
+
+    ``from_statuses`` is the set of states the row must currently be in for
+    the write to land — the terminal markers keep the active pair, while the
+    worker's queued->running claim passes ``("queued",)`` so a row already
+    claimed or cancelled loses (#4403).
+    """
     values: dict[str, Any] = {"status": status, "updated_at": datetime.now(UTC)}
     if started_at is not None:
         values["started_at"] = started_at
@@ -159,7 +169,7 @@ async def _mark_request_status(
             update(ComputeRequest)
             .where(
                 col(ComputeRequest.request_id) == request_id,
-                col(ComputeRequest.status).in_(_REQUEST_ACTIVE_STATUSES),
+                col(ComputeRequest.status).in_(from_statuses),
             )
             .values(**values)
             .execution_options(synchronize_session=False)
@@ -184,47 +194,50 @@ async def _mark_request_status(
 
 async def _execute_and_store(request_id: str) -> None:
     """Execute a queued request and persist the result."""
+    # #4403: claim with the same conditional UPDATE the #1811 terminal
+    # markers use, restricted to "queued" — a cancel (or a second worker)
+    # committed between the queue poll and now wins, and this call stops
+    # instead of overwriting the terminal state and running anyway.
+    if not await _mark_request_status(request_id, "running", started_at=datetime.now(UTC), from_statuses=("queued",)):
+        return
+
     async with get_session() as session:
         result = await session.execute(select(ComputeRequest).where(ComputeRequest.request_id == request_id))
         request = result.scalar_one_or_none()
         if request is None:
-            logger.warning("Request %s not found", request_id)
+            logger.warning("Request %s not found after claim", request_id)
             return
-        if request.status != "queued":
-            return
-
-        request.status = "running"
-        request.started_at = datetime.now(UTC)
-        request.updated_at = datetime.now(UTC)
-        await session.commit()
-        # Keep the ORM object attached while we execute so attribute access works.
-        await session.refresh(request)
 
         output_data, metrics, _execution_time, success, error = await _execute_request(request)
 
         # A cancel may have landed while the request executed: cancel_compute_
-        # request commits "cancelled" from another session, so re-read the row
-        # before overwriting its terminal status. The ComputeResult is still
-        # stored — get_compute_result does not consult request status.
-        await session.refresh(request)
-        if request.status != "running":
-            logger.info(
-                "Compute request %s finished but was %s meanwhile; keeping that status",
-                request_id,
-                request.status,
-            )
-        else:
-            request.completed_at = datetime.now(UTC)
-            request.updated_at = datetime.now(UTC)
-            if success:
-                request.status = "completed"
-                request.error = None
-            else:
-                request.status = "failed"
-                request.error = error
-
-        result_status = "completed" if success else "failed"
+        # request commits "cancelled" from another session. The terminal write
+        # is itself conditional (#4403) — status='running' in the WHERE means a
+        # cancel committed before this UPDATE keeps its state. The
+        # ComputeResult is still stored — get_compute_result does not consult
+        # request status.
         now = datetime.now(UTC)
+        result_status = "completed" if success else "failed"
+        status_update = await session.execute(
+            update(ComputeRequest)
+            .where(
+                col(ComputeRequest.request_id) == request_id,
+                col(ComputeRequest.status) == "running",
+            )
+            .values(
+                status=result_status,
+                completed_at=now,
+                updated_at=now,
+                error=None if success else error,
+            )
+            .execution_options(synchronize_session=False)
+        )
+        if getattr(status_update, "rowcount", 0) != 1:
+            logger.info(
+                "Compute request %s finished but was cancelled meanwhile; keeping that status",
+                request_id,
+            )
+
         compute_result = ComputeResult(
             result_id=f"res_{uuid4().hex[:8]}",
             request_id=request_id,
