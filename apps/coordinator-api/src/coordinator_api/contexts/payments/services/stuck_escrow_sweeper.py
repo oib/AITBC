@@ -91,9 +91,14 @@ REFUND_SKIPPED_NEVER_SEALED = "escrow_lock_never_sealed"
 # per sweep; the Prometheus counter still ticks on every refusal.
 META_SETTLEMENT_UNDERFUNDED_AT = "settlement_wallet_underfunded_at"
 
-# How many pending transactions the mempool probe asks for. A full page means
-# the lock could sit beyond it, so the probe cannot call the lock absent.
-_MEMPOOL_PROBE_LIMIT = 1000
+# How many pending transactions the mempool probe asks for — the node clamps
+# ``limit`` to 500, so a larger ask can NEVER fill the page and the "page
+# full" guard below would be dead code: a lock sitting past the first 500
+# entries would read as absent and the sweeper would demote a live escrow
+# (#4445 — the #4432 variant the escrow-route fix missed). When the payment
+# carries the buyer address the probe is ``sender=``-scoped, so the page
+# covers that sender's pending txs instead of the whole mempool's head.
+_MEMPOOL_PROBE_LIMIT = 500
 
 LOCK_SEALED = "sealed"
 LOCK_IN_MEMPOOL = "mempool"
@@ -388,7 +393,10 @@ class StuckEscrowSweeper:
             logger.debug("Refund for job %s still deferred by 425 after %.0fs", job.id, waited)
             return "deferred"
         try:
-            presence, lock_hash = await self._lock_presence(job.id)
+            # #4445: scope the mempool page to the lock's signer when the
+            # payment recorded the buyer — the page then covers this
+            # sender's pending txs, not just the mempool's first 500.
+            presence, lock_hash = await self._lock_presence(job.id, sender=meta.get("buyer_address"))
         except _OPS_ERRORS as e:
             logger.warning(
                 "Could not tell where the escrow lock for job %s is; keeping payment %s held: %s",
@@ -485,11 +493,14 @@ class StuckEscrowSweeper:
         session.commit()
         return True
 
-    async def _lock_presence(self, job_id: str) -> tuple[str, str | None]:
+    async def _lock_presence(self, job_id: str, *, sender: str | None = None) -> tuple[str, str | None]:
         """Where the node holds the job's ESCROW_LOCK, and the lock hash it records.
 
         Returns ("sealed" | "mempool" | "absent", hash or None). Raises when
         the node cannot answer, so "could not tell" is never read as "absent".
+        ``sender`` scopes the mempool page to the lock's signer (the buyer)
+        when the payment carries the address — the node filters before
+        slicing, so the bounded page still covers this sender's entries.
         """
         rpc_url = settings.blockchain_rpc_url.rstrip("/")
         client = AsyncAITBCHTTPClient(timeout=10.0, api_key=settings.blockchain_rpc_api_key)
@@ -498,7 +509,10 @@ class StuckEscrowSweeper:
         # No chain_id: the node then reads its own chain, the one the lock was
         # submitted to; a mismatched id would filter everything out and read
         # as "absent". The route has no job filter and no tx hash per entry.
-        pending = await client.get_json(f"{rpc_url}/rpc/mempool?limit={_MEMPOOL_PROBE_LIMIT}")
+        query = f"limit={_MEMPOOL_PROBE_LIMIT}"
+        if isinstance(sender, str) and sender:
+            query += f"&sender={sender}"
+        pending = await client.get_json(f"{rpc_url}/rpc/mempool?{query}")
         if (
             not isinstance(pending, dict)
             or pending.get("success") is False
