@@ -27,7 +27,7 @@ Inverted index: each `V9_METRIC_KNOWN_TX_TYPES` record type → the
 | `EXCHANGE` | [test_commands_exchange_island.py](../../tests/cli/test_commands_exchange_island.py), [test_website_explorer_legend.py](../../tests/unit/test_website_explorer_legend.py), [test_website_layout_375.py](../../tests/unit/test_website_layout_375.py) |
 | `GOVERNANCE_EXECUTE` | [test_governance_sdk.py](../../tests/unit/test_governance_sdk.py), [test_governance_types.py](../../tests/unit/test_governance_types.py) |
 | `GOVERNANCE_PROPOSE` | [test_governance_sdk.py](../../tests/unit/test_governance_sdk.py), [test_governance_types.py](../../tests/unit/test_governance_types.py), [test_v9_type_coverage_replay.py](../../tests/unit/test_v9_type_coverage_replay.py) |
-| `GOVERNANCE_VOTE` | [test_governance_sdk.py](../../tests/unit/test_governance_sdk.py), [test_governance_types.py](../../tests/unit/test_governance_types.py), [test_v9_type_coverage_replay.py](../../tests/unit/test_v9_type_coverage_replay.py) |
+| `GOVERNANCE_VOTE` | [test_nonce_strict_4406.py](../../tests/cli/test_nonce_strict_4406.py), [test_governance_sdk.py](../../tests/unit/test_governance_sdk.py), [test_governance_types.py](../../tests/unit/test_governance_types.py), [test_v9_type_coverage_replay.py](../../tests/unit/test_v9_type_coverage_replay.py) |
 | `GPU_ALLOCATE` | [test_gpu_caller_relays.py](../../tests/test_gpu_caller_relays.py), [test_v9_type_coverage_replay.py](../../tests/unit/test_v9_type_coverage_replay.py) |
 | `GPU_DEALLOCATE` | [test_commands_gpu_resources.py](../../tests/cli/test_commands_gpu_resources.py) |
 | `GPU_DEREGISTER` | [test_commands_gpu_resources.py](../../tests/cli/test_commands_gpu_resources.py) |
