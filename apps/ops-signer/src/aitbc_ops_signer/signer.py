@@ -182,6 +182,20 @@ def _http_rejection_status(exc: BaseException) -> int | None:
     return None
 
 
+def _has_ambiguous_cause(exc: BaseException) -> bool:
+    """Whether ``exc`` carries an AmbiguousRequestError anywhere in its
+    cause chain — the same rule ``server._may_have_sent`` uses: only a
+    post-send failure with a lost answer may have taken the nonce slot.
+    Everything else is a definite refusal and the slot was never offered.
+    """
+    seen: BaseException | None = exc
+    while seen is not None:
+        if isinstance(seen, AmbiguousRequestError):
+            return True
+        seen = seen.__cause__ or seen.__context__
+    return False
+
+
 @dataclass
 class Signer:
     config: Config
@@ -219,7 +233,6 @@ class Signer:
             # has not advanced the confirmed nonce yet, so the account
             # nonce alone would hand this payment the same slot (#3495).
             nonce = max(fetch_nonce(http, sender), self._next_nonce or 0)
-            self._next_nonce = nonce + 1
             tx = build_transfer(
                 chain_id=chain_id,
                 sender=sender,
@@ -229,9 +242,21 @@ class Signer:
                 fee_units=self.config.fee_units,
             )
             sign_transaction(tx, key)
+            # The counter advances only once a signed tx is actually about
+            # to be offered — a signing/build failure above never took a
+            # slot. prev_next_nonce is the rollback point for a definite
+            # refusal below (#4435).
+            prev_next_nonce = self._next_nonce
+            self._next_nonce = nonce + 1
             try:
                 result = http.post("/rpc/transaction", json=tx)
             except Exception as e:
+                if not _has_ambiguous_cause(e):
+                    # Definite refusal (node 4xx, pre-send transport
+                    # error): the nonce slot was never offered, so roll
+                    # back — otherwise every later payment signs past a
+                    # gap the chain cannot seal through until restart.
+                    self._next_nonce = prev_next_nonce
                 status = _http_rejection_status(e)
                 if status is not None and 400 <= status < 500:
                     raise SubmissionRejected(f"node refused transaction (HTTP {status})") from e
