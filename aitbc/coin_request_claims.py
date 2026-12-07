@@ -212,6 +212,11 @@ def _scan_entries(
     return None
 
 
+# #4426: the mempool listing is fee-sorted top-N capped at 500 — a full
+# window is "cannot tell", never "absent".
+_MEMPOOL_SCAN_LIMIT = 500
+
+
 def scan_claimed_attempt_on_chain(
     request_id: str,
     nonce: int,
@@ -255,10 +260,21 @@ def scan_claimed_attempt_on_chain(
             return "keep"
         client = AITBCHTTPClient(base_url=rpc_url or tx_service.rpc_url, timeout=15)
         found = None
-        mempool_resp = client.get_json("/rpc/mempool", params={"limit": 500})
+        # #4426: scope the listing to the payout sender BEFORE the limit
+        # slice (#4216) — the fee-desc top-N could push a low-fee faucet
+        # payout past the cut and the scan would read "absent". Older nodes
+        # ignore ``sender``; the full-window check below covers that case.
+        mempool_resp = client.get_json("/rpc/mempool", params={"limit": _MEMPOOL_SCAN_LIMIT, "sender": genesis})
         pending = mempool_resp.get("transactions", []) if isinstance(mempool_resp, dict) else []
         found = _scan_entries(pending, nonce, genesis, recipient, request_id, amount, compute=True)
         if found == "keep":
+            return "keep"
+        if found is None and len(pending) >= _MEMPOOL_SCAN_LIMIT:
+            # A window this full cannot prove absence — the matching entry
+            # may sit past the fee-sorted cut (or an old node ignored
+            # sender= and returned the global top-N). "keep" so the claim
+            # survives for reconcile instead of releasing into a second
+            # payment (#4426).
             return "keep"
         if found is None:
             sealed = client.get_json("/rpc/transactions", params={"sender": genesis, "recipient": recipient})
