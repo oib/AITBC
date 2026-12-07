@@ -290,6 +290,46 @@ class BridgeTransferConfirmMixin(BridgeBase):
         except (SQLAlchemyError, OSError):
             logger.exception("Failed to update source-chain bridge record for %s", transfer_id)
 
+    def _release_credit_admitted(self, session: Any, target_chain: str, transfer_id: str) -> bool:
+        """#4430: True when this transfer's ``BRIDGE_RELEASE`` is already
+        admitted — a ``Transaction`` row (sealed or preregistered, any
+        ``block_height``) or a pending mempool entry.
+
+        The dedup is on ``transfer_id`` inside the payload, not on
+        ``tx_hash``: a credit minted under a different hash (pre-#4430
+        time-based hashes, a foreign relayer's confirm) still counts, so a
+        retry can never mint a second credit for the same transfer.
+        """
+        tid_col = Transaction.payload["transfer_id"].as_string()
+        row = session.exec(
+            select(Transaction.id).where(
+                Transaction.chain_id == target_chain,
+                Transaction.type == "BRIDGE_RELEASE",
+                tid_col == transfer_id,
+            )
+        ).first()
+        if row is not None:
+            return True
+        try:
+            from ..mempool import get_mempool
+
+            mempool = get_mempool()
+            for entry in mempool.list_transactions(chain_id=target_chain):
+                content = getattr(entry, "content", None)
+                if not isinstance(content, dict):
+                    continue
+                payload = content.get("payload")
+                if not isinstance(payload, dict):
+                    payload = content
+                if content.get("type") == "BRIDGE_RELEASE" and payload.get("transfer_id") == transfer_id:
+                    return True
+        except _OPS_ERRORS:
+            # The deterministic hash still dedups our own retry via
+            # mempool.add's tx_hash check — a mempool read failure must not
+            # stall confirms on the legacy path, which never touches it.
+            logger.debug("Mempool release-dedup probe failed for %s", transfer_id, exc_info=True)
+        return False
+
     def confirm_transfer(self, transfer_id: str, proof: dict[str, Any]) -> BridgeTransfer:
         """
         Confirm a cross-chain transfer on target chain.
@@ -325,14 +365,29 @@ class BridgeTransferConfirmMixin(BridgeBase):
             # differs from the locked amount; plain bridges release `amount`.
             release_amount = record.release_amount if record.release_amount is not None else record.amount
             block_scoped = block_scoped_preregistered_for_next_block(session, target_chain)
-            release_nonce = self._release_nonce_for_mode(session, record, release_amount, block_scoped)
-            target_tx_hash = hashlib.sha256(f"{transfer_id}:{record.target_chain}:{int(time.time())}".encode()).hexdigest()
-            self._apply_legacy_release_row(
-                session, record, transfer_id, proof_hash, release_amount, release_nonce, target_tx_hash, block_scoped
-            )
-            self._submit_release_mempool_credit(
-                record, transfer_id, proof_hash, release_amount, release_nonce, target_tx_hash, block_scoped
-            )
+            # #4430: the credit hash is deterministic per transfer — the old
+            # int(time.time()) salt made every retry mint a NEW hash that
+            # nothing deduped, so a retry after a failed commit or kill
+            # credited the recipient twice.
+            target_tx_hash = hashlib.sha256(f"{transfer_id}:{record.target_chain}".encode()).hexdigest()
+            if self._release_credit_admitted(session, target_chain, transfer_id):
+                # A previous attempt already admitted this transfer's release
+                # (sealed row, preregistered credit, or pending mempool
+                # entry) — finalize the bookkeeping only; re-crediting
+                # double-pays.
+                logger.info(
+                    "Bridge release for %s already admitted on %s — finalizing record only",
+                    transfer_id[:16],
+                    target_chain,
+                )
+            else:
+                release_nonce = self._release_nonce_for_mode(session, record, release_amount, block_scoped)
+                self._apply_legacy_release_row(
+                    session, record, transfer_id, proof_hash, release_amount, release_nonce, target_tx_hash, block_scoped
+                )
+                self._submit_release_mempool_credit(
+                    record, transfer_id, proof_hash, release_amount, release_nonce, target_tx_hash, block_scoped
+                )
             record.status = "confirmed"
             record.target_tx_hash = target_tx_hash
             record.proof_hash = proof_hash
