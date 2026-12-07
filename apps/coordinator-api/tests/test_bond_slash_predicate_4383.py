@@ -110,7 +110,9 @@ def test_threshold_forced_job_requires_bond(db_session):
     """payment_amount >= COORDINATOR_BOND_HIGH_VALUE_THRESHOLD (default 10)
     forces a bond at dispatch even with no constraint flag."""
     job = _job(db_session, payment_amount="50")
-    assert "bond_required" not in (job.constraints or {})
+    # create_job serializes the full constraint record — the flag is present
+    # but False, which is exactly what the old flag-only slash check read.
+    assert not (job.constraints or {}).get("bond_required")
     assert bond_required_for_job(db_session, job)
     assert _job_bond_required(db_session, job)
 
