@@ -137,6 +137,14 @@ def _get_log_level() -> int:
     return getattr(logging, os.getenv("LOG_LEVEL", "INFO").upper())  # type: ignore[no-any-return]
 
 
+_DEPLOYED_LOG_ROOT = "/var/log/aitbc"
+
+
+def _is_deployed_log_root(path: Path) -> bool:
+    real = os.path.realpath(path)
+    return real == _DEPLOYED_LOG_ROOT or real.startswith(_DEPLOYED_LOG_ROOT + os.sep)
+
+
 def _get_log_file_path(service_name: str) -> Path | None:
     """Resolve the rotating log file for a service, or None if it is unusable.
 
@@ -155,6 +163,15 @@ def _get_log_file_path(service_name: str) -> Path | None:
     # Refuse relative/placeholder env values to avoid writing a log tree into
     # whatever directory happens to be the current working directory.
     if not log_path.is_absolute():
+        return None
+    # #4451: under pytest, never create files inside the deployed log tree.
+    # Suites that run as root on live nodes otherwise leave root-owned
+    # <service>/<service>.log files the aitbc units can no longer write (they
+    # then fall back to the 1-day journal). This must run before mkdir — the
+    # damage was the directory/file creation itself, not the handler. Tests
+    # that exercise file logging point LOG_DIR at tmp_path, which is not
+    # under /var/log/aitbc.
+    if os.environ.get("PYTEST_VERSION") and _is_deployed_log_root(log_path):
         return None
     service_path = log_path / service_name
     try:
