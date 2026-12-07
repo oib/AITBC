@@ -98,6 +98,7 @@ cd /opt/aitbc && PYTHONPATH=apps/bridge-monitor/src venv/bin/python -m bridge_mo
 | `BRIDGE_HEAD_STALL_SECONDS` | `600` | alert when the ETH endpoint keeps serving the same head (stale LB backend) — deposits sealing on-chain are then not being scanned |
 | `ETH_RPC_TIMEOUT` | `10` | per-request timeout (seconds) for the Ethereum RPC provider |
 | `AIT_USD_FIXED_PRICE` | unset | pins the AIT/USD quote (oracle bypass) |
+| `BRIDGE_PRICE_MAX_AGE` | `7200` | max oracle-feed age (seconds) payout pricing accepts — a staler feed defers the deposit to `PENDING_RETRY` like an oracle outage (same gate as the wallet lanes, #3316/#4396) |
 | `BLOCKCHAIN_RPC_URL` | `http://127.0.0.1:8202` | node RPC — balance, nonce, and submit all share this endpoint |
 | `BRIDGE_MONITOR_ENV` | `/etc/aitbc/aitbc-bridge-monitor.env` | env file loaded by `admin.py` |
 | `BRIDGE_DEPOSITS_DB` | unset | absolute ledger path override; unset resolves `DATA_DIR/data/bridge_deposits.db`. An empty or whitespace-only value is treated as unset. Set for every consumer or none — a consumer left on the old path silently creates an empty ledger |

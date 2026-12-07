@@ -9,6 +9,7 @@ Covers:
 
 import os
 import sys
+import time
 from decimal import ROUND_HALF_UP, Decimal
 from unittest.mock import MagicMock, patch
 
@@ -2787,6 +2788,69 @@ class TestOraclePriceValidation2825:
         with patch.object(monitor.price_oracle, "get_price", side_effect=[_P("NaN"), _P("0.5")]):
             ait_amount, _, _ = monitor._compute_amount_and_gate("0x" + "f" * 64, "0xfrom", Decimal("0.01"), "0x" + "d" * 40)
         assert ait_amount is None
+
+
+class TestPriceFreshnessGate4396:
+    """#4396: payout pricing must refuse oracle answers older than
+    BRIDGE_PRICE_MAX_AGE — a Chainlink answer can be days old
+    (CHAINLINK_MAX_AGE_SECONDS) while the wallet lanes already refuse
+    feeds older than 7200s (#3316)."""
+
+    def _result(self, price, age_seconds):
+        from aitbc.oracles.price_oracle import PriceResult
+
+        return PriceResult("X", "USD", Decimal(str(price)), "test", time.time() - age_seconds)
+
+    def _oracle(self, monitor, age_seconds):
+        monitor.price_oracle.get_price = MagicMock(
+            side_effect=lambda sym, q: self._result("3000" if sym == "ETH" else "0.30", age_seconds)
+        )
+
+    def test_stale_feed_returns_no_prices(self, monitor):
+        self._oracle(monitor, age_seconds=3 * 86400)  # 3 days — inside CHAINLINK_MAX_AGE
+        assert monitor._fetch_fresh_prices() == (None, None)
+        assert monitor.calculate_ait_amount(Decimal("1")) is None
+
+    def test_fresh_feed_prices_normally(self, monitor):
+        self._oracle(monitor, age_seconds=60)
+        eth_usd, ait_usd = monitor._fetch_fresh_prices()
+        assert eth_usd == Decimal("3000")
+        assert ait_usd == Decimal("0.30")
+        assert monitor.calculate_ait_amount(Decimal("1")) == Decimal("10000")
+
+    def test_one_stale_leg_fails_closed(self, monitor):
+        """ETH fresh but AIT stale (or vice versa) must still defer."""
+        monitor.price_oracle.get_price = MagicMock(
+            side_effect=lambda sym, q: self._result("3000" if sym == "ETH" else "0.30", 60 if sym == "ETH" else 3 * 86400)
+        )
+        assert monitor._fetch_fresh_prices() == (None, None)
+
+    def test_stale_feed_defers_deposit_to_retry(self, monitor):
+        """End-to-end: a stale-priced deposit stays PENDING_RETRY like an
+        oracle outage — funds received, price deferred, never FAILED."""
+        from bridge_monitor.storage import count_pending_retry, get_deposit
+
+        tx_hash = "0x" + "a" * 63 + "9"
+        from bridge_monitor.storage import create_deposit
+
+        assert create_deposit(tx_hash, "0xfrom", "0.01", "0x" + "d" * 40) is not None
+        self._oracle(monitor, age_seconds=3 * 86400)
+
+        ait_amount, _, _ = monitor._compute_amount_and_gate(tx_hash, "0xfrom", Decimal("0.01"), "0x" + "d" * 40)
+        assert ait_amount is None
+        dep = get_deposit(tx_hash)
+        assert dep["status"] == "pending_retry"
+        assert count_pending_retry() == 1
+
+    def test_bridge_price_max_age_env_override(self, monitor, monkeypatch):
+        """BRIDGE_PRICE_MAX_AGE widens the gate for operators who accept it."""
+        from bridge_monitor.main import _bridge_price_max_age
+
+        monkeypatch.setenv("BRIDGE_PRICE_MAX_AGE", "400000")
+        assert _bridge_price_max_age() == 400000.0
+        self._oracle(monitor, age_seconds=3 * 86400)
+        eth_usd, _ = monitor._fetch_fresh_prices()
+        assert eth_usd == Decimal("3000")
 
 
 class TestCursorAheadOfHead:
