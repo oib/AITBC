@@ -17,6 +17,7 @@ from sqlmodel import Session, select
 
 from aitbc.exceptions import NetworkError
 from aitbc_shared import JobPayment, PaymentEscrow
+from coordinator_api.config import settings
 from coordinator_api.contexts.infrastructure.domain.job import Job
 from coordinator_api.contexts.payments.acceptance import DISPUTED
 from coordinator_api.contexts.payments.services.stuck_escrow_sweeper import (
@@ -526,7 +527,7 @@ class TestLockPresenceProbe:
             {"success": False, "transactions": [], "count": 0},
             {"count": 0},
             [],
-            {"transactions": [{"payload": {}}] * 1000, "count": 1000},
+            {"transactions": [{"payload": {}}] * 500, "count": 500},
             NetworkError("timeout"),
         ],
         ids=["error-key", "success-false", "no-list", "not-a-dict", "full-page", "transport"],
@@ -534,6 +535,72 @@ class TestLockPresenceProbe:
     def test_unusable_mempool_answer_raises(self, mempool):
         with pytest.raises((RuntimeError, NetworkError)):
             self._probe(_probe_client(mempool))
+
+
+@pytest.mark.unit
+class TestLockPresenceProbeWindow4445:
+    """#4445: the probe asks for the node's real 500-entry cap and can be
+    sender-scoped to the buyer — the old limit=1000 made the 'page full'
+    guard unreachable, so a lock past the page read as absent."""
+
+    def _probe_urls(self, sender: str | None = None) -> list[str]:
+        urls: list[str] = []
+
+        async def _get_json(url: str) -> object:
+            urls.append(url)
+            if "/rpc/mempool" in url:
+                return {"transactions": [], "count": 0}
+            if "/rpc/escrow/" in url:
+                return {"lock_tx_hash": "0xlock"}
+            raise AssertionError(f"unexpected GET {url}")
+
+        client = MagicMock()
+        client.get_json = AsyncMock(side_effect=_get_json)
+        with (
+            patch(f"{_SWEEPER}.AsyncAITBCHTTPClient", return_value=client),
+            patch(f"{_SWEEPER}._lookup_chain_lock", AsyncMock(return_value=None)),
+        ):
+            asyncio.run(StuckEscrowSweeper()._lock_presence("job-p", sender=sender))
+        return urls
+
+    def test_probe_asks_for_the_node_cap(self):
+        mempool_urls = [u for u in self._probe_urls() if "/rpc/mempool" in u]
+        assert mempool_urls == [f"{settings.blockchain_rpc_url.rstrip('/')}/rpc/mempool?limit=500"]
+
+    def test_probe_scopes_to_the_buyer_sender(self):
+        mempool_urls = [u for u in self._probe_urls(sender="0xBuyer") if "/rpc/mempool" in u]
+        assert mempool_urls == [f"{settings.blockchain_rpc_url.rstrip('/')}/rpc/mempool?limit=500&sender=0xBuyer"]
+
+    def test_full_page_at_the_node_cap_raises(self):
+        """500 returned entries now MEANS the page is full — cannot rule
+        the lock out. Under limit=1000 this could never fire."""
+        pending = {"transactions": [{"payload": {"job_id": "other"}}] * 500, "count": 500}
+        with pytest.raises(RuntimeError, match="page full"):
+            self._probe_with(_probe_client(pending))
+
+    def _probe_with(self, client: MagicMock):
+        with (
+            patch(f"{_SWEEPER}.AsyncAITBCHTTPClient", return_value=client),
+            patch(f"{_SWEEPER}._lookup_chain_lock", AsyncMock(return_value=None)),
+        ):
+            return asyncio.run(StuckEscrowSweeper()._lock_presence("job-p"))
+
+    @patch(f"{_SWEEPER}.PaymentService")
+    def test_buyer_address_from_meta_scopes_the_probe(self, mock_service_cls, sweep_session):
+        """The sweeper passes meta_data.buyer_address as the mempool
+        sender scope — the page then covers the lock signer, not just the
+        mempool head."""
+        meta = _unsealed_meta(7200)
+        meta["buyer_address"] = "0xBuyer123"
+        _make_job_and_payment(sweep_session, "job-425-buyer", "pay-425-buyer", state="EXPIRED", meta_data=meta)
+        mock_service_cls.return_value = _refund_raising(_rpc_refusal(425))
+        sweeper = StuckEscrowSweeper(session_factory=lambda: sweep_session, unsealed_giveup_seconds=3600)
+
+        with patch.object(StuckEscrowSweeper, "_lock_presence", AsyncMock(return_value=(LOCK_ABSENT, "0xlock"))) as presence:
+            counts = asyncio.run(sweeper.run_once())
+
+        assert counts["demoted"] == 1
+        presence.assert_awaited_once_with("job-425-buyer", sender="0xBuyer123")
 
 
 def _underfund_refusal() -> HTTPException:
