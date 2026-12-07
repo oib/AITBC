@@ -905,10 +905,11 @@ def get_mempool(
     ``sender`` scopes the listing to one sender's pending entries (#4216):
     the fee-desc top-N can push a low-fee entry past ``limit``, where a
     dedup read would mistake it for absent. The filter applies before the
-    limit slice inside the mempool; it only affects the standard listing —
-    ``nonce_view`` keeps its own contract. Older nodes ignore the query
-    param, so callers must still treat a full-window no-match as
-    "cannot tell".
+    limit slice inside the mempool. ``nonce_view`` honours it too (#4446):
+    completeness is then judged over the SENDER's pending set, so a
+    chain-wide backlog above the page cap cannot make every per-sender
+    nonce read "incomplete". Older nodes ignore the query param, so
+    callers must still treat a full-window no-match as "cannot tell".
     """
     from ..mempool import get_mempool
 
@@ -928,7 +929,19 @@ def get_mempool(
         # slots as free. ``entry.tx_hash`` is authoritative — recomputing
         # from content can differ for entries admitted with an explicit hash.
         if nonce_view:
-            entries = mempool.list_transactions(chain_id or None, limit=limit + 1)
+            if sender_key is not None:
+                # #4446: judge completeness over the sender's pending set —
+                # filter before the limit+1 lookahead so a chain-wide
+                # backlog cannot mark every scoped nonce view incomplete.
+                # A mempool double without the sender kwarg cannot prove
+                # the scoped window — "cannot classify", never a partial
+                # view advertised as complete.
+                get_scoped = getattr(mempool, "get_pending_entries", None)
+                if get_scoped is None:
+                    return _incomplete_nonce_view()
+                entries = get_scoped(chain_id or None, limit=limit + 1, sender=sender_key)
+            else:
+                entries = mempool.list_transactions(chain_id or None, limit=limit + 1)
             if len(entries) > limit:
                 return _incomplete_nonce_view()
             return _nonce_mempool_view(chain_id or None, entries)

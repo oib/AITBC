@@ -168,6 +168,7 @@ class _NodeAdapter:
                     chain_id=chain,
                     limit=int(params.get("limit", "100")),
                     nonce_view=params.get("nonce_view") == "true",
+                    sender=params.get("sender"),
                 )
             )
         if path.startswith("/rpc/account/"):
