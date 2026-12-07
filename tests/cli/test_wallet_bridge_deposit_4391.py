@@ -65,7 +65,7 @@ def wired(monkeypatch, wallet_file):
     monkeypatch.setenv("ETH_NETWORK", "sepolia")
     monkeypatch.setattr(bridge_mod, "resolve_wallet_path", lambda ctx, name: wallet_file)
     monkeypatch.setattr(bridge_mod, "resolve_rpc_url", lambda ctx, override, network="Sepolia": RPC)
-    rpc = MagicMock(return_value="0x7a69")  # eth_chainId → 11155111 (Sepolia)
+    rpc = MagicMock(return_value="0xaa36a7")  # eth_chainId → 11155111 (Sepolia)
     monkeypatch.setattr(bridge_mod, "rpc_call", rpc)
     send = MagicMock(return_value="0x" + "ef" * 32)
     monkeypatch.setattr(bridge_mod, "_send_eth_deposit_tx", send)
