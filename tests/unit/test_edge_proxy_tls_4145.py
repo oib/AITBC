@@ -59,8 +59,15 @@ def _nginx_t(workdir: Path, conf: Path) -> subprocess.CompletedProcess:
     wrapper.write_text(
         "events {}\nhttp {\n    access_log off;\n"
         # the edge examples reference $connection_upgrade; production gets
-        # it from /etc/nginx/conf.d/websocket-upgrade.conf
+        # it from /etc/nginx/conf.d/websocket-upgrade.conf. The *_temp_path
+        # directives keep `nginx -t` off the host's /var/lib/nginx dirs —
+        # as root it re-owns them to nobody (#4413, #4421).
         '    map $http_upgrade $connection_upgrade { default upgrade; "" close; }\n'
+        f"    client_body_temp_path {workdir}/client_body;\n"
+        f"    proxy_temp_path {workdir}/proxy;\n"
+        f"    fastcgi_temp_path {workdir}/fastcgi;\n"
+        f"    uwsgi_temp_path {workdir}/uwsgi;\n"
+        f"    scgi_temp_path {workdir}/scgi;\n"
         f"    include {conf};\n}}\n"
     )
     return subprocess.run(
