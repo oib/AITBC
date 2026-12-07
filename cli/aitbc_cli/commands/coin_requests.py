@@ -375,7 +375,10 @@ def _claim_local_execution(ctx, session, req, signed_tx) -> str:
     if not claimed:
         abort(ctx, f"Request {req.id} was claimed by a concurrent execution — reconcile before retrying.")
     session.commit()
-    req.transaction_hash = claim
+    # Reload rather than assigning the marker locally: a dirty
+    # ``req.transaction_hash = claim`` would flush on the NEXT commit and
+    # silently resurrect the claim after _release_local_claim cleared it.
+    session.refresh(req)
     return claim
 
 
