@@ -1031,7 +1031,21 @@ async def _find_existing_refund(wdm: Any, db: Any, ait_tx_hash: str) -> str | No
     if recorded:
         sealed = await wdm._fetch_withdraw_tx(str(recorded))
         if sealed:
-            return str(recorded)
+            # #4428: a 200 is not proof the refund paid — the node also
+            # answers 200 for a durable rejected row and for a live
+            # mempool entry. Only a confirmed+sealed hash may be adopted;
+            # rejected is a dead envelope (replace it); anything else —
+            # pending, unclassifiable — refuses the retry.
+            tx_status = sealed.get("status")
+            if sealed.get("state") == "pending" or tx_status == "pending":
+                raise RuntimeError(f"recorded refund {recorded} is still pending on chain — refusing to sign a second refund")
+            if tx_status == "confirmed" and sealed.get("block_height") is not None:
+                return str(recorded)
+            if tx_status == "rejected":
+                return None
+            raise RuntimeError(
+                f"recorded refund {recorded} has unclassifiable chain status {tx_status!r} — refusing to sign a second refund"
+            )
     return None
 
 
