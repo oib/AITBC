@@ -96,6 +96,7 @@ def _send(harness):
         eth_amount=Decimal("0.5"),
         hex_data=HEX_DATA,
         rpc_url="http://rpc.test",
+        chain_id=11155111,
     )
 
 
