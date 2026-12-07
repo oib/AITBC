@@ -102,10 +102,10 @@ def _row():
         return session.query(CoinRequest).filter(CoinRequest.id == REQUEST_ID).first()
 
 
-def _execute(input_text=""):
-    return CliRunner().invoke(
-        cr.coin_requests, ["execute", "--request-id", REQUEST_ID, "--yes"], catch_exceptions=False
-    )
+def _execute():
+    # catch_exceptions default (True): abort() raises CLIError, which main()
+    # would normally catch — invoking the group directly must capture it.
+    return CliRunner().invoke(cr.coin_requests, ["execute", "--request-id", REQUEST_ID, "--yes"])
 
 
 @pytest.fixture
