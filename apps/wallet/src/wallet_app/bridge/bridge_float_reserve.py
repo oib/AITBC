@@ -107,6 +107,10 @@ def _pending_eth_reserve(
         get_sell_pending_eth_reserve,
     )
 
+    # #4374: missing_table_zero=False — eth_withdrawals is a core ledger
+    # table init_db creates unconditionally; "no such table" here means a
+    # corrupt/partial schema or a wrong DB path, not an unprovisioned
+    # feature. Unknown must fail closed, not reserve zero.
     withdraw_sum = _reserve_term(
         "withdrawals",
         lambda: Decimal(
@@ -119,7 +123,7 @@ def _pending_eth_reserve(
                 Decimal("0"),
             )
         ),
-        missing_table_zero=True,
+        missing_table_zero=False,
     )
     sell_sum = _reserve_term(
         "sell_locks",
@@ -166,9 +170,13 @@ def _pending_eth_reserve(
     # uncredited rows are user money no other term sees. Credited rows
     # are excluded inside the helper: exchange_prepaid already counts
     # them, so both terms together never double-reserve.
+    # #4374: missing_table_zero=False — the term reads eth_deposits and
+    # exchange_monitor_marks, both core tables init_db creates
+    # unconditionally; a missing one is schema damage, not an
+    # unprovisioned feature.
     prepay_sum = _reserve_term(
         "exchange_prepay_deposits",
         get_exchange_prepay_eth_reserve,
-        missing_table_zero=True,
+        missing_table_zero=False,
     )
     return withdraw_sum + sell_sum + exchange_sum + prepaid_sum + committed_sum + prepay_sum
