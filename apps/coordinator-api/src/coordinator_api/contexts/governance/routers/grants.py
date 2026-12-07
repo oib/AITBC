@@ -24,7 +24,7 @@ from ..schemas.grant import (
 from ....auth import AdminDep, AuthDep
 from ..domain.governance import effective_voting_power
 from ..services.governance_service import GovernanceService
-from ..services.grant_payout import GrantPayoutError, GrantPayoutService
+from ..services.grant_payout import GrantPayoutAmbiguousSubmit, GrantPayoutError, GrantPayoutService
 from ..services.grant_service import GrantService
 from ...developer.domain.developer import Developer
 from ...infrastructure.domain.user import Wallet
@@ -260,6 +260,67 @@ async def vote_grant(
         raise HTTPException(status_code=500, detail="Internal server error") from e
 
 
+async def _reconcile_ambiguous_payout(
+    *,
+    payout: GrantPayoutService,
+    service: GrantService,
+    grant_id: str,
+    milestone: GrantMilestone,
+    recipient: str,
+    payout_meta: dict,
+    exc: GrantPayoutAmbiguousSubmit,
+) -> str:
+    """#4382: resolve a post-send submit failure against chain + mempool.
+
+    Returns the recovered tx hash when a sealed TRANSFER is found; raises
+    HTTPException otherwise — the reservation is released only when both
+    probes cleanly prove nothing landed, and kept DISBURSING (with a
+    ``record_milestone_payout_pending`` note) whenever the outcome cannot
+    be proven absent."""
+    state, found = await payout.reconcile_ambiguous_submit(
+        to_address=recipient,
+        amount_ait=milestone.amount,
+        milestone_id=milestone.id,
+    )
+    if state == "sealed":
+        logging.getLogger(__name__).warning(
+            "Grant payout submit response lost for milestone %s; recovered sealed tx %s", milestone.id, found
+        )
+        return str(found)
+    if state == "pending":
+        await run_in_threadpool(
+            service.record_milestone_payout_pending,
+            milestone.id,
+            tx_hash=str(found) if found else "unconfirmed",
+            payout=payout_meta,
+        )
+        raise HTTPException(
+            status_code=504,
+            detail=(
+                f"grant payout submit outcome unknown; a matching transfer is pending in the mempool "
+                f"for milestone {milestone.id} — reservation stays DISBURSING, reconcile on-chain before retrying"
+            ),
+        ) from exc
+    if state == "absent":
+        # Both probes answered cleanly: the submit provably never landed.
+        await run_in_threadpool(service.release_milestone_payout, grant_id, milestone.id)
+        raise HTTPException(status_code=502, detail=f"grant payout submit failed: {exc}") from exc
+    # Probe(s) unreadable — cannot prove absence; keep the reservation.
+    await run_in_threadpool(
+        service.record_milestone_payout_pending,
+        milestone.id,
+        tx_hash="unconfirmed",
+        payout=payout_meta,
+    )
+    raise HTTPException(
+        status_code=503,
+        detail=(
+            f"grant payout submit outcome unknown and reconcile probes unreadable for milestone "
+            f"{milestone.id} — reservation stays DISBURSING, reconcile manually before retrying"
+        ),
+    ) from exc
+
+
 @router.post(
     "/{grant_id}/disburse",
     response_model=GrantProposalResponse,
@@ -318,21 +379,23 @@ async def disburse_grant(
             grant_id=grant_id,
             milestone_id=milestone.id,
         )
-    except GrantPayoutError as exc:
-        # The submit response may have been lost after the tx reached the
-        # mempool — reconcile against the chain before releasing the
-        # reservation, or a retry could double-pay.
-        found = await payout.find_submitted_transfer(
-            to_address=recipient,
-            amount_ait=milestone.amount,
-            milestone_id=milestone.id,
+    except GrantPayoutAmbiguousSubmit as exc:
+        # #4382: post-send failure — the tx may be pooled. Reconcile against
+        # chain + mempool before touching the reservation.
+        tx_hash = await _reconcile_ambiguous_payout(
+            payout=payout,
+            service=service,
+            grant_id=grant_id,
+            milestone=milestone,
+            recipient=recipient,
+            payout_meta=payout_meta,
+            exc=exc,
         )
-        if found is None:
-            await run_in_threadpool(service.release_milestone_payout, grant_id, milestone.id)
-            raise HTTPException(status_code=502, detail=f"grant payout submit failed: {exc}") from exc
-        logger = logging.getLogger(__name__)
-        logger.warning("Grant payout submit response lost for milestone %s; recovered tx %s from chain", milestone.id, found)
-        tx_hash = found
+    except GrantPayoutError as exc:
+        # Definite pre-send failure (bad recipient, nonce unreadable, explicit
+        # rejection): no tx can exist — release the reservation.
+        await run_in_threadpool(service.release_milestone_payout, grant_id, milestone.id)
+        raise HTTPException(status_code=502, detail=f"grant payout submit failed: {exc}") from exc
 
     if not await payout.wait_for_seal(tx_hash):
         await run_in_threadpool(service.record_milestone_payout_pending, milestone.id, tx_hash=tx_hash, payout=payout_meta)

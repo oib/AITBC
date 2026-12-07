@@ -30,7 +30,7 @@ from typing import Any
 
 from aitbc.aitbc_logging import get_logger
 from aitbc.crypto.signature_recovery import canonical_address
-from aitbc.exceptions import AITBCError, NetworkError
+from aitbc.exceptions import AITBCError, AmbiguousRequestError, NetworkError
 from aitbc.network import AITBCHTTPClient
 from aitbc.utils.chain_id import resolve_chain_id
 from aitbc.utils.units import ait_to_units
@@ -69,6 +69,13 @@ class GrantPayoutSubmittedUnsealed(GrantPayoutError):
     def __init__(self, tx_hash: str) -> None:
         super().__init__(f"grant payout {tx_hash} submitted but not sealed within the wait window")
         self.tx_hash = tx_hash
+
+
+class GrantPayoutAmbiguousSubmit(GrantPayoutError):
+    """#4382: the submit failed *after* the request may have reached the
+    node (post-send timeout/5xx — ``AmbiguousRequestError``). Whether a tx
+    exists is unknown until ``reconcile_ambiguous_submit`` proves it; the
+    milestone reservation must never be released on this error alone."""
 
 
 def _env_evm_address(name: str) -> str:
@@ -155,6 +162,16 @@ class GrantPayoutService:
         tx = self._build_transfer_tx(recipient, units, grant_id, milestone_id)
         return await self._submit_with_nonce_retry(tx)
 
+    @staticmethod
+    def _transfer_row_matches(row: Any, *, milestone_id: str, units: int) -> str | None:
+        """Return the row's tx hash when it is THIS milestone's payout."""
+        if not isinstance(row, dict):
+            return None
+        payload = row.get("payload") or {}
+        if isinstance(payload, dict) and payload.get("milestone_id") == milestone_id and payload.get("amount") == units:
+            return str(row.get("tx_hash") or row.get("transaction_hash") or "") or None
+        return None
+
     async def find_submitted_transfer(
         self,
         *,
@@ -170,10 +187,57 @@ class GrantPayoutService:
         except (TypeError, ValueError):
             return None
         units = ait_to_units(amount_ait)
+        state, found = await self._sealed_transfer_state(recipient=recipient, units=units, milestone_id=milestone_id)
+        return found if state == "found" else None
+
+    async def reconcile_ambiguous_submit(
+        self,
+        *,
+        to_address: str,
+        amount_ait: Decimal,
+        milestone_id: str,
+    ) -> tuple[str, str | None]:
+        """#4382: three-state reconcile after ``GrantPayoutAmbiguousSubmit``.
+
+        Returns ``(state, tx_hash_or_none)`` where state is:
+
+        - ``"sealed"`` — a matching TRANSFER is visible via ``/rpc/transactions``;
+        - ``"pending"`` — a matching TRANSFER sits in the mempool unsealed;
+        - ``"absent"`` — both probes answered cleanly and show no match
+          (the submit provably never landed — safe to release the reservation);
+        - ``"unknown"`` — at least one probe failed or returned a malformed
+          body, so absence cannot be proven (keep the reservation).
+
+        A mempool hit wins over a sealed miss: a pooled tx is the strongest
+        evidence the submit reached the node.
+        """
+        try:
+            recipient = canonical_address(to_address, strict=True)
+        except (TypeError, ValueError):
+            return "unknown", None
+        units = ait_to_units(amount_ait)
+
+        sealed_state, sealed_hash = await self._sealed_transfer_state(
+            recipient=recipient, units=units, milestone_id=milestone_id
+        )
+        pending_state, pending_hash = await asyncio.to_thread(
+            self._pending_transfer_probe,
+            recipient=recipient,
+            units=units,
+            milestone_id=milestone_id,
+        )
+        if pending_state == "found":
+            return "pending", pending_hash
+        if sealed_state == "found":
+            return "sealed", sealed_hash
+        if sealed_state == "unknown" or pending_state == "unknown":
+            return "unknown", None
+        return "absent", None
+
+    async def _sealed_transfer_state(self, *, recipient: str, units: int, milestone_id: str) -> tuple[str, str | None]:
+        """``("found", hash)`` / ``("absent")`` / ``("unknown")`` for the sealed probe."""
         client = AITBCHTTPClient(timeout=5.0)
         try:
-            # /rpc/transactions returns a bare list — get_json's union return
-            # is the honest type (client.get is annotated dict-only).
             rows = client.get_json(
                 f"{self.blockchain_rpc_url}/rpc/transactions",
                 params={
@@ -185,22 +249,43 @@ class GrantPayoutService:
                 },
             )
         except (AITBCError, TypeError, ValueError) as exc:
-            logger.warning("Grant payout reconcile probe failed: %s", exc)
-            return None
+            logger.warning("Grant payout sealed reconcile probe failed: %s", exc)
+            return "unknown", None
         if not isinstance(rows, list):
-            return None
+            return "unknown", None
         for row in rows:
-            if not isinstance(row, dict):
+            found = self._transfer_row_matches(row, milestone_id=milestone_id, units=units)
+            if found:
+                return "found", found
+        return "absent", None
+
+    def _pending_transfer_probe(self, *, recipient: str, units: int, milestone_id: str) -> tuple[str, str | None]:
+        """``("found", hash_or_none)`` / ``("absent")`` / ``("unknown")`` for
+        the mempool probe. Mirrors ``_mempool_shows_pending_slash``: a probe
+        failure is 'unknown', never 'absent'."""
+        try:
+            client = AITBCHTTPClient(timeout=5.0)
+            row = client.get(f"{self.blockchain_rpc_url}/mempool?chain_id={self.chain_id}&limit={_MEMPOOL_PROBE_LIMIT}")
+        except (AITBCError, AttributeError, TypeError, ValueError) as exc:
+            logger.warning("Grant payout mempool reconcile probe failed: %s", exc)
+            return "unknown", None
+        transactions = row.get("transactions") if isinstance(row, dict) else None
+        if transactions is None:
+            return "unknown", None
+        for tx in transactions:
+            if not isinstance(tx, dict) or tx.get("type") != "TRANSFER":
                 continue
-            payload = row.get("payload") or {}
-            if (
-                isinstance(payload, dict)
-                and payload.get("milestone_id") == milestone_id
-                and payload.get("amount") == units
-                and (row.get("tx_hash") or row.get("transaction_hash"))
-            ):
-                return str(row.get("tx_hash") or row.get("transaction_hash"))
-        return None
+            sender = str(tx.get("from") or tx.get("sender") or "").lower()
+            if sender != self.treasury_address.lower():
+                continue
+            payload = tx.get("payload") or {}
+            if not isinstance(payload, dict):
+                continue
+            if payload.get("milestone_id") != milestone_id or payload.get("amount") != units:
+                continue
+            tx_hash = tx.get("tx_hash") or tx.get("transaction_hash") or tx.get("hash")
+            return "found", str(tx_hash) if tx_hash else None
+        return "absent", None
 
     async def wait_for_seal(self, tx_hash: str) -> bool:
         """Poll ``GET /rpc/transaction/{hash}`` until the tx is confirmed in a
@@ -252,6 +337,10 @@ class GrantPayoutService:
             signed = self._sign_tx(tx)
             try:
                 return await self._submit_tx(tx, signed)
+            except AmbiguousRequestError as exc:
+                # Post-send failure: the tx may have been admitted — do not
+                # retry and do not let the caller release the reservation.
+                raise GrantPayoutAmbiguousSubmit(f"grant payout submit outcome unknown: {exc}") from exc
             except NetworkError as exc:
                 last_exc = exc
                 if not _is_nonce_refusal(exc):
