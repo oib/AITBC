@@ -243,3 +243,18 @@ async def test_non_4xx_network_error_stays_ambiguous(claim_session, spend):
     assert row.used_ait == Decimal("2.5")
     events = [r.event for r in claim_session.exec(select(WalletAuditLog).where(WalletAuditLog.agent_id == AGENT)).all()]
     assert "spend.ambiguous" in events and "spend.released" not in events
+
+
+@pytest.mark.asyncio
+async def test_pending_aware_nonce_scopes_probe_to_sender():
+    """#4462: the nonce_view probe must ask for the sender-scoped view —
+    the node judges completeness over that sender's pending set (#4446),
+    so a chain-wide backlog cannot force nonce_view_complete=false and
+    refuse every agent-wallet send. Older nodes ignore the param."""
+    adapter, client = _adapter(mempool_payload=_complete_view())
+    assert await adapter._pending_aware_nonce(ADDR, 7) == 7
+    mempool_calls = [c for c in client.get.call_args_list if "mempool" in str(c.args[0] if c.args else c.kwargs)]
+    assert mempool_calls, "expected a mempool probe"
+    for call in mempool_calls:
+        params = call.kwargs.get("params") or {}
+        assert params.get("sender") == ADDR

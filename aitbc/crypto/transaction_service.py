@@ -273,7 +273,10 @@ class FaucetTransactionService(TransactionService):
             client = AITBCHTTPClient(base_url=self.rpc_url, timeout=5)
             data = client.get(
                 "/rpc/mempool",
-                params={"chain_id": self.chain_id, "limit": 500, "nonce_view": 1},
+                # #4462: scope to the signing sender — completeness is then
+                # judged over that sender's pending set (#4446); older
+                # nodes ignore the param and answer the global view.
+                params={"chain_id": self.chain_id, "limit": 500, "nonce_view": 1, "sender": address},
             )
             if not isinstance(data, dict) or data.get("nonce_view_complete") is not True:
                 self.logger.warning("mempool nonce view incomplete — signing at sealed nonce %s", sealed)

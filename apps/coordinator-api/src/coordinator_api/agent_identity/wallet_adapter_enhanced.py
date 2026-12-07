@@ -880,7 +880,11 @@ class AITBCWalletAdapter(EnhancedWalletAdapter):
         try:
             data = self._http_client.get(
                 "rpc/mempool",
-                params={**self._chain_params(), "limit": "500", "nonce_view": "true"},
+                # #4462: sender-scoped view — the node judges completeness
+                # over this sender's pending set (#4446), so a chain-wide
+                # backlog cannot force nonce_view_complete=false. Nodes
+                # predating the param ignore it; incomplete still refuses.
+                params={**self._chain_params(), "limit": "500", "nonce_view": "true", "sender": address},
             )
         except Exception as e:
             raise ValueError(f"pending nonce view unavailable for {address}: {e}") from e

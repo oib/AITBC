@@ -811,6 +811,13 @@ class PersistentKeystoreService:
             query = "limit=500&nonce_view=true"
             if chain_id:
                 query += f"&chain_id={chain_id}"
+            # #4462: scope the nonce view to the signing sender — the node
+            # judges completeness over that sender's pending set (#4446),
+            # so a chain-wide backlog above the page cap can no longer
+            # force nonce_view_complete=false and 503 every /send. Nodes
+            # predating the parameter ignore it (global view, same as
+            # before); the incomplete answer still fails closed.
+            query += f"&sender={address}"
             response = httpx.get(f"{settings.blockchain_rpc_url}/rpc/mempool?{query}", timeout=5.0)
             response.raise_for_status()
             data = response.json()

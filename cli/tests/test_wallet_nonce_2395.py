@@ -165,4 +165,22 @@ def test_require_nonce_view_sends_opt_in_query_and_uses_classified_entries():
             }
 
     assert pending_nonce_floor(_RecordingClient(), ADDR, 5, "test-chain", require_nonce_view=True) == 7
-    assert paths == ["/rpc/mempool?limit=500&nonce_view=true&chain_id=test-chain"]
+    assert paths == [f"/rpc/mempool?limit=500&nonce_view=true&sender={ADDR}&chain_id=test-chain"]
+
+
+def test_pending_nonce_floor_scopes_nonce_view_to_sender():
+    """#4462: the nonce_view probe must carry ``sender=<address>`` — the
+    node judges completeness over that sender's pending set (#4446), so
+    a chain-wide backlog above the page cap cannot force
+    nonce_view_complete=false and refuse every CLI send/retry. Nodes
+    predating the param ignore it; the incomplete answer still fails
+    closed under require_nonce_view."""
+    paths: list[str] = []
+
+    class _RecordingClient:
+        def get(self, path: str):
+            paths.append(path)
+            return {"success": True, "nonce_view_complete": True, "transactions": [], "count": 0}
+
+    assert pending_nonce_floor(_RecordingClient(), ADDR, 5, "test-chain") == 5
+    assert paths == [f"/rpc/mempool?limit=500&nonce_view=true&sender={ADDR}&chain_id=test-chain"]

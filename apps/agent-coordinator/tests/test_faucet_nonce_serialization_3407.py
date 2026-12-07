@@ -214,3 +214,20 @@ def test_nonce_probe_hits_rpc_mempool_path(monkeypatch):
     endpoints = [endpoint for endpoint, _params in client.calls]
     assert "/rpc/mempool" in endpoints
     assert "/mempool" not in [e for e in endpoints if e != "/rpc/mempool"]
+
+
+def test_nonce_probe_scopes_nonce_view_to_sender(monkeypatch):
+    """#4462: the nonce_view probe must pass ``sender=<address>`` — the node
+    judges completeness over that sender's pending set (#4446), so a
+    chain-wide backlog above the page cap cannot degrade every faucet
+    grant to the sealed nonce. Older nodes ignore the param."""
+    addr = "0xF5A930bBC90c15dB0bbf28f8485D18eEf24c3F43"
+    svc, client = _service_with_nonce(
+        monkeypatch,
+        5,
+        _mempool_view({"from": addr, "nonce": 5, "to": "0xabc", "amount": 1}),
+    )
+    svc.get_nonce(addr)
+    mempool_calls = [params for endpoint, params in client.calls if endpoint == "/rpc/mempool"]
+    assert mempool_calls, "expected a /rpc/mempool probe"
+    assert all(params.get("sender") == addr for params in mempool_calls)
