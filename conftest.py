@@ -166,6 +166,14 @@ for _sub, _env in (("config", "AITBC_CONFIG_DIR"), ("logs", "AITBC_LOG_DIR")):
     os.makedirs(os.path.join(_TEST_DATA_DIR, _sub), exist_ok=True)
     _redirect_env(_env, os.path.join(_TEST_DATA_DIR, _sub))
 
+# #4451: `aitbc.aitbc_logging._get_log_file_path` prefers the plain `LOG_DIR`
+# env var over `constants.LOG_DIR`, so redirecting only AITBC_LOG_DIR left the
+# leak open: an ambient LOG_DIR=/var/log/aitbc (or a suite that bypassed this
+# conftest's env rewrite) let root-run tests create <svc>/<svc>.log files the
+# aitbc units can no longer write. Point LOG_DIR at the same scratch logs dir;
+# _redirect_env still lets a deliberate non-deployed override win.
+_redirect_env("LOG_DIR", os.path.join(_TEST_DATA_DIR, "logs"))
+
 
 # #3922: with basetemp on real disk (the #3912 TMPDIR redirect), every
 # throwaway sqlite DB a suite creates pays btrfs commits + fsync per write —

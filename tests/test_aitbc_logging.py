@@ -693,3 +693,39 @@ class TestLogFilePathResolution:
             assert _get_log_file_path("svc") is None
         finally:
             locked.chmod(0o700)
+
+    def test_pytest_never_writes_the_deployed_log_root(self, monkeypatch):
+        """#4451: under pytest, LOG_DIR=/var/log/aitbc must degrade to journal-only.
+
+        Root-run suites on live nodes were leaving root-owned
+        <service>/<service>.log files the aitbc units could no longer write.
+        PYTEST_VERSION is set for the whole pytest process, so this pin runs
+        in the exact condition the guard targets — and asserts the refusal
+        happens before mkdir (the directory itself was the damage).
+        """
+        monkeypatch.setenv("LOG_DIR", "/var/log/aitbc")
+        assert _get_log_file_path("svc-4451-pin") is None
+
+    def test_pytest_guard_is_scoped_to_the_deployed_root(self, tmp_path, monkeypatch):
+        """The guard must not break ordinary tmp_path file logging under pytest."""
+        monkeypatch.setenv("LOG_DIR", str(tmp_path))
+        assert _get_log_file_path("svc") == tmp_path / "svc" / "svc.log"
+
+    def test_deployed_root_guard_respects_a_remapped_root(self, tmp_path, monkeypatch):
+        """Outside pytest the same path is allowed — pin both sides of PYTEST_VERSION."""
+        fake_root = tmp_path / "var" / "log" / "aitbc"
+        monkeypatch.setattr("aitbc.aitbc_logging._DEPLOYED_LOG_ROOT", str(fake_root))
+        monkeypatch.setenv("LOG_DIR", str(fake_root))
+        monkeypatch.delenv("PYTEST_VERSION", raising=False)
+        assert _get_log_file_path("svc") == fake_root / "svc" / "svc.log"
+
+    def test_root_conftest_redirects_plain_log_dir(self):
+        """#4451: the repo-root conftest must move ambient LOG_DIR off deployed paths.
+
+        `_get_log_file_path` prefers plain LOG_DIR over constants.LOG_DIR, so
+        redirecting only AITBC_LOG_DIR left the leak open. Assert the env the
+        test process actually inherited is scratch, not /var/log.
+        """
+        log_dir = os.environ.get("LOG_DIR", "")
+        assert log_dir, "root conftest did not set LOG_DIR"
+        assert not log_dir.startswith("/var/log"), f"LOG_DIR still points at live logs: {log_dir}"
