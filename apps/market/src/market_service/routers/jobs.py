@@ -48,6 +48,7 @@ from ..gates import (
 from ..services.market_service import (
     AccessKeyConflict,
     MarketService,
+    ShopTokenOfferUnresolvable,
     _secret_matches,
     max_page_size,
     operator_job_view,
@@ -222,6 +223,12 @@ async def create_market_job(
         # #2607: a duplicate access_key is a conflict, not a bad request —
         # the key is the shop-gate lookup credential.
         return JSONResponse(status_code=409, content={"error": str(e)})
+    except ShopTokenOfferUnresolvable as e:
+        # #4450: well-formed request, unfulfillable token — the offer it
+        # names resolves no software service, so verify could never answer
+        # provider_address/service_type. 422, not 400: the buyer must fix
+        # the offer reference, not the request shape.
+        return JSONResponse(status_code=422, content={"error": str(e)})
     except ValueError as e:
         logger.info("Rejecting market job creation: %s", e)
         return JSONResponse(status_code=400, content={"error": str(e)})

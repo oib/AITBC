@@ -442,16 +442,18 @@ def _register_shop_access_if_paid(
     payment,
     escrow_amount,
     private_key=None,
-) -> None:
+) -> bool:
     """#2322: register the deferred market job once the coordinator job id —
     the on-chain escrow key the market verify endpoint checks — is known.
-    One POST; a failure only costs the gated-shop token, same as the
-    pre-#2322 warning path. No-op for unpaid submits (``market_job_id`` is
-    None — #2321).
+    One POST; a failure costs the gated-shop token. No-op for unpaid
+    submits (``market_job_id`` is None — #2321). Returns False when a paid
+    gated submit's registration failed — #4450: the market now refuses
+    offerless token records, and a job whose token cannot verify is doomed
+    at the shop, so the caller must not lock its escrow.
     """
     if market_job_id is None:
-        return
-    _register_shop_access_job(
+        return True
+    return _register_shop_access_job(
         ctx,
         job_data,
         market_job_id,
@@ -473,7 +475,7 @@ def _register_shop_access_job(
     payment,
     escrow_amount,
     private_key=None,
-) -> None:
+) -> bool:
     """Register the deferred market job once the coordinator job id is known.
 
     #2322: the market verify endpoint binds the token to on-chain escrow at
@@ -482,7 +484,7 @@ def _register_shop_access_job(
     The payment amount mirrors what the coordinator will actually lock
     (``result.payment_amount``), falling back to ``--payment``.
     """
-    from ..market.jobs import _register_paid_market_job
+    from ..market.jobs import _register_paid_market_job, _shop_gate_offer
 
     payload = job_data["payload"]
     try:
@@ -491,18 +493,64 @@ def _register_shop_access_job(
         )
     except ArithmeticError:
         amount = Decimal("0")
-    _register_paid_market_job(
+    # #4450: the token must name the offer it bills against — verify answers
+    # provider_address/service_type/model from the offer's service row, so
+    # an offerless registration mints a token the shop gate 403s.
+    offer = _shop_gate_offer(
+        offer_id=job_data.get("offer_id"),
+        provider_address=job_data.get("provider_address"),
+        service_type="whisper",
+        model=model,
+    )
+    return (
+        _register_paid_market_job(
+            ctx,
+            market_job_id,
+            offer or {"model": model or ""},
+            str(job_data.get("buyer_address") or ""),
+            str(job_data.get("provider_address") or ""),
+            "whisper",
+            amount,
+            access_key=payload["access_key"],
+            access_secret=payload["access_secret"],
+            escrow_job_id=coordinator_job_id,
+            signer_key=private_key,
+        )
+        is not None
+    )
+
+
+def _register_shop_access_or_abort(
+    ctx,
+    job_data: dict[str, Any],
+    market_job_id: str | None,
+    coordinator_job_id: str,
+    *,
+    model,
+    payment,
+    escrow_amount,
+    private_key=None,
+) -> None:
+    """#4450: register the deferred shop token and refuse to escrow a job
+    whose token cannot verify — the gated endpoint would 401/403 after the
+    lock, so the accepted job is left unpaid and expires instead."""
+    if _register_shop_access_if_paid(
         ctx,
+        job_data,
         market_job_id,
-        {"model": model or ""},
-        str(job_data.get("buyer_address") or ""),
-        str(job_data.get("provider_address") or ""),
-        "whisper",
-        amount,
-        access_key=payload["access_key"],
-        access_secret=payload["access_secret"],
-        escrow_job_id=coordinator_job_id,
-        signer_key=private_key,
+        coordinator_job_id,
+        model=model,
+        payment=payment,
+        escrow_amount=escrow_amount,
+        private_key=private_key,
+    ):
+        return
+    _ai.abort(
+        ctx,
+        f"Job {coordinator_job_id} was accepted but its shop access token could not be "
+        "registered with the market — the gated endpoint would refuse it. "
+        "No escrow was locked; resubmit once the market is reachable and "
+        "the provider's offer resolves.",
     )
 
 
@@ -785,7 +833,7 @@ def submit(
         job_id = cast(str, result.get("job_id"))
         _ai.success(f"Job submitted: {job_id}")
 
-        _register_shop_access_if_paid(
+        _register_shop_access_or_abort(
             ctx,
             job_data,
             market_job_id,

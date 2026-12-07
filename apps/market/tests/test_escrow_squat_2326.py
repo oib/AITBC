@@ -20,9 +20,11 @@ Pinned here (market-service side):
 from __future__ import annotations
 
 from datetime import UTC, datetime, timedelta
+from decimal import Decimal
+from uuid import uuid4
 
 import pytest
-from market_service.domain.market import MarketJob, MarketJobPayment
+from market_service.domain.market import MarketJob, MarketJobPayment, SoftwareService
 from market_service.services.market_service import MarketService
 from market_service.services.market_service.shared import MAX_JOB_TTL_SECONDS
 from market_service.storage import get_session_context
@@ -96,7 +98,22 @@ async def _seed_access_job(
         payload: dict = {"cid": "QmTest", "access_key": f"ak_{tag}", "access_secret": f"sec_{tag}"}
         if escrow_job_id:
             payload["escrow_job_id"] = escrow_job_id
+        # #4450: token-marked jobs must name a resolvable offer — seed the
+        # provider's SoftwareService row the verify path resolves.
+        offer_id = f"sw_offer_{tag}_{uuid4().hex[:8]}"
+        session.add(
+            SoftwareService(
+                service_type="whisper",
+                model="base",
+                offer_id=offer_id,
+                plugin_id=f"plug_{tag}_{uuid4().hex[:8]}",
+                provider_address=PROVIDER,
+                price=Decimal("0"),
+                price_unit="per_audio_min",
+            )
+        )
         data: dict = {
+            "offer_id": offer_id,
             "service_type": "whisper",
             "provider_address": PROVIDER,
             "expires_at": (expires_at or (datetime.now(UTC) + timedelta(days=7))).isoformat(),

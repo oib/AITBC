@@ -766,3 +766,80 @@ def test_hire_auto_registers_buyer_then_submits(runner, mock_client):
     assert submit.kwargs["json"]["task_data"]["buyer_agent"] == buyer
     submit_headers = submit.kwargs.get("headers") or {}
     assert submit_headers.get("X-Agent-Id") == buyer
+
+
+def _shop_gate_offer_patches(register):
+    """#4450: offer-resolution + registration patches for gated hire pins."""
+    offer = {
+        "service_type": "whisper",
+        "model": "whisper-1",
+        "offer_id": "sw_offer_whisper",
+        "plugin_id": "whisper-whisper-1",
+        "provider_address": "0xProvider",
+        "status": "active",
+    }
+    fake_market = MagicMock()
+    fake_market.get.return_value = {"offers": [offer]}
+    from types import SimpleNamespace
+
+    return (
+        patch("aitbc_cli.commands.market.jobs._register_paid_market_job", register),
+        patch("aitbc_cli.commands.market.jobs.AITBCHTTPClient", return_value=fake_market),
+        patch(
+            "aitbc_cli.commands.market.jobs.get_config",
+            return_value=SimpleNamespace(hub_discovery_url="http://hub.local"),
+        ),
+    )
+
+
+def test_hire_gated_service_registers_with_resolved_offer(runner, mock_client):
+    """#4450: the shop token must name the provider's whisper offer — verify
+    answers provider/service_type/model from the offer's service row."""
+    wallet = _hire_kwargs(mock_client, _real_wallet())
+    register = MagicMock(return_value=("ak", "sec"))
+    lock = MagicMock(return_value=({"type": "ESCROW_LOCK"}, "sig"))
+    p_reg, p_client, p_cfg = _shop_gate_offer_patches(register)
+
+    with (
+        patch("aitbc_cli.commands.agent_task._resolve_payload_ref", return_value="QmCID"),
+        patch(
+            "aitbc_cli.commands.agent_task.load_wallet_for_payment",
+            return_value=(wallet.address, wallet.key.hex(), "w1"),
+        ),
+        patch("aitbc_cli.utils.escrow.create_signed_escrow_lock", lock),
+        patch("aitbc_cli.commands.agent_task._get_blockchain_rpc_url", return_value="http://rpc.local:8202"),
+        p_reg,
+        p_client,
+        p_cfg,
+    ):
+        result = _invoke_hire(runner, "whisper")
+
+    assert result.exit_code == 0, result.output
+    offer_arg = register.call_args.args[2]
+    assert offer_arg["offer_id"] == "sw_offer_whisper"
+    assert offer_arg["plugin_id"] == "whisper-whisper-1"
+    assert offer_arg["model"] == "whisper-1"
+
+
+def test_hire_gated_service_aborts_when_token_registration_fails(runner, mock_client):
+    """#4450: registration now precedes the escrow lock — a failed token mint
+    must abort before any lock is signed (no paid work without access)."""
+    wallet = _hire_kwargs(mock_client, _real_wallet())
+    register = MagicMock(return_value=None)
+    lock = MagicMock(return_value=({"type": "ESCROW_LOCK"}, "sig"))
+
+    with (
+        patch("aitbc_cli.commands.agent_task._resolve_payload_ref", return_value="QmCID"),
+        patch(
+            "aitbc_cli.commands.agent_task.load_wallet_for_payment",
+            return_value=(wallet.address, wallet.key.hex(), "w1"),
+        ),
+        patch("aitbc_cli.utils.escrow.create_signed_escrow_lock", lock),
+        patch("aitbc_cli.commands.agent_task._get_blockchain_rpc_url", return_value="http://rpc.local:8202"),
+        patch("aitbc_cli.commands.market.jobs._register_paid_market_job", register),
+    ):
+        result = _invoke_hire(runner, "whisper")
+
+    assert result.exit_code != 0, result.output
+    lock.assert_not_called()
+    assert not any(c.args[0] == "/v1/tasks/submit" for c in mock_client.post.call_args_list)

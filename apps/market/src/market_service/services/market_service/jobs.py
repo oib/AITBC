@@ -50,6 +50,13 @@ class AccessKeyConflict(ValueError):
     """#2607: a second job tried to claim an access_key already in use."""
 
 
+class ShopTokenOfferUnresolvable(ValueError):
+    """#4450: a shop-gate token registration whose offer resolves no
+    ``SoftwareService`` row — verify would answer ``provider_address``/
+    ``service_type``/``model`` as None and the gate 403s the provider call
+    after the buyer's escrow locked. Refused at registration instead."""
+
+
 def _provider_delivery_confirmed(job: MarketJob) -> bool:
     """#2609: the provider's signed pin attestation is on record."""
     return bool((job.payload or {}).get("provider_confirmed"))
@@ -866,6 +873,33 @@ class _JobsMixin(_CoreMixin):
         if floor is not None and payment.amount < floor:
             raise ValueError(f"payment amount {payment.amount} is below the offer's listed minimum {floor}")
 
+    async def _require_resolvable_shop_token_offer(self, offer_id: Any, payload: dict[str, Any]) -> None:
+        """#4450: a shop-gate token record must name a resolvable offer.
+
+        ``token_only`` rows and ``payload.escrow_job_id`` aliases exist only
+        to vend ``GET /v1/market/access/{key}`` credentials — but only when
+        they carry ``access_key``; the same markers without a credential are
+        plain escrow-alias claims (sweeper/verdict rows) that never reach the
+        gate. Verify answers ``provider_address`` from
+        ``get_service_by_offer_id(job.offer_id)`` (exact ``offer_id`` match
+        only) and ``service_type``/``model`` from ``_find_software_service``,
+        which prefers that same row. An empty, unknown or on-chain-only
+        ``offer_id`` — or a service row missing any of the three answers —
+        mints a token the gate 403s at the provider after the buyer's escrow
+        locked; refuse it here so the caller learns at registration.
+        Ordinary market jobs are unaffected — they settle through the job
+        path, not the shop gate.
+        """
+        if not payload.get("access_key") or not (payload.get("token_only") or payload.get("escrow_job_id")):
+            return
+        service = await self.get_service_by_offer_id(str(offer_id)) if offer_id else None
+        if not service or not all(service.get(k) for k in ("provider_address", "service_type", "model")):
+            raise ShopTokenOfferUnresolvable(
+                "shop access token requires an offer_id that resolves to a listed "
+                "software service — register the provider's offer (offer_id/plugin_id) "
+                "or the token cannot be verified at the gated endpoint"
+            )
+
     async def _market_job_replay(self, data: dict[str, Any], job_id: str) -> dict[str, Any] | None:
         """Idempotent-replay lookups for ``create_market_job``; returns the
         replay response dict or None when this is a genuinely new job."""
@@ -910,6 +944,16 @@ class _JobsMixin(_CoreMixin):
     async def _prepare_market_job(self, data: dict[str, Any], job_id: str) -> MarketJob:
         """Validate, normalize and allow-list ``data`` into a MarketJob with
         its lifecycle defaults applied (pre-payment fields only)."""
+        # #4450: a shop-gate token record must name a resolvable offer —
+        # checked BEFORE _require_known_offer so token jobs get the typed
+        # refusal for every unresolvable shape (empty offer_id, unknown id,
+        # on-chain-only offer with no SoftwareService row). Ordinary jobs
+        # skip this entirely.
+        raw_payload = data.get("payload")
+        await self._require_resolvable_shop_token_offer(
+            data.get("offer_id"),
+            raw_payload if isinstance(raw_payload, dict) else {},
+        )
         # #1564: a job may only reference an offer the market actually
         # lists — the old code persisted any caller-supplied offer_id.
         offer_id = data.get("offer_id")

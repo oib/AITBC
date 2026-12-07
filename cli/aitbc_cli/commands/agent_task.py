@@ -540,12 +540,22 @@ def _register_agent_task_shop_token(
     """
     if not token:
         return {}
-    from .market.jobs import _register_paid_market_job
+    from .market.jobs import _register_paid_market_job, _shop_gate_offer
 
+    # #4450: the token must name the provider's offer — verify answers
+    # provider_address/service_type/model from the offer's service row, so
+    # an offerless registration mints a token the shop gate 403s. The task
+    # flow learns its offer only at quote time, so resolve the provider's
+    # live listing for this service_type now.
+    offer = _shop_gate_offer(
+        provider_address=provider_wallet,
+        service_type=service_type,
+        model=model,
+    )
     registered = _register_paid_market_job(
         ctx,
         token["market_job_id"],
-        {"model": model or ""},
+        offer or {"model": model or ""},
         buyer_address,
         provider_wallet,
         service_type,
@@ -1195,6 +1205,31 @@ def hire(
     # escrow locks; a failure degrades to the shop's own 401.
     shop_token = _agent_task_shop_token(service_type)
 
+    # 5a. Register the shop-gate token BEFORE the escrow locks (#4450): the
+    # market refuses a token that names no resolvable offer (422), and a
+    # gated task without a verifiable token can only fail at the provider —
+    # surface that here instead of locking escrow for a doomed task. The
+    # registration still only needs ``task_id`` (the on-chain escrow key),
+    # which is known pre-lock; ``payload.escrow_job_id`` + the #2326 buyer
+    # signature bind it exactly as before.
+    shop_access = _register_agent_task_shop_token(
+        ctx,
+        shop_token,
+        service_type,
+        task_id,
+        buyer_address,
+        provider_wallet,
+        max_price_ait,
+        model,
+        private_key,
+    )
+    if shop_token and not shop_access:
+        abort(
+            ctx,
+            "shop access token registration failed — the provider's gated endpoint would refuse "
+            "the task; escrow was not locked. Check market connectivity and the provider's offer.",
+        )
+
     # 5. Submit task + payment: the coordinator locks the escrow on-chain.
     escrow_id = _submit_task(
         ctx,
@@ -1216,21 +1251,6 @@ def hire(
         market_job_id=shop_token.get("market_job_id"),
     )
     success(f"Task {task_id} submitted — escrow {escrow_id} locked on-chain ({max_price_ait} AIT)")
-
-    # 5b. Register the market job token bound to this task's on-chain escrow
-    # (``payload.escrow_job_id`` alias + #2326 buyer signature) and carry the
-    # credential triple in the TaskRequest content.
-    shop_access = _register_agent_task_shop_token(
-        ctx,
-        shop_token,
-        service_type,
-        task_id,
-        buyer_address,
-        provider_wallet,
-        max_price_ait,
-        model,
-        private_key,
-    )
 
     # 6. Send the TaskRequest negotiation message.
     request_msg = {
