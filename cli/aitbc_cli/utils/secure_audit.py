@@ -21,7 +21,14 @@ class SecureAuditLogger:
     """
 
     def __init__(self, log_dir: Path | None = None):
-        self.log_dir = log_dir or Path.home() / ".aitbc" / "audit"
+        # #4378: resolution order is explicit arg > AITBC_AUDIT_LOG_DIR >
+        # ~/.aitbc/audit. The env override lets tests, pins and dry-runs
+        # redirect the trail so simulated events never append to the real
+        # hash-chained log on the host.
+        if log_dir is None:
+            env_dir = os.environ.get("AITBC_AUDIT_LOG_DIR")
+            log_dir = Path(env_dir).expanduser() if env_dir else Path.home() / ".aitbc" / "audit"
+        self.log_dir = log_dir
         self.log_dir.mkdir(parents=True, exist_ok=True)
         # The audit trail records who did what with wallets and keys, and the integrity
         # file is what makes it tamper-evident. mkdir and open() both apply the process
