@@ -58,7 +58,7 @@ def deposit(
     """Deposit ETH to the bridge and receive AITBC on the hub.
 
     Dry run by default: prints the server-returned instructions after
-    checking them against what was asked for. ``--confirm`` resolves the
+    checking them against what was asked for. `--confirm` resolves the
     wallet password, signs and broadcasts once.
     """
     wallet_name = wallet_name or ctx.obj["wallet_name"]
