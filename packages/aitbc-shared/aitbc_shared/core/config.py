@@ -153,7 +153,7 @@ class DatabaseConfig(BaseSettings):
 class ServiceSettings(BaseSettings):
     """Base settings for all AITBC microservices."""
 
-    model_config = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8", case_sensitive=False, extra="allow")
+    model_config = SettingsConfigDict(env_file=None, env_file_encoding="utf-8", case_sensitive=False, extra="allow")
 
     # Environment
     service_name: str = "aitbc-service"

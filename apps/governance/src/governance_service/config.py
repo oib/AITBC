@@ -25,7 +25,7 @@ from pydantic_settings import SettingsConfigDict
 class Settings(ServiceSettings):
     """Configuration for the AITBC Governance Service."""
 
-    model_config = SettingsConfigDict(env_prefix="governance_", env_file=".env", case_sensitive=False, extra="allow")
+    model_config = SettingsConfigDict(env_prefix="governance_", env_file=None, case_sensitive=False, extra="allow")
 
     # Service bind (kept for backward compat with GOVERNANCE_BIND_HOST/PORT env vars;
     # ServiceSettings also provides app_host/app_port)

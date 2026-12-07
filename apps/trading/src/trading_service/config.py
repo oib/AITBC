@@ -27,7 +27,7 @@ from pydantic_settings import SettingsConfigDict
 class Settings(ServiceSettings):
     """Configuration for the AITBC Trading Service."""
 
-    model_config = SettingsConfigDict(env_prefix="trading_", env_file=".env", case_sensitive=False, extra="allow")
+    model_config = SettingsConfigDict(env_prefix="trading_", env_file=None, case_sensitive=False, extra="allow")
 
     # Bind host/port are not Settings fields: main.py reads TRADING_BIND_HOST /
     # TRADING_BIND_PORT directly and the unit pins the effective bind
