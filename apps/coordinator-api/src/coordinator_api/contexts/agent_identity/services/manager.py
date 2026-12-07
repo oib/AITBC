@@ -14,7 +14,8 @@ from sqlalchemy.exc import SQLAlchemyError
 from sqlmodel import Session, select
 
 from aitbc.aitbc_logging import get_logger
-from aitbc.exceptions import CircuitBreakerOpenError, NetworkError, RateLimitError
+from aitbc.exceptions import AmbiguousRequestError, CircuitBreakerOpenError, NetworkError, RateLimitError
+from aitbc.network.circuit_breaker import http_status_code
 
 from coordinator_api.agent_identity.core import AgentIdentityCore
 from coordinator_api.agent_identity.registry import CrossChainRegistry
@@ -61,6 +62,27 @@ _OPS_ERRORS = (
     RateLimitError,
     CircuitBreakerOpenError,
 )
+
+
+def _is_definite_node_refusal(exc: BaseException) -> bool:
+    """Whether ``exc`` is a node 4xx refusal — proof the transaction was
+    rejected before acceptance, so nothing moved and a spend claim can be
+    released (#4436).
+
+    An ``AmbiguousRequestError`` anywhere in the cause chain wins over any
+    status: the request may have committed, so the claim must stay. Other
+    4xx-carrying errors (the sync client wraps ``requests.HTTPError`` in
+    ``NetworkError``) are definite refusals.
+    """
+    seen: set[int] = set()
+    cur: BaseException | None = exc
+    while cur is not None and id(cur) not in seen:
+        seen.add(id(cur))
+        if isinstance(cur, AmbiguousRequestError):
+            return False
+        cur = cur.__cause__ or cur.__context__
+    status = http_status_code(exc)
+    return status is not None and 400 <= status < 500
 
 
 class AgentWalletManager:
@@ -180,7 +202,19 @@ class AgentWalletManager:
             except _OPS_ERRORS as release_err:
                 logger.warning("Failed to release spend claim for session %s: %s", session_id, release_err)
             raise
-        except Exception:
+        except Exception as e:
+            if _is_definite_node_refusal(e):
+                # #4436: a node 4xx is a definite refusal — the tx was
+                # rejected before acceptance, nothing moved. Release the
+                # claim like the ValueError branch; booking it ambiguous
+                # leaked the session cap and total_spent with no reconcile.
+                wallet.total_spent -= amount
+                wallet.transaction_count -= 1
+                try:
+                    spend_svc.release_claim(str(session_id), agent_id, chain_id, amount, operation, ref=ref)
+                except _OPS_ERRORS as release_err:
+                    logger.warning("Failed to release spend claim for session %s: %s", session_id, release_err)
+                raise
             # Ambiguous: the transaction may have landed. Keep the claim —
             # releasing it would under-count the cap — and audit for
             # reconciliation.

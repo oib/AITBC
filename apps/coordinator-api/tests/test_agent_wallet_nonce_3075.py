@@ -24,13 +24,29 @@ from coordinator_api.agent_identity.wallet_adapter_enhanced import AITBCWalletAd
 _DEFAULT = object()
 
 
-def _adapter(account_payload=_DEFAULT, get_side_effect=None):
+def _adapter(account_payload=_DEFAULT, get_side_effect=None, mempool_payload=None):
     adapter = AITBCWalletAdapter("http://rpc.invalid")
     client = MagicMock()
-    if get_side_effect is not None:
-        client.get.side_effect = get_side_effect
-    else:
-        client.get.return_value = {"nonce": 7} if account_payload is _DEFAULT else account_payload
+
+    def _get(path, **kwargs):
+        if get_side_effect is not None:
+            raise get_side_effect
+        if "mempool" in str(path):
+            # #4436: the pending-aware nonce probe needs an explicit
+            # complete view; default is an empty complete mempool.
+            return (
+                mempool_payload
+                if mempool_payload is not None
+                else {
+                    "success": True,
+                    "nonce_view_complete": True,
+                    "transactions": [],
+                    "count": 0,
+                }
+            )
+        return {"nonce": 7} if account_payload is _DEFAULT else account_payload
+
+    client.get.side_effect = _get
     client.post.return_value = {"transaction_hash": "0xtx"}
     adapter._http_client = client
     return adapter, client

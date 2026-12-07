@@ -18,7 +18,7 @@ from typing import Any, cast
 from aitbc.aitbc_logging import get_logger
 from aitbc.crypto.crypto import derive_ethereum_address, encrypt_private_key, sign_transaction_data
 from aitbc.network import AITBCHTTPClient, Web3Client
-from aitbc.exceptions import CircuitBreakerOpenError, NetworkError, RateLimitError
+from aitbc.exceptions import AmbiguousRequestError, CircuitBreakerOpenError, NetworkError, RateLimitError
 from aitbc_agent_core import get_active_brand
 
 _brand = get_active_brand()
@@ -753,6 +753,11 @@ class AITBCWalletAdapter(EnhancedWalletAdapter):
                 # #3075: definite pre-send failure — ValueError lets the
                 # caller release the spend claim; nothing was signed.
                 raise ValueError("Account nonce unavailable — refusing to sign at a fabricated nonce")
+            # #4436: the confirmed nonce alone reuses the slot of a still-
+            # pending earlier send — the node refuses the duplicate and the
+            # manager (pre-fix) burned the spend claim on it. Sign past the
+            # sender's pending nonces; an unclassifiable view refuses.
+            nonce = await self._pending_aware_nonce(from_address, nonce)
             transaction_data = {
                 "from": from_address,
                 "to": to_address,
@@ -770,8 +775,15 @@ class AITBCWalletAdapter(EnhancedWalletAdapter):
                 signature = sign_transaction_data(transaction_data, private_key)
             transaction_data["signature"] = signature
             response = self._http_client.post("rpc/transaction", json=transaction_data)
+            tx_hash = response.get("transaction_hash")
+            if not tx_hash:
+                # #4436: a 2xx without a hash is the ambiguous class — the
+                # node may still have mempool-accepted the tx. Keep the
+                # spend claim for reconcile, never record a confirmed
+                # consume with an empty hash.
+                raise AmbiguousRequestError("transaction submit returned no transaction_hash")
             result = {
-                "transaction_hash": response.get("transaction_hash", ""),
+                "transaction_hash": tx_hash,
                 "from": from_address,
                 "to": to_address,
                 "amount": str(amount),
@@ -851,6 +863,40 @@ class AITBCWalletAdapter(EnhancedWalletAdapter):
         nonce = parse_account_nonce(response)
         if nonce is None:
             logger.warning("Account nonce response for %s carried no valid nonce", address)
+        return nonce
+
+    async def _pending_aware_nonce(self, address: str, sealed: int) -> int:
+        """Lowest free nonce at or above ``sealed`` given the sender's
+        pending mempool transactions (#4436).
+
+        Mirrors the CLI's ``pending_nonce_floor``: the ``nonce_view``
+        probe classifies mempool entries against sealed state so a tx the
+        chain already confirmed does not hold its slot. An incomplete view
+        (``nonce_view_complete`` not true — older nodes, or a node that
+        could not classify) or a probe failure raises ``ValueError``: a
+        definite pre-send refusal that releases the spend claim, never a
+        nonce guessed across a possibly-occupied slot.
+        """
+        try:
+            data = self._http_client.get(
+                "rpc/mempool",
+                params={**self._chain_params(), "limit": "500", "nonce_view": "true"},
+            )
+        except Exception as e:
+            raise ValueError(f"pending nonce view unavailable for {address}: {e}") from e
+        if not isinstance(data, dict) or data.get("nonce_view_complete") is not True:
+            raise ValueError(f"pending nonce view incomplete for {address} — refusing to sign")
+        occupied = {
+            int(tx["nonce"])
+            for tx in data.get("transactions") or []
+            if isinstance(tx, dict)
+            and str(tx.get("from") or tx.get("sender") or "").lower() == address.lower()
+            and isinstance(tx.get("nonce"), int)
+            and not isinstance(tx.get("nonce"), bool)
+        }
+        nonce = sealed
+        while nonce in occupied:
+            nonce += 1
         return nonce
 
     async def _encrypt_private_key(self, private_key: str, security_config: dict[str, Any]) -> str:
