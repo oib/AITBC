@@ -1,12 +1,15 @@
 """Pending automatic bond slashes awaiting the appeal window (#2976).
 
-``BondSlashingService.slash`` no longer submits ``BOND_SLASH`` inline for the
+``BondSlashingService.slash`` does not submit ``BOND_SLASH`` inline for the
 windowed conditions (``downtime``/``bad_result``): detection writes a durable
 ``pending_bond_slash`` row, freezes the bond's eligibility via the #2966
 ``suspension_event_id`` meta flag, and the sweeper executes the row once
 ``window_ends_at`` passes. ``fraud`` and the ``BOND_SLASH_WINDOW_ENABLED=false``
-kill-switch keep the immediate inline path — a fraud appeal window would be the
-authority appealing to itself.
+kill-switch keep the immediate path — a fraud appeal window would be the
+authority appealing to itself — but since #4429 they write the same marker row
+(with ``window_ends_at = now`` and no suspension) and claim it inline, so an
+ambiguous submit leaves an EXECUTING row for the stale-claim reclaim instead
+of an unrecorded second slash on re-run.
 
 All timestamps are stored as naive UTC (``DATETIME`` columns carry no
 timezone); compare them against ``datetime.now(UTC).replace(tzinfo=None)``.
