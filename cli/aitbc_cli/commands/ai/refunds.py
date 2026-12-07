@@ -14,7 +14,13 @@ def _sweep_job(http_client: _ai.AITBCHTTPClient, job: dict[str, Any], reason: st
     """Refund one completed job's still-escrowed payment unless it is skipped."""
     if job.get("payment_status") not in ("escrowed", "pending_acceptance"):
         return
-    if job.get("zk_status") == "verified":
+    # #4393: only refund when the ZK gate actually failed. The coordinator's
+    # payments_helpers and this CLI's own submit path count "verified" and
+    # "not_required" as correct; a missing zk_status means the field was
+    # never populated, not that verification failed — refunding those rows
+    # claws back payments that were never in violation.
+    zk_status = job.get("zk_status")
+    if not zk_status or zk_status in ("verified", "not_required"):
         return
     payment_id = job.get("payment_id")
     job_id = job.get("job_id")
