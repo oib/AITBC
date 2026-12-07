@@ -18,6 +18,7 @@ from ..config import settings
 from ..logger import get_logger
 from ..metrics import metrics_registry
 from ..models import Block, BridgeBlockHeader, CrossChainTransfer, Transaction
+from ..state.state_transition import block_scoped_preregistered_for_next_block
 from .bridge_base import BridgeBase, _OPS_ERRORS
 from .bridge_types import BridgeStatus, BridgeTransfer
 
@@ -40,6 +41,7 @@ class BridgeTransferFinalizerMixin(BridgeBase):
         transaction has been sealed into a produced block on the target chain.
         """
         finalized = 0
+        unsealed = 0
         with self._session_for(chain_id) as session:
             records = session.exec(
                 select(CrossChainTransfer).where(
@@ -64,6 +66,29 @@ class BridgeTransferFinalizerMixin(BridgeBase):
                     )
                 ).first()
                 if not tx:
+                    # #4443: heal records whose admitted credit carries a
+                    # different hash than target_tx_hash (pre-#4430 time-based
+                    # hashes, foreign relayers) — a SEALED release under any
+                    # hash for this transfer_id completes the record.
+                    healed_hash = self._sealed_release_hash_for_transfer(session, chain_id, record.transfer_id)
+                    if healed_hash:
+                        # No commit here: the completion path below commits
+                        # the healed hash and 'completed' atomically, and an
+                        # extra commit would expire ``record`` — the
+                        # source-mirror block's expired-attribute reads then
+                        # refresh it and silently revert the pending status.
+                        record.target_tx_hash = healed_hash
+                        session.add(record)
+                        tx = session.exec(
+                            select(Transaction).where(
+                                Transaction.chain_id == chain_id,
+                                Transaction.tx_hash == healed_hash,
+                                Transaction.block_height.is_not(None),  # type: ignore[union-attr]
+                            )
+                        ).first()
+                if not tx:
+                    self._maybe_redrive_rejected_release(session, record, chain_id)
+                    unsealed += 1
                     continue
                 record.status = "completed"
                 session.add(record)
@@ -110,7 +135,134 @@ class BridgeTransferFinalizerMixin(BridgeBase):
                     in_memory.status = BridgeStatus.completed
                     in_memory.target_tx_hash = record.target_tx_hash
                     in_memory.confirm_time = record.confirm_time
+        metrics_registry.set_gauge(f"bridge_transfers_confirmed_unsealed_{chain_id}", float(unsealed))
         return finalized
+
+    def _sealed_release_hash_for_transfer(self, session: Any, chain_id: str, transfer_id: str) -> str | None:
+        """#4443: ``tx_hash`` of a SEALED ``BRIDGE_RELEASE`` for ``transfer_id``.
+
+        The finalizer normally resolves the release by ``target_tx_hash``;
+        records whose admitted credit carries a different hash (pre-#4430
+        time-based hashes, foreign relayers) never seal under it. A sealed
+        release under ANY hash for this ``transfer_id`` completes the
+        record — the transfer's funds did move.
+        """
+        tid_col = Transaction.payload["transfer_id"].as_string()
+        row = session.exec(
+            select(Transaction)
+            .where(
+                Transaction.chain_id == chain_id,
+                Transaction.type == "BRIDGE_RELEASE",
+                Transaction.status != "rejected",
+                Transaction.block_height.is_not(None),  # type: ignore[union-attr]
+                tid_col == transfer_id,
+            )
+            .order_by(Transaction.block_height)  # type: ignore[arg-type]
+            .limit(1)
+        ).first()
+        return str(row.tx_hash) if row is not None else None
+
+    def _mempool_has_tx_hash(self, chain_id: str, tx_hash: str) -> bool:
+        """True when the chain's mempool still carries ``tx_hash``.
+
+        A mempool probe failure answers True — the credit may be alive, and
+        skipping a re-drive is always safe (the gauge still counts the
+        record as unsealed for the alert path).
+        """
+        try:
+            from ..mempool import get_mempool
+
+            for entry in get_mempool().list_transactions(chain_id=chain_id):
+                if entry.tx_hash == tx_hash:
+                    return True
+        except _OPS_ERRORS:
+            logger.debug("Mempool probe failed for %s", tx_hash[:16], exc_info=True)
+            return True
+        return False
+
+    def _maybe_redrive_rejected_release(self, session: Any, record: CrossChainTransfer, chain_id: str) -> None:
+        """#4443: re-drive a confirmed transfer whose release credit died at apply.
+
+        A ``confirmed`` record's ``BRIDGE_RELEASE`` can be refused at apply
+        (``status='rejected'`` row) or lost entirely (mempool eviction, node
+        restart) — before this the record sat ``confirmed`` forever with the
+        recipient unpaid. The finalizer now resubmits the credit under the
+        same deterministic ``target_tx_hash``: ``mempool.add`` dedups by hash
+        and ``_persist_rejected_txs`` flips a rejected row back when the
+        resubmission seals. Attempts are capped and spaced; exhaustion marks
+        the record ``failed`` — terminal, with the source row still
+        refundable through the normal refund path.
+
+        Only the block-scoped path is re-driven: its credit lives solely in
+        the mempool under a deterministic hash. The legacy path already
+        moved the recipient balance at confirm time, so a second submission
+        would double-pay — a dead legacy credit stays gauge-only for the
+        operator.
+        """
+        target_tx_hash = record.target_tx_hash
+        if not target_tx_hash:
+            return
+        if not block_scoped_preregistered_for_next_block(session, chain_id):
+            return
+        row_status = session.exec(
+            select(Transaction.status).where(
+                Transaction.chain_id == chain_id,
+                Transaction.tx_hash == target_tx_hash,
+            )
+        ).first()
+        dead = row_status == "rejected" if row_status is not None else not self._mempool_has_tx_hash(chain_id, target_tx_hash)
+        if not dead:
+            return
+        attempts = int(record.release_attempts or 0)
+        max_attempts = int(getattr(settings, "bridge_release_redrive_max_attempts", 5))
+        if attempts >= max_attempts:
+            record.status = "failed"
+            session.add(record)
+            session.commit()
+            logger.error(
+                "Bridge release for %s on %s rejected %d times — marking failed; source funds remain locked for refund",
+                record.transfer_id[:16],
+                chain_id,
+                attempts,
+            )
+            self._ledger_writeback(
+                record.transfer_id,
+                "failed",
+                target_tx_hash=target_tx_hash,
+                proof_hash=record.proof_hash,
+            )
+            return
+        interval = float(getattr(settings, "bridge_release_redrive_interval_seconds", 300))
+        last = record.release_last_attempt_at
+        if last is not None:
+            if last.tzinfo is None:
+                last = last.replace(tzinfo=UTC)
+            if (datetime.now(UTC) - last).total_seconds() < interval:
+                return
+        record.release_attempts = attempts + 1
+        record.release_last_attempt_at = datetime.now(UTC)
+        session.add(record)
+        release_amount = record.release_amount if record.release_amount is not None else record.amount
+        # Same deterministic inputs as confirm_transfer: identical payload,
+        # signature and tx_hash — the resubmission is indistinguishable
+        # from the original credit.
+        self._submit_release_mempool_credit(
+            record,
+            record.transfer_id,
+            record.proof_hash or "",
+            release_amount,
+            0,
+            target_tx_hash,
+            True,
+        )
+        session.commit()
+        logger.warning(
+            "Re-drove rejected bridge release for %s on %s (attempt %d/%d)",
+            record.transfer_id[:16],
+            chain_id,
+            attempts + 1,
+            max_attempts,
+        )
 
     def _known_chains(self) -> list[str]:
         """All chain IDs this node may hold bridge state for.

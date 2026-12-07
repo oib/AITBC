@@ -88,3 +88,13 @@ class BridgeBase(Protocol):
     ) -> dict[str, Any]: ...
     def confirm_transfer(self, transfer_id: str, proof: dict[str, Any]) -> BridgeTransfer: ...
     def list_pending_transfers(self, chain_id: str | None = None) -> list[BridgeTransfer]: ...
+    def _submit_release_mempool_credit(
+        self,
+        record: CrossChainTransfer,
+        transfer_id: str,
+        proof_hash: str,
+        release_amount: int,
+        release_nonce: int,
+        target_tx_hash: str,
+        block_scoped: bool,
+    ) -> None: ...
