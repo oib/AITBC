@@ -239,12 +239,25 @@ def _stage_scan(tmp_path: Path, *, pip_audit_on_path: bool) -> dict:
     (stubs / "venvpip").write_text(_STUB_VENV_PIP)
     (stubs / "venvpip").chmod(0o755)
 
+    # Hermetic system dir (#4376): the script needs a handful of real
+    # tools (the stubs call dirname/basename/cp/mkdir/chmod, the script
+    # calls mktemp/rm/grep). Symlink exactly those into a private dir
+    # instead of exposing /usr/bin:/bin — a real pip-audit installed
+    # system-wide would otherwise satisfy the absent-tool branch and
+    # scan the vulnerable fixture for real.
+    sysbin = tmp_path / "sysbin"
+    sysbin.mkdir()
+    for tool in ("basename", "chmod", "cp", "dirname", "grep", "mkdir", "mktemp", "rm"):
+        src = shutil.which(tool)
+        assert src is not None, f"{tool} not found on PATH"
+        (sysbin / tool).symlink_to(src)
+
     env = {
         **os.environ,
-        # Hermetic PATH: stubs first, then only system dirs — a real
-        # pip-audit later on the developer PATH must not leak into the
-        # scan (requests==2.31.0 fixture has known CVEs -> false red).
-        "PATH": f"{stubs}:/usr/bin:/bin",
+        # Hermetic PATH: stubs first, then only the whitelisted sysbin —
+        # a real pip-audit anywhere else must not leak into the scan
+        # (requests==2.31.0 fixture has known CVEs -> false red).
+        "PATH": f"{stubs}:{sysbin}",
         "STUB_LOG": str(log),
         "STUB_DIR": str(stubs),
         "AITBC_SCAN_TOOLS_VENV": str(tmp_path / "tools-venv"),
@@ -253,8 +266,12 @@ def _stage_scan(tmp_path: Path, *, pip_audit_on_path: bool) -> dict:
 
 
 def _run(stage: dict) -> subprocess.CompletedProcess:
+    # Resolve bash absolutely: the staged env's PATH is hermetic and
+    # deliberately carries no shell — exec must not depend on it.
+    bash = shutil.which("bash")
+    assert bash is not None, "bash not found on PATH"
     return subprocess.run(
-        ["bash", str(stage["script"])],
+        [bash, str(stage["script"])],
         env=stage["env"],
         capture_output=True,
         text=True,
@@ -285,6 +302,33 @@ class TestDependencyScanIsolation:
         assert "bandit" not in log
         # The removed package is never installed or invoked.
         assert "safety" not in log.lower()
+
+    def test_host_pip_audit_cannot_leak_into_absent_branch(self, tmp_path, monkeypatch):
+        """#4376: a pip-audit on the host PATH must not satisfy the
+        absent-tool branch — the staged PATH is stubs + a whitelisted
+        sysbin dir only, so the tools-venv path is what runs."""
+        hostbin = tmp_path / "hostbin"
+        hostbin.mkdir()
+        fake = hostbin / "pip-audit"
+        fake.write_text('#!/bin/bash\necho "HOST-PIP-AUDIT $*" >> "$STUB_LOG"\nexit 0\n')
+        fake.chmod(0o755)
+        monkeypatch.setenv("PATH", f"{hostbin}:{os.environ['PATH']}")
+
+        stage = _stage_scan(tmp_path, pip_audit_on_path=False)
+        # Structural pin: the staged PATH must not expose real system
+        # dirs at all — /usr/bin:/bin is where a host pip-audit lives.
+        path_dirs = stage["env"]["PATH"].split(os.pathsep)
+        assert str(tmp_path / "stubs") in path_dirs
+        assert str(tmp_path / "sysbin") in path_dirs
+        assert not ({"/usr/bin", "/bin", "/usr/local/bin"} & set(path_dirs))
+
+        result = _run(stage)
+        assert result.returncode == 0, result.stderr
+        log = stage["log"].read_text()
+
+        assert "HOST-PIP-AUDIT" not in log
+        assert "tools-venv-pip install --quiet pip-audit" in log
+        assert "tools-venv-pip-audit -r requirements.txt --desc" in log
 
     def test_pip_audit_on_path_branch(self, tmp_path):
         """pip-audit on PATH -> used directly, no venv is created at all."""
