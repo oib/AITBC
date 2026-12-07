@@ -36,6 +36,13 @@ async def _seed_access_job(session, *, tag: str, state: str) -> tuple[str, str]:
     svc = MarketService(session)
     ak = f"ak_{tag}"
     secret = f"sec_{tag}"
+    # #4465: the shared suite DB accumulates rows across tests — replace,
+    # don't duplicate, or the offer-1 authority reads ambiguous and
+    # offer-bound token jobs fail closed.
+    from sqlmodel import select
+
+    for row in (await session.execute(select(SoftwareService).where(SoftwareService.offer_id == "offer-1"))).scalars().all():
+        await session.delete(row)
     session.add(SoftwareService(service_type="ipfs", offer_id="offer-1"))
     await session.commit()
     created = await svc.create_market_job(

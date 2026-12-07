@@ -710,20 +710,29 @@ def escrow_addresses_match(left: Any, right: Any) -> bool:
         return str(left).strip().lower() == str(right).strip().lower()
 
 
-async def offer_provider_address(session: Any, offer_id: Any) -> str | None:
-    """#4458: the offer-listed provider a market job's escrow must pay.
+async def offer_provider_address(session: Any, offer_id: Any) -> tuple[str | None, str]:
+    """#4458/#4465: ``(provider_address, status)`` for the offer's authority row.
 
     ``MarketJob.provider_address`` is caller-writable at creation, so it
     cannot decide who a locked escrow settles to. When ``offer_id``
     resolves to exactly one local ``SoftwareService`` row (the same
     offer_id/plugin_id lookup ``_offer_price_floor`` uses), that row's
-    ``provider_address`` is the authority. On-chain-only offers have no
-    local row and ambiguous duplicates resolve to None — callers then
-    keep the job column. Lookup failures degrade to None like
-    ``_offer_provider_address``: a hiccup must not break paid work.
+    ``provider_address`` is the authority.
+
+    ``status`` distinguishes the outcomes callers must treat differently:
+
+    - ``"resolved"`` — exactly one row matched; ``provider_address`` is its
+      provider (``None`` when the row carries none).
+    - ``"absent"`` — no row matched: a genuinely on-chain-only offer, where
+      callers keep the job column per #4458.
+    - ``"ambiguous"`` — more than one row matched the offer_id/plugin_id
+      OR-query. #4465: a ``plugin_id`` equal to a victim ``offer_id`` makes
+      the authority ambiguous — callers MUST fail closed, never fall back
+      to the caller-writable job column.
+    - ``"error"`` — the lookup itself failed; same fail-closed contract.
     """
     if not offer_id:
-        return None
+        return None, "absent"
     try:
         stmt = select(SoftwareService).where(
             (SoftwareService.offer_id == str(offer_id)) | (SoftwareService.plugin_id == str(offer_id))
@@ -731,10 +740,12 @@ async def offer_provider_address(session: Any, offer_id: Any) -> str | None:
         services = (await session.execute(stmt)).scalars().all()
     except _OPS_ERRORS as e:
         logger.warning("Offer provider lookup failed for %s: %s", offer_id, e)
-        return None
+        return None, "error"
+    if not services:
+        return None, "absent"
     if len(services) != 1:
-        return None
-    return services[0].provider_address or None
+        return None, "ambiguous"
+    return services[0].provider_address or None, "resolved"
 
 
 def locked_escrow_matches(

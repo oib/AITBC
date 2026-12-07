@@ -19,7 +19,16 @@ async def service() -> MarketService:
 
 async def _register_offer(service: MarketService, offer_id: str) -> None:
     """#1564: create_market_job rejects unknown offer_ids — tests register the
-    offer they reference, the way a provider's listing would."""
+    offer they reference, the way a provider's listing would. #4465: the
+    shared suite DB accumulates rows across tests, so re-seeding must
+    replace — duplicate offer_id rows make the provider authority
+    ambiguous and offer-bound token jobs fail closed."""
+    from sqlmodel import select
+
+    for row in (
+        (await service.session.execute(select(SoftwareService).where(SoftwareService.offer_id == offer_id))).scalars().all()
+    ):
+        await service.session.delete(row)
     service.session.add(SoftwareService(service_type="ipfs", offer_id=offer_id))
     await service.session.commit()
 

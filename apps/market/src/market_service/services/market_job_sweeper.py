@@ -552,8 +552,12 @@ class MarketJobSweeper:
             return False
         # #4458: the lock's provider must be the offer's SoftwareService
         # provider for offer-bound jobs — job.provider_address is
-        # caller-writable and cannot name the escrow payee.
-        offer_provider = await offer_provider_address(session, job.offer_id)
+        # caller-writable and cannot name the escrow payee. #4465: an
+        # ambiguous or failed authority lookup fails closed — adopting on
+        # the caller-writable column is the self-dealt escrow bypass.
+        offer_provider, offer_status = await offer_provider_address(session, job.offer_id)
+        if offer_status in ("ambiguous", "error"):
+            return False
         if not escrow or not locked_escrow_matches(
             escrow,
             amount=payment.amount,

@@ -203,17 +203,25 @@ class _JobsSettlementMixin(_JobsMixin):
         (#2348) apply identical binding rules."""
         return escrow_addresses_match(left, right)
 
-    async def _escrow_provider_expectation(self, job: MarketJob) -> tuple[str | None, bool]:
+    async def _escrow_provider_expectation(self, job: MarketJob) -> tuple[str | None, bool] | None:
         """#4458: who this job's locked escrow must pay — ``(expected, required)``.
 
         ``MarketJob.provider_address`` is caller-writable at creation, so
         for offer-bound jobs the offer's ``SoftwareService`` row is the
         authority and the lock must name it (``required=True`` — an absent
-        provider field is a mismatch, not a skip). Offers with no unique
-        local row fall back to the job column with the legacy optional
-        semantics.
+        provider field is a mismatch, not a skip). Offers with no local row
+        fall back to the job column with the legacy optional semantics.
+
+        #4465: ``None`` means the offer's provider authority is ambiguous
+        or the lookup failed — the caller must DENY. Falling back to the
+        caller-writable job column here is exactly the self-dealt escrow
+        bypass: an attacker-made ``plugin_id == offer_id`` collision
+        degrades the resolver to "no authority" and the job column then
+        names the attacker's own address.
         """
-        offer_provider = await offer_provider_address(self.session, job.offer_id)
+        offer_provider, offer_status = await offer_provider_address(self.session, job.offer_id)
+        if offer_status in ("ambiguous", "error"):
+            return None
         if offer_provider:
             return offer_provider, True
         return job.provider_address, False
@@ -277,7 +285,10 @@ class _JobsSettlementMixin(_JobsMixin):
                 raise ValueError(f"On-chain escrow for job {escrow_key} has an unreadable amount") from e
             if not locked.is_finite() or locked != payment.amount:
                 raise ValueError(f"On-chain escrow amount {locked} does not match job payment amount {payment.amount}")
-        expected_provider, provider_required = await self._escrow_provider_expectation(job)
+        expectation = await self._escrow_provider_expectation(job)
+        if expectation is None:
+            raise ValueError(f"Offer provider authority for job {job.id} is ambiguous — escrow proof denied")
+        expected_provider, provider_required = expectation
         for field, expected, required in (
             ("buyer", job.buyer_address, False),
             ("provider", expected_provider, provider_required),
@@ -360,7 +371,10 @@ class _JobsSettlementMixin(_JobsMixin):
             return False
         if not escrow:
             return False
-        expected_provider, provider_required = await self._escrow_provider_expectation(job)
+        expectation = await self._escrow_provider_expectation(job)
+        if expectation is None:
+            return False
+        expected_provider, provider_required = expectation
         if not self._locked_escrow_matches(
             escrow,
             job,
@@ -632,8 +646,12 @@ class _JobsSettlementMixin(_JobsMixin):
         counterparty_field = "buyer_escrow_addr" if is_release else "provider_escrow_addr"
         # #4458: the provider side of the settle binding is the offer's
         # provider for offer-bound jobs — job.provider_address is
-        # caller-writable and cannot name the escrow payee.
-        provider_party, _ = await self._escrow_provider_expectation(job)
+        # caller-writable and cannot name the escrow payee. #4465: an
+        # ambiguous/failed authority lookup denies the settle proof.
+        expectation = await self._escrow_provider_expectation(job)
+        if expectation is None:
+            raise ValueError(f"Offer provider authority for job {job.id} is ambiguous — settle proof denied")
+        provider_party, _ = expectation
         job_payee = provider_party if is_release else job.buyer_address
         job_counterparty = job.buyer_address if is_release else provider_party
         expected_payee = self._canonical_address(str(job_payee or ""))
