@@ -29,7 +29,12 @@ from pydantic import BaseModel, Field  # noqa: E402
 from aitbc.aitbc_logging import configure_logging, get_logger  # noqa: E402
 from aitbc.health_checks import create_simple_health_response  # noqa: E402
 from aitbc.middleware import register_request_validation_error_handler  # noqa: E402
-from aitbc.shop_gate import MARKET_VERIFY_URL, report_request_billing, require_job_access  # noqa: E402
+from aitbc.shop_gate import (  # noqa: E402
+    MARKET_VERIFY_URL,
+    report_request_billing,
+    require_job_access,
+    service_types_allowlist,
+)
 from aitbc.utils.env import subprocess_env  # noqa: E402
 
 configure_logging(level="INFO", service_name="hermes-agent", to_file=True)
@@ -395,6 +400,10 @@ def _paid_run_config_failures() -> list[str]:
         failures.append("toolsets")
     if _HERMES_RUN_API_KEY:
         failures.append("run_api_key")
+    # #4415: empty SHOP_GATE_SERVICE_TYPES 403s every gated call — a paid
+    # run can never succeed, so readiness must name it.
+    if not service_types_allowlist():
+        failures.append("service_types_allowlist")
     return failures
 
 

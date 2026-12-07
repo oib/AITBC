@@ -16,6 +16,8 @@ import json
 import sys
 from pathlib import Path
 
+import aitbc.shop_gate as shop_gate
+
 _MAIN_PATH = Path(__file__).resolve().parents[1] / "main.py"
 
 _spec = importlib.util.spec_from_file_location("aitbc_hermes_main_3777", _MAIN_PATH)
@@ -36,6 +38,9 @@ def _configure(monkeypatch, **over):
     monkeypatch.setattr(hermes, "_HERMES_ALLOWED_PROVIDERS", [])
     monkeypatch.setattr(hermes, "_HERMES_ALLOWED_TOOLSETS", [])
     monkeypatch.setattr(hermes, "_HERMES_RUN_API_KEY", "")
+    # #4415: a configured paid gate — the allowlist check is covered by
+    # test_allowlist_readiness_4415.py.
+    monkeypatch.setattr(shop_gate, "SHOP_GATE_SERVICE_TYPES", frozenset({"hermes"}))
     for key, value in over.items():
         monkeypatch.setattr(hermes, key, value)
 

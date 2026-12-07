@@ -74,6 +74,7 @@ from aitbc.shop_gate import (  # noqa: E402
     billing_signing_ready,
     report_request_billing,
     require_job_access,
+    service_types_allowlist,
 )
 
 configure_logging(level="INFO", service_name="ollama-gate", to_file=True)
@@ -217,6 +218,10 @@ async def health() -> Response:
     signing_ready = billing_signing_ready()
     if not signing_ready:
         degraded.append("billing signing not configured")
+    # #4415: an empty SHOP_GATE_SERVICE_TYPES 403s every gated call — the
+    # unit must not report healthy while it cannot serve a paid job.
+    if not service_types_allowlist():
+        degraded.append("service-type allowlist unset")
     return JSONResponse(
         status_code=503 if degraded else 200,
         content={

@@ -765,14 +765,15 @@ The paid-job gate services (`aitbc-whisper`, `aitbc-ffmpeg`, `aitbc-ollama-gate`
 
 | Service | Env file |
 |---|---|
-| `aitbc-whisper.service` | `-/etc/aitbc/whisper.env` |
-| `aitbc-ffmpeg.service` | `-/etc/aitbc/ffmpeg.env` (plus `blockchain.env`, `node.env`, `blockchain-secrets.env`) |
+| `aitbc-whisper.service` | `-/etc/aitbc/whisper.env` (see `apps/whisper/whisper.env.example`) |
+| `aitbc-ffmpeg.service` | `-/etc/aitbc/ffmpeg.env` (plus `blockchain.env`, `node.env`, `blockchain-secrets.env`; see `apps/ffmpeg/ffmpeg.env.example`) |
 | `aitbc-ollama-gate.service` | `/etc/aitbc/ollama-gate.env` (required — the only file loaded; see `apps/ollama_gate/ollama-gate.env.example`, #4047) |
-| `aitbc-hermes-agent.service` | `-/etc/aitbc/hermes.env` (optional) |
+| `aitbc-hermes-agent.service` | `-/etc/aitbc/hermes.env` (optional; see `apps/hermes_agent/hermes.env.example`) |
 
 | Variable | Purpose |
 |---|---|
 | `MARKET_VERIFY_URL` | Base URL of the market service used to verify paid-job access tokens (e.g. `https://<market-host>:8102`). Unset falls back to `http://127.0.0.1:8102`, which is only correct on hosts running `aitbc-market`; `shop_gate` logs a startup warning when the default is in effect, and each service's `/health` reports the effective value as `market_verify_url` (#2318). |
+| `SHOP_GATE_SERVICE_TYPES` | Comma-separated `service_type` allowlist binding paid-job tokens to this unit (#4384): `whisper`, `ffmpeg`, `hermes`, or `ollama,cloud_ollama` on ollama-gate. **Required for paid work** — empty or unset makes every gated call refuse with 403; `shop_gate` logs a startup error and each unit's `/health` (and hermes `/ready`) reports not-ready (#4415). |
 
 ### Wallet Service
 
