@@ -252,6 +252,7 @@ def test_signed_transaction_recovers_sender_address(keystore: PersistentKeystore
     monkey = pytest.MonkeyPatch()
     monkey.setattr(PersistentKeystoreService, "_submit_transaction_to_chain", fake_submit)
     monkey.setattr(PersistentKeystoreService, "_get_account_nonce", lambda self, addr: 7)
+    monkey.setattr(PersistentKeystoreService, "_pending_nonce_floor", lambda self, a, s, c: s)
     monkey.setenv("CHAIN_ID", "test-chain")
     try:
         result = keystore.sign_and_submit_transaction("dave", TEST_PASSWORD, "0x" + "22" * 20, 42)
@@ -342,6 +343,7 @@ def test_signed_payload_pins_node_injected_fields(keystore: PersistentKeystoreSe
     monkey = pytest.MonkeyPatch()
     monkey.setattr(PersistentKeystoreService, "_submit_transaction_to_chain", fake_submit)
     monkey.setattr(PersistentKeystoreService, "_get_account_nonce", lambda self, addr: 3)
+    monkey.setattr(PersistentKeystoreService, "_pending_nonce_floor", lambda self, a, s, c: s)
     monkey.setenv("CHAIN_ID", "test-chain")
     try:
         result = keystore.sign_and_submit_transaction("gina", TEST_PASSWORD, "0x" + "55" * 20, 9, chain_id="test-chain")

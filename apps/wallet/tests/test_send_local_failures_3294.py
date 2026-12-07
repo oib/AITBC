@@ -77,6 +77,7 @@ def test_valid_max_amount_still_allows_send(keystore: PersistentKeystoreService,
 
     monkeypatch.setattr(PersistentKeystoreService, "_submit_transaction_to_chain", fake_submit)
     monkeypatch.setattr(PersistentKeystoreService, "_get_account_nonce", lambda self, addr: 0)
+    monkeypatch.setattr(PersistentKeystoreService, "_pending_nonce_floor", lambda self, a, s, c: s)
 
     result = keystore.sign_and_submit_transaction(
         "alice",

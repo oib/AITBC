@@ -520,6 +520,15 @@ def send_transaction(
             # broadcast, so it stays terminal/uncertain for operator
             # resolution rather than risking a double-send.
             _fail_send_operation(idempotency_key, operation_attempt, error_msg, terminal=not bool(result.get("definite")))
+            if result.get("nonce_unavailable"):
+                # #4427: the pending-nonce floor could not be classified —
+                # nothing was signed or broadcast; 503 so the caller retries
+                # once the node's nonce view is readable again.
+                raise HTTPException(
+                    status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                    detail=error_msg,
+                    headers={"Retry-After": "5"},
+                )
             raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=error_msg)
 
         logger.info(
