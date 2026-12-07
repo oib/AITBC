@@ -13,7 +13,7 @@ import time
 from typing import TYPE_CHECKING, Any, cast
 
 from sqlalchemy import delete, func, select as sa_select
-from sqlmodel import Session, select
+from sqlmodel import Session, col, select
 
 from .mempool_common import (
     MempoolEntry,
@@ -384,6 +384,31 @@ class _DbAdmissionMixin:
             )
             for e in entries
         ]
+
+    def pending_tx_contents(self, chain_id: str, *, contains: str | None = None) -> list[dict[str, Any]]:
+        """Parsed pending tx bodies for ``chain_id`` — the pending-copy probe view (#4379).
+
+        Selects only the ``content`` column (never the full row set
+        ``list_transactions`` materializes) and pushes ``contains`` down as
+        a SQL ``LIKE '%…%'`` pre-filter so callers can narrow to
+        key-bearing rows before any JSON parse (#3843). ``contains`` is a
+        literal substring — callers must not pass ``%``/``_``.
+        """
+        with self._lock:
+            with Session(self._engine) as session:
+                statement = select(MempoolEntry.content).where(MempoolEntry.chain_id == chain_id)
+                if contains is not None:
+                    statement = statement.where(col(MempoolEntry.content).like(f"%{contains}%"))
+                rows = session.exec(statement).all()
+        out: list[dict[str, Any]] = []
+        for content in rows:
+            try:
+                tx = json.loads(content) if isinstance(content, str) else content
+            except (TypeError, ValueError):
+                continue
+            if isinstance(tx, dict):
+                out.append(tx)
+        return out
 
     def drain(self, max_count: int, max_bytes: int, chain_id: str | None = None) -> list[PendingTransaction]:
         from .config import settings
