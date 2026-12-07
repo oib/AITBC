@@ -81,8 +81,12 @@ def _build_gpu_tx(
 
 
 def _submit_signed_tx(rpc_url: str, tx: dict[str, Any]) -> dict[str, Any]:
+    # #4433: ambiguous post-send outcomes abort inside with the precomputed
+    # hash — the node may have accepted the tx; a blind retry double-pays.
+    from .tx_submit import submit_signed_tx
+
     client = AITBCHTTPClient(base_url=rpc_url, timeout=30)
-    return client.post("/rpc/transaction", json=tx)
+    return submit_signed_tx(None, client, tx, endpoint="/rpc/transaction")
 
 
 def submit_gpu_register(

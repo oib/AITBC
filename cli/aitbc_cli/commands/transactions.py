@@ -635,16 +635,16 @@ def _submit_signed_transaction(
 
     Returns the node's response body (``transaction_hash`` plus any
     ``peer_relay``/``warning``/``info`` fields, #2361) so callers can report
-    the real submit outcome; ``None`` on failure."""
+    the real submit outcome; ``None`` on failure. #4433: an ambiguous
+    post-send outcome aborts inside ``submit_signed_tx`` with the
+    precomputed hash — the node may have accepted the tx."""
+    from ..utils.tx_submit import submit_signed_tx
+
     try:
         http_client = AITBCHTTPClient(base_url=rpc_url, timeout=30)
-        result = http_client.post("/rpc/transaction", json=transaction)
-        tx_hash = result.get("transaction_hash")
-        success(f"Transaction submitted, not confirmed: {tx_hash}")
-        if result.get("info"):
-            info(result["info"])
-        logger.info("Transaction submitted (unconfirmed): %s from %s to %s", tx_hash, from_wallet, to_address)
-        return result
+        result = submit_signed_tx(None, http_client, transaction, endpoint="/rpc/transaction")
+    except CLIError:
+        raise
     except NetworkError as e:
         logger.error("Network error submitting transaction: %s", e)
         abort(None, f"Error submitting transaction: {e}")
@@ -653,6 +653,12 @@ def _submit_signed_transaction(
         logger.error("Error submitting transaction: %s", e)
         abort(None, f"Error: {e}")
         return None
+    tx_hash = result.get("transaction_hash")
+    success(f"Transaction submitted, not confirmed: {tx_hash}")
+    if result.get("info"):
+        info(result["info"])
+    logger.info("Transaction submitted (unconfirmed): %s from %s to %s", tx_hash, from_wallet, to_address)
+    return result
 
 
 def _parse_payload_json(payload: str | None) -> dict[str, Any] | None:

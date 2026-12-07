@@ -15,7 +15,7 @@ from ...config import get_config
 from ...utils import DECIMAL, error, info, output, success, warning
 from ...utils.address import is_canonical, to_canonical, to_eip55
 from ...utils.chain_id import resolve_chain_id
-from ...utils.error_handling import abort
+from ...utils.error_handling import CLIError, abort
 from ...utils.evm_rpc import display_rpc_url, hex_to_int, resolve_rpc_url, rpc_call
 from ...utils.wallet_paths import find_wallet_file_report, wallet_not_found_message
 from ...utils.wallet_secret import resolve_wallet_password, wallet_password_options
@@ -461,8 +461,11 @@ def withdraw(
     signed_tx["signature"] = signature.to_bytes().hex()
 
     try:
+        # #4433: ambiguous post-send outcomes abort inside with the hash.
+        from ...utils.tx_submit import submit_signed_tx
+
         http_client = AITBCHTTPClient(base_url=rpc_url, timeout=30)
-        result = http_client.post("/rpc/transaction", json=signed_tx)
+        result = submit_signed_tx(ctx, http_client, signed_tx, endpoint="/rpc/transaction")
         ait_tx_hash = result.get("transaction_hash") or ""
         success(f"BRIDGE_WITHDRAW transaction submitted: {ait_tx_hash}")
         output(
@@ -477,6 +480,8 @@ def withdraw(
             },
             ctx.obj.get("output_format", "table"),
         )
+    except CLIError:
+        raise
     except Exception as e:
         error(f"Failed to submit BRIDGE_WITHDRAW transaction: {e}")
         raise click.Abort() from e
@@ -823,8 +828,11 @@ def sell_lock(
     signed_tx["signature"] = signature.to_bytes().hex()
 
     try:
+        # #4433: ambiguous post-send outcomes abort inside with the hash.
+        from ...utils.tx_submit import submit_signed_tx
+
         http_client = AITBCHTTPClient(base_url=rpc_url, timeout=30)
-        result = http_client.post("/rpc/transaction", json=signed_tx)
+        result = submit_signed_tx(ctx, http_client, signed_tx, endpoint="/rpc/transaction")
         ait_tx_hash = result.get("transaction_hash") or result.get("tx_hash") or ""
         success(f"Sell lock submitted: {ait_tx_hash}")
         output(
@@ -838,6 +846,8 @@ def sell_lock(
             },
             ctx.obj.get("output_format", "table"),
         )
+    except CLIError:
+        raise
     except Exception as e:
         error(f"Failed to submit sell lock: {http_error_detail(e) or e}")
         raise click.Abort() from e

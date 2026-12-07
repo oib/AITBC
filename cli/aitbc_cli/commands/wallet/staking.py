@@ -280,7 +280,12 @@ def _submit_liquidity_transaction(
     tx["chain_id"] = chain_id
     tx["signature"] = _sign_transaction(wallet_data, tx)
 
-    result = http_client.post("/rpc/transaction", json=tx)
+    # #4433: ambiguous post-send outcomes abort inside with the precomputed
+    # hash — the node may have accepted the tx; a blind retry double-pays.
+    # The nonce-lookup client (timeout=10) is reused for the submit.
+    from ...utils.tx_submit import submit_signed_tx
+
+    result = submit_signed_tx(ctx, http_client, tx, endpoint="/rpc/transaction")
     tx_hash = result.get("transaction_hash")
     if not tx_hash:
         raise click.ClickException(f"Transaction submission failed: {result}")

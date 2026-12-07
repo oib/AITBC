@@ -330,18 +330,33 @@ def _treasury_transfer_tx(
 
     tx_payload["signature"] = _sign_transaction(tx_payload, secret.get_secret_value())
 
-    # Submit transaction to blockchain
-    blockchain_response = httpx.post(f"{blockchain_rpc_url}/rpc/transaction", json=tx_payload)
+    # Submit transaction to blockchain. #4433: a post-send failure is an
+    # UNKNOWN outcome — the node may have mempool-accepted the tx, and a
+    # blind retry signs a new nonce (a second payment). Print the
+    # precomputed hash and refuse to call it failed.
+    from ...utils.tx_submit import submit_unknown_message
+
+    try:
+        blockchain_response = httpx.post(f"{blockchain_rpc_url}/rpc/transaction", json=tx_payload)
+    except httpx.ConnectError as e:
+        error(f"Failed to submit transfer transaction: {e}")
+        raise click.Abort() from e
+    except httpx.RequestError as e:
+        error(submit_unknown_message(tx_payload))
+        raise click.Abort() from e
 
     if blockchain_response.status_code != 200:
-        error(f"Failed to submit transfer transaction: {blockchain_response.text}")
+        if blockchain_response.status_code >= 500:
+            error(submit_unknown_message(tx_payload))
+        else:
+            error(f"Failed to submit transfer transaction: {blockchain_response.text}")
         raise click.Abort()
 
     tx_result = blockchain_response.json()
     tx_hash: str | None = tx_result.get("transaction_hash")
 
     if not tx_hash:
-        error(f"Transaction submitted but no hash returned: {tx_result}")
+        error(submit_unknown_message(tx_payload))
         raise click.Abort()
     return tx_hash
 

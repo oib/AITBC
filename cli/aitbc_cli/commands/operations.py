@@ -323,9 +323,12 @@ def message(
         tx["signature"] = priv_key.sign(tx_string.encode()).hex()
         tx["public_key"] = pub_hex
 
-        # Submit transaction
+        # Submit transaction — #4433: ambiguous post-send outcomes abort
+        # inside with the precomputed hash (the node may have accepted it).
+        from ..utils.tx_submit import submit_signed_tx
+
         http_client = AITBCHTTPClient(base_url=rpc_url, timeout=30)
-        result = http_client.post("/rpc/transaction", json=tx)
+        result = submit_signed_tx(ctx, http_client, tx, endpoint="/rpc/transaction")
         success("Message sent successfully")
         click.echo(f"From: {sender_address}")
         click.echo(f"To: {agent}")
