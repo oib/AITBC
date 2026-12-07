@@ -210,7 +210,13 @@ def _build_exchange_tx(
 
     http_client = AITBCHTTPClient(base_url=rpc_endpoint, timeout=10)
     account = http_client.get(f"{ACCOUNT_PATH}/{address}", params={"chain_id": chain_id})
-    nonce = account.get("nonce", 0)
+    # #4406: a missing nonce must not become nonce 0 — the signed EXCHANGE tx
+    # would collide on (sender, 0) or be refused by the chain.
+    nonce = account.get("nonce") if isinstance(account, dict) else None
+    if nonce is None:
+        abort(ctx, f"Account lookup for {address} returned no nonce — refusing to sign at a guessed nonce")
+        raise AssertionError("unreachable: abort always raises")
+    nonce = int(nonce)
 
     pair = f"AIT/{quote_currency}"
     order_id = f"exchange_{side}_{datetime.now(UTC).strftime('%Y%m%d%H%M%S')}_{hashlib.sha256(f'{address}{ait_amount}{quote_currency}'.encode()).hexdigest()[:8]}"
@@ -941,7 +947,12 @@ def cancel(ctx, order_id: str, wallet: str | None, password: str | None, passwor
 
         http_client = AITBCHTTPClient(base_url=rpc_endpoint, timeout=10)
         account = http_client.get(f"{ACCOUNT_PATH}/{address}", params={"chain_id": chain_id})
-        nonce = account.get("nonce", 0)
+        # #4406: same fabricated-nonce-0 refusal as the order path.
+        nonce = account.get("nonce") if isinstance(account, dict) else None
+        if nonce is None:
+            abort(ctx, f"Account lookup for {address} returned no nonce — refusing to sign at a guessed nonce")
+            raise AssertionError("unreachable: abort always raises")
+        nonce = int(nonce)
 
         cancel_payload: dict[str, Any] = {
             "action": "cancel",

@@ -229,8 +229,12 @@ def _treasury_sender_nonce(genesis_wallet_address: str, blockchain_rpc_url: str)
         raise click.Abort()
 
     sender_data = sender_response.json()
-    nonce: int = sender_data.get("nonce", 0)
-    return nonce
+    # #4406: a 200 without a nonce must not sign at nonce 0.
+    nonce = sender_data.get("nonce") if isinstance(sender_data, dict) else None
+    if nonce is None:
+        error(f"Treasury account {genesis_wallet_address} response carried no nonce — refusing to sign at a guessed nonce")
+        raise click.Abort()
+    return int(nonce)
 
 
 def _treasury_next_nonce(genesis_wallet_address: str, sealed_nonce: int, chain_id, blockchain_rpc_url: str) -> int:
@@ -430,7 +434,6 @@ def _mint_tx_queries(deposit_id: str, sender: str, chain_id, blockchain_rpc_url:
     sealed_hash = _mint_sealed_tx_hash(deposit_id, sender, chain_id, blockchain_rpc_url)
     if sealed_hash:
         return sealed_hash, True, True
-
 
     mempool_query = f"?limit={_MINT_MEMPOOL_LIMIT}&sender={sender}"
     if chain_id:
