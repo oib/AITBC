@@ -715,6 +715,7 @@ async def test_release_that_does_not_settle_evicts_the_cache_and_marks_nothing(m
         patches[7] as submit_pay,
         patches[8],
         patches[9],
+        patch.object(er, "_find_pending_escrow_tx", new_callable=AsyncMock, return_value=None),
     ):
         submit_pay.return_value = None
         result = await er.release_escrow("job-1", {})

@@ -31,12 +31,14 @@ async def _existing_settlement_tx_hash(job_id: str, tx_type: str) -> str | None:
     sealed lookup, and resubmitting it produces a duplicate the apply-time
     obligation check rejects (#2376).
     """
+    # #4404: strict probes — a lookup outage must not read as "no existing
+    # settlement" or the submit below signs a duplicate leg.
     sealed_lookup = _er._find_existing_release if tx_type == "ESCROW_RELEASE" else _er._find_existing_refund
-    existing = await sealed_lookup(job_id)
+    existing = await sealed_lookup(job_id, strict=True)
     if existing:
         _er._logger.info("%s already settled for job_id=%s (%s); not resubmitting", tx_type, job_id, existing)
         return existing
-    pending = await _er._find_pending_escrow_tx(job_id, tx_type)
+    pending = await _er._find_pending_escrow_tx(job_id, tx_type, strict=True)
     if pending:
         _er._logger.info("%s already pending in mempool for job_id=%s (%s); not resubmitting", tx_type, job_id, pending)
     return pending
