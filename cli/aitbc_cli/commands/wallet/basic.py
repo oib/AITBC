@@ -1312,16 +1312,25 @@ def _build_send_transaction(
     return transaction
 
 
-def _submit_send_transaction(ctx, rpc_url: str, transaction: dict) -> str | None:
-    """Submit the signed transaction to the blockchain."""
+def _submit_send_transaction(ctx, rpc_url: str, transaction: dict) -> str:
+    """Submit the signed transaction to the blockchain.
+
+    #4433: an ambiguous post-send outcome (timeout/5xx — the node may have
+    accepted) aborts inside ``submit_signed_tx`` with the precomputed hash
+    and an outcome-unknown line; only definite failures reach the handler
+    below.
+    """
+    from ...utils.tx_submit import submit_signed_tx
+
     try:
         http_client = AITBCHTTPClient(base_url=rpc_url, timeout=30)
-        result = http_client.post("/rpc/transaction", json=transaction)
-        tx_hash: str | None = result.get("transaction_hash")
-        return tx_hash
+        result = submit_signed_tx(ctx, http_client, transaction, endpoint="/rpc/transaction")
+    except CLIError:
+        raise
     except Exception as e:
         abort(ctx, f"Error submitting transaction: {e}", from_exception=e)
         raise click.Abort() from e
+    return str(result["transaction_hash"])
 
 
 def _wait_send_seal(ctx, rpc_url: str, tx_hash: str | None, wait_seal: bool):
@@ -1335,7 +1344,8 @@ def _wait_send_seal(ctx, rpc_url: str, tx_hash: str | None, wait_seal: bool):
         if receipt is None:
             error(
                 f"Transaction submitted, not confirmed: {tx_hash} did not seal within 120s — "
-                f"check with 'aitbc transactions status {tx_hash}' before retrying (a retry reuses the nonce)"
+                f"check with 'aitbc transactions status {tx_hash}' before retrying — while it "
+                "is pending a retry signs a NEW nonce and pays twice"
             )
             raise click.Abort()
     return receipt
