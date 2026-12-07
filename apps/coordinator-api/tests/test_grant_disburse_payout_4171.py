@@ -16,7 +16,7 @@ from fastapi.testclient import TestClient
 from sqlmodel import Session
 
 from aitbc.auth import create_access_token
-from aitbc.exceptions import AmbiguousRequestError, NetworkError
+from aitbc.exceptions import AITBCError, AmbiguousRequestError, NetworkError
 from coordinator_api.contexts.developer.domain.developer import Developer
 from coordinator_api.contexts.governance.domain.grant import (
     GrantMilestone,
@@ -383,3 +383,151 @@ async def test_submit_nonce_refusal_still_retries_once(monkeypatch: pytest.Monke
     with pytest.raises(GrantPayoutError, match="refused on nonce twice"):
         await svc._submit_with_nonce_retry({"nonce": 0})
     assert calls["submit"] == 2
+
+
+# ---------------------------------------------------------------------------
+# #4382 rework: reconcile_ambiguous_submit service-level pins — the fail-closed
+# classification itself, with AITBCHTTPClient scripted per probe.
+# ---------------------------------------------------------------------------
+
+RECIPIENT = "0x" + "ee" * 20
+RECONCILE_MILESTONE = "mile-4382"
+RECONCILE_AMOUNT = Decimal("50")
+
+
+def _reconcile_payout_service() -> GrantPayoutService:
+    svc = _bare_payout_service()
+    svc.blockchain_rpc_url = "http://chain.test"
+    svc.chain_id = "test-chain"
+    return svc
+
+
+def _patch_chain_client(
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    sealed: Any = None,
+    mempool: Any = None,
+    sealed_exc: Exception | None = None,
+    mempool_exc: Exception | None = None,
+) -> None:
+    """Script the two reconcile probes: sealed via ``get_json`` on
+    /rpc/transactions, pending via ``get`` on /mempool."""
+
+    class _Client:
+        def __init__(self, timeout: float | None = None) -> None:
+            pass
+
+        def get_json(self, url: str, params: dict | None = None) -> Any:
+            if sealed_exc is not None:
+                raise sealed_exc
+            return [] if sealed is None else sealed
+
+        def get(self, url: str) -> Any:
+            if mempool_exc is not None:
+                raise mempool_exc
+            return {"transactions": []} if mempool is None else mempool
+
+    monkeypatch.setattr(
+        "coordinator_api.contexts.governance.services.grant_payout.AITBCHTTPClient",
+        _Client,
+    )
+
+
+def _units() -> int:
+    from aitbc.utils.units import ait_to_units
+
+    return ait_to_units(RECONCILE_AMOUNT)
+
+
+def _sealed_row(tx_hash: str = "0xsealed1") -> dict[str, Any]:
+    return {"tx_hash": tx_hash, "payload": {"milestone_id": RECONCILE_MILESTONE, "amount": _units()}}
+
+
+def _mempool_row(tx_hash: str = "0xpending1") -> dict[str, Any]:
+    return {
+        "transactions": [
+            {
+                "type": "TRANSFER",
+                "from": TREASURY,
+                "tx_hash": tx_hash,
+                "payload": {"milestone_id": RECONCILE_MILESTONE, "amount": _units()},
+            }
+        ]
+    }
+
+
+@pytest.mark.asyncio
+async def test_reconcile_sealed_probe_error_is_unknown(monkeypatch: pytest.MonkeyPatch) -> None:
+    """#4382: a sealed-probe failure is 'unknown', never 'absent' — the
+    mutation the validator ran (unknown->absent) must fail a pin."""
+    svc = _reconcile_payout_service()
+    _patch_chain_client(monkeypatch, sealed_exc=AITBCError("rpc down"))
+    state, tx_hash = await svc.reconcile_ambiguous_submit(
+        to_address=RECIPIENT, amount_ait=RECONCILE_AMOUNT, milestone_id=RECONCILE_MILESTONE
+    )
+    assert (state, tx_hash) == ("unknown", None)
+
+
+@pytest.mark.asyncio
+async def test_reconcile_sealed_malformed_body_is_unknown(monkeypatch: pytest.MonkeyPatch) -> None:
+    svc = _reconcile_payout_service()
+    _patch_chain_client(monkeypatch, sealed={"not": "a list"})
+    state, tx_hash = await svc.reconcile_ambiguous_submit(
+        to_address=RECIPIENT, amount_ait=RECONCILE_AMOUNT, milestone_id=RECONCILE_MILESTONE
+    )
+    assert (state, tx_hash) == ("unknown", None)
+
+
+@pytest.mark.asyncio
+async def test_reconcile_pending_hit_wins_over_sealed_miss(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A pooled tx is the strongest evidence the submit reached the node —
+    it beats a clean sealed miss."""
+    svc = _reconcile_payout_service()
+    _patch_chain_client(monkeypatch, sealed=[], mempool=_mempool_row())
+    state, tx_hash = await svc.reconcile_ambiguous_submit(
+        to_address=RECIPIENT, amount_ait=RECONCILE_AMOUNT, milestone_id=RECONCILE_MILESTONE
+    )
+    assert (state, tx_hash) == ("pending", "0xpending1")
+
+
+@pytest.mark.asyncio
+async def test_reconcile_sealed_hit_returns_sealed(monkeypatch: pytest.MonkeyPatch) -> None:
+    svc = _reconcile_payout_service()
+    _patch_chain_client(monkeypatch, sealed=[_sealed_row()], mempool={"transactions": []})
+    state, tx_hash = await svc.reconcile_ambiguous_submit(
+        to_address=RECIPIENT, amount_ait=RECONCILE_AMOUNT, milestone_id=RECONCILE_MILESTONE
+    )
+    assert (state, tx_hash) == ("sealed", "0xsealed1")
+
+
+@pytest.mark.asyncio
+async def test_reconcile_both_probes_clean_empty_is_absent(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Only a clean empty answer from BOTH probes proves the submit never
+    landed — the one state allowed to release the reservation."""
+    svc = _reconcile_payout_service()
+    _patch_chain_client(monkeypatch, sealed=[], mempool={"transactions": []})
+    state, tx_hash = await svc.reconcile_ambiguous_submit(
+        to_address=RECIPIENT, amount_ait=RECONCILE_AMOUNT, milestone_id=RECONCILE_MILESTONE
+    )
+    assert (state, tx_hash) == ("absent", None)
+
+
+@pytest.mark.asyncio
+async def test_reconcile_mempool_probe_error_is_unknown(monkeypatch: pytest.MonkeyPatch) -> None:
+    svc = _reconcile_payout_service()
+    _patch_chain_client(monkeypatch, sealed=[], mempool_exc=AITBCError("mempool down"))
+    state, tx_hash = await svc.reconcile_ambiguous_submit(
+        to_address=RECIPIENT, amount_ait=RECONCILE_AMOUNT, milestone_id=RECONCILE_MILESTONE
+    )
+    assert (state, tx_hash) == ("unknown", None)
+
+
+@pytest.mark.asyncio
+async def test_reconcile_bad_recipient_is_unknown(monkeypatch: pytest.MonkeyPatch) -> None:
+    """An unparseable recipient can never be proven absent."""
+    svc = _reconcile_payout_service()
+    _patch_chain_client(monkeypatch)
+    state, tx_hash = await svc.reconcile_ambiguous_submit(
+        to_address="not-an-address", amount_ait=RECONCILE_AMOUNT, milestone_id=RECONCILE_MILESTONE
+    )
+    assert (state, tx_hash) == ("unknown", None)
