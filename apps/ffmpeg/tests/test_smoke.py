@@ -13,6 +13,8 @@ from pathlib import Path
 
 from fastapi.testclient import TestClient
 
+import aitbc.shop_gate as shop_gate
+
 _spec = importlib.util.spec_from_file_location("aitbc_ffmpeg_main", Path(__file__).resolve().parents[1] / "main.py")
 ffmpeg_main = importlib.util.module_from_spec(_spec)
 assert _spec.loader is not None
@@ -42,6 +44,8 @@ def test_health_endpoint_responds(monkeypatch) -> None:
 
     monkeypatch.setattr(ffmpeg_main, "_hw_accel", "cuda")
     monkeypatch.setattr(ffmpeg_main, "_run_cmd", fake_run)
+    # #4415: ready also requires a configured service-type allowlist.
+    monkeypatch.setattr(shop_gate, "SHOP_GATE_SERVICE_TYPES", frozenset({"ffmpeg"}))
     client = TestClient(ffmpeg_main.app)
     resp = client.get("/health")
     assert resp.status_code == 200

@@ -82,6 +82,29 @@ VERIFY_TIMEOUT = float(os.environ.get("MARKET_VERIFY_TIMEOUT", "10"))
 # refuses every gated call: a unit that cannot name what it serves cannot
 # prove a job token belongs to it.
 SHOP_GATE_SERVICE_TYPES = frozenset(t.strip() for t in os.environ.get("SHOP_GATE_SERVICE_TYPES", "").split(",") if t.strip())
+if not SHOP_GATE_SERVICE_TYPES:
+    # #4415: an empty allowlist used to fail only per-request (every gated
+    # call 403s) while the unit started and reported healthy — exactly how
+    # node2's whisper/ffmpeg refused all paid work unnoticed. Fail loud at
+    # startup; /health and /ready surface the same state per unit.
+    logger.error(
+        "SHOP_GATE_SERVICE_TYPES is empty or unset — every gated call on this "
+        "unit will refuse paid jobs with 403 and health/readiness will report "
+        "not-ready. Set it in the unit's env file "
+        "(e.g. SHOP_GATE_SERVICE_TYPES=whisper, or ollama,cloud_ollama on "
+        "ollama-gate)."
+    )
+
+
+def service_types_allowlist() -> frozenset[str]:
+    """Service types this unit may serve paid jobs for (#4384/#4415).
+
+    Read at call time so unit health probes reflect the configured value;
+    the underlying set is fixed at process start from the environment.
+    """
+    return SHOP_GATE_SERVICE_TYPES
+
+
 # Billing reports are settlement input, not paid-work gating — a shorter
 # budget than the verify call so a slow market cannot stall job completion.
 BILLING_TIMEOUT = float(os.environ.get("MARKET_BILLING_TIMEOUT", "5"))

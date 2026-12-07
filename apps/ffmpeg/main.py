@@ -26,7 +26,12 @@ from aitbc.aitbc_logging import configure_logging, get_logger  # noqa: E402
 from aitbc.health_checks import create_simple_health_response  # noqa: E402
 from aitbc.media_guard import ffmpeg_input_guard  # noqa: E402
 from aitbc.middleware import register_request_validation_error_handler  # noqa: E402
-from aitbc.shop_gate import MARKET_VERIFY_URL, report_request_billing, require_job_access  # noqa: E402
+from aitbc.shop_gate import (  # noqa: E402
+    MARKET_VERIFY_URL,
+    report_request_billing,
+    require_job_access,
+    service_types_allowlist,
+)
 from aitbc.utils.env import subprocess_env  # noqa: E402
 
 configure_logging(level="INFO", service_name="ffmpeg", to_file=True)
@@ -491,8 +496,10 @@ async def health():
         status="ok" if error is None else "error",
         gpu_device=_device,
         hw_accel=_hw_accel,
-        ready=error is None,
+        ready=error is None and bool(service_types_allowlist()),
         market_verify_url=MARKET_VERIFY_URL,
+        # #4415: empty allowlist 403s every gated call — surface it here.
+        shop_gate_service_types=sorted(service_types_allowlist()),
         **({"error": error} if error is not None else {}),
     )
 

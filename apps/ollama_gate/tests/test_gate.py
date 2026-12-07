@@ -14,6 +14,8 @@ import pytest
 from fastapi.testclient import TestClient
 from starlette.responses import StreamingResponse
 
+import aitbc.shop_gate as shop_gate
+
 # Load under a unique module name — sibling root-layout apps ship their own
 # main.py and a bare ``import main`` collides in sys.modules across suites
 # (whoever imports first wins; the loser's tests get the wrong FastAPI app).
@@ -862,8 +864,11 @@ def test_health_degraded_when_backend_unreachable(client):
     assert body["service"] == "ollama-gate"
 
 
-def test_health_healthy_reports_slots_and_signing(client):
+def test_health_healthy_reports_slots_and_signing(client, monkeypatch):
     stub = SimpleNamespace(get=AsyncMock(return_value=httpx.Response(200, json={"version": "0.5.0"})))
+    # #4415: an empty allowlist degrades /health — configure it for the
+    # healthy case (the unset case is pinned in test_allowlist_health_4415).
+    monkeypatch.setattr(shop_gate, "SHOP_GATE_SERVICE_TYPES", frozenset({"ollama"}))
     with (
         patch.object(gate, "_client", stub),
         patch.object(gate, "billing_signing_ready", return_value=True),

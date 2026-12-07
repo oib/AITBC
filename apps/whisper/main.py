@@ -24,7 +24,12 @@ from aitbc.aitbc_logging import configure_logging, get_logger  # noqa: E402
 from aitbc.health_checks import create_simple_health_response  # noqa: E402
 from aitbc.media_guard import pyav_open_options  # noqa: E402
 from aitbc.middleware import register_request_validation_error_handler  # noqa: E402
-from aitbc.shop_gate import MARKET_VERIFY_URL, report_request_billing, require_job_access  # noqa: E402
+from aitbc.shop_gate import (  # noqa: E402
+    MARKET_VERIFY_URL,
+    report_request_billing,
+    require_job_access,
+    service_types_allowlist,
+)
 
 configure_logging(level="INFO", service_name="whisper", to_file=True)
 logger = get_logger(__name__)
@@ -213,10 +218,13 @@ async def health():
         status="ok",
         model=_model_name,
         device=_device,
-        ready=_model is not None,
+        ready=_model is not None and bool(service_types_allowlist()),
         # Effective paid-job verify target (#2318) — surfaces a misconfigured
         # shop node that would otherwise only fail on the first gated call.
         market_verify_url=MARKET_VERIFY_URL,
+        # #4415: the service-type allowlist — empty means every gated call
+        # 403s, so /health must not report ready.
+        shop_gate_service_types=sorted(service_types_allowlist()),
     )
 
 
