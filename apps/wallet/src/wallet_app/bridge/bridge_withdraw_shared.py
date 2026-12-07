@@ -176,6 +176,7 @@ async def pending_mempool_txs(
     chain_id: str | None,
     limit: int,
     timeout: float | None = 10.0,
+    sender: str | None = None,
 ) -> tuple[list[Any] | None, BaseException | None]:
     """Pending mempool transactions via ``GET {base_url}/rpc/mempool``.
 
@@ -196,8 +197,18 @@ async def pending_mempool_txs(
 
     ``get`` is any ``async get(url, **kwargs) -> Response`` —
     ``SharedHttpClient.get`` or a bound ``httpx.AsyncClient.get``.
+
+    ``sender`` scopes the listing to one sender's pending entries
+    (#4462): with ``nonce_view`` the node judges completeness over that
+    sender's set (#4446), so a chain-wide backlog above ``limit`` cannot
+    turn every probe into "cannot classify". Every current caller signs
+    as one known account, so all pass it; ``None`` keeps the global view.
+    Nodes predating the parameter ignore it.
     """
-    kwargs: dict[str, Any] = {"params": {"chain_id": chain_id, "limit": limit, "nonce_view": "true"}}
+    params: dict[str, Any] = {"chain_id": chain_id, "limit": limit, "nonce_view": "true"}
+    if sender:
+        params["sender"] = sender
+    kwargs: dict[str, Any] = {"params": params}
     if timeout is not None:
         kwargs["timeout"] = timeout
     try:

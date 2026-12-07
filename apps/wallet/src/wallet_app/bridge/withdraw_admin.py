@@ -1019,6 +1019,7 @@ async def _find_existing_refund(wdm: Any, db: Any, ait_tx_hash: str) -> str | No
             chain_id=wdm.resolve_chain_id(),
             limit=wdm._REFUND_MEMPOOL_LIMIT,
             timeout=None,  # the AsyncClient already carries the 10s timeout
+            sender=sender,
         )
     if txs is None:
         # Absence must be proven, never assumed — a probe miss refuses the

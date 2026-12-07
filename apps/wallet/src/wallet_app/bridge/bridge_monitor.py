@@ -929,6 +929,7 @@ async def _pending_mint_nonce(sealed_nonce: int, sender: str) -> int:
             base_url=BLOCKCHAIN_RPC_URL,
             chain_id=resolve_chain_id(),
             limit=_MINT_MEMPOOL_LIMIT,
+            sender=sender,
         )
     except _ops_error_types() as e:
         probe_error = e

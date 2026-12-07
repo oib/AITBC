@@ -103,7 +103,7 @@ def pending_nonce_floor(
     ``NonceClassificationError`` for the same fail-closed reason.
     """
     try:
-        query = f"limit={limit}&nonce_view=true"
+        query = f"limit={limit}&nonce_view=true&sender={sender_address}"
         if chain_id:
             query += f"&chain_id={chain_id}"
         data = client.get(f"/rpc/mempool?{query}")

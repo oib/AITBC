@@ -52,6 +52,7 @@ async def _refund_nonce() -> int:
                 chain_id=wdm.resolve_chain_id(),
                 limit=wdm._REFUND_MEMPOOL_LIMIT,
                 timeout=None,  # the AsyncClient already carries the 10s timeout
+                sender=wdm.GENESIS_WALLET_ADDRESS,
             )
         except wdm._OPS_ERRORS as e:
             pending_txs, probe_error = None, e
