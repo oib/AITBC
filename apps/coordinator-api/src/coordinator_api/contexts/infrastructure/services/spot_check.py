@@ -63,6 +63,32 @@ def _hash_output(text: str) -> str:
     return hashlib.sha256(text.encode("utf-8")).hexdigest()
 
 
+def _shadow_excluded_wallets(session: Session, job: Job) -> list[str]:
+    """Payout addresses a spot-check shadow must never pay into (#4409).
+
+    The original provider's payee (``job.provider_address``) and every
+    wallet the buying client controls. A miner paid into either has a
+    conflict of interest; binding by wallet (not miner id) also catches
+    the same party operating under a second miner account. A party using
+    an undeclared wallet is not identifiable and stays claimable — the
+    account-id list covers the buyer's own miner login.
+    """
+    wallets: list[str] = []
+    if job.provider_address:
+        wallets.append(job.provider_address)
+    try:
+        from ..domain.user import Wallet
+
+        for row in session.exec(select(Wallet).where(Wallet.user_id == job.client_id)).all():
+            wallets.append(row.address)
+    except _OPS_ERRORS as e:
+        # Degrade to provider_address + the account-id exclusion rather than
+        # break the settlement path that schedules the shadow; the gap is
+        # logged for the operator.
+        logger.warning("Spot-check exclusion: client wallet lookup failed for %s: %s", job.client_id, e)
+    return wallets
+
+
 def _write_log(record: dict[str, Any]) -> None:
     """Append a structured JSON line to the spot-check log."""
     path = _spot_check_log_path()
@@ -100,6 +126,13 @@ class SpotCheckService:
         shadow_constraints["deterministic_decoding"] = True
         shadow_constraints["shadow_mode"] = True
         shadow_constraints["spot_check_for"] = job.id
+        # #4409: the parties with a conflict of interest must not be able to
+        # claim the shadow — the original provider could force a 'match'
+        # that hides a bad result, and the buyer could force a 'mismatch'
+        # that becomes dispute evidence for refund + FRAUD slash. The claim
+        # gate enforces both lists (JobService._spot_check_exclusion_reason).
+        shadow_constraints["spot_check_exclude_miner_ids"] = sorted({m for m in (job.assigned_miner_id, job.client_id) if m})
+        shadow_constraints["spot_check_exclude_wallets"] = _shadow_excluded_wallets(self.session, job)
         # Ensure the same decode seed is reused.
         if "decode_seed" not in shadow_constraints:
             shadow_constraints["decode_seed"] = 0

@@ -234,6 +234,32 @@ def _provider_binding_blocks_dispatch(
     return None
 
 
+def _spot_check_exclusion_reason(constraints: dict[str, Any], miner: Miner) -> str | None:
+    """#4409: why this miner must not claim a spot-check shadow job, or None.
+
+    A shadow re-run exists to catch a dishonest *original* result — but a
+    mismatching shadow output becomes dispute evidence for auto-adjudicate
+    (refund + FRAUD slash). The original provider could claim the shadow
+    and force a 'match' that hides its own bad output; the buyer could
+    claim it and force a 'mismatch' that slashes an honest provider.
+    ``spot_check_exclude_miner_ids`` binds the conflicting account ids
+    (provider's assigned miner + the client's login); ``spot_check_exclude_wallets``
+    binds every payout address they declared, which also catches the same
+    party running a second miner account. A party using an undeclared
+    wallet is not identifiable and stays claimable.
+    """
+    if not (constraints.get("spot_check_for") or constraints.get("shadow_mode")):
+        return None
+    if miner.id in (constraints.get("spot_check_exclude_miner_ids") or []):
+        return "spot-check shadow excludes the original provider/client miner account"
+    wallet = miner_wallet_address(miner)
+    if wallet:
+        for excluded in constraints.get("spot_check_exclude_wallets") or []:
+            if same_address(wallet, excluded):
+                return "spot-check shadow excludes the original provider/client payout wallet"
+    return None
+
+
 def _zk_model_blocks_dispatch(job: Job, payment: JobPayment | None = None) -> str | None:
     """Return why a ZK-required job must not be dispatched, or None if it may.
 
@@ -1315,6 +1341,9 @@ class JobService:
         journal instead of sitting QUEUED silently. ``_satisfies_constraints``
         stays the boolean view for callers that only need the verdict.
         """
+        shadow_reason = _spot_check_exclusion_reason(job.constraints or {}, miner)
+        if shadow_reason is not None:
+            return shadow_reason
         if not job.constraints:
             return None
         constraints = Constraints.from_record(job.constraints)
