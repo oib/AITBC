@@ -18,6 +18,7 @@ import click
 from aitbc.config.hub import normalize_hub_base
 from aitbc.exceptions import AITBCError
 from aitbc.crypto.crypto import sign_transaction_data
+from aitbc.crypto.signature_recovery import canonical_address
 from aitbc.network.client import add_trusted_api_key_host
 from aitbc.utils.units import DEFAULT_TX_FEE_UNITS
 
@@ -464,8 +465,10 @@ def _shop_gate_offer(
     after the buyer's escrow locked. An explicitly named ``offer_id``
     resolves through the same market→chain lookup ``market run`` uses; a
     bare provider+service_type pair finds the provider's live listing
-    (``GET /v1/market/offer``), preferring a provider-address match and an
-    exact model match. Returns ``{}`` when nothing resolves — the
+    (``GET /v1/market/offer``), keeping only exact canonical
+    provider-address/node-id matches (#4464 — a foreign provider's listing
+    would mint a token the escrow's provider cannot serve). Returns ``{}``
+    when nothing resolves — the
     registration then carries no offer and the market's 422 is the honest
     refusal.
     """
@@ -488,47 +491,74 @@ def _shop_gate_offer(
     return _provider_listing_offer(http_client, provider_address, service_type, model)
 
 
+def _fetch_offer_listing(
+    http_client: AITBCHTTPClient,
+    service_type: str,
+    *,
+    provider: str | None = None,
+) -> list[dict[str, Any]] | None:
+    """``GET /v1/market/offer`` offers list, or ``None`` when unreachable —
+    token registration degrades to no offer either way."""
+    params: dict[str, str] = {"service_type": service_type}
+    if provider:
+        params["provider"] = provider
+    try:
+        result = http_client.get("/v1/market/offer", params=params)
+    except _JOBS_ERRORS as e:
+        logger.debug("shop-gate offer lookup failed: %s", type(e).__name__)
+        return None
+    offers = result.get("offers", []) if isinstance(result, dict) else []
+    return [o for o in offers if isinstance(o, dict)]
+
+
+def _offer_belongs_to_provider(offer: dict[str, Any], want: str, service_type: str) -> bool:
+    """#4464: exact canonical provider_address or node_id match on an active
+    listing for ``service_type`` — a foreign provider's offer would mint a
+    token the escrow's provider cannot serve (gate 403 after the lock)."""
+    if str(offer.get("service_type") or "") != service_type:
+        return False
+    if str(offer.get("status") or "active") not in ("", "active"):
+        return False
+    op = str(offer.get("provider_address") or "")
+    nid = str(offer.get("node_id") or "")
+    return canonical_address(op) == want or canonical_address(nid) == want
+
+
 def _provider_listing_offer(
     http_client: AITBCHTTPClient,
     provider_address: str,
     service_type: str,
     model: str | None,
 ) -> dict[str, Any]:
-    """Pick the provider's live listing for ``service_type`` from
-    ``GET /v1/market/offer`` — provider-address match first, then exact
-    model, then deterministic plugin_id. ``{}`` when the catalog is
-    unreachable or lists nothing for this provider."""
-    try:
-        result = http_client.get("/v1/market/offer", params={"service_type": service_type})
-        offers = result.get("offers", []) if isinstance(result, dict) else []
-    # offer catalog unreachable — token registration degrades to no offer
-    except _JOBS_ERRORS as e:
-        logger.debug("shop-gate offer lookup failed: %s", type(e).__name__)
+    """Pick the provider's OWN live listing for ``service_type`` from
+    ``GET /v1/market/offer`` — exact canonical provider_address or node_id
+    match only, then exact model, then deterministic plugin_id. ``{}`` when
+    the catalog is unreachable or the provider lists nothing: a foreign
+    provider's offer would mint a token naming a service the escrow's
+    provider cannot serve — the gate 403s after the lock (#4464)."""
+    offers = _fetch_offer_listing(http_client, service_type, provider=canonical_address(provider_address))
+    if offers is None:
         return {}
-    provider = provider_address.lower()
-    candidates: list[tuple[bool, dict[str, Any]]] = []
-    for offer in offers:
-        if not isinstance(offer, dict):
-            continue
-        if str(offer.get("service_type") or "") != service_type:
-            continue
-        if str(offer.get("status") or "active") not in ("", "active"):
-            continue
-        op = str(offer.get("provider_address") or "").lower()
-        nid = str(offer.get("node_id") or "").lower()
-        provider_hit = provider in op or provider in nid or op == provider or nid == provider
-        candidates.append((provider_hit, offer))
+    if not offers:
+        # The server-side provider= filter is a case-sensitive substring
+        # match (#2553) — a case difference between the caller's address and
+        # the stored row must not hide the provider's own listings. Refetch
+        # unfiltered; the strict client-side match below still decides.
+        offers = _fetch_offer_listing(http_client, service_type)
+        if offers is None:
+            return {}
+    want = canonical_address(provider_address)
+    candidates = [offer for offer in offers if _offer_belongs_to_provider(offer, want, service_type)]
     if not candidates:
         return {}
 
-    # Provider match first, then exact model, then deterministic plugin_id.
-    def _rank(item: tuple[bool, dict[str, Any]]) -> tuple[int, int, str]:
-        hit, offer = item
+    # Exact model first, then deterministic plugin_id.
+    def _rank(offer: dict[str, Any]) -> tuple[int, str]:
         model_hit = 0 if (model and str(offer.get("model") or "") == model) else 1
-        return (0 if hit else 1, model_hit, str(offer.get("plugin_id") or ""))
+        return (model_hit, str(offer.get("plugin_id") or ""))
 
     candidates.sort(key=_rank)
-    return _shop_offer_fields(candidates[0][1])
+    return _shop_offer_fields(candidates[0])
 
 
 def _track_coordinator_job(
