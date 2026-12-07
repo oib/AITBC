@@ -21,6 +21,21 @@ def _utc_now() -> datetime:
     return datetime.now(UTC).replace(tzinfo=None)
 
 
+class DuplicateVoteError(ValueError):
+    """One vote per voter per proposal (#4408).
+
+    Raised by both the sequential duplicate scan and the unique-index
+    backstop so callers see one error; subclasses ValueError so existing
+    ``except ValueError`` handlers keep working.
+    """
+
+
+# Name of the unique index on votes(proposal_id, lower(voter_id)) — the DB
+# backstop for the check-then-insert duplicate scan (domain/governance.py
+# and the c4408govvote01 migration).
+_VOTE_UNIQUE_INDEX = "uq_votes_proposal_voter_ci"
+
+
 class GovernanceService:
     """
     On-chain governance system backed by SQLModel persistence.
@@ -283,7 +298,7 @@ class GovernanceService:
             .first()
         )
         if existing:
-            raise ValueError("voter has already voted on this proposal")  # #1071: one vote per voter
+            raise DuplicateVoteError("voter has already voted on this proposal")  # #1071: one vote per voter
         vote = DomainVote(
             proposal_id=proposal_id,
             voter_id=vote_owner_id,
@@ -291,17 +306,44 @@ class GovernanceService:
             voting_power_used=power,
             reason=reason,
         )
+        from sqlalchemy import update as sa_update
+        from sqlalchemy.exc import IntegrityError
+        from sqlmodel import col
+
         self._session_factory.add(vote)
-        if str(vote_type) == "for":
-            proposal.votes_for += power
-        elif str(vote_type) == "against":
-            proposal.votes_against += power
-        else:
-            proposal.votes_abstain += power
+        # #4408 (same fix as apps/governance #3064): bump the proposal tally
+        # with a single atomic UPDATE — ``col + :power`` evaluates inside the
+        # database, so concurrent voters on separate sessions can no longer
+        # interleave a read-modify-write and silently drop each other's
+        # increments. synchronize_session=False keeps this a pure
+        # single-statement write; the proposal's in-session copy expires at
+        # commit and reloads on next access.
+        tally_column = {
+            "for": "votes_for",
+            "against": "votes_against",
+        }.get(str(vote_type), "votes_abstain")
+        self._session_factory.execute(
+            sa_update(DomainProposal)
+            .where(col(DomainProposal.proposal_id) == proposal_id)
+            .values({tally_column: col(getattr(DomainProposal, tally_column)) + power})
+            .execution_options(synchronize_session=False)
+        )
         if voter:
             voter.total_votes_cast += 1
             voter.last_voted_at = datetime.now(UTC)
-        self._session_factory.commit()
+        try:
+            self._session_factory.commit()
+        except IntegrityError as exc:
+            # The duplicate-vote scan above is check-then-insert;
+            # _VOTE_UNIQUE_INDEX is the DB backstop for a racer that passed
+            # the same scan. Roll back (which also reverts the tally bump)
+            # and surface the same duplicate error the sequential path
+            # raises. Matching on the index name keeps unrelated integrity
+            # failures (FK, PK) visible.
+            self._session_factory.rollback()
+            if _VOTE_UNIQUE_INDEX in str(exc):
+                raise DuplicateVoteError(f"voter {vote_owner_id} has already voted on proposal {proposal_id}") from None
+            raise
         self._session_factory.refresh(vote)
         return vote
 
@@ -504,7 +546,6 @@ class GovernanceService:
             Proposal as DomainProposal,
             ProposalStatus,
             Vote as DomainVote,
-            VoteType,
             effective_voting_power,
         )
         from sqlmodel import select as sm_select
@@ -521,7 +562,7 @@ class GovernanceService:
             sm_select(DomainVote).where(DomainVote.proposal_id == proposal_id, DomainVote.voter_id == voter.profile_id)
         ).scalar_one_or_none()
         if existing:
-            raise ValueError("voter has already voted on this proposal")
+            raise DuplicateVoteError("voter has already voted on this proposal")
         voting_power = effective_voting_power(voter)
         vote = DomainVote(
             proposal_id=proposal_id,
@@ -529,14 +570,30 @@ class GovernanceService:
             vote_type=vote_type,
             voting_power_used=voting_power,
         )
+        from sqlalchemy import update as sa_update
+        from sqlalchemy.exc import IntegrityError
+        from sqlmodel import col
+
         self._session_factory.add(vote)
-        if vote_type == VoteType.FOR:
-            proposal.votes_for += voting_power
-        elif vote_type == VoteType.AGAINST:
-            proposal.votes_against += voting_power
-        else:
-            proposal.votes_abstain += voting_power
-        self._session_factory.commit()
+        # #4408: same atomic tally + unique-index backstop as
+        # cast_governance_vote — this method writes the same votes table.
+        tally_column = {
+            "for": "votes_for",
+            "against": "votes_against",
+        }.get(str(vote_type), "votes_abstain")
+        self._session_factory.execute(
+            sa_update(DomainProposal)
+            .where(col(DomainProposal.proposal_id) == proposal_id)
+            .values({tally_column: col(getattr(DomainProposal, tally_column)) + voting_power})
+            .execution_options(synchronize_session=False)
+        )
+        try:
+            self._session_factory.commit()
+        except IntegrityError as exc:
+            self._session_factory.rollback()
+            if _VOTE_UNIQUE_INDEX in str(exc):
+                raise DuplicateVoteError(f"voter {voter.profile_id} has already voted on proposal {proposal_id}") from None
+            raise
         self._session_factory.refresh(vote)
         return {
             "proposal_id": proposal_id,
