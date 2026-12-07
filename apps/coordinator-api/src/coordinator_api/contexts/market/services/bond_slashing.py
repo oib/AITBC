@@ -82,8 +82,56 @@ _slash_nonce_lock = asyncio.Lock()
 _MEMPOOL_PROBE_LIMIT = 100
 # #4447: the reclaim's sealed-tx scan is sender+type scoped, so a small
 # window suffices — slash txs are rare and newest-first ordering keeps the
-# row's own submit near the head. A full window is "cannot tell".
+# row's own submit near the head. #4463: a full first page is no longer
+# "cannot tell" — the scan pages backwards with before_id until it finds
+# the row's own tx, exhausts history, or reaches txs older than the row's
+# first submit; the page cap is the remaining cannot-tell bound.
 _SEALED_SLASH_SCAN_LIMIT = 100
+_SEALED_SLASH_SCAN_MAX_PAGES = 50
+# row.created_at is written by the coordinator clock, tx.created_at by the
+# chain node's — a small skew margin keeps the horizon from clipping a
+# legitimately submitted tx on a fast node clock.
+_SEALED_SLASH_SCAN_CLOCK_SKEW = timedelta(minutes=5)
+
+
+def _tx_created_naive(tx: dict[str, Any]) -> datetime | None:
+    """Parse a tx row's ``created_at`` to naive UTC (the DB convention here).
+
+    ``None`` when absent or unparseable — the caller treats the tx as
+    undated and does not apply the first-submit horizon to it.
+    """
+    raw = tx.get("created_at")
+    if not raw:
+        return None
+    try:
+        dt = datetime.fromisoformat(str(raw).replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    if dt.tzinfo is not None:
+        dt = dt.astimezone(UTC).replace(tzinfo=None)
+    return dt
+
+
+def _sealed_slash_tx_match(tx: dict[str, Any], row: PendingBondSlash, expected_amount: int | None) -> str | None:
+    """Classify one sealed ``BOND_SLASH`` tx for a pending-slash row.
+
+    ``"own"`` — payload carries this row's ``pending_id`` (#4207 identity).
+    ``"untagged"`` — legacy tx with no tag that matches this row's bond
+    (and amount when computable). ``None`` — not this row's. Callers must
+    skip non-dict and unsealed txs before calling.
+    """
+    if not tx_sealed_for_money(tx):
+        return None
+    payload = tx.get("payload") or {}
+    tag = str(payload.get("pending_id") or "")
+    if tag:
+        return "own" if tag == row.id else None
+    # Untagged legacy tx: bond + slash amount is the best identity.
+    if str(payload.get("bond_id") or "") != row.bond_id:
+        return None
+    if expected_amount is not None and payload.get("amount") != expected_amount:
+        return None
+    return "untagged"
 
 
 def _is_nonce_refusal(exc: Exception) -> bool:
@@ -1242,51 +1290,108 @@ class BondSlashingService:
         sealed tx with no ``pending_id`` that matches this row's bond (and
         amount when computable) — the only shape the legacy amount-drop
         heuristic may still claim. ``None`` means "cannot tell" (probe
-        failure or a full window): the caller keeps the row executing
+        failure or the page cap): the caller keeps the row executing
         rather than resubmit on a guess.
+
+        #4463: pages newest-first with ``before_id`` until the row's own tx
+        is found, history is exhausted (short page), or the page reaches
+        txs older than the row's first submit — a full first page alone is
+        no longer inconclusive once the authority has >= LIMIT slash txs.
         """
+        horizon = row.created_at - _SEALED_SLASH_SCAN_CLOCK_SKEW if row.created_at else None
+        expected_amount = ait_to_units(row.slash_amount_units) if row.slash_amount_units else None
+        untagged_for_bond = False
+        before_id: int | None = None
         try:
             client = AITBCHTTPClient(timeout=5.0)
-            # /rpc/transactions answers a bare list — get_json, not get
-            # (which raises TypeError on array bodies).
-            txs = client.get_json(
-                f"{self.blockchain_rpc_url}/rpc/transactions",
-                params={
-                    "chain_id": self.chain_id,
-                    "transaction_type": "BOND_SLASH",
-                    "sender": self.slash_authority,
-                    "limit": _SEALED_SLASH_SCAN_LIMIT,
-                },
-            )
         except (AITBCError, AttributeError, TypeError, ValueError) as e:
             logger.warning("Sealed slash scan failed reconciling pending slash %s: %s", row.id, e)
             return None
-        if not isinstance(txs, list) or len(txs) >= _SEALED_SLASH_SCAN_LIMIT:
+        for _page in range(_SEALED_SLASH_SCAN_MAX_PAGES):
+            page = self._sealed_slash_page(client, row, before_id)
+            if page is None:
+                return None
+            if not page:
+                break
+            own_hit, untagged_hit, reached_horizon, lowest_id = self._sealed_slash_page_hits(
+                page, row, expected_amount, horizon
+            )
+            if own_hit is not None:
+                return {"own_hash": own_hit, "untagged_for_bond": untagged_for_bond or untagged_hit}
+            untagged_for_bond = untagged_for_bond or untagged_hit
+            if reached_horizon or len(page) < _SEALED_SLASH_SCAN_LIMIT:
+                break
+            if lowest_id is None:
+                # Full page with no transaction_id cursor — cannot page
+                # further, so the scan stays inconclusive.
+                return None
+            before_id = lowest_id
+        else:
             return None
-        expected_amount = ait_to_units(row.slash_amount_units) if row.slash_amount_units else None
+        return {"own_hash": None, "untagged_for_bond": untagged_for_bond}
+
+    def _sealed_slash_page_hits(
+        self,
+        page: list[Any],
+        row: PendingBondSlash,
+        expected_amount: int | None,
+        horizon: datetime | None,
+    ) -> tuple[str | None, bool, bool, int | None]:
+        """Classify one page of sealed ``BOND_SLASH`` txs for ``row``.
+
+        Returns ``(own_hash, untagged_for_bond, reached_horizon, lowest_id)``:
+        the first own-tagged tx_hash (scan stops there — it is definitive),
+        whether any untagged legacy tx matched, whether the page reached
+        txs older than the row's first submit, and the lowest
+        ``transaction_id`` seen (the ``before_id`` cursor for the next
+        page). Newest-first ordering makes the horizon check safe: the
+        first too-old tx ends this row's searchable history.
+        """
         own_hash: str | None = None
         untagged_for_bond = False
-        for tx in txs:
+        reached_horizon = False
+        lowest_id: int | None = None
+        for tx in page:
             if not isinstance(tx, dict):
                 continue
-            # A sealed-but-reverted apply (status='failed' with a height) or
-            # an admission 'rejected' row moved no value — only a confirmed
-            # seal can be this row's slash.
-            if not tx_sealed_for_money(tx):
-                continue
-            payload = tx.get("payload") or {}
-            tag = str(payload.get("pending_id") or "")
-            if tag:
-                if tag == row.id and own_hash is None:
-                    own_hash = str(tx.get("tx_hash") or "") or None
-                continue
-            # Untagged legacy tx: bond + slash amount is the best identity.
-            if str(payload.get("bond_id") or "") != row.bond_id:
-                continue
-            if expected_amount is not None and payload.get("amount") != expected_amount:
-                continue
-            untagged_for_bond = True
-        return {"own_hash": own_hash, "untagged_for_bond": untagged_for_bond}
+            tx_id = tx.get("transaction_id")
+            if isinstance(tx_id, int) and (lowest_id is None or tx_id < lowest_id):
+                lowest_id = tx_id
+            created = _tx_created_naive(tx)
+            # Newest-first ordering: the first tx older than the row's
+            # first submit ends the scan — this row's tx cannot be
+            # deeper, and older untagged txs predate the row itself.
+            if horizon is not None and created is not None and created < horizon:
+                reached_horizon = True
+                break
+            match = _sealed_slash_tx_match(tx, row, expected_amount)
+            if match == "own" and own_hash is None:
+                own_hash = str(tx.get("tx_hash") or "") or None
+            elif match == "untagged":
+                untagged_for_bond = True
+            if own_hash is not None:
+                break
+        return own_hash, untagged_for_bond, reached_horizon, lowest_id
+
+    def _sealed_slash_page(self, client: AITBCHTTPClient, row: PendingBondSlash, before_id: int | None) -> list[Any] | None:
+        """One newest-first page of the authority's sealed ``BOND_SLASH``
+        txs. ``None`` on probe failure or a non-list body — 'cannot tell'."""
+        params: dict[str, Any] = {
+            "chain_id": self.chain_id,
+            "transaction_type": "BOND_SLASH",
+            "sender": self.slash_authority,
+            "limit": _SEALED_SLASH_SCAN_LIMIT,
+        }
+        if before_id is not None:
+            params["before_id"] = before_id
+        try:
+            # /rpc/transactions answers a bare list — get_json, not get
+            # (which raises TypeError on array bodies).
+            txs = client.get_json(f"{self.blockchain_rpc_url}/rpc/transactions", params=params)
+        except (AITBCError, AttributeError, TypeError, ValueError) as e:
+            logger.warning("Sealed slash scan failed reconciling pending slash %s: %s", row.id, e)
+            return None
+        return txs if isinstance(txs, list) else None
 
     def _mempool_shows_pending_slash(self, row: PendingBondSlash) -> bool:
         """True when the signer's mempool still holds THIS row's BOND_SLASH.
