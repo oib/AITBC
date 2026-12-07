@@ -103,10 +103,14 @@ class BondSlashSweeper:
         timeout = _env_int("BOND_SLASH_HEARTBEAT_TIMEOUT_SECONDS", 300)
         cutoff = datetime.now(UTC).astimezone(UTC).replace(tzinfo=None) - timedelta(seconds=timeout)
         counts = {"stale": 0, "slashed": 0, "failed": 0, "skipped": 0}
+        # #4383: same predicate dispatch uses — the constraint flag alone
+        # misses COORDINATOR_BOND_REQUIRE and threshold-forced bonds.
+        from ...infrastructure.services.jobs import bond_required_for_job
+
         with self._session_factory() as session:
             for job in await run_in_threadpool(self._find_stale_jobs, session):
                 counts["stale"] += 1
-                if not job.constraints or not job.constraints.get("bond_required"):
+                if not await run_in_threadpool(bond_required_for_job, session, job):
                     counts["skipped"] += 1
                     continue
                 miner = await run_in_threadpool(session.get, Miner, job.assigned_miner_id)
