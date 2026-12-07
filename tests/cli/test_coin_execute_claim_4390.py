@@ -200,4 +200,7 @@ def test_concurrent_executes_single_payout(db, wired) -> None:
     assert row.transaction_hash == TX_HASH
     losers = [r for r in results if r.exit_code != 0]
     assert len(losers) == 1
-    assert "claim" in losers[0].output.lower() or "executed" in losers[0].output.lower()
+    # abort() raises CLIError — its message lands in result.exception, not
+    # result.output (which stays empty). Inspect both.
+    loser_text = f"{losers[0].output}\n{losers[0].exception or ''}".lower()
+    assert "claim" in loser_text or "executed" in loser_text
