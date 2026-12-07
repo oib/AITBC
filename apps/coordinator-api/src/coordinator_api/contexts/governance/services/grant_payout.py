@@ -41,6 +41,11 @@ from ....utils.rpc_parse import parse_account_nonce
 logger = get_logger(__name__)
 
 _MEMPOOL_PROBE_LIMIT = 100
+# #4466: sealed-probe paging — sender+recipient TRANSFER history walked
+# newest->oldest with the before_id cursor. A full page keeps walking; a
+# short/empty page proves exhaustion; hitting the cap is "unknown".
+_SEALED_SCAN_PAGE_SIZE = 100
+_SEALED_SCAN_MAX_PAGES = 10
 DEFAULT_TX_FEE = 36
 DEFAULT_SEAL_WAIT_SECONDS = 45.0
 DEFAULT_SEAL_POLL_SECONDS = 2.0
@@ -235,29 +240,49 @@ class GrantPayoutService:
         return "absent", None
 
     async def _sealed_transfer_state(self, *, recipient: str, units: int, milestone_id: str) -> tuple[str, str | None]:
-        """``("found", hash)`` / ``("absent")`` / ``("unknown")`` for the sealed probe."""
+        """``("found", hash)`` / ``("absent")`` / ``("unknown")`` for the sealed probe.
+
+        #4466: the probe pages sender+recipient history with the
+        ``before_id`` cursor — the old single newest-20 page read a
+        milestone payout older than 20 same-recipient TRANSFERs as
+        "absent", which released the reservation and let a retry
+        disburse twice. A short/empty page proves the history is
+        exhausted; hitting the page cap is "unknown", never "absent".
+        """
         client = AITBCHTTPClient(timeout=5.0)
-        try:
-            rows = client.get_json(
-                f"{self.blockchain_rpc_url}/rpc/transactions",
-                params={
-                    "transaction_type": "TRANSFER",
-                    "sender": self.treasury_address,
-                    "recipient": recipient,
-                    "limit": "20",
-                    "chain_id": self.chain_id,
-                },
-            )
-        except (AITBCError, TypeError, ValueError) as exc:
-            logger.warning("Grant payout sealed reconcile probe failed: %s", exc)
-            return "unknown", None
-        if not isinstance(rows, list):
-            return "unknown", None
-        for row in rows:
-            found = self._transfer_row_matches(row, milestone_id=milestone_id, units=units)
-            if found:
-                return "found", found
-        return "absent", None
+        before_id: int | None = None
+        for _ in range(_SEALED_SCAN_MAX_PAGES):
+            params: dict[str, Any] = {
+                "transaction_type": "TRANSFER",
+                "sender": self.treasury_address,
+                "recipient": recipient,
+                "limit": str(_SEALED_SCAN_PAGE_SIZE),
+                "chain_id": self.chain_id,
+            }
+            if before_id is not None:
+                params["before_id"] = str(before_id)
+            try:
+                rows = client.get_json(f"{self.blockchain_rpc_url}/rpc/transactions", params=params)
+            except (AITBCError, TypeError, ValueError) as exc:
+                logger.warning("Grant payout sealed reconcile probe failed: %s", exc)
+                return "unknown", None
+            if not isinstance(rows, list):
+                return "unknown", None
+            for row in rows:
+                found = self._transfer_row_matches(row, milestone_id=milestone_id, units=units)
+                if found:
+                    return "found", found
+            if len(rows) < _SEALED_SCAN_PAGE_SIZE:
+                return "absent", None
+            ids = [tid for r in rows if isinstance(r, dict) and isinstance((tid := r.get("transaction_id")), int)]
+            if not ids:
+                # A full page we cannot cursor past can never prove the
+                # payout absent — older history may hold it.
+                return "unknown", None
+            before_id = min(ids)
+        # Every page was full and the cap stopped the walk — absence is
+        # unproven, so the reservation must be kept.
+        return "unknown", None
 
     def _pending_transfer_probe(self, *, recipient: str, units: int, milestone_id: str) -> tuple[str, str | None]:
         """``("found", hash_or_none)`` / ``("absent")`` / ``("unknown")`` for
