@@ -6,20 +6,22 @@ import asyncio
 import json
 import math
 import os
-from decimal import Decimal
+from decimal import Decimal, InvalidOperation
+from typing import cast
 
 import click
 
 from ...config import get_config
-from ...utils import DECIMAL, error, output, success
-from ...utils.address import to_eip55
+from ...utils import DECIMAL, error, info, output, success, warning
+from ...utils.address import is_canonical, to_canonical, to_eip55
 from ...utils.chain_id import resolve_chain_id
 from ...utils.error_handling import abort
+from ...utils.evm_rpc import display_rpc_url, hex_to_int, resolve_rpc_url, rpc_call
 from ...utils.wallet_paths import find_wallet_file_report, wallet_not_found_message
 from ...utils.wallet_secret import resolve_wallet_password, wallet_password_options
 from ...utils.http_client import AITBCHTTPClient, http_error_detail
 from . import _load_wallet, get_wallet_client, wallet
-from .eth_common import resolve_wallet_path
+from .eth_common import resolve_wallet_path, wallet_address_only
 
 
 @wallet.group(invoke_without_command=False)
@@ -38,6 +40,9 @@ def bridge():
 @click.option("--amount", "amount", required=True, type=DECIMAL, help="ETH amount to deposit.")
 @click.option("--wallet-name", "wallet_name", required=False, help="Source wallet name for ETH signing.")
 @click.option("--eth-rpc-url", "eth_rpc_url", required=False, help="Ethereum RPC URL.")
+@click.option(
+    "--confirm", is_flag=True, help="Sign and broadcast the deposit (default: dry run — prints the plan, moves nothing)"
+)
 @wallet_password_options
 @click.pass_context
 def deposit(
@@ -48,8 +53,14 @@ def deposit(
     password: str | None,
     password_file: str | None,
     password_stdin: bool,
+    confirm: bool,
 ):
-    """Deposit ETH to the bridge and receive AITBC on the hub."""
+    """Deposit ETH to the bridge and receive AITBC on the hub.
+
+    Dry run by default: prints the server-returned instructions after
+    checking them against what was asked for. ``--confirm`` resolves the
+    wallet password, signs and broadcasts once.
+    """
     wallet_name = wallet_name or ctx.obj["wallet_name"]
     wallet_path = resolve_wallet_path(ctx, wallet_name)
 
@@ -58,53 +69,149 @@ def deposit(
         # and a JSON error object under --output json.
         abort(ctx, wallet_not_found_message(find_wallet_file_report(wallet_name)))
 
-    password = resolve_wallet_password(
-        wallet_name,
-        password=password,
-        password_file=password_file,
-        password_stdin=password_stdin,
-        allow_unencrypted=True,
-        wallet_path=wallet_path,
-        ctx=ctx,
-    )
-    wallet_data = _load_wallet(wallet_path, wallet_name, password=password)
-    ait_address = to_eip55(wallet_data["address"])
-    eth_private_key = wallet_data.get("private_key")
-    if not eth_private_key:
-        error("Wallet does not contain a private key")
-        raise click.Abort()
+    eth_private_key = None
+    if confirm:
+        password = resolve_wallet_password(
+            wallet_name,
+            password=password,
+            password_file=password_file,
+            password_stdin=password_stdin,
+            allow_unencrypted=True,
+            wallet_path=wallet_path,
+            ctx=ctx,
+        )
+        wallet_data = _load_wallet(wallet_path, wallet_name, password=password)
+        ait_address = to_eip55(wallet_data["address"])
+        eth_private_key = wallet_data.get("private_key")
+        if not eth_private_key:
+            error("Wallet does not contain a private key")
+            raise click.Abort()
+    else:
+        # Dry run reads only the plaintext address — no password, no key
+        # material touched (same split wallet eth-send uses).
+        ait_address = wallet_address_only(ctx, wallet_path)
 
     deposit_info = _fetch_deposit_instructions(amount, ait_address)
 
     instructions = deposit_info.get("instructions", {})
     estimate = deposit_info.get("estimate", {})
     bridge_eth_address = instructions.get("send_eth_to", "")
-    eth_amount = Decimal(instructions.get("amount_eth", 0))
+    server_eth_amount = instructions.get("amount_eth")
     hex_data = instructions.get("transaction_data_hex", "")
     estimated_ait = estimate.get("estimated_ait_amount", 0)
 
-    success(f"Deposit {eth_amount} ETH to {bridge_eth_address}")
-    output(
-        {
-            "from_address": ait_address,
-            "bridge_address": bridge_eth_address,
-            "eth_amount": str(eth_amount),
-            "hex_data": hex_data,
-            "estimated_ait": estimated_ait,
-        },
-        ctx.obj.get("output_format", "table"),
-    )
+    _validate_deposit_instructions(ctx, amount, bridge_eth_address, server_eth_amount, instructions)
+
+    # No silent mainnet fallback: an unresolved RPC refuses rather than
+    # signing against https://eth.llamarpc.com while ETH_NETWORK says sepolia.
+    rpc_url = resolve_rpc_url(ctx, eth_rpc_url, network=os.getenv("ETH_NETWORK", "sepolia"))
+    chain_id = _verify_deposit_chain(ctx, rpc_url)
+
+    plan = {
+        "from_address": ait_address,
+        "bridge_address": bridge_eth_address,
+        "eth_amount": str(amount),
+        "server_amount_eth": str(server_eth_amount),
+        "hex_data": hex_data,
+        "estimated_ait": estimated_ait,
+        "chain_id": chain_id,
+        "rpc_url": display_rpc_url(rpc_url),
+    }
+
+    if not confirm:
+        info("DRY RUN — nothing signed, nothing sent. Re-run with --confirm to sign and broadcast once:")
+        output(plan, ctx.obj.get("output_format", "table"))
+        return
+    if eth_private_key is None:
+        # --confirm either loaded a key or aborted above; unreachable.
+        raise AssertionError("unreachable: --confirm guarantees a private key")
 
     _submit_eth_deposit(
         ctx,
         ait_address=ait_address,
-        eth_private_key=eth_private_key,
+        eth_private_key=cast(str, eth_private_key),
         bridge_eth_address=bridge_eth_address,
-        eth_amount=eth_amount,
+        eth_amount=amount,
         hex_data=hex_data,
         estimated_ait=estimated_ait,
-        eth_rpc_url=eth_rpc_url,
+        rpc_url=rpc_url,
+        chain_id=chain_id,
     )
+
+
+def _deposit_chain_id() -> int:
+    """The chain id the deposit tx will be signed for, from ETH_NETWORK."""
+    network = os.getenv("ETH_NETWORK", "sepolia")
+    try:
+        return int(network)
+    except (TypeError, ValueError):
+        return {"mainnet": 1, "sepolia": 11155111, "goerli": 5, "holesky": 17000}.get(network.lower(), 11155111)
+
+
+def _chain_id_for_network(network: str) -> int | None:
+    """Map an ETH_NETWORK-style name (or numeric id) to a chain id; None if unknown."""
+    try:
+        return int(network)
+    except (TypeError, ValueError):
+        return {"mainnet": 1, "sepolia": 11155111, "goerli": 5, "holesky": 17000}.get(network.lower())
+
+
+def _validate_deposit_instructions(
+    ctx, requested_amount: Decimal, bridge_eth_address: str, server_eth_amount, instructions: dict
+) -> None:
+    """#4391: refuse server instructions that do not match what was asked for.
+
+    The wallet service's answer is data, not authority: a wrong amount, an
+    empty/malformed recipient, or a ``network`` naming a different chain
+    than the one this CLI will sign for all mean the funds would go
+    somewhere the deposit monitor is not watching.
+    """
+    if not bridge_eth_address:
+        abort(ctx, "Wallet service returned no send_eth_to address — refusing to sign a deposit with no recipient")
+    canon = to_canonical(str(bridge_eth_address).strip())
+    if not is_canonical(canon):
+        abort(ctx, f"Wallet service returned a malformed send_eth_to address: {bridge_eth_address!r}")
+
+    try:
+        server_amount = Decimal(str(server_eth_amount))
+    except (InvalidOperation, ValueError, TypeError):
+        abort(ctx, f"Wallet service returned an unparseable amount_eth: {server_eth_amount!r}")
+    if server_amount != requested_amount:
+        abort(
+            ctx,
+            f"Wallet service returned amount_eth {server_amount} but --amount asked for {requested_amount} — refusing",
+        )
+
+    network = instructions.get("network")
+    if network:
+        server_chain = _chain_id_for_network(str(network))
+        signing_chain = _deposit_chain_id()
+        if server_chain is not None and server_chain != signing_chain:
+            abort(
+                ctx,
+                f"Wallet service expects deposits on {network} (chain id {server_chain}) "
+                f"but ETH_NETWORK signs for chain id {signing_chain} — refusing",
+            )
+        if server_chain is None:
+            warning(f"Wallet service reported unrecognized network {network!r} — chain check falls back to the RPC probe")
+
+
+def _verify_deposit_chain(ctx, rpc_url: str) -> int:
+    """#4391: the RPC's own eth_chainId must equal the chain we will sign for.
+
+    The old default paired a mainnet RPC endpoint with a Sepolia signing
+    chain — the tx would have been signed for a chain the node does not
+    serve (or worse, served by a different network entirely).
+    """
+    expected = _deposit_chain_id()
+    remote = hex_to_int(ctx, rpc_call(ctx, rpc_url, "eth_chainId", []), "chain id")
+    if remote != expected:
+        abort(
+            ctx,
+            f"RPC at {display_rpc_url(rpc_url)} reports chain id {remote}, "
+            f"not {expected} (ETH_NETWORK) — refusing to sign for the wrong chain",
+        )
+    return expected
 
 
 def _fetch_deposit_instructions(amount: Decimal, ait_address: str) -> dict:
@@ -133,11 +240,10 @@ def _submit_eth_deposit(
     eth_amount: Decimal,
     hex_data: str,
     estimated_ait,
-    eth_rpc_url: str | None,
+    rpc_url: str,
+    chain_id: int,
 ) -> None:
     """Sign and broadcast the ETH deposit transaction."""
-    config = get_config()
-    rpc_url = eth_rpc_url or os.getenv("ETH_RPC_URL") or getattr(config, "eth_rpc_url", None) or "https://eth.llamarpc.com"
     try:
         eth_tx_hash = _send_eth_deposit_tx(
             ait_address=ait_address,
@@ -146,6 +252,7 @@ def _submit_eth_deposit(
             eth_amount=eth_amount,
             hex_data=hex_data,
             rpc_url=rpc_url,
+            chain_id=chain_id,
         )
         success(f"ETH deposit transaction submitted: {eth_tx_hash}")
         output(
@@ -171,6 +278,7 @@ def _send_eth_deposit_tx(
     eth_amount: Decimal,
     hex_data: str,
     rpc_url: str,
+    chain_id: int,
 ) -> str:
     """Build, sign, and broadcast the ETH deposit; return the tx hash."""
     from eth_account import Account as EthAccount
@@ -190,12 +298,6 @@ def _send_eth_deposit_tx(
     import httpx
 
     async def _send() -> str:
-        network = os.getenv("ETH_NETWORK", "sepolia")
-        try:
-            chain_id = int(network)
-        except (TypeError, ValueError):
-            chain_id = {"mainnet": 1, "sepolia": 11155111, "goerli": 5, "holesky": 17000}.get(network.lower(), 11155111)
-
         value_wei = int(eth_amount * Decimal(10**18))
 
         async with httpx.AsyncClient(timeout=15.0) as client:

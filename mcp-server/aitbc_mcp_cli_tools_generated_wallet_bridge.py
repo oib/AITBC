@@ -30,6 +30,9 @@ def aitbc_wallet_bridge_deposit(
     amount: Annotated[str, Field(description="ETH amount to deposit.")],
     wallet_name: Annotated[str | None, Field(description="Source wallet name for ETH signing.")] = None,
     eth_rpc_url: Annotated[str | None, Field(description="Ethereum RPC URL.")] = None,
+    confirm_opt: Annotated[
+        bool | None, Field(description="Sign and broadcast the deposit (default: dry run — prints the plan, moves nothing)")
+    ] = None,
     password_file: Annotated[
         str | None, Field(description="Path to a file containing only the wallet password (mode 0600, owned by you)")
     ] = None,
@@ -52,7 +55,7 @@ def aitbc_wallet_bridge_deposit(
     """Deposit ETH to the bridge and receive AITBC on the hub."""
     options: dict[str, Any] = _collect_options(
         locals(),
-        flags={},
+        flags={"confirm_opt": "confirm"},
         values={
             "amount": "amount",
             "wallet_name": "wallet-name",
