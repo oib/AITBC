@@ -37,7 +37,11 @@ _logger = get_logger("aitbc_chain.rpc.escrow_settlement_sweeper")
 # proposer-mempool probe, so a still-pending tx is never treated as dead.
 _MAX_AGE_SECONDS = 900
 
-_MEMPOOL_PROBE_LIMIT = 2000
+# #4432: /rpc/mempool clamps limit to 500 — asking for 2000 left the
+# count>=LIMIT truncation guards dead (count can never reach 2000) and let a
+# partial window read as the complete mempool. 500 is the real cap; a full
+# window is "cannot tell" and both probes fail closed on it.
+_MEMPOOL_PROBE_LIMIT = 500
 
 _SETTLED_STATUSES = ("released", "refunded", "settlement_failed")
 

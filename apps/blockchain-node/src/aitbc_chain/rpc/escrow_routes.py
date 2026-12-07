@@ -106,7 +106,11 @@ _HTTP_PROBE_ERRORS_WITH_IMPORTS: tuple[type[BaseException], ...] = _HTTP_PROBE_E
 _ESCROW_RELEASE_PRIVATE_KEY = resolve_secret("ESCROW_RELEASE_PRIVATE_KEY")
 _ESCROW_RELEASE_ADDRESS = os.getenv("ESCROW_RELEASE_ADDRESS", "")
 _RELEASE_LOOKUP_LIMIT = int(os.getenv("ESCROW_RELEASE_LOOKUP_LIMIT", "10"))
-_FUNDING_LOCK_MEMPOOL_LIMIT = 1000
+# #4432: the node clamps /rpc/mempool limit to 500 — asking for 1000 made
+# every "count >= LIMIT" truncation guard dead (count can never reach 1000)
+# and let partial windows read as complete. 500 is the real cap; a full
+# window is "cannot tell", never "absent".
+_FUNDING_LOCK_MEMPOOL_LIMIT = 500
 
 from .escrow_routes_helpers import (
     _chain_id as _chain_id,

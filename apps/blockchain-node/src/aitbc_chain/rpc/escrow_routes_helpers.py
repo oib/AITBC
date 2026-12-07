@@ -546,7 +546,16 @@ async def _find_pending_escrow_tx(job_id: str, tx_type: str, *, strict: bool = F
             if strict:
                 raise _settlement_probe_unavailable(f"{tx_type} pending-tx", job_id)
             return None
-        for tx in r.json().get("transactions") or []:
+        body = r.json() or {}
+        txs = body.get("transactions") or []
+        # #4432: a window at the cap may be truncated — the matching entry
+        # could sit past the page. That is "cannot tell", not "absent":
+        # strict callers get the unknown-probe refusal, never a resubmit.
+        if len(txs) >= _er._FUNDING_LOCK_MEMPOOL_LIMIT:
+            if strict:
+                raise _settlement_probe_unavailable(f"{tx_type} pending-tx (full window)", job_id)
+            return None
+        for tx in txs:
             if not isinstance(tx, dict):
                 continue
             payload = tx.get("payload") or {}
@@ -780,17 +789,25 @@ async def _find_existing_receipt_claim(job_id: str) -> str | None:
 async def _mempool_nonce_floor(sender: str, sealed: int) -> int:
     """max(sealed, the sender's highest pending mempool nonce + 1).
 
-    A probe miss (non-200, unreachable, malformed answer) degrades to ``sealed``;
-    the submit retry covers the admitted-but-unlisted window."""
+    A probe miss (non-200, unreachable, malformed answer, full window) degrades
+    to ``sealed``; the submit retry covers the admitted-but-unlisted window.
+    #4432: the listing is ``sender``-scoped (#4216 filters before the limit
+    slice) so the 500-entry page only truncates when THIS signer alone holds
+    500 pendings — and a full window degrades like a probe failure rather
+    than flooring on a partial view that could hide the highest nonce."""
     try:
         r = await _er.SharedHttpClient.get(
-            f"{_er._HUB_RPC_URL}/mempool?chain_id={_er._chain_id()}&limit={_er._FUNDING_LOCK_MEMPOOL_LIMIT}", timeout=5.0
+            f"{_er._HUB_RPC_URL}/mempool?chain_id={_er._chain_id()}&limit={_er._FUNDING_LOCK_MEMPOOL_LIMIT}&sender={sender}",
+            timeout=5.0,
         )
         if r.status_code != 200:
             return sealed
+        txs = r.json().get("transactions") or []
+        if len(txs) >= _er._FUNDING_LOCK_MEMPOOL_LIMIT:
+            return sealed
         pending_nonces = [
             tx["nonce"]
-            for tx in r.json().get("transactions") or []
+            for tx in txs
             if isinstance(tx, dict)
             and str(tx.get("from") or tx.get("sender") or "").lower() == sender.lower()
             and isinstance(tx.get("nonce"), int)
