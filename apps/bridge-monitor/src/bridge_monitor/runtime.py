@@ -170,18 +170,28 @@ class BridgeMonitorRuntime:
             logger.warning("payout balance fetch failed: %s", e)
         return None
 
-    def _exceeds_payout_cap(self, ait_amount: Decimal, *, exclude_tx_hash: str | None = None) -> tuple[bool, str]:
-        """True when a single payout exceeds BRIDGE_MAX_PAYOUT_FRACTION of the
+    def _exceeds_payout_cap(self, ait_amount: Decimal, *, exclude_tx_hash: str | None = None) -> tuple[str, str]:
+        """Payout-cap verdict for one deposit: ``("exceeds", why)``,
+        ``("unknown", why)`` or ``("ok", "")``.
+
+        "exceeds" — the payout is over the cap → the caller fails the
+        deposit (policy breach; operator tops up and manual-pays uncapped,
+        or refunds). "unknown" — the balance read failed and no absolute
+        BRIDGE_MAX_PAYOUT_AIT bounds the payout, so the fraction cap cannot
+        be evaluated → the caller defers to PENDING_RETRY (#4381: paying
+        with no cap at all was the #3072-class fail-open). "ok" — within
+        cap, or bounded by the absolute ceiling alone while the balance is
+        unreadable.
+
+        The cap is the stricter of BRIDGE_MAX_PAYOUT_FRACTION of the
         *available* float — balance minus AIT already committed to
         non-terminal payouts (``exclude_tx_hash`` drops the row being
         evaluated so a retry does not double-count itself) minus one
-        tx-fee headroom. Without the committed term two ~fraction-sized
-        payouts both pass while the first envelope is still unsealed and
-        the float is not there for both (#2828). RPC failure fails open on
-        the fraction check only — an absolute BRIDGE_MAX_PAYOUT_AIT still
-        applies since it needs no balance. The float check already alerts
-        on balance visibility loss, and blocking payouts entirely on a
-        probe failure would trade a soft cap for a hard outage."""
+        tx-fee headroom — and the absolute BRIDGE_MAX_PAYOUT_AIT. Without
+        the committed term two ~fraction-sized payouts both pass while the
+        first envelope is still unsealed and the float is not there for
+        both (#2828). ``_check_float`` alerts on balance visibility loss.
+        """
         # is_finite() is belt-and-braces: __init__ rejects non-finite env
         # values, but a programmatically-set cap must not reach ait_to_units
         # either — Decimal('Infinity') raises OverflowError there, which the
@@ -193,14 +203,17 @@ class BridgeMonitorRuntime:
         )
         balance = self._payout_wallet_balance()
         if balance is None:
-            # The fraction cap needs the balance; the absolute ceiling does
-            # not. An unreadable balance fails open on the fraction only —
-            # BRIDGE_MAX_PAYOUT_AIT still bounds the payout.
-            if abs_cap is not None and Decimal(ait_to_units(ait_amount)) > abs_cap:
-                return True, (
-                    f"{ait_amount} AIT > payout cap {units_to_ait(abs_cap)} AIT (BRIDGE_MAX_PAYOUT_AIT; balance unknown)"
-                )
-            return False, "balance unknown — cap unevaluated"
+            amount_units = Decimal(ait_to_units(ait_amount))
+            if abs_cap is not None:
+                # The fraction cap needs the balance; the absolute ceiling
+                # does not. Over it → exceeds; under it the payout stays
+                # bounded → ok.
+                if amount_units > abs_cap:
+                    return "exceeds", (
+                        f"{ait_amount} AIT > payout cap {units_to_ait(abs_cap)} AIT (BRIDGE_MAX_PAYOUT_AIT; balance unknown)"
+                    )
+                return "ok", ""
+            return "unknown", "balance unknown — fraction cap unevaluated, no absolute cap set"
         committed_units = ait_to_units(
             sum_committed_ait(exclude_tx_hash=exclude_tx_hash, shared_mint_account=self.shared_mint_account)
         )
@@ -210,12 +223,12 @@ class BridgeMonitorRuntime:
         if abs_cap is not None and abs_cap < cap:
             cap, origin = abs_cap, "BRIDGE_MAX_PAYOUT_AIT"
         if Decimal(ait_to_units(ait_amount)) > cap:
-            return True, (
+            return "exceeds", (
                 f"{ait_amount} AIT > payout cap {units_to_ait(cap)} AIT "
                 f"({origin}; float {units_to_ait(balance)} AIT, "
                 f"{units_to_ait(committed_units)} AIT committed)"
             )
-        return False, ""
+        return "ok", ""
 
     def _float_alert(self, key: str, message: str) -> None:
         """Emit a CRITICAL alert at most once per float_alert_interval."""
@@ -225,7 +238,10 @@ class BridgeMonitorRuntime:
             self._float_alert_last[key] = now
 
     def _check_float(self) -> None:
-        """Alert (throttled) when the payout wallet is running dry.
+        """Alert (throttled) when the payout wallet is running dry — or when
+        its balance cannot be read at all (#4381: an unreadable balance
+        leaves the fraction cap unevaluatable and defers every payout, so
+        the visibility loss itself must page).
 
         The committed sum matters: non-terminal rows (submitted envelopes
         that may still seal, queued payouts yet to send) already own part of
@@ -244,6 +260,17 @@ class BridgeMonitorRuntime:
                 )
             else:
                 self._float_alert_last.pop("ait_float", None)
+            self._float_alert_last.pop("ait_balance_unknown", None)
+        else:
+            # #4381: the balance read failed — the fraction cap is
+            # unevaluatable and payouts defer. That is a visibility loss,
+            # not a quiet state: alert (throttled) until it recovers.
+            self._float_alert(
+                "ait_balance_unknown",
+                "ALERT: bridge payout wallet balance unreadable — "
+                "fraction cap unevaluated and payouts deferred to PENDING_RETRY; "
+                "check the account RPC endpoint",
+            )
         try:
             wei = int(self.eth_rpc.get_balance(self.bridge_eth_address).get("wei", 0))
             eth = Decimal(wei) / Decimal(10**18)

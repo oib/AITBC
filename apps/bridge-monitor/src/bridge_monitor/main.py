@@ -698,20 +698,7 @@ class BridgeMonitor(BridgeMonitorRuntime):
         # Per-deposit cap: a payout larger than the float can absorb is a
         # policy breach, not a retryable failure — the operator tops up and
         # manual-pays (uncapped, deliberately) or refunds the depositor.
-        exceeds, why = self._exceeds_payout_cap(ait_amount, exclude_tx_hash=tx_hash)
-        if exceeds:
-            update_deposit(
-                tx_hash,
-                ait_amount=str(ait_amount),
-                status=BridgeDepositStatus.FAILED,
-                error_message=f"payout exceeds per-deposit cap: {why}",
-                expected_statuses={BridgeDepositStatus.PENDING},
-            )
-            logger.critical(
-                "ALERT: deposit %s payout exceeds per-deposit cap: %s — top up the float and manual-payout, or refund",
-                tx_hash,
-                why,
-            )
+        if self._first_sight_cap_gate(tx_hash, ait_amount, eth_usd, ait_usd):
             return
         # Serialize against admin mutations too: ``admin.py manual-payout``
         # runs the same _payout_in_flight → SUBMITTED check-then-act under
@@ -787,6 +774,65 @@ class BridgeMonitor(BridgeMonitorRuntime):
             expected_statuses={BridgeDepositStatus.PENDING, BridgeDepositStatus.PENDING_RETRY},
             **fields,
         )
+
+    def _first_sight_cap_gate(self, tx_hash: str, ait_amount: Decimal, eth_usd: object, ait_usd: object) -> bool:
+        """First-sight payout-cap gate. True → the deposit is resolved
+        (FAILED on "exceeds", deferred on "unknown") and the caller returns.
+
+        "exceeds" is a policy breach, not a retryable failure — the operator
+        tops up and manual-pays (uncapped, deliberately) or refunds.
+        "unknown" (#4381: balance unreadable, no absolute cap) defers to
+        PENDING_RETRY without consuming retry budget — paying now would
+        spend the float uncapped; ``_check_float`` pages on the loss."""
+        verdict, why = self._exceeds_payout_cap(ait_amount, exclude_tx_hash=tx_hash)
+        if verdict == "exceeds":
+            update_deposit(
+                tx_hash,
+                ait_amount=str(ait_amount),
+                status=BridgeDepositStatus.FAILED,
+                error_message=f"payout exceeds per-deposit cap: {why}",
+                expected_statuses={BridgeDepositStatus.PENDING},
+            )
+            logger.critical(
+                "ALERT: deposit %s payout exceeds per-deposit cap: %s — top up the float and manual-payout, or refund",
+                tx_hash,
+                why,
+            )
+            return True
+        if verdict == "unknown":
+            self._defer_for_slot(
+                tx_hash,
+                reason=f"payout cap unevaluated: {why}",
+                ait_amount=str(ait_amount),
+                eth_usd_price=str(eth_usd) if eth_usd else "",
+                ait_usd_price=str(ait_usd) if ait_usd else "",
+            )
+            return True
+        return False
+
+    def _retry_cap_gate(self, tx_hash: str, ait_amount: Decimal) -> bool:
+        """Retry-path payout-cap gate — same verdicts as
+        ``_first_sight_cap_gate``; "exceeds" fails the PENDING_RETRY row,
+        "unknown" defers it without spending retry budget (#4381)."""
+        verdict, why = self._exceeds_payout_cap(ait_amount, exclude_tx_hash=tx_hash)
+        if verdict == "exceeds":
+            logger.critical(
+                "ALERT: retry deposit %s payout exceeds per-deposit cap: %s — top up the float and manual-payout, or refund",
+                tx_hash,
+                why,
+            )
+            update_deposit(
+                tx_hash,
+                status=BridgeDepositStatus.FAILED,
+                error_message=f"payout exceeds per-deposit cap: {why}",
+                clear_fields=["next_retry_at"],
+                expected_statuses={BridgeDepositStatus.PENDING_RETRY},
+            )
+            return True
+        if verdict == "unknown":
+            self._defer_for_slot(tx_hash, reason=f"payout cap unevaluated: {why}")
+            return True
+        return False
 
     def _submit_payout(self, tx_hash: str, ait_recipient: str, ait_amount: Decimal, **price_fields: str | None) -> bool:
         """Build, sign, persist and broadcast a payout for an existing row.
@@ -994,22 +1040,7 @@ class BridgeMonitor(BridgeMonitorRuntime):
             ):
                 logger.warning("Retry deposit %s not flipped to SUBMITTED — row moved on", tx_hash)
             return
-        exceeds, why = self._exceeds_payout_cap(ait_amount, exclude_tx_hash=tx_hash)
-        if exceeds:
-            # Same resolution as first-sight over-cap: operator tops up
-            # the float and manual-pays, or refunds.
-            logger.critical(
-                "ALERT: retry deposit %s payout exceeds per-deposit cap: %s — top up the float and manual-payout, or refund",
-                tx_hash,
-                why,
-            )
-            update_deposit(
-                tx_hash,
-                status=BridgeDepositStatus.FAILED,
-                error_message=f"payout exceeds per-deposit cap: {why}",
-                clear_fields=["next_retry_at"],
-                expected_statuses={BridgeDepositStatus.PENDING_RETRY},
-            )
+        if self._retry_cap_gate(tx_hash, ait_amount):
             return
         # Same admin-lock serialization as first-sight payouts: the
         # in-flight probe → signed SUBMITTED row sequence below is
