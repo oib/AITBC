@@ -126,6 +126,22 @@ async def test_stale_running_job_failed_on_next_dequeue() -> None:
 
 
 @pytest.mark.asyncio
+async def test_cas_terminal_loses_when_state_moved() -> None:
+    """#4402: the conditional UPDATE's rowcount is the race verdict — a job
+    that already reached a terminal state cannot be transitioned again, so
+    a sweep or cancel racing a completion cannot overwrite it."""
+    gpu_id = _gpu_id()
+    async with await _session() as session:
+        svc = EdgeGPUService(session)
+        job = await _queued_job(svc, gpu_id)
+        await svc.get_next_queued_job(gpu_id)
+        await svc.complete_job(job.id)
+        assert await svc._cas_terminal(job.id, (GPUJobStatus.RUNNING,), GPUJobStatus.FAILED) == 0
+        await session.refresh(job)
+        assert job.status == GPUJobStatus.COMPLETED
+
+
+@pytest.mark.asyncio
 async def test_routes_registered() -> None:
     from gpu_service.main import app
 

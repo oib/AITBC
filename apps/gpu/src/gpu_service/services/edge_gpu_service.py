@@ -14,7 +14,7 @@ from redis.exceptions import RedisError
 from sqlalchemy import update as sa_update
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlmodel import select
+from sqlmodel import col, select
 
 from aitbc.aitbc_logging import get_logger
 from aitbc.utils.env import subprocess_env
@@ -358,6 +358,34 @@ class EdgeGPUService:
             await self.session.refresh(job)
         return job
 
+    async def _cas_terminal(self, job_id: str, from_statuses: tuple[GPUJobStatus, ...], to_status: GPUJobStatus) -> int:
+        """Conditional UPDATE for a terminal transition (#4402).
+
+        SQLite drops ``FOR UPDATE``, so the old select-then-write let a sweep
+        or cancel interleave with a completion and overwrite the terminal
+        state. The status predicate in the UPDATE's WHERE makes the
+        transition atomic on every dialect — rowcount 1 means this caller
+        won the race, 0 means the row moved on (or never existed).
+        """
+        stmt = (
+            sa_update(GPUJobQueue)
+            .where(GPUJobQueue.id == job_id, col(GPUJobQueue.status).in_(from_statuses))
+            .values(status=to_status, completed_at=datetime.now(UTC))
+        )
+        result = await self.session.execute(stmt)
+        await self.session.commit()
+        rowcount = int(result.rowcount)
+        if rowcount != 1:
+            await self.session.rollback()
+        return rowcount
+
+    async def _transitioned_job(self, job_id: str) -> GPUJobQueue | None:
+        """Reload after a won CAS — the core UPDATE bypasses the identity map."""
+        job = await self.session.get(GPUJobQueue, job_id)
+        if job is not None:
+            await self.session.refresh(job)
+        return job
+
     async def get_next_queued_job(self, gpu_id: str) -> GPUJobQueue | None:
         """Claim the highest-priority queued row from the database, not the Redis mirror."""
         await self._sweep_stale_running_jobs(gpu_id)
@@ -395,18 +423,12 @@ class EdgeGPUService:
         CANCELLED) must not be resurrected. Raises JobStateError when the
         job exists but is not RUNNING; returns None when no such job exists.
         """
-        stmt = select(GPUJobQueue).where(GPUJobQueue.id == job_id).with_for_update()
-        result = await self.session.execute(stmt)
-        job = result.scalar_one_or_none()
+        if await self._cas_terminal(job_id, (GPUJobStatus.RUNNING,), GPUJobStatus.COMPLETED) == 1:
+            return await self._transitioned_job(job_id)
+        job = await self.session.get(GPUJobQueue, job_id)
         if job is None:
             return None
-        if job.status != GPUJobStatus.RUNNING:
-            raise JobStateError(f"job {job.id} is {job.status.value}, not running")
-        job.status = GPUJobStatus.COMPLETED
-        job.completed_at = datetime.now(UTC)
-        await self.session.commit()
-        await self.session.refresh(job)
-        return job
+        raise JobStateError(f"job {job.id} is {job.status.value}, not running")
 
     async def fail_job(self, job_id: str) -> GPUJobQueue | None:
         """Mark a running GPU job as failed (#3726).
@@ -415,18 +437,12 @@ class EdgeGPUService:
         terminal job must not be resurrected. Raises JobStateError when the
         job exists but is not RUNNING; returns None when no such job exists.
         """
-        stmt = select(GPUJobQueue).where(GPUJobQueue.id == job_id).with_for_update()
-        result = await self.session.execute(stmt)
-        job = result.scalar_one_or_none()
+        if await self._cas_terminal(job_id, (GPUJobStatus.RUNNING,), GPUJobStatus.FAILED) == 1:
+            return await self._transitioned_job(job_id)
+        job = await self.session.get(GPUJobQueue, job_id)
         if job is None:
             return None
-        if job.status != GPUJobStatus.RUNNING:
-            raise JobStateError(f"job {job.id} is {job.status.value}, not running")
-        job.status = GPUJobStatus.FAILED
-        job.completed_at = datetime.now(UTC)
-        await self.session.commit()
-        await self.session.refresh(job)
-        return job
+        raise JobStateError(f"job {job.id} is {job.status.value}, not running")
 
     async def cancel_job(self, job_id: str) -> GPUJobQueue | None:
         """Cancel a queued or running GPU job (#3726).
@@ -436,18 +452,12 @@ class EdgeGPUService:
         terminal job cannot be cancelled. Raises JobStateError for terminal
         jobs; returns None when no such job exists.
         """
-        stmt = select(GPUJobQueue).where(GPUJobQueue.id == job_id).with_for_update()
-        result = await self.session.execute(stmt)
-        job = result.scalar_one_or_none()
+        if await self._cas_terminal(job_id, (GPUJobStatus.QUEUED, GPUJobStatus.RUNNING), GPUJobStatus.CANCELLED) == 1:
+            return await self._transitioned_job(job_id)
+        job = await self.session.get(GPUJobQueue, job_id)
         if job is None:
             return None
-        if job.status in (GPUJobStatus.COMPLETED, GPUJobStatus.CANCELLED, GPUJobStatus.FAILED):
-            raise JobStateError(f"job {job.id} is already {job.status.value}")
-        job.status = GPUJobStatus.CANCELLED
-        job.completed_at = datetime.now(UTC)
-        await self.session.commit()
-        await self.session.refresh(job)
-        return job
+        raise JobStateError(f"job {job.id} is already {job.status.value}")
 
     async def _sweep_stale_running_jobs(self, gpu_id: str) -> int:
         """Fail RUNNING jobs for ``gpu_id`` whose ``started_at`` is older than
@@ -473,11 +483,9 @@ class EdgeGPUService:
             else:
                 started_ts = started.timestamp()
             if started_ts < cutoff:
-                job.status = GPUJobStatus.FAILED
-                job.completed_at = datetime.now(UTC)
-                swept += 1
-        if swept:
-            await self.session.commit()
+                # #4402: CAS the terminal write — a completion or cancel that
+                # landed between the SELECT and now keeps its state.
+                swept += await self._cas_terminal(job.id, (GPUJobStatus.RUNNING,), GPUJobStatus.FAILED)
         return swept
 
     async def list_queued_jobs(self, gpu_id: str, status: str | None = None, limit: int = 100) -> list[GPUJobQueue]:
