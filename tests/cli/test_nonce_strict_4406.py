@@ -12,7 +12,6 @@ from __future__ import annotations
 
 import json
 from decimal import Decimal
-from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 import click
@@ -178,27 +177,29 @@ def _sell_lock_mocks(account_response):
     )
 
 
-def _fake_ctx():
-    return SimpleNamespace(obj={"output_format": "table"})
-
-
-def test_sell_lock_refuses_missing_nonce() -> None:
+def test_sell_lock_refuses_missing_nonce(runner) -> None:
     """The sell-lock TRANSFER must not be signed at a fabricated nonce 0."""
     p1, p2, p3, p4, p5, rpc_client = _sell_lock_mocks({"balance": 10})
     with p1, p2, p3, p4, p5:
-        with pytest.raises(click.Abort):
-            wallet_bridge.sell_lock.callback(
-                _fake_ctx(), "sellq_1", None, None, None, None, False
-            )
+        result = runner.invoke(
+            wallet_bridge.sell_lock,
+            ["--quote-id", "sellq_1", "--wallet-name", "w"],
+            obj={},
+        )
+    assert result.exit_code != 0
+    assert "no nonce" in result.output
     rpc_client.post.assert_not_called()
 
 
-def test_sell_lock_signs_real_nonce() -> None:
+def test_sell_lock_signs_real_nonce(runner) -> None:
     p1, p2, p3, p4, p5, rpc_client = _sell_lock_mocks({"nonce": 12, "balance": 10})
     with p1, p2, p3, p4, p5:
-        wallet_bridge.sell_lock.callback(
-            _fake_ctx(), "sellq_1", None, None, None, None, False
+        result = runner.invoke(
+            wallet_bridge.sell_lock,
+            ["--quote-id", "sellq_1", "--wallet-name", "w"],
+            obj={},
         )
+    assert result.exit_code == 0, result.output
     posted = rpc_client.post.call_args.kwargs["json"]
     assert posted["nonce"] == 12
     assert posted["signature"]
