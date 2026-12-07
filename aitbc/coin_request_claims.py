@@ -216,6 +216,68 @@ def _scan_entries(
 # window is "cannot tell", never "absent".
 _MEMPOOL_SCAN_LIMIT = 500
 
+# #4467: the sealed listing is newest-first, node-clamped (500 max) — the
+# old unbounded read took the default newest-100 page as the whole
+# sender+recipient history, so 100 newer faucet payouts to the same
+# recipient pushed the claimed payout out of the window and the scan
+# reported "absent" -> claim released -> paid twice. Page with the
+# ``before_id`` cursor (same scheme as cli tx_history.scan_transactions_
+# for_payload_id): a short/empty page proves the history is exhausted, a
+# capped scan is "keep", never absence.
+_SEALED_SCAN_PAGE_SIZE = 500
+_SEALED_SCAN_MAX_PAGES = 20  # 10 000 rows per sender+recipient pair
+
+
+def _sealed_rows(payload: Any) -> list[dict] | None:
+    """Normalise a ``/rpc/transactions`` body: bare list or
+    ``{"transactions": [...]}`` (#2241). ``None`` when the body is neither —
+    an unparseable page cannot prove absence."""
+    if isinstance(payload, list):
+        return [r for r in payload if isinstance(r, dict)]
+    if isinstance(payload, dict):
+        rows = payload.get("transactions")
+        if isinstance(rows, list):
+            return [r for r in rows if isinstance(r, dict)]
+    return None
+
+
+def _scan_sealed_history(
+    client: Any,
+    genesis: str,
+    recipient: str,
+    nonce: int,
+    amount: int,
+    request_id: str,
+) -> str | None:
+    """Page the sealed sender+recipient history newest->oldest.
+
+    Returns the found tx hash, ``"keep"`` when absence cannot be proven
+    (unparseable page, full page without a cursor, or the page cap), or
+    None only when a short/empty page proves the history is exhausted.
+    """
+    before_id: int | None = None
+    for _ in range(_SEALED_SCAN_MAX_PAGES):
+        params: dict[str, Any] = {
+            "sender": genesis,
+            "recipient": recipient,
+            "limit": _SEALED_SCAN_PAGE_SIZE,
+        }
+        if before_id is not None:
+            params["before_id"] = before_id
+        rows = _sealed_rows(client.get_json("/rpc/transactions", params=params))
+        if rows is None:
+            return "keep"
+        found = _scan_entries(rows, nonce, genesis, recipient, request_id, amount, compute=False)
+        if found is not None:
+            return found
+        if len(rows) < _SEALED_SCAN_PAGE_SIZE:
+            return None
+        ids = [tid for r in rows if isinstance((tid := r.get("transaction_id")), int)]
+        if not ids:
+            return "keep"
+        before_id = min(ids)
+    return "keep"
+
 
 def scan_claimed_attempt_on_chain(
     request_id: str,
@@ -277,11 +339,7 @@ def scan_claimed_attempt_on_chain(
             # payment (#4426).
             return "keep"
         if found is None:
-            sealed = client.get_json("/rpc/transactions", params={"sender": genesis, "recipient": recipient})
-            entries = sealed if isinstance(sealed, list) else []
-            found = _scan_entries(entries, nonce, genesis, recipient, request_id, amount, compute=False)
-            if found == "keep":
-                return "keep"
+            found = _scan_sealed_history(client, genesis, recipient, nonce, amount, request_id)
         return found
     except _OPS_ERRORS:
         logger.exception("Chain check for claimed attempt on %s failed; keeping the claim", request_id)
