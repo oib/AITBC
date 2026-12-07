@@ -1179,6 +1179,7 @@ class TestNginxRuntime(unittest.TestCase):
         conf = tmp / "nginx.conf"
         conf.write_text(
             f"""pid {tmp}/nginx.pid;
+daemon off;
 error_log {tmp}/error.log warn;
 worker_processes 1;
 events {{ worker_connections 128; }}

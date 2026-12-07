@@ -132,8 +132,13 @@ def _nginx_t(workdir: Path, include_snippets: bool) -> subprocess.CompletedProce
         for src in SNIPPETS.glob("*.conf"):
             (snippets / src.name).write_text(src.read_text().replace("/var/cache/nginx", str(workdir / "cache")))
         includes = f"    include {snippets}/*.conf;\n"
+    # #4421: the *_temp_path directives keep `nginx -t` off the host's
+    # /var/lib/nginx temp dirs — as root it re-owns them to nobody (#4413).
+    temp_paths = "".join(
+        f"    {name}_temp_path {workdir}/{name};\n" for name in ("client_body", "proxy", "fastcgi", "uwsgi", "scgi")
+    )
     wrapper = workdir / "wrap.conf"
-    wrapper.write_text(f"events {{}}\nhttp {{\n    access_log off;\n{includes}    include {vhost};\n}}\n")
+    wrapper.write_text(f"events {{}}\nhttp {{\n    access_log off;\n{temp_paths}{includes}    include {vhost};\n}}\n")
     return subprocess.run(
         [
             "nginx",
