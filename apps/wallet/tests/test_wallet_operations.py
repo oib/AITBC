@@ -163,3 +163,32 @@ def test_send_requires_idempotency_key(client):
     assert r.status_code == 400
     assert "Idempotency-Key" in r.json()["detail"]
     keystore.sign_and_submit_transaction.assert_not_called()
+
+
+def test_send_nonce_unavailable_maps_to_503(client):
+    """#4427: an unclassifiable nonce view is a retryable refusal, not a
+    400 — the route answers 503 with Retry-After and the Idempotency-Key
+    stays non-terminal so the caller can resend once the node recovers."""
+    tc, keystore = client
+    keystore.sign_and_submit_transaction.return_value = {
+        "success": False,
+        "error": "cannot classify pending nonces",
+        "definite": True,
+        "nonce_unavailable": True,
+    }
+    r1 = tc.post("/v1/wallets/w1/send", json=BODY, headers={"Idempotency-Key": "k7"})
+    assert r1.status_code == 503
+    assert r1.headers.get("retry-after") == "5"
+    # Non-terminal: the same key may retry once the nonce view recovers.
+    keystore.sign_and_submit_transaction.return_value = {
+        "success": True,
+        "tx_hash": "0xdeadbeef",
+        "status": "pending",
+        "sender": "0xsender",
+        "recipient": "0xrecipient",
+        "amount": 5,
+        "fee": 36,
+        "nonce": 1,
+    }
+    r2 = tc.post("/v1/wallets/w1/send", json=BODY, headers={"Idempotency-Key": "k7"})
+    assert r2.status_code == 200

@@ -42,6 +42,13 @@ class InvalidSecretKeyError(ValueError):
     """Caller-supplied secret key is malformed or outside the curve order."""
 
 
+class NonceFloorUnknownError(RuntimeError):
+    """#4427: the pending-nonce floor could not be established — the node's
+    nonce view answered incomplete, or the probe failed. /send refuses
+    (503) rather than sign at the sealed nonce: a same-nonce resubmit can
+    evict an earlier send whose caller already saw success."""
+
+
 # Expected failure surface below: chain RPC HTTP I/O (httpx), sqlite
 # keystore-store errors, keystore crypto failures (EncryptionError),
 # key/address decode and data-shape errors. RuntimeError covers
@@ -718,6 +725,18 @@ class PersistentKeystoreService:
                 if nonce_lock_acquired:
                     nonce_lock.release()
 
+        except NonceFloorUnknownError as e:
+            self._log_access(wallet_id, "transaction_failed", False, ip_address)
+            return {
+                "success": False,
+                "error": str(e),
+                "sender": sender_address,
+                "recipient": recipient if "recipient" in locals() else None,
+                # Provably pre-broadcast and safe to retry once the node can
+                # classify again — the route maps this flag to 503 (#4427).
+                "definite": True,
+                "nonce_unavailable": True,
+            }
         except _ops_error_types() as e:
             self._log_access(wallet_id, "transaction_failed", False, ip_address)
             return {
@@ -768,12 +787,20 @@ class PersistentKeystoreService:
     def _next_send_nonce(self, address: str, chain_id: str | None) -> int:
         """Auto-nonce for /send: the sealed nonce advanced past the sender's
         pending mempool entries (#3293 — the CLI's #2546/#2745 pending-floor
-        model). A mempool probe failure falls back to the sealed nonce, the
-        same availability choice ordinary CLI sends make; the per-sender
-        lock still serializes in-process submits."""
+        model). A mempool probe failure or the node's explicit
+        ``nonce_view_complete: false`` answer means the floor is unknown —
+        /send refuses (503 via NonceFloorUnknownError, #4427) rather than
+        sign at the sealed nonce and evict an earlier in-flight send; the
+        per-sender lock still serializes in-process submits."""
         sealed = self._get_account_nonce(address)
         floor = self._pending_nonce_floor(address, sealed, chain_id)
-        return floor if floor is not None else sealed
+        if floor is None:
+            raise NonceFloorUnknownError(
+                "cannot classify pending nonces for "
+                f"{address}: mempool nonce view unavailable or incomplete; "
+                "refusing to sign at the sealed nonce"
+            )
+        return floor
 
     def _pending_nonce_floor(self, address: str, sealed_nonce: int, chain_id: str | None) -> int | None:
         """Lowest signable nonce at or above ``sealed_nonce`` that no pending
@@ -787,7 +814,14 @@ class PersistentKeystoreService:
             response = httpx.get(f"{settings.blockchain_rpc_url}/rpc/mempool?{query}", timeout=5.0)
             response.raise_for_status()
             data = response.json()
-            transactions = data.get("transactions") if isinstance(data, dict) else None
+            if not isinstance(data, dict):
+                return None
+            if data.get("nonce_view_complete") is False:
+                # The node's explicit "cannot classify" (pool over the
+                # window, or classification failed) — an empty transactions
+                # list here is NOT an empty mempool (#4427).
+                return None
+            transactions = data.get("transactions")
             if not isinstance(transactions, list):
                 return None
             occupied: set[int] = set()
