@@ -520,6 +520,10 @@ for _alert_counter in (
     # confirmed-unsealed gauge — this counter is its only alert surface, so
     # it must exist from process start or the first event cannot fire.
     "bridge_finalizer_release_redrive_exhausted_total",
+    # #4474: same lazy-counter class — BridgeFinalizerRefundedSourceRow's
+    # increase()[15m] reads dead on every node until the first refunded
+    # source row, so the series must exist from process start.
+    "bridge_finalizer_refunded_source_row_total",
 ):
     metrics_registry.increment(_alert_counter, 0.0)
 
