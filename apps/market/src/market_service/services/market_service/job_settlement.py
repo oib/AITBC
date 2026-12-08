@@ -10,6 +10,7 @@ from datetime import UTC, datetime
 from decimal import Decimal
 from typing import Any
 
+import httpx
 from sqlalchemy import or_, update
 from sqlmodel import col
 
@@ -63,6 +64,30 @@ class EscrowReleaseInflight(Exception):
 
 
 logger = get_logger(__name__)
+
+
+class EscrowReleaseNotYetSealed(Exception):
+    """The chain refused escrow release with 425 — the lock is not yet
+    sealed deeply enough. Retryable by definition: carries the chain's
+    detail message and Retry-After hint so callers can answer in kind
+    instead of surfacing a bare 500 (PLAY-MKT-RELEASE-425-AS-500-1)."""
+
+    def __init__(self, detail: str, retry_after: str | None = None) -> None:
+        super().__init__(detail)
+        self.detail = detail
+        self.retry_after = retry_after
+
+
+def _release_not_yet_sealed(error: httpx.HTTPStatusError) -> EscrowReleaseNotYetSealed:
+    detail = str(error)
+    try:
+        body = error.response.json()
+        if isinstance(body, dict) and body.get("detail"):
+            detail = str(body["detail"])
+    except (ValueError, AttributeError):
+        pass
+    retry_after = error.response.headers.get("Retry-After") if error.response is not None else None
+    return EscrowReleaseNotYetSealed(detail, retry_after)
 
 
 class _JobsSettlementMixin(_JobsMixin):
@@ -817,6 +842,20 @@ class _JobsSettlementMixin(_JobsMixin):
             raise ValueError(f"Cannot refund escrow for job {job_id} in state {job.state}; cancel it first")
         return None
 
+    async def _fire_release_escrow(self, escrow_key: str, billed: Any) -> dict[str, Any] | None:
+        """Fire the chain release call. A 425 'lock not yet sealed' answer is
+        a routine timing condition, not a server fault — surface it as a
+        retryable domain error so the route can answer 425 + Retry-After
+        instead of an unhandled 500 (PLAY-MKT-RELEASE-425-AS-500-1)."""
+        try:
+            if billed is not None:
+                return await self._rpc_client.release_escrow(escrow_key, {"amount": str(billed)})
+            return await self._rpc_client.release_escrow(escrow_key)
+        except httpx.HTTPStatusError as e:
+            if e.response is not None and e.response.status_code == 425:
+                raise _release_not_yet_sealed(e) from e
+            raise
+
     async def release_market_job_payment(self, job_id: str, release_data: dict[str, Any] | None = None) -> dict[str, Any]:
         """Release the escrow for a completed market job."""
         try:
@@ -867,10 +906,7 @@ class _JobsSettlementMixin(_JobsMixin):
                 from .billing import attested_release_amount
 
                 billed = await attested_release_amount(self.session, job, payment)
-                if billed is not None:
-                    result = await self._rpc_client.release_escrow(escrow_key, {"amount": str(billed)})
-                else:
-                    result = await self._rpc_client.release_escrow(escrow_key)
+                result = await self._fire_release_escrow(escrow_key, billed)
                 result = _require_successful_release(result, job_id)
                 tx_hash = result.get("tx_hash") or None
                 released_amount = result.get("released_amount")

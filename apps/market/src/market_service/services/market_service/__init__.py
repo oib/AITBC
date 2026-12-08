@@ -5,6 +5,7 @@ The monolithic ``market_service.py`` was split into domain mixins
 (#1867); every name that was importable from it remains importable here.
 """
 
+from .job_settlement import EscrowReleaseNotYetSealed
 from .jobs import AccessKeyConflict, JobProviderBindingError, ShopTokenOfferUnresolvable
 from .service import MarketService
 from .shared import (
