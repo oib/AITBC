@@ -77,3 +77,13 @@ def test_env_example_documents_payment_policy_keys() -> None:
     text = example.read_text()
     assert "EDGE_ESCROW_PROVIDER_WALLET" in text
     assert "EDGE_MIN_ESCROW_AIT" in text
+
+
+def test_env_example_documents_agent_jwt_verify_extra() -> None:
+    """#4470: wallet-bound agent JWTs are signed by the agent-coordinator's
+    scoped secret — without it in JWT_SECRET_VERIFY_EXTRA every paid
+    wallet-bound request 401s before the payment check runs."""
+    example = Path(edge_main.__file__).resolve().parents[2] / "edge.env.example"
+    text = example.read_text()
+    assert "JWT_SECRET_VERIFY_EXTRA" in text
+    assert "JWT_SECRET_AGENT_COORDINATOR" in text
