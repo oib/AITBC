@@ -78,3 +78,31 @@ def test_lifespan_init_runs_without_error() -> None:
     from aitbc_chain import app as app_module
 
     app_module._init_lazy_counter_series()
+
+
+def test_daemon_start_invokes_broadcast_skip_preinit() -> None:
+    """#4457 respin: ``poa_broadcast_skipped_total`` is incremented ONLY in
+    the node daemon (``consensus/poa_ops.py``) and exported on :9009 — the
+    rpc app's lifespan call materialises children on :8202 where nothing
+    ever increments them. ``BlockchainNode.start`` must invoke the daemon
+    preinit or the first skip per chain stays invisible to increase[5m]."""
+    import inspect
+
+    from aitbc_chain.main import BlockchainNode
+
+    assert "_preinitialise_daemon_metric_series" in inspect.getsource(BlockchainNode.start)
+
+
+def test_daemon_preinit_materialises_broadcast_skip_children(monkeypatch) -> None:
+    """The daemon hook itself materialises the configured chain_id children
+    at 0 — same contract as the lifespan call, different process."""
+    from aitbc_chain import main as main_mod
+    from aitbc_chain.config import settings
+
+    monkeypatch.setattr(settings, "supported_chains", "chain-daemon-x")
+    monkeypatch.setattr(settings, "bridge_supported_chains", "")
+    monkeypatch.setattr(settings, "chain_id", "chain-daemon-x")
+
+    main_mod._preinitialise_daemon_metric_series()
+
+    assert "chain-daemon-x" in _sample_labels(poa_broadcast_skipped_total)
