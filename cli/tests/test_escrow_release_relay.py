@@ -551,6 +551,7 @@ def test_escrow_release_command_relays(monkeypatch):
 
     relay, rpc = _wire(monkeypatch)
     monkeypatch.setattr(esc_mod, "get_config", _config)
+    monkeypatch.setattr(esc_mod, "_release_via_market_job", lambda ctx, config, job_id: (None, None, None))
     result = CliRunner().invoke(esc_mod.escrow_release, ["--job-id", "j1"], obj={"output_format": "json"})
     assert result.exit_code == 0
     assert relay.posts == [{"job_id": "j1", "amount": "1.0"}]

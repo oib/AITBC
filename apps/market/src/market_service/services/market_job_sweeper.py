@@ -16,7 +16,7 @@ from decimal import Decimal, InvalidOperation
 from typing import Any
 
 import httpx
-from sqlalchemy import func, or_, update
+from sqlalchemy import and_, func, or_, update
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlmodel import col, select
 
@@ -406,24 +406,40 @@ class MarketJobSweeper:
         that no longer exist, and a later settle pass would attempt to move
         money already moved. Each sweep reads the alias-aware chain escrow
         of every escrowed payment and adopts a terminal verdict
-        (``released``/``refunded``) into the payment mirror. Lifecycle state
-        is untouched — the expiry and settlement paths own it; the
-        access-token gate already fails closed on the live verify. Absent or
-        non-terminal rows are skipped: absence is ambiguous (prune vs
-        never-existed) and must never rewrite the mirror.
+        (``released``/``refunded``) into the payment mirror. QUEUED/RUNNING
+        lifecycle state is untouched — the expiry and settlement paths own
+        it; the access-token gate already fails closed on the live verify.
+        COMPLETED rows are included because the normal release pass can be
+        deliberately far in the future (the job expiry plus grace period):
+        for them a proven terminal verdict also writes the terminal settlement
+        lifecycle state through the same ``_adopt_escrow_verdict`` helper the
+        settlement paths use. Absent or non-terminal rows are skipped:
+        absence is ambiguous (prune vs never-existed) and must never rewrite
+        the mirror.
         """
+        release_cutoff = now_naive - timedelta(seconds=self.refund_grace_seconds)
         stmt = (
             select(MarketJob, MarketJobPayment)
             .join(MarketJobPayment, col(MarketJob.payment_id) == MarketJobPayment.id)
             .where(col(MarketJobPayment.status) == "escrowed")
             .where(col(MarketJobPayment.escrowed_at).is_not(None))
-            # the hole this pass closes is exactly the rows the settlement
-            # pipeline never scans: escrowed payments on QUEUED/RUNNING jobs.
-            # Everything else already converges through the release/refund
-            # passes and their deterministic-refusal verdict adoption —
-            # scanning those here would preempt machinery that also owns the
-            # lifecycle writes, so they are deliberately excluded.
-            .where(col(MarketJob.state).in_({"QUEUED", "RUNNING"}))
+            # QUEUED/RUNNING rows are the original hole: they enter neither
+            # settle pass. COMPLETED joins them only while the release pass is
+            # still gated behind a future job expiry; once the row is due, the
+            # first settle attempt and deterministic-refusal machinery keep
+            # their existing ownership. This pass still never scans
+            # FAILED/CANCELED/EXPIRED rows here — their refund pass owns the
+            # first settle attempt and deterministic-refusal adoption.
+            .where(
+                or_(
+                    col(MarketJob.state).in_({"QUEUED", "RUNNING"}),
+                    and_(
+                        col(MarketJob.state) == "COMPLETED",
+                        col(MarketJob.expires_at).is_not(None),
+                        col(MarketJob.expires_at) >= release_cutoff,
+                    ),
+                )
+            )
             .where(_settleable_job_clause())
             .limit(self.batch_size)
         )
@@ -432,6 +448,63 @@ class MarketJobSweeper:
             if payment is not None and await self._adopt_one_chain_verdict(session, job, payment, now_naive):
                 adopted += 1
         return adopted
+
+    async def _sealed_chain_verdict_row(
+        self,
+        job: MarketJob,
+        escrow: dict[str, Any],
+        state: str,
+    ) -> dict[str, Any] | None:
+        """Return the chain verdict row only when its settlement tx is sealed for money."""
+        tx_hash = escrow.get("release_tx_hash") if state == "released" else escrow.get("refund_tx_hash")
+        if not tx_hash:
+            return None
+        try:
+            tx = await self._rpc_client.get_transaction(tx_hash)
+        except Exception as e:  # noqa: BLE001
+            logger.debug("Verdict-adoption tx check failed for job %s tx %s: %s", job.id, tx_hash, e)
+            return None
+        if tx is None or not tx_sealed_for_money(tx):
+            return None
+        verdict_row = dict(escrow)
+        verdict_row["state"] = state
+        return verdict_row
+
+    @staticmethod
+    def _chain_verdict_payment_values(
+        state: str,
+        escrow: dict[str, Any],
+        meta: dict[str, Any],
+        now_naive: datetime,
+    ) -> dict[str, Any]:
+        """Payment mirror values for a terminal chain verdict."""
+        if state == "refunded":
+            values: dict[str, Any] = {
+                "status": "refunded",
+                "refunded_at": now_naive,
+                "updated_at": now_naive,
+                "meta_data": meta,
+            }
+            tx_hash = escrow.get("refund_tx_hash")
+            if tx_hash:
+                values["refund_transaction_hash"] = tx_hash
+            refunded_amount = escrow.get("refunded_amount")
+            if refunded_amount is not None:
+                values["refunded_amount"] = Decimal(str(refunded_amount))
+            return values
+        values = {
+            "status": "released",
+            "released_at": now_naive,
+            "updated_at": now_naive,
+            "meta_data": meta,
+        }
+        tx_hash = escrow.get("release_tx_hash")
+        if tx_hash:
+            values["transaction_hash"] = tx_hash
+        released_amount = escrow.get("released_amount")
+        if released_amount is not None:
+            values["released_amount"] = Decimal(str(released_amount))
+        return values
 
     async def _adopt_one_chain_verdict(
         self,
@@ -456,39 +529,27 @@ class MarketJobSweeper:
         meta = dict(payment.meta_data or {})
         meta["verdict_adopted_from_chain"] = state
         meta["verdict_adoption_escrow_key"] = escrow_key
-        if state == "refunded":
-            values = {
-                "status": "refunded",
-                "refunded_at": now_naive,
-                "updated_at": now_naive,
-                "meta_data": meta,
-            }
-            tx_hash = escrow.get("refund_tx_hash")
-            if tx_hash:
-                values["refund_transaction_hash"] = tx_hash
-            refunded_amount = escrow.get("refunded_amount")
-            if refunded_amount is not None:
-                values["refunded_amount"] = Decimal(str(refunded_amount))
-        else:
-            values = {
-                "status": "released",
-                "released_at": now_naive,
-                "updated_at": now_naive,
-                "meta_data": meta,
-            }
-            tx_hash = escrow.get("release_tx_hash")
-            if tx_hash:
-                values["transaction_hash"] = tx_hash
-            released_amount = escrow.get("released_amount")
-            if released_amount is not None:
-                values["released_amount"] = Decimal(str(released_amount))
-        async with session.begin_nested():
-            flipped = await self._cas_payment_status(session, payment.id, _ESCROW_HELD_PAYMENT, values)
-            if not flipped:
+        if job.state == "COMPLETED":
+            # A COMPLETED job is already at the settlement boundary, so the
+            # mirror can adopt the full terminal lifecycle verdict — but only
+            # with the same sealed-for-money proof the settlement paths demand.
+            # The release pass may be gated behind a far-future expires_at;
+            # without this branch a direct chain release leaves payment_status
+            # escrowed for that whole window even though the money has moved.
+            verdict_row = await self._sealed_chain_verdict_row(job, escrow, state)
+            if verdict_row is None:
                 return False
-            await session.execute(
-                update(MarketJob).where(col(MarketJob.id) == job.id).values(payment_status=state, updated_at=now_naive)
-            )
+            if not await self._adopt_escrow_verdict(session, job, payment, meta, verdict_row, now_naive):
+                return False
+        else:
+            values = self._chain_verdict_payment_values(state, escrow, meta, now_naive)
+            async with session.begin_nested():
+                flipped = await self._cas_payment_status(session, payment.id, _ESCROW_HELD_PAYMENT, values)
+                if not flipped:
+                    return False
+                await session.execute(
+                    update(MarketJob).where(col(MarketJob.id) == job.id).values(payment_status=state, updated_at=now_naive)
+                )
         logger.warning(
             "Adopted chain verdict '%s' for payment %s (job %s, key %s) — the escrow resolved outside the market",
             state,
@@ -1458,17 +1519,24 @@ class MarketJobSweeper:
         async with session.begin_nested():
             if escrow["state"] == "released":
                 tx_hash = escrow.get("release_tx_hash")
+                payment_values: dict[str, Any] = {
+                    "status": "released",
+                    "transaction_hash": payment.transaction_hash or tx_hash,
+                    "released_at": payment.released_at or now,
+                    "updated_at": now,
+                    "meta_data": meta,
+                }
+                released_amount = escrow.get("released_amount")
+                if released_amount is not None:
+                    try:
+                        payment_values["released_amount"] = Decimal(str(released_amount))
+                    except (InvalidOperation, ValueError):
+                        pass
                 payment_ok = await self._cas_payment_status(
                     session,
                     payment.id,
                     _ESCROW_HELD_PAYMENT,
-                    {
-                        "status": "released",
-                        "transaction_hash": payment.transaction_hash or tx_hash,
-                        "released_at": payment.released_at or now,
-                        "updated_at": now,
-                        "meta_data": meta,
-                    },
+                    payment_values,
                 )
                 if not payment_ok:
                     return False
@@ -1487,17 +1555,24 @@ class MarketJobSweeper:
                     return False
             else:
                 tx_hash = escrow.get("refund_tx_hash")
+                payment_values = {
+                    "status": "refunded",
+                    "refund_transaction_hash": payment.refund_transaction_hash or tx_hash,
+                    "refunded_at": payment.refunded_at or now,
+                    "updated_at": now,
+                    "meta_data": meta,
+                }
+                refunded_amount = escrow.get("refunded_amount")
+                if refunded_amount is not None:
+                    try:
+                        payment_values["refunded_amount"] = Decimal(str(refunded_amount))
+                    except (InvalidOperation, ValueError):
+                        pass
                 payment_ok = await self._cas_payment_status(
                     session,
                     payment.id,
                     _ESCROW_HELD_PAYMENT,
-                    {
-                        "status": "refunded",
-                        "refund_transaction_hash": payment.refund_transaction_hash or tx_hash,
-                        "refunded_at": payment.refunded_at or now,
-                        "updated_at": now,
-                        "meta_data": meta,
-                    },
+                    payment_values,
                 )
                 if not payment_ok:
                     return False

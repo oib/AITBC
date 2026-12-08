@@ -83,6 +83,7 @@ def test_escrow_release_surfaces_refusal(monkeypatch, capsys):
     from click.testing import CliRunner
 
     monkeypatch.setattr(esc_mod, "get_config", _config)
+    monkeypatch.setattr(esc_mod, "_release_via_market_job", lambda ctx, config, job_id: (None, None, None))
     monkeypatch.setattr(
         esc_mod,
         "_post_escrow_rpc",
