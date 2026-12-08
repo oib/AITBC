@@ -4,6 +4,7 @@ Real GPU Miner Client for AITBC - runs on host with actual GPU
 
 import asyncio
 import os
+import random
 import re
 import subprocess
 import sys
@@ -89,6 +90,10 @@ MINER_REGION = os.environ.get("MINER_REGION", "").strip() or "localhost"
 # #2301: seconds between market GPU registry re-registers (self-heals a deleted
 # row and corrects region/price drift without a miner restart).
 MARKET_GPU_REREGISTER_INTERVAL = float(os.environ.get("MINER_GPU_REREGISTER_SECONDS", "300") or 300)
+# Same lockstep concern as the offer publish (#4481): this tick shares the
+# 300s period and the startup-anchored phase, so without jitter the two
+# periodic workloads coincide on the same loop iteration every cycle.
+MARKET_GPU_REREGISTER_JITTER = float(os.environ.get("MINER_GPU_REREGISTER_JITTER", "30") or 30)
 # #2305: minimum seconds between "poll skipped, at capacity" warnings.
 _CAPACITY_WARN_INTERVAL = 60.0
 _last_capacity_warn = 0.0
@@ -185,7 +190,12 @@ DEFAULT_SOFTWARE_OFFERS = [
         "description": "Island IPFS hosting",
     },
 ]
-OFFER_PUBLISH_INTERVAL = 300
+# MINER-OFFER-PUBLISH-ENV-JITTER-1 (#4481): both values are env-tunable.
+# The jitter decorrelates the publish phase across miners — every miner
+# otherwise fires on its boot time + n*interval, so a fleet restarted
+# together (deploy wave, ff) spikes in lockstep forever.
+OFFER_PUBLISH_INTERVAL = float(os.environ.get("MINER_OFFER_PUBLISH_SECONDS", "300") or 300)
+OFFER_PUBLISH_JITTER = float(os.environ.get("MINER_OFFER_PUBLISH_JITTER", "30") or 30)
 # Minimum seconds between pool-hub re-register attempts after a heartbeat 401
 # (#2240): a miner that booted while the pool hub was down must re-register
 # once the hub returns, without hammering /v1/miners/register every heartbeat.
@@ -240,6 +250,23 @@ def _offer_backend_up(service_type: str) -> bool:
         return False
 
 
+def _offer_nice_prefix() -> list[str]:
+    """Argv prefix deprioritizing the offer CLI child (#4481).
+
+    Uses the nice(1) binary rather than preexec_fn — preexec_fn is
+    documented unsafe in a process running threads, and this miner
+    runs asyncio.to_thread workers. MINER_OFFER_NICE=0 disables the
+    wrapper; an unparseable value falls back to the default.
+    """
+    raw = os.environ.get("MINER_OFFER_NICE", "10")
+    try:
+        level = int(raw)
+    except (TypeError, ValueError):
+        logger.warning("Invalid MINER_OFFER_NICE=%r; defaulting to 10", raw)
+        level = 10
+    return ["nice", "-n", str(level)] if level > 0 else []
+
+
 def publish_default_offers(ollama_models: list[str]) -> None:
     """Publish default Whisper, FFmpeg and Ollama software offers.
 
@@ -268,6 +295,7 @@ def publish_default_offers(ollama_models: list[str]) -> None:
             )
             continue
         cmd = [
+            *_offer_nice_prefix(),
             AITBC_CLI,
             "market",
             "offer",
@@ -1100,7 +1128,10 @@ async def _periodic_heartbeats(
             await asyncio.to_thread(register_pool_hub)
     if current_time - last_offer_publish >= OFFER_PUBLISH_INTERVAL:
         await offer_publish_cycle(models)
-        last_offer_publish = current_time
+        # #4481: store the fire time pushed forward by the jitter, so the
+        # next cycle lands at interval + uniform(0, jitter) instead of the
+        # exact 300s phase every miner shares after a simultaneous restart.
+        last_offer_publish = current_time + random.uniform(0.0, OFFER_PUBLISH_JITTER)
     return last_heartbeat, last_pool_hub_heartbeat, last_offer_publish
 
 
@@ -1261,11 +1292,15 @@ async def main() -> int:
     last_poll = 0.0
     last_ipfs_sweep = 0.0
     last_agent_sweep = 0.0
-    last_market_gpu_register = time.time()
+    # #4481: subtract the jitter up front so the FIRST fire after boot is
+    # already spread across the jitter window instead of exactly interval
+    # seconds after a simultaneous fleet restart.
+    last_market_gpu_register = time.time() - random.uniform(0.0, MARKET_GPU_REREGISTER_JITTER)
 
     # Set the initial publish time so the first loop iteration does not
     # immediately re-publish all default offers (time.time() - 0 is >> 300s).
-    last_offer_publish = time.time()
+    # #4481: same first-fire desync as the GPU reregister above.
+    last_offer_publish = time.time() - random.uniform(0.0, OFFER_PUBLISH_JITTER)
     try:
         while True:
             current_time = time.time()
@@ -1284,7 +1319,7 @@ async def main() -> int:
                 last_agent_sweep = current_time
             if current_time - last_market_gpu_register >= MARKET_GPU_REREGISTER_INTERVAL:
                 await asyncio.to_thread(register_market_gpu)
-                last_market_gpu_register = current_time
+                last_market_gpu_register = current_time + random.uniform(0.0, MARKET_GPU_REREGISTER_JITTER)
             if current_time - last_poll >= _poll_interval_seconds():
                 _poll_and_dispatch(models, max_concurrent_jobs)
                 last_poll = current_time
