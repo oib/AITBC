@@ -29,12 +29,25 @@ def get_monitor_state(key: str) -> str | None:
 
 
 def set_monitor_state(key: str, value: str | None) -> None:
-    """Write (or clear, on None) a ``bridge_monitor_state`` value."""
+    """Write (or clear, on None) a ``bridge_monitor_state`` value.
+
+    #4497: write-conditional — the monitor family persists scan cursors
+    every poll, and ``INSERT OR REPLACE`` rewrites the row even when the
+    value is unchanged (sqlite has no write avoidance: the page is dirtied,
+    the WAL grows, checkpoint churn follows — on hub this was ~30MB/10min
+    of pure amplification). A change-free write is skipped entirely; the
+    read cost is one cheap indexed lookup that never dirties the WAL.
+    """
     conn = _connect_db()
     try:
+        row = conn.execute("SELECT value FROM bridge_monitor_state WHERE key = ?", (key,)).fetchone()
         if value is None:
+            if row is None:
+                return  # already absent — a no-op DELETE would still cost a transaction
             conn.execute("DELETE FROM bridge_monitor_state WHERE key = ?", (key,))
         else:
+            if row is not None and row[0] == value:
+                return  # unchanged — no write needed
             conn.execute(
                 "INSERT OR REPLACE INTO bridge_monitor_state (key, value) VALUES (?, ?)",
                 (key, value),
@@ -64,12 +77,23 @@ def get_deposit_scan_cursor() -> int | None:
 
 
 def set_deposit_scan_cursor(block: int | None) -> None:
-    """Persist (or clear, on None) the deposit watcher's scanned-block cursor."""
+    """Persist (or clear, on None) the deposit watcher's scanned-block cursor.
+
+    #4497: same write-conditional contract as ``set_monitor_state`` — the
+    deposit poll calls this every cycle even when the window was empty and
+    the cursor cannot advance, so an unconditional INSERT OR REPLACE here is
+    the single hottest write in the wallet on a stalled or slow chain.
+    """
     conn = _connect_db()
     try:
+        row = conn.execute("SELECT value FROM bridge_monitor_state WHERE key = ?", (_DEPOSIT_SCAN_CURSOR_KEY,)).fetchone()
         if block is None:
+            if row is None:
+                return
             conn.execute("DELETE FROM bridge_monitor_state WHERE key = ?", (_DEPOSIT_SCAN_CURSOR_KEY,))
         else:
+            if row is not None and row[0] == str(block):
+                return
             conn.execute(
                 "INSERT OR REPLACE INTO bridge_monitor_state (key, value) VALUES (?, ?)",
                 (_DEPOSIT_SCAN_CURSOR_KEY, str(block)),
