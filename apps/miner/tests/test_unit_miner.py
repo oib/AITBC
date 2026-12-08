@@ -300,8 +300,8 @@ def test_send_pool_hub_heartbeat_error_on_transport_failure(mock_post, mock_late
 async def test_periodic_heartbeats_reregisters_pool_hub_on_401(monkeypatch):
     """Heartbeat 401 triggers a throttled register_pool_hub retry (#2240)."""
     monkeypatch.setattr(production_miner, "_pool_hub_reregister_not_before", 0.0)
-    monkeypatch.setattr(production_miner, "send_heartbeat", lambda: None)
-    monkeypatch.setattr(production_miner, "send_pool_hub_heartbeat", lambda: "unauthorized")
+    monkeypatch.setattr(production_miner, "send_heartbeat", lambda *args: None)
+    monkeypatch.setattr(production_miner, "send_pool_hub_heartbeat", lambda *args: "unauthorized")
     register = Mock(return_value=True)
     monkeypatch.setattr(production_miner, "register_pool_hub", register)
 
@@ -324,13 +324,36 @@ async def test_periodic_heartbeats_reregisters_pool_hub_on_401(monkeypatch):
 @pytest.mark.unit
 async def test_periodic_heartbeats_skips_reregister_on_ok(monkeypatch):
     """A healthy heartbeat does not attempt re-registration."""
-    monkeypatch.setattr(production_miner, "send_heartbeat", lambda: None)
-    monkeypatch.setattr(production_miner, "send_pool_hub_heartbeat", lambda: "ok")
+    monkeypatch.setattr(production_miner, "send_heartbeat", lambda *args: None)
+    monkeypatch.setattr(production_miner, "send_pool_hub_heartbeat", lambda *args: "ok")
     register = Mock(return_value=True)
     monkeypatch.setattr(production_miner, "register_pool_hub", register)
 
     await production_miner._periodic_heartbeats(1000.0, 0.0, 0.0, 1000.0, [])
     register.assert_not_called()
+
+
+@pytest.mark.unit
+async def test_periodic_heartbeats_share_one_gpu_snapshot(monkeypatch):
+    """#4483: both heartbeat payloads use one probe, outside the event loop."""
+    probes = []
+    seen = []
+
+    def fake_gpu_info():
+        probes.append(1)
+        return {"name": "GPU", "memory_total": 1024, "memory_used": 1, "utilization": 2}
+
+    monkeypatch.setattr(production_miner, "get_gpu_info", fake_gpu_info)
+    monkeypatch.setattr(production_miner, "send_heartbeat", lambda gpu_info=None: seen.append(("coord", gpu_info)))
+    monkeypatch.setattr(
+        production_miner, "send_pool_hub_heartbeat", lambda gpu_info=None: seen.append(("pool", gpu_info)) or "ok"
+    )
+    await production_miner._periodic_heartbeats(1000.0, 0.0, 0.0, 1000.0, [])
+    assert probes == [1]
+    assert seen == [
+        ("coord", {"name": "GPU", "memory_total": 1024, "memory_used": 1, "utilization": 2}),
+        ("pool", {"name": "GPU", "memory_total": 1024, "memory_used": 1, "utilization": 2}),
+    ]
 
 
 @pytest.mark.unit

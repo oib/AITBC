@@ -429,6 +429,9 @@ def measure_coordinator_latency() -> float:
     return -1.0
 
 
+_GPU_INFO_NOT_PROVIDED = object()
+
+
 def get_gpu_info():
     """Get real GPU information"""
     try:
@@ -619,9 +622,10 @@ def register_market_gpu() -> str | None:
     return gpu_id
 
 
-def send_heartbeat():
-    """Send heartbeat to coordinator with real GPU stats"""
-    gpu_info = get_gpu_info()
+def send_heartbeat(gpu_info=_GPU_INFO_NOT_PROVIDED):
+    """Send heartbeat to coordinator with real GPU stats."""
+    if gpu_info is _GPU_INFO_NOT_PROVIDED:
+        gpu_info = get_gpu_info()
     arch = classify_architecture(gpu_info["name"]) if gpu_info else "unknown"
     latency_ms = measure_coordinator_latency()
     inflight_count = len(ACTIVE_JOB_IDS)
@@ -719,9 +723,10 @@ def build_pool_hub_register_data():
     return data
 
 
-def build_pool_hub_heartbeat_data():
+def build_pool_hub_heartbeat_data(gpu_info=_GPU_INFO_NOT_PROVIDED):
     """Build the payload the pool hub expects for a heartbeat."""
-    gpu_info = get_gpu_info()
+    if gpu_info is _GPU_INFO_NOT_PROVIDED:
+        gpu_info = get_gpu_info()
     latency_ms = measure_coordinator_latency()
     inflight_count = len(ACTIVE_JOB_IDS)
     if gpu_info:
@@ -760,7 +765,7 @@ def register_pool_hub():
         return False
 
 
-def send_pool_hub_heartbeat() -> str:
+def send_pool_hub_heartbeat(gpu_info=_GPU_INFO_NOT_PROVIDED) -> str:
     """Send heartbeat to the pool hub.
 
     Returns ``"ok"`` on success, ``"unauthorized"`` on HTTP 401 (the pool hub
@@ -770,7 +775,7 @@ def send_pool_hub_heartbeat() -> str:
     is inspectable; ``AITBCHTTPClient`` wraps every failure in ``NetworkError``
     and loses it.
     """
-    heartbeat_data = build_pool_hub_heartbeat_data()
+    heartbeat_data = build_pool_hub_heartbeat_data(gpu_info)
     headers = {
         "Authorization": f"Bearer {AUTH_TOKEN}",
         "Content-Type": "application/json",
@@ -1077,11 +1082,14 @@ async def _periodic_heartbeats(
     """Fire whichever heartbeat/publish interval has elapsed; returns the
     updated last-fired timestamps."""
     global _pool_hub_reregister_not_before
-    if current_time - last_heartbeat >= HEARTBEAT_INTERVAL:
-        send_heartbeat()
+    coordinator_due = current_time - last_heartbeat >= HEARTBEAT_INTERVAL
+    pool_hub_due = current_time - last_pool_hub_heartbeat >= HEARTBEAT_INTERVAL
+    gpu_info = await asyncio.to_thread(get_gpu_info) if coordinator_due or pool_hub_due else None
+    if coordinator_due:
+        await asyncio.to_thread(send_heartbeat, gpu_info)
         last_heartbeat = current_time
-    if current_time - last_pool_hub_heartbeat >= HEARTBEAT_INTERVAL:
-        pool_hub_status = send_pool_hub_heartbeat()
+    if pool_hub_due:
+        pool_hub_status = await asyncio.to_thread(send_pool_hub_heartbeat, gpu_info)
         last_pool_hub_heartbeat = current_time
         # #2240: a 401 means the pool hub has no row for this miner's api key
         # (registration failed at boot, or the hub lost its state). Re-register
