@@ -261,7 +261,7 @@ class TestSubmittedLifecycle:
             patch.object(monitor, "_head_height", return_value=100),  # 10 blocks past submit
             patch.object(monitor, "_build_signed_transfer") as mock_build,
             patch.object(monitor, "_post_signed_tx", side_effect=lambda tx: posted.append(tx) or "0xsame") as mock_post,
-            patch("httpx.get") as mock_get,
+            patch("httpx.Client.get") as mock_get,
         ):
             mock_get.return_value = MagicMock(status_code=404)  # tx gone from mempool
             monitor.process_submitted_deposits()
@@ -287,7 +287,7 @@ class TestSubmittedLifecycle:
             patch.object(monitor, "_head_height", return_value=100),
             patch.object(monitor, "_account_nonce", return_value=7),  # nonce not passed → no abandon
             patch.object(monitor, "_post_signed_tx", return_value=server_hash),
-            patch("httpx.get") as mock_get,
+            patch("httpx.Client.get") as mock_get,
         ):
             mock_get.return_value = MagicMock(status_code=404)
             monitor.process_submitted_deposits()
@@ -308,7 +308,7 @@ class TestSubmittedLifecycle:
         with (
             patch.object(monitor, "_head_height", return_value=100),
             patch.object(monitor, "_post_signed_tx") as mock_post,
-            patch("httpx.get") as mock_get,
+            patch("httpx.Client.get") as mock_get,
             caplog.at_level(logging.CRITICAL),
         ):
             mock_get.return_value = resp
@@ -1018,7 +1018,7 @@ class TestPayoutSerialization:
             patch.object(monitor, "_tx_on_chain", return_value=False),  # never sealed
             patch.object(monitor, "_payout_account_txs", return_value=[_slot_row(envelope)]),
             patch.object(monitor, "_post_signed_tx") as mock_post,
-            patch("httpx.get") as mock_get,
+            patch("httpx.Client.get") as mock_get,
         ):
             mock_get.return_value = MagicMock(status_code=404)
             monitor.process_submitted_deposits()
@@ -2075,7 +2075,7 @@ class TestPostedHashAdoption:
         resp.json.return_value = {"block_height": 97, "status": "confirmed"}
         with (
             patch.object(monitor, "_head_height", return_value=100),
-            patch("httpx.get", return_value=resp) as mock_get,
+            patch("httpx.Client.get", return_value=resp) as mock_get,
         ):
             monitor.process_submitted_deposits()
 
@@ -2399,7 +2399,7 @@ class TestNullSubmittedHeight:
             patch.object(monitor, "_account_nonce", return_value=0),  # abandon refuses: nonce not passed
             patch.object(monitor, "_tx_on_chain", return_value=False),
             patch.object(monitor, "_post_signed_tx", return_value="0xsame") as mock_post,
-            patch("httpx.get") as mock_get,
+            patch("httpx.Client.get") as mock_get,
         ):
             mock_get.return_value = MagicMock(status_code=404)  # tx gone from mempool
             monitor.process_submitted_deposits()

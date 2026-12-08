@@ -101,7 +101,7 @@ def test_full_first_page_covering_nonce_is_accepted(monitor):
     page = [_tx(50, 1000)] + [_tx(n, 1000 - n) for n in range(549, 50, -1)]
     assert len(page) == 500
     fake_get, calls = _mock_pages([page])
-    with patch("httpx.get", side_effect=fake_get):
+    with patch("httpx.Client.get", side_effect=fake_get):
         verdict, row = monitor._nonce_slot_verdict(_envelope(50))
     assert verdict == "other"
     assert row is not None and row["nonce"] == 50
@@ -116,7 +116,7 @@ def test_full_first_page_pages_back_with_before_id(monitor):
     slot = _tx(50, 3400)
     page2 = [slot, _tx(49, 3399)]
     fake_get, calls = _mock_pages([page1, page2])
-    with patch("httpx.get", side_effect=fake_get):
+    with patch("httpx.Client.get", side_effect=fake_get):
         verdict, row = monitor._nonce_slot_verdict(_envelope(50))
     assert verdict == "other"
     assert row["nonce"] == 50
@@ -127,7 +127,7 @@ def test_full_first_page_pages_back_with_before_id(monitor):
 def test_short_page_returns_complete_history(monitor):
     rows = [_tx(50, 10), _tx(51, 11)]
     fake_get, calls = _mock_pages([rows])
-    with patch("httpx.get", side_effect=fake_get):
+    with patch("httpx.Client.get", side_effect=fake_get):
         got = monitor._payout_account_txs(need_nonce=50)
     assert got == rows
     assert len(calls) == 1
@@ -138,7 +138,7 @@ def test_full_page_without_need_nonce_still_fails_closed(monitor):
     unproven → None."""
     page = [_tx(600 - i, 4000 - i) for i in range(500)]
     fake_get, calls = _mock_pages([page])
-    with patch("httpx.get", side_effect=fake_get):
+    with patch("httpx.Client.get", side_effect=fake_get):
         assert monitor._payout_account_txs() is None
     assert len(calls) == 1
 
@@ -153,6 +153,6 @@ def test_page_budget_exhaustion_fails_closed(monitor):
 
     pages = [fresh(i) for i in range(monitor._PAYOUT_TX_MAX_PAGES + 2)]
     fake_get, calls = _mock_pages(pages)
-    with patch("httpx.get", side_effect=fake_get):
+    with patch("httpx.Client.get", side_effect=fake_get):
         assert monitor._payout_account_txs(need_nonce=1) is None
     assert len(calls) == monitor._PAYOUT_TX_MAX_PAGES

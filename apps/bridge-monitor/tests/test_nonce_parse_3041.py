@@ -56,8 +56,8 @@ def monitor(tmp_path, monkeypatch):
 
 
 def _patch_account_get(monkeypatch, payload, status_code: int = 200):
-    """Point every ``httpx.get`` at one canned account response."""
-    monkeypatch.setattr(httpx, "get", lambda *a, **k: _Resp(payload, status_code))
+    """Point every RPC-client GET at one canned account response."""
+    monkeypatch.setattr(httpx.Client, "get", lambda *a, **k: _Resp(payload, status_code))
 
 
 MALFORMED_NONCES = [
@@ -186,7 +186,7 @@ class TestAccountNonceSibling:
         def _boom(*a, **k):
             raise httpx.ConnectError("down")
 
-        monkeypatch.setattr(httpx, "get", _boom)
+        monkeypatch.setattr(httpx.Client, "get", _boom)
         assert monitor._account_nonce("0x" + "b" * 40) is None
 
 

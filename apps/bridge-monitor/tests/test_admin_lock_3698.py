@@ -108,7 +108,7 @@ class TestAdminLockUnopenable:
             patch.object(monitor, "_head_height", return_value=100),
             patch.object(monitor, "_account_nonce", return_value=0),
             patch.object(monitor, "_post_signed_tx") as mock_post,
-            patch("httpx.get") as mock_get,
+            patch("httpx.Client.get") as mock_get,
             caplog.at_level("CRITICAL"),
         ):
             mock_get.return_value = MagicMock(status_code=404)
@@ -167,7 +167,7 @@ class TestSubmittedSweepRowContainment:
             patch.object(monitor, "_post_signed_tx", return_value="0xsame") as mock_post,
             patch.object(monitor, "_rebroadcast_if_stale", side_effect=flaky),
             patch("bridge_monitor.main.try_admin_lock", return_value=os.open(os.devnull, os.O_RDONLY)),
-            patch("httpx.get") as mock_get,
+            patch("httpx.Client.get") as mock_get,
         ):
             mock_get.return_value = MagicMock(status_code=404)
             monitor.process_submitted_deposits()  # must not raise

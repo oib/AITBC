@@ -139,7 +139,7 @@ class TestSubmittedSweepAdminLock:
             patch.object(monitor, "_account_nonce", return_value=0),  # abandon refuses: nonce not passed
             patch.object(monitor, "_post_signed_tx") as mock_post,
             patch("bridge_monitor.main.try_admin_lock", return_value=None),
-            patch("httpx.get") as mock_get,
+            patch("httpx.Client.get") as mock_get,
         ):
             mock_get.return_value = MagicMock(status_code=404)  # tx gone from mempool
             monitor.process_submitted_deposits()
@@ -164,7 +164,7 @@ class TestSubmittedSweepAdminLock:
             patch.object(monitor, "_account_nonce", return_value=0),
             patch.object(monitor, "_post_signed_tx", return_value="0xsame") as mock_post,
             patch("bridge_monitor.main.try_admin_lock", side_effect=_fake_lock),
-            patch("httpx.get") as mock_get,
+            patch("httpx.Client.get") as mock_get,
         ):
             mock_get.return_value = MagicMock(status_code=404)
             monitor.process_submitted_deposits()
