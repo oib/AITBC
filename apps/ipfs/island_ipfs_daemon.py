@@ -15,6 +15,8 @@ import re
 import signal
 import subprocess
 import sys
+import threading
+import time
 from pathlib import Path
 from typing import Any
 
@@ -336,6 +338,213 @@ def _prepare_repo(args: argparse.Namespace) -> tuple[Path | None, int | None]:
     return repo, None
 
 
+# ── #4473: directional bitswap wedge watchdog ──────────────────────────────
+#
+# A libp2p session can survive a peer restart half-open: `swarm conns`,
+# peering, DHT and findprovs all keep working while bitswap wants stall
+# forever (the #4473 node0<->node2 wedge — a 22-byte fetch timed out at the
+# 50s deadline while the reverse direction was fine). Nothing in Kubo
+# surfaces it; the only cure observed was `swarm disconnect`+`connect`.
+#
+# The probe is content-derived so it needs no coordination: each node pins
+# a tiny health object whose content is its own peer ID, so every peer's
+# health CID is computable by any node (`ipfs add --only-hash` is pure).
+# Each cycle every connected peer's health CID is evicted locally
+# (`block rm` — it is never pinned here) and re-fetched with a short
+# timeout, which forces a real bitswap want down that peer's conn.
+# A stall is only called a wedge when the peer still advertises provider
+# records for the CID — a peer running pre-#4473 code pins nothing, and
+# healing its healthy conn every interval would be pure noise.
+
+_HEALTH_PREFIX = "aitbc-ipfs-health:"
+
+
+def _ipfs_cli(repo: Path, args: list[str], timeout: float, stdin_text: str | None = None):
+    "#4066-style env scrub + timeout; returns CompletedProcess or None on any failure."
+    env = subprocess_env(include_prefixes=("IPFS_", "GOLOG_"))
+    env["IPFS_PATH"] = str(repo)
+    try:
+        return subprocess.run(
+            [_ipfs_bin(), *args],
+            env=env,
+            input=stdin_text,
+            capture_output=True,
+            text=True,
+            timeout=timeout,
+            check=False,
+        )
+    except Exception as exc:  # noqa: BLE001
+        # A probe CLI failure must never kill the watchdog.
+        logger.debug("ipfs %s failed: %s", args[0], exc)
+        return None
+
+
+def _health_content(peer_id: str) -> str:
+    return f"{_HEALTH_PREFIX}{peer_id}"
+
+
+def _health_cid(repo: Path, peer_id: str, timeout: float = 30.0) -> str | None:
+    """CID of the peer's health object — pure hash, no repo write."""
+    proc = _ipfs_cli(repo, ["add", "--only-hash", "-Q"], timeout, stdin_text=_health_content(peer_id))
+    if proc is None or proc.returncode != 0:
+        return None
+    cid = proc.stdout.strip()
+    return cid or None
+
+
+def _own_peer_id(repo: Path, timeout: float = 30.0) -> str | None:
+    proc = _ipfs_cli(repo, ["id", "-f", "<id>"], timeout)
+    if proc is None or proc.returncode != 0:
+        return None
+    peer_id = proc.stdout.strip()
+    return peer_id or None
+
+
+def _ensure_own_health_pin(repo: Path, peer_id: str, timeout: float = 30.0) -> bool:
+    """Pin this node's health object so peers can probe-fetch it.
+
+    ``ipfs add`` pins by default; the explicit ``pin add`` keeps that true
+    even if a future Kubo changes the default. Idempotent — same content,
+    same CID, pin add on an existing pin is a no-op.
+    """
+    proc = _ipfs_cli(repo, ["add", "-Q"], timeout, stdin_text=_health_content(peer_id))
+    cid = proc.stdout.strip() if proc is not None and proc.returncode == 0 else ""
+    if not cid:
+        logger.warning("swarm probe: could not add own health object")
+        return False
+    proc = _ipfs_cli(repo, ["pin", "add", cid], timeout)
+    if proc is None or proc.returncode != 0:
+        logger.warning("swarm probe: could not pin own health object %s", cid)
+        return False
+    return True
+
+
+def _swarm_peers(repo: Path, timeout: float = 30.0) -> list[tuple[str, str]]:
+    """Connected swarm peers as ``(peer_id, multiaddr)`` pairs."""
+    proc = _ipfs_cli(repo, ["swarm", "peers"], timeout)
+    if proc is None or proc.returncode != 0:
+        return []
+    peers = []
+    for line in proc.stdout.splitlines():
+        line = line.strip()
+        if "/p2p/" not in line:
+            continue
+        peers.append((line.rsplit("/p2p/", 1)[1], line))
+    return peers
+
+
+def _peer_provides(repo: Path, cid: str, peer_id: str, timeout: float) -> bool | None:
+    """Does the DHT advertise ``peer_id`` as a provider of ``cid``?
+
+    ``None`` when the lookup itself failed — unknown must not be read as
+    "does not provide" (that would skip healing a real wedge).
+    """
+    proc = _ipfs_cli(repo, ["routing", "findprovs", cid], timeout)
+    if proc is None or proc.returncode != 0:
+        return None
+    return peer_id in proc.stdout
+
+
+def _fetch_health(repo: Path, cid: str, timeout: float) -> bool:
+    """Evict any local copy, then fetch — forces a real bitswap want."""
+    _ipfs_cli(repo, ["block", "rm", cid], 30.0)
+    proc = _ipfs_cli(repo, ["cat", cid], timeout)
+    return proc is not None and proc.returncode == 0
+
+
+def _heal_conn(repo: Path, multiaddr: str) -> None:
+    _ipfs_cli(repo, ["swarm", "disconnect", multiaddr], 30.0)
+    time.sleep(1)
+    _ipfs_cli(repo, ["swarm", "connect", multiaddr], 30.0)
+
+
+def _probe_peer(repo: Path, peer_id: str, multiaddr: str, probe_timeout: float) -> str:
+    """One peer's bitswap path. Returns ok|healed|wedge|unserved|error."""
+    cid = _health_cid(repo, peer_id)
+    if cid is None:
+        return "error"
+    if _fetch_health(repo, cid, probe_timeout):
+        return "ok"
+    provides = _peer_provides(repo, cid, peer_id, probe_timeout)
+    if provides is False:
+        # Peer does not serve its health object (pre-#4473 build or the
+        # pin was lost) — a healthy conn must not be bounced for it.
+        return "unserved"
+    logger.warning("swarm probe: bitswap stall to %s — bouncing conn", peer_id)
+    _heal_conn(repo, multiaddr)
+    time.sleep(2)
+    if _fetch_health(repo, cid, probe_timeout):
+        return "healed"
+    return "wedge"
+
+
+def _probe_cycle(repo: Path, own_id: str, probe_timeout: float, wedge_streak: dict[str, int]) -> None:
+    """One watchdog pass over every connected peer. Never raises."""
+    for peer_id, multiaddr in _swarm_peers(repo):
+        if peer_id == own_id:
+            continue
+        try:
+            result = _probe_peer(repo, peer_id, multiaddr, probe_timeout)
+        except Exception as exc:  # noqa: BLE001
+            # One peer must not kill the loop.
+            logger.debug("swarm probe: %s raised %s", peer_id, exc)
+            continue
+        if result in ("ok", "healed", "unserved"):
+            wedge_streak.pop(peer_id, None)
+            if result == "healed":
+                logger.warning("swarm probe: healed bitswap stall to %s", peer_id)
+        elif result == "wedge":
+            streak = wedge_streak.get(peer_id, 0) + 1
+            wedge_streak[peer_id] = streak
+            logger.error(
+                "swarm probe: bitswap wedge to %s persists after conn bounce (streak %d)",
+                peer_id,
+                streak,
+            )
+
+
+def _swarm_probe_loop(repo: Path, interval: float, probe_timeout: float, api_wait: float = 120.0) -> None:
+    """Probe every connected peer's bitswap path; heal stalls. Never raises."""
+    # Wait for the Kubo API to come up — the daemon child needs a moment
+    # before `ipfs id` answers.
+    deadline = time.time() + api_wait
+    own_id = None
+    while time.time() < deadline:
+        own_id = _own_peer_id(repo)
+        if own_id:
+            break
+        time.sleep(5)
+    if not own_id:
+        logger.warning("swarm probe: daemon API never came up — watchdog off")
+        return
+    if not _ensure_own_health_pin(repo, own_id):
+        logger.warning("swarm probe: own health pin failed — peers cannot probe us")
+    wedge_streak: dict[str, int] = {}
+    while True:
+        try:
+            _probe_cycle(repo, own_id, probe_timeout, wedge_streak)
+        except Exception as exc:  # noqa: BLE001
+            # The watchdog must never take the daemon down.
+            logger.debug("swarm probe cycle failed: %s", exc)
+        time.sleep(interval)
+
+
+def _start_swarm_probe(repo: Path) -> None:
+    if os.environ.get("ISLAND_IPFS_SWARM_PROBE", "1").strip().lower() in ("0", "false", "no"):
+        return
+    try:
+        interval = float(os.environ.get("ISLAND_IPFS_PROBE_INTERVAL", "300"))
+        probe_timeout = float(os.environ.get("ISLAND_IPFS_PROBE_TIMEOUT", "20"))
+    except ValueError:
+        interval, probe_timeout = 300.0, 20.0
+    threading.Thread(
+        target=_swarm_probe_loop,
+        args=(repo, interval, probe_timeout),
+        name="island-ipfs-swarm-probe",
+        daemon=True,
+    ).start()
+
+
 def main(argv: list[str] | None = None) -> int:
     argv = list(argv or sys.argv[1:])
     parser = argparse.ArgumentParser(description="Run a private island IPFS daemon")
@@ -420,6 +629,11 @@ def main(argv: list[str] | None = None) -> int:
 
     signal.signal(signal.SIGTERM, _forward)
     signal.signal(signal.SIGINT, _forward)
+
+    # #4473: directional bitswap wedges leave `swarm conns` healthy while
+    # wants stall forever — probe each peer's bitswap path and bounce the
+    # conn on a stall. Daemon thread; dies with the process.
+    _start_swarm_probe(repo)
 
     # #4065: the forwarding loop and its failure handling live in
     # kubo_log.forward_child_output — one copy, so the terminate-before-wait
