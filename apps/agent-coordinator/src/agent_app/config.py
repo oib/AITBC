@@ -160,7 +160,14 @@ class Settings(ServiceSettings):
     # Dedicated settlement credential for the chain's escrow release/refund
     # routes (#1917) — sent as X-Settlement-Key in addition to X-API-Key.
     blockchain_rpc_settlement_api_key: str = os.getenv("BLOCKCHAIN_RPC_SETTLEMENT_API_KEY", "")
-    default_chain_id: str = os.getenv("DEFAULT_CHAIN_ID", "ait-hub")
+    # DEFAULT_CHAIN_ID wins; CHAIN_ID is the fleet-wide convention every
+    # other service reads (blockchain-node, wallet, p2p) and what deployment
+    # tooling actually writes — the coordinator being the outlier meant a
+    # correct-looking env silently produced "ait-hub" registrations, and
+    # chain-filtered discovery exact-matched them out of every candidacy
+    # (#4501: "Discovered 0 agents (filters: [status, chain_id])" beside a
+    # healthy re-registering executor).
+    default_chain_id: str = os.getenv("DEFAULT_CHAIN_ID") or os.getenv("CHAIN_ID") or "ait-hub"
     default_island_id: str = os.getenv("DEFAULT_ISLAND_ID", "")
 
     # Task payment escrow (v0.6.5)
