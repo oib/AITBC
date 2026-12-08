@@ -67,3 +67,38 @@ def test_explicit_paths_are_keyed_independently(isolated_db, tmp_path):
     b = bridge_db._connect_db(str(tmp_path / "b.db"))
     assert a is not b
     assert bridge_db._connect_db(str(tmp_path / "a.db")) is a
+
+
+def test_close_rolls_back_uncommitted_remnant(isolated_db):
+    """close() must reproduce the old implicit rollback: a write never
+    committed before close() must not survive into the next user."""
+    conn = bridge_db._connect_db()
+    conn.execute("CREATE TABLE t3 (x INTEGER)")
+    conn.commit()
+    conn.execute("INSERT INTO t3 VALUES (9)")
+    # no commit — simulate a helper raising mid-write; close is end-of-use
+    conn.close()
+    again = bridge_db._connect_db()
+    assert again is conn
+    assert again.execute("SELECT COUNT(*) FROM t3").fetchone() == (0,)
+    # and committed work is unaffected
+    with again:
+        again.execute("INSERT INTO t3 VALUES (1)")
+    assert again.execute("SELECT COUNT(*) FROM t3").fetchone() == (1,)
+
+
+def test_cache_is_bounded_and_eviction_really_closes(isolated_db, tmp_path):
+    """The validator's Errno-24 reproduction: hundreds of throwaway paths
+    must not accumulate open descriptors — eviction really closes."""
+    conns = []
+    for i in range(bridge_db._LRU_CAPACITY + 5):
+        conns.append(bridge_db._connect_db(str(tmp_path / f"db{i}.sqlite")))
+    cache = bridge_db._thread_local.bridge_conns
+    assert len(cache) <= bridge_db._LRU_CAPACITY
+    # the oldest connections were evicted and REALLY closed — use raises
+    import sqlite3 as _s
+
+    with pytest.raises(_s.ProgrammingError):
+        conns[0].execute("SELECT 1")
+    # the freshest is alive
+    assert conns[-1].execute("SELECT 1").fetchone() == (1,)

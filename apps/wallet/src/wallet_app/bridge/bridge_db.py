@@ -205,7 +205,7 @@ def _money_str(value: Decimal | float | str | None) -> str:
 # (#1559). busy_timeout is per-connection; journal_mode is persistent but
 # re-asserting it on an already-WAL file is a no-op read.
 class _PersistentConn(sqlite3.Connection):
-    """A sqlite3.Connection whose ``close()`` is a no-op (#4497).
+    """A cached sqlite3.Connection with end-of-use close semantics (#4497).
 
     In WAL mode the transient open/write/close cycle is itself the write
     amplifier — closing the last connection to the database attempts a
@@ -214,22 +214,46 @@ class _PersistentConn(sqlite3.Connection):
     write volume even when no row content changed (the validator's strace:
     80 openings/75s, 704 shm-page writes). Every helper body in this module
     family already ends in ``conn.close()``; caching one connection per
-    thread per path and making close a no-op converts those call sites
-    without touching them. Subclassing (not a proxy) keeps the type
-    contract exact for the internal helpers annotated on Connection.
+    thread per path converts those call sites without touching them.
+
+    ``close()`` is NOT a pure no-op: it rolls back any uncommitted
+    transaction remnant, reproducing exactly what real close did with
+    uncommitted state in the transient world. Without this, a helper that
+    raises between write and commit would leak its open transaction into
+    every subsequent user of the shared connection — stale reads, writes
+    piling into one never-committed transaction. Committed work is
+    unaffected (it is already durable); only the error path changes back
+    to the old semantics.
+
+    Descriptor lifetime is bounded by the LRU cache below: eviction calls
+    the REAL close (base-class method), so throwaway-path test suites and
+    any path diversity cannot accumulate fds without limit — the validator's
+    Errno-24 reproduction on the first respin.
     """
 
     def close(self) -> None:
-        pass  # persistent — per-use close is a no-op by design
+        if self.in_transaction:
+            self.rollback()
+
+    def _really_close(self) -> None:
+        """The genuine close — eviction/thread-teardown path only."""
+        sqlite3.Connection.close(self)
 
 
-# Thread-local cache: asyncio monitor loops share one connection per thread
-# per database path, and FastAPI's sync-endpoint threadpool threads each get
-# their own (bounded by the pool). check_same_thread stays satisfied because
-# no connection ever crosses threads. WAL readers/writers coexist across
-# processes, so holding connections open does not lock out the
-# bridge-monitor service — and intra-process interleaving is impossible for
-# the synchronous helpers (no await can land mid-call).
+_LRU_CAPACITY = 16
+
+
+# Thread-local LRU cache: asyncio monitor loops share one connection per
+# thread per database path, and FastAPI's sync-endpoint threadpool threads
+# each get their own (bounded by the pool). check_same_thread stays
+# satisfied because no connection ever crosses threads. WAL readers/writers
+# coexist across processes, so holding connections open does not lock out
+# the bridge-monitor service — and intra-process interleaving is impossible
+# for the synchronous helpers (no await can land mid-call). The capacity
+# bound with real close on eviction keeps descriptor lifetime bounded:
+# production threads touch one or two paths forever-hot, while test suites
+# cycling hundreds of throwaway paths evict and really close (#4497
+# validator Errno-24).
 _thread_local = threading.local()
 
 
@@ -239,12 +263,15 @@ def _connect_db(path: str | None = None) -> _PersistentConn:
     #4497: one long-lived connection per thread per path — see
     _PersistentConn for why the transient cycle was the amplifier.
     """
+    from collections import OrderedDict
+
     key = path or DB_PATH
-    cache: dict[str, _PersistentConn] = getattr(_thread_local, "bridge_conns", None) or {}
+    cache: OrderedDict[str, _PersistentConn] = getattr(_thread_local, "bridge_conns", None) or OrderedDict()
     if not cache:
         _thread_local.bridge_conns = cache
     cached = cache.get(key)
     if cached is not None:
+        cache.move_to_end(key)
         return cached
     conn = sqlite3.connect(
         key,
@@ -256,6 +283,12 @@ def _connect_db(path: str | None = None) -> _PersistentConn:
     conn.execute("PRAGMA synchronous=NORMAL")
     conn.execute("PRAGMA busy_timeout=30000")
     cache[key] = conn
+    while len(cache) > _LRU_CAPACITY:
+        _evicted_path, evicted = cache.popitem(last=False)
+        try:
+            evicted._really_close()
+        except sqlite3.Error:  # eviction must never break the caller's connect
+            logging.getLogger(__name__).warning("evicted bridge db connection failed to close", exc_info=True)
     return conn
 
 
