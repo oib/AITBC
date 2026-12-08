@@ -17,6 +17,8 @@ import pytest
 from aitbc.db import agent_db
 from aitbc.models import CoinRequestStatus
 
+from aitbc.coin_request_claims import entry_is_our_payout
+
 from agent_app.routers import coin_requests
 
 from .conftest import FakeTransactionService, PAYOUT, store_request, stored_request
@@ -67,29 +69,29 @@ def _patch_chain(monkeypatch, rows):
 
 def test_rejected_unlanded_row_is_not_our_payout():
     row = _sealed_row(status="rejected", block_height=None)
-    assert coin_requests._entry_is_our_payout(row, row, PAYOUT) is False
+    assert entry_is_our_payout(row, row, PAYOUT) is False
 
 
 def test_unlanded_pending_row_is_not_our_payout():
     row = _sealed_row(status="pending", block_height=None)
-    assert coin_requests._entry_is_our_payout(row, row, PAYOUT) is False
+    assert entry_is_our_payout(row, row, PAYOUT) is False
 
 
 def test_sealed_row_is_our_payout():
     row = _sealed_row(status="sealed", block_height=1234)
-    assert coin_requests._entry_is_our_payout(row, row, PAYOUT) is True
+    assert entry_is_our_payout(row, row, PAYOUT) is True
 
 
 def test_rejected_status_wins_even_with_block_height():
     row = _sealed_row(status="rejected", block_height=1234)
-    assert coin_requests._entry_is_our_payout(row, row, PAYOUT) is False
+    assert entry_is_our_payout(row, row, PAYOUT) is False
 
 
 def test_mempool_shaped_entry_unaffected():
     """Flat tx-body entries carry no status/block_height — still evaluated
     on type+amount alone."""
     entry = {"from": GENESIS, "to": APPROVED["wallet_address"], "amount": PAYOUT, "nonce": NONCE, "type": "TRANSFER"}
-    assert coin_requests._entry_is_our_payout(entry, entry, PAYOUT) is True
+    assert entry_is_our_payout(entry, entry, PAYOUT) is True
 
 
 # --- recovery end to end -------------------------------------------------------
