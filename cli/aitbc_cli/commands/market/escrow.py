@@ -14,7 +14,7 @@ from aitbc.exceptions import AITBCError
 from aitbc.utils.units import units_to_ait
 
 from ...utils.wallet_secret import wallet_password_options
-from ...config import get_config
+from ...config import _resolve_market_api_key, get_config
 from ...utils import error, info, output, success, warning
 from ...utils.http_client import AITBCHTTPClient, auth_client_kwargs, get_logger, http_error_detail, http_response_status
 from ...utils.error_handling import CLIError, abort
@@ -431,6 +431,126 @@ def _release_via_relay(
     return (result if isinstance(result, dict) else {"success": True}), None, None
 
 
+def _market_service_base_url(config) -> str:
+    """Resolve the market-service base URL used by the other market commands.
+
+    A loopback ``market_service_url`` only means "no market service on this
+    node" on customer nodes, so the hub-mounted service is used instead — the
+    same fallback as ``commands.ipfs._hub_market_client``.
+    """
+    from urllib.parse import urlsplit
+
+    market_url = str(getattr(config, "market_service_url", "") or "").rstrip("/")
+    host = (urlsplit(market_url).hostname or "").lower() if market_url else ""
+    if market_url and host not in {"127.0.0.1", "localhost", "::1"}:
+        return market_url
+    return _hub_base_url(config).rstrip("/")
+
+
+def _market_job_client(ctx, config, timeout: int = 10) -> AITBCHTTPClient:
+    """HTTP client for market-service job reads and party-gated mutations."""
+    ctx_obj = ctx.obj if isinstance(ctx.obj, dict) else {}
+    api_key = ctx_obj.get("market_api_key") or _resolve_market_api_key(config)
+    return AITBCHTTPClient(
+        base_url=_market_service_base_url(config),
+        timeout=timeout,
+        api_key=api_key,
+        enable_circuit_breaker=False,
+    )
+
+
+def _lookup_market_job(client: AITBCHTTPClient, job_id: str) -> tuple[dict[str, Any] | None, str | None]:
+    """Return ``(market_job, lookup_problem)`` for the market-service mirror.
+
+    A 404 means the id is not a known market job and the caller may use the
+    legacy coordinator/chain release paths. Any other failure — including a
+    malformed successful reply — is only a lookup problem: it does not prove
+    the escrow is outside the market, so fund-moving callers must not treat
+    it as a licence to use the full-lock chain path.
+    """
+    try:
+        job = client.get(f"/v1/market/jobs/{job_id}")
+    except _ESCROW_CLI_ERRORS as exc:
+        if http_response_status(exc) == 404:
+            return None, None
+        status = http_response_status(exc)
+        detail = http_error_detail(exc) or str(exc)
+        label = f"HTTP {status} {detail}" if status is not None else str(exc)
+        return None, f"market job lookup unavailable ({label})"
+    if isinstance(job, dict) and str(job.get("job_id") or "") == job_id:
+        return job, None
+    return None, "market job lookup returned a malformed successful response"
+
+
+def _release_via_market_job(
+    ctx,
+    config,
+    job_id: str,
+    timeout: int = 30,
+) -> tuple[dict[str, Any] | None, str | None, str | None]:
+    """Release through the market service when ``job_id`` is a market job.
+
+    The market service's ``POST /v1/market/jobs/{id}/release`` route is the
+    billing-aware settlement path: for metered jobs it resolves provider
+    attestation before releasing and keeps the market mirror in the terminal
+    state. Returning a terminal refusal deliberately blocks the legacy
+    coordinator/chain fallbacks — falling back would recreate the manual
+    full-lock bypass this command is fixing.
+
+    Returns the same ``(result, terminal_refusal, skip_reason)`` contract as
+    :func:`_release_via_relay`. ``(None, None, None)`` means the market
+    service affirmatively answered that the id is not a market job. An
+    inconclusive lookup is a terminal refusal here: without the market
+    service's answer there is no safe way for this command to distinguish a
+    raw coordinator escrow from a metered market job with attested billing.
+    """
+    client = _market_job_client(ctx, config, timeout=timeout)
+    job, lookup_problem = _lookup_market_job(client, job_id)
+    if lookup_problem is not None:
+        return (
+            None,
+            (
+                f"market job lookup for {job_id} was inconclusive: {lookup_problem}; "
+                "refusing the full-lock chain release fallback because market ownership "
+                "and provider-attested billing cannot be ruled out — retry when the "
+                "market service is reachable"
+            ),
+            None,
+        )
+    if job is None:
+        return None, None, None
+
+    route = f"/v1/market/jobs/{job_id}/release"
+    from ._signing import signed_job_request_fields
+
+    payload = signed_job_request_fields(ctx, route)
+    try:
+        result = client.post(route, json=payload)
+    except _ESCROW_CLI_ERRORS as exc:
+        status = http_response_status(exc)
+        detail = http_error_detail(exc) or str(exc)
+        label = f"HTTP {status} {detail}" if status is not None else str(exc)
+        return (
+            None,
+            (
+                f"market service release for job {job_id} failed: {label}; "
+                "not falling back to the full-lock chain release path "
+                "(sign as the buyer/provider or pass the market API key with "
+                "`aitbc market --api-key ...`, then retry)"
+            ),
+            None,
+        )
+    normalized = dict(result) if isinstance(result, dict) else {}
+    payment_raw = normalized.get("payment")
+    payment = payment_raw if isinstance(payment_raw, dict) else {}
+    tx_hash = normalized.get("tx_hash") or payment.get("transaction_hash")
+    if tx_hash and not normalized.get("tx_hash"):
+        normalized["tx_hash"] = tx_hash
+    normalized.setdefault("success", True)
+    normalized["settlement_path"] = "market-service"
+    return normalized, None, None
+
+
 def _post_escrow_release(
     ctx,
     config,
@@ -693,11 +813,21 @@ def escrow_release(ctx, job_id: str):
     """Release escrow funds to the provider after job completion."""
     try:
         config = get_config()
+        market_result, market_refusal, market_skip = _release_via_market_job(ctx, config, job_id)
+        if market_result:
+            success(f"Escrow released for job {job_id}")
+            output(market_result, ctx.obj.get("output_format", "table"))
+            return
+        if market_refusal is not None:
+            error(f"Failed to release escrow for job {job_id}: {market_refusal}")
+            raise click.Abort()
         result, failures = _post_escrow_release(ctx, config, job_id)
         if result:
             success(f"Escrow released for job {job_id}")
             output(result, ctx.obj.get("output_format", "table"))
         else:
+            if market_skip:
+                failures.insert(0, market_skip)
             suffix = f": {'; '.join(failures)}" if failures else ""
             error(f"Failed to release escrow for job {job_id}{suffix}")
             raise click.Abort()

@@ -7,12 +7,17 @@ the chain escrow out from under them — the buyer was repaid on-chain and
 the market mirror still claims escrowed forever, because QUEUED/RUNNING
 jobs enter neither the release nor the refund pass. The sweeper now scans
 exactly those rows and adopts a terminal chain verdict into the payment
-mirror. Lifecycle state is untouched; nothing re-settles; rows the settle
-pipeline already covers are deliberately out of scope.
+mirror. QUEUED/RUNNING lifecycle state is untouched and nothing re-settles.
+COMPLETED rows are scanned too (#4478): their normal release pass can be
+gated behind a far-future expiry, so a proven terminal chain verdict adopts
+the terminal settlement lifecycle state immediately instead of leaving the
+mirror escrowed until the grace period ends.
 """
 
 from __future__ import annotations
 
+from datetime import UTC, datetime, timedelta
+from decimal import Decimal
 from uuid import uuid4
 
 import pytest
@@ -54,22 +59,23 @@ def _alias_key() -> str:
     return "atask_test_" + uuid4().hex[:16]
 
 
-async def _make_alias_job(service) -> tuple[str, str]:
+async def _make_alias_job(service, *, expires_in_seconds: int | None = None) -> tuple[str, str]:
     """A QUEUED agent-task alias job with an escrowed payment — the phantom shape.
 
     Unique alias key per job: the suite shares one database, and rows keyed
     identically would adopt in each other's sweeps.
     """
     alias = _alias_key()
-    created = await service.create_market_job(
-        {
-            "service_type": "whisper",
-            "buyer_address": "0x" + "11" * 20,
-            "provider_address": "0x" + "22" * 20,
-            "payload": {"escrow_job_id": alias},
-            "payment": {"amount": "0.02"},
-        }
-    )
+    data = {
+        "service_type": "whisper",
+        "buyer_address": "0x" + "11" * 20,
+        "provider_address": "0x" + "22" * 20,
+        "payload": {"escrow_job_id": alias},
+        "payment": {"amount": "0.02"},
+    }
+    if expires_in_seconds is not None:
+        data["expires_at"] = (datetime.now(UTC) + timedelta(seconds=expires_in_seconds)).isoformat()
+    created = await service.create_market_job(data)
     await _apply_lifecycle(created["job_id"], state="QUEUED", escrow_contract_id="")
     return created["job_id"], alias
 
@@ -179,15 +185,54 @@ async def test_rpc_failure_never_rewrites_the_mirror(sweeper) -> None:
 
 
 @pytest.mark.asyncio
-async def test_terminal_state_rows_are_out_of_scope(sweeper) -> None:
-    """Rows the settle pipeline already covers must not be preempted here:
-    a COMPLETED job's escrowed payment belongs to the release pass, whose
-    deterministic-refusal machinery also owns the lifecycle writes."""
+async def test_completed_released_chain_verdict_adopts_before_release_grace(sweeper) -> None:
+    """#4478 live shape: a COMPLETED metered job whose expiry/grace is still
+    in the future is outside the release scan, but a manual chain release has
+    already moved the money. The sweeper must adopt that terminal verdict now —
+    payment mirror, amount, hash, and terminal lifecycle state — without
+    firing a second release."""
     service, sw, rpc = sweeper
-    job_id, alias = await _make_alias_job(service)
+    job_id, alias = await _make_alias_job(service, expires_in_seconds=7200)
+    await _apply_lifecycle(job_id, state="COMPLETED", escrow_contract_id="")
+    rpc.escrow_rows[alias] = {
+        "job_id": alias,
+        "state": "released",
+        "released_amount": "0.001944",
+        "release_tx_hash": "0xmanualrelease",
+    }
+    rpc.txs["0xmanualrelease"] = {"status": "confirmed", "block_height": 12345}
+
+    counts = await sw.sweep_once()
+
+    assert counts["verdicts_adopted"] == 1
+    assert counts["released"] == 0
+    assert rpc.released == []
+    assert rpc.refunded == []
+    job, payment = await _readback(job_id)
+    assert payment.status == "released"
+    assert payment.transaction_hash == "0xmanualrelease"
+    assert payment.released_amount == Decimal("0.001944")
+    assert payment.meta_data["verdict_adopted_from_chain"] == "released"
+    assert payment.meta_data["verdict_adoption_escrow_key"] == alias
+    assert job.payment_status == "released"
+    assert job.state == "RELEASED"
+    assert job.tx_hash == "0xmanualrelease"
+
+
+@pytest.mark.asyncio
+async def test_completed_terminal_verdict_requires_sealed_hash(sweeper) -> None:
+    """A terminal-looking escrow row without a landed settlement hash is not
+    proof that money moved; the mirror stays unchanged rather than adopting a
+    dead-hash verdict."""
+    service, sw, rpc = sweeper
+    job_id, alias = await _make_alias_job(service, expires_in_seconds=7200)
     await _apply_lifecycle(job_id, state="COMPLETED", escrow_contract_id="")
     rpc.escrow_rows[alias] = {"job_id": alias, "state": "refunded", "refunded_amount": "0.02"}
 
     counts = await sw.sweep_once()
 
     assert counts["verdicts_adopted"] == 0
+    job, payment = await _readback(job_id)
+    assert payment.status == "escrowed"
+    assert job.payment_status == "escrowed"
+    assert job.state == "COMPLETED"
