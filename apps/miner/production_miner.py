@@ -26,6 +26,14 @@ from aitbc.utils.time_utils import ExponentialBackoff
 import agent_task_executor
 import ipfs_pinning_sweeper
 from aitbc.market import is_market_ipfs_escrow_rail
+from aitbc.config.hub import normalize_hub_base
+from aitbc.market.offer_spec import (
+    compute_plugin_id,
+    ipfs_public_multiaddr,
+    listing_is_identical,
+    offer_endpoints,
+    resolve_offer_gpu,
+)
 
 # Job-execution phase lives in miner_job_execution (#1860); every moved name is
 # re-exported here so ``production_miner.<name>`` keeps resolving for callers
@@ -250,6 +258,134 @@ def _offer_backend_up(service_type: str) -> bool:
         return False
 
 
+def _probe_ipfs_identity() -> tuple[int, str]:
+    """Port of the CLI's _probe_ipfs identity half (#4482): the first kubo
+    daemon answering on 5002/5001 plus its buyer-dialable multiaddr. Raises
+    when neither answers — the caller treats that as fail-open."""
+    for port in (5002, 5001):
+        try:
+            client = AITBCHTTPClient(base_url=f"http://localhost:{port}", timeout=5)
+            if not client.post("/api/v0/version").get("Version"):
+                continue
+            identity = client.post("/api/v0/id")
+            return port, ipfs_public_multiaddr(identity.get("Addresses", []) or [])
+        except NetworkError:
+            continue
+    raise ValueError("no IPFS daemon answered on localhost:5002/5001")
+
+
+def _registry_row_live(market_client, plugin_id: str) -> bool:
+    """True when the market-service registry row exists and is not an error
+    payload — the exact presence check the CLI's repair path applies (#2954).
+    Probe failures read as not-live so the candidate survives and the CLI
+    repair path runs (#4482); a missing row is routine, not log noise."""
+    try:
+        row = market_client.get(f"/v1/market/offer/{urllib.parse.quote(plugin_id, safe='')}")
+    except (NetworkError, TypeError, ValueError, KeyError, AttributeError, OSError) as e:
+        logger.debug("registry probe for %s failed (%s); candidate survives the gate", plugin_id, e)
+        return False
+    return isinstance(row, dict) and bool(row) and not row.get("error")
+
+
+def _gate_offer_needs_publish(offer, listings, market_client, *, gpu_local, ipfs_identity, hub_host, shop_url) -> bool:
+    """Single-candidate verdict for the #4482 unchanged-gate: True unless the
+    offer is proven unchanged — exactly one matching active chain listing
+    that is field-identical (same comparison the CLI runs) AND a live
+    market-service registry row."""
+    service_type, model = offer["service_type"], offer["model"]
+    if service_type == "ipfs":
+        gpu, _events = resolve_offer_gpu("ipfs", False, None, None)
+        ipfs_port, multiaddr = ipfs_identity or (0, "")
+    else:
+        gpu = gpu_local
+        ipfs_port, multiaddr = 0, ""
+    public_endpoint, _local = offer_endpoints(
+        service_type,
+        ipfs_port,
+        multiaddr,
+        hub_host=hub_host,
+        shop_url=shop_url,
+    )
+    matches = [
+        lst
+        for lst in listings
+        if lst.get("seller_address") == MINER_WALLET_ADDRESS
+        and lst.get("service_type") == service_type
+        and lst.get("model") == model
+        and lst.get("gpu_uuid") == (gpu["gpu_uuid"] or "N/A")
+        and lst.get("listing_id")
+    ]
+    disk_quota_mb = 100 if service_type == "ipfs" else None
+    identical = len(matches) == 1 and listing_is_identical(
+        matches[0],
+        offer.get("description"),
+        service_type,
+        model,
+        offer["price"],
+        offer["unit"],
+        gpu,
+        disk_quota_mb,
+        public_endpoint,
+    )
+    if not identical:
+        return True
+    return not _registry_row_live(market_client, compute_plugin_id(service_type, model))
+
+
+def _unchanged_gate(candidates: list[dict]) -> list[dict]:
+    """MINER-OFFER-UNCHANGED-GATE-1 (#4482): return only the candidates that
+    are NOT proven unchanged. Anything short of proof — field drift, zero or
+    duplicate listings, a missing or erroring registry row — keeps the
+    candidate so the CLI publishes or repairs it exactly as before."""
+    hub_host = os.environ.get("HUB_DISCOVERY_URL", "").strip()
+    if not hub_host:
+        raise ValueError("HUB_DISCOVERY_URL unset — cannot probe chain listings")
+    if not MINER_WALLET_ADDRESS:
+        raise ValueError("MINER_WALLET_ADDRESS unset — cannot match seller rows")
+    base = normalize_hub_base(hub_host) or hub_host
+    client = AITBCHTTPClient(base_url=base, timeout=10)
+    api_key = os.environ.get("MARKET_API_KEY") or os.environ.get("MARKET_OPERATOR_API_KEY")
+    market_client = AITBCHTTPClient(base_url=base, timeout=10, api_key=api_key) if api_key else client
+    result = client.get("/rpc/market/listings")
+    listings = result.get("listings", []) if isinstance(result, dict) else []
+    shop_url = os.environ.get("AITBC_SHOP_URL") or os.environ.get("SHOP_URL")
+
+    first_local = next((o for o in candidates if o["service_type"] != "ipfs"), None)
+    gpu_local = resolve_offer_gpu(first_local["service_type"], False, None, None)[0] if first_local is not None else None
+    ipfs_identity = _probe_ipfs_identity() if any(o["service_type"] == "ipfs" for o in candidates) else None
+
+    needed = [
+        offer
+        for offer in candidates
+        if _gate_offer_needs_publish(
+            offer,
+            listings,
+            market_client,
+            gpu_local=gpu_local,
+            ipfs_identity=ipfs_identity,
+            hub_host=hub_host,
+            shop_url=shop_url,
+        )
+    ]
+    skipped = len(candidates) - len(needed)
+    if skipped:
+        logger.info("Offer unchanged-gate: %d/%d candidate(s) proven unchanged, CLI spawn skipped", skipped, len(candidates))
+    return needed
+
+
+def _filter_unchanged_offers(candidates: list[dict]) -> list[dict]:
+    """#4482 fail-open wrapper: ANY gate failure (probe error, unexpected
+    shape, bug) must never suppress a publish — the pre-gate behavior is the
+    fallback, so a broken gate costs the status quo, never a stale offer."""
+    if not candidates:
+        return []
+    try:
+        return _unchanged_gate(candidates)
+    except Exception:  # probe containment: fail open to the pre-gate spawn behavior
+        logger.exception("Offer unchanged-gate probe failed; spawning CLI for all %d candidate(s)", len(candidates))
+        return candidates
+
+
 def _offer_nice_prefix() -> list[str]:
     """Argv prefix deprioritizing the offer CLI child (#4481).
 
@@ -267,6 +403,58 @@ def _offer_nice_prefix() -> list[str]:
     return ["nice", "-n", str(level)] if level > 0 else []
 
 
+def _spawn_offer_cli(offer: dict) -> bool:
+    """Run the `aitbc market offer` child for one candidate; True when a chain
+    transaction landed (the cycle's one nonce slot is consumed — #2395)."""
+    cmd = [
+        *_offer_nice_prefix(),
+        AITBC_CLI,
+        "market",
+        "offer",
+        "--service-type",
+        offer["service_type"],
+        "--model-or-variant",
+        offer["model"],
+        "--price",
+        offer["price"],
+        "--unit",
+        offer["unit"],
+        "--description",
+        offer["description"],
+    ]
+    try:
+        # Ensure `aitbc market offer` uses the same address the coordinator expects
+        # for provider payouts, because the default wallet may not exist or may
+        # have insufficient balance to pay the listing fee.
+        # `aitbc market offer` is a config-driven CLI child, not a leaf
+        # tool: it legitimately needs the service's AITBC_*/SHOP_*/MINER_*
+        # configuration — but not the blockchain-secrets.env secrets (#1760).
+        # MARKET_API_KEY / MARKET_OPERATOR_API_KEY are included by exact
+        # name: the market-service POST /v1/market/offer 401s without one
+        # (#3083), and neither prefix would carry them through.
+        env = subprocess_env(
+            include=("MARKET_API_KEY", "MARKET_OPERATOR_API_KEY"),
+            include_prefixes=("AITBC_", "SHOP_", "MINER_"),
+        )
+        if MINER_WALLET_ADDRESS:
+            env.setdefault("SHOP_WALLET_ADDRESS", MINER_WALLET_ADDRESS)
+        result = subprocess.run(cmd, capture_output=True, text=True, timeout=120, env=env)
+        if result.returncode == 0 and _offer_publish_landed(offer, result):
+            return True
+        if result.returncode != 0:
+            logger.warning(
+                "Default offer %s/%s failed (rc=%s): stderr=%s stdout=%s",
+                offer["service_type"],
+                offer["model"],
+                result.returncode,
+                result.stderr[:500],
+                result.stdout[:500],
+            )
+    except _OPS_ERRORS as e:
+        logger.warning("Error publishing default offer %s/%s: %s", offer["service_type"], offer["model"], e)
+    return False
+
+
 def publish_default_offers(ollama_models: list[str]) -> None:
     """Publish default Whisper, FFmpeg and Ollama software offers.
 
@@ -277,15 +465,11 @@ def publish_default_offers(ollama_models: list[str]) -> None:
     """
     published_tx = False
     deferred = 0
+    # #4482: cheap filters first, then the unchanged-gate drops candidates the
+    # CLI would only re-derive and skip — steady-state cycles cost a few HTTP
+    # GETs instead of four full CLI interpreter startups.
+    candidates = []
     for offer in DEFAULT_SOFTWARE_OFFERS:
-        if published_tx:
-            deferred += 1
-            logger.info(
-                "Deferring default offer %s/%s to next cycle (one nonce per cycle)",
-                offer["service_type"],
-                offer["model"],
-            )
-            continue
         if offer["service_type"] == "ollama" and offer["model"] not in ollama_models:
             logger.info("Skipping default offer for Ollama model %s (not available)", offer["model"])
             continue
@@ -294,52 +478,18 @@ def publish_default_offers(ollama_models: list[str]) -> None:
                 "Skipping default offer %s/%s: backend not reachable (#2099)", offer["service_type"], offer["model"]
             )
             continue
-        cmd = [
-            *_offer_nice_prefix(),
-            AITBC_CLI,
-            "market",
-            "offer",
-            "--service-type",
-            offer["service_type"],
-            "--model-or-variant",
-            offer["model"],
-            "--price",
-            offer["price"],
-            "--unit",
-            offer["unit"],
-            "--description",
-            offer["description"],
-        ]
-        try:
-            # Ensure `aitbc market offer` uses the same address the coordinator expects
-            # for provider payouts, because the default wallet may not exist or may
-            # have insufficient balance to pay the listing fee.
-            # `aitbc market offer` is a config-driven CLI child, not a leaf
-            # tool: it legitimately needs the service's AITBC_*/SHOP_*/MINER_*
-            # configuration — but not the blockchain-secrets.env secrets (#1760).
-            # MARKET_API_KEY / MARKET_OPERATOR_API_KEY are included by exact
-            # name: the market-service POST /v1/market/offer 401s without one
-            # (#3083), and neither prefix would carry them through.
-            env = subprocess_env(
-                include=("MARKET_API_KEY", "MARKET_OPERATOR_API_KEY"),
-                include_prefixes=("AITBC_", "SHOP_", "MINER_"),
+        candidates.append(offer)
+    for offer in _filter_unchanged_offers(candidates):
+        if published_tx:
+            deferred += 1
+            logger.info(
+                "Deferring default offer %s/%s to next cycle (one nonce per cycle)",
+                offer["service_type"],
+                offer["model"],
             )
-            if MINER_WALLET_ADDRESS:
-                env.setdefault("SHOP_WALLET_ADDRESS", MINER_WALLET_ADDRESS)
-            result = subprocess.run(cmd, capture_output=True, text=True, timeout=120, env=env)
-            if result.returncode == 0 and _offer_publish_landed(offer, result):
-                published_tx = True
-            elif result.returncode != 0:
-                logger.warning(
-                    "Default offer %s/%s failed (rc=%s): stderr=%s stdout=%s",
-                    offer["service_type"],
-                    offer["model"],
-                    result.returncode,
-                    result.stderr[:500],
-                    result.stdout[:500],
-                )
-        except _OPS_ERRORS as e:
-            logger.warning("Error publishing default offer %s/%s: %s", offer["service_type"], offer["model"], e)
+            continue
+        if _spawn_offer_cli(offer):
+            published_tx = True
     if deferred:
         logger.info("Deferred %d default offer(s) to next refresh", deferred)
 
