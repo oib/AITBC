@@ -2063,7 +2063,7 @@ async def test_loop_warns_on_preflight_skip(sell_env, monkeypatch, caplog):
     warn, not vanish into the DEBUG poll summary."""
     import logging
 
-    async def _skipped():
+    async def _skipped(dedup=None):
         return {"scanned": 0, "recorded": 0, "processed": 0, "skipped": True, "reason": "escrow key slot unusable: missing"}
 
     monkeypatch.setattr(sellmon, "poll_sells_once", _skipped)

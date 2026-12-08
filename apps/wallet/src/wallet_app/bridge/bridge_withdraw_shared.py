@@ -142,6 +142,51 @@ class PollSkipWarner:
         )
 
 
+class PollLogDedup:
+    """Rate-limits repeated identical per-poll failure logs (#4498).
+
+    A monitor that fails the same way every cycle otherwise logs the
+    identical line hundreds of times in a row — zero incremental
+    information per line, full journald IO cost each time, and genuinely
+    new warnings buried between the repeats. Keyed on the message template:
+    the first occurrence emits immediately, repeats are suppressed for
+    ``interval_seconds`` and then re-emitted with the suppressed count.
+    A different template is a different key — new information never waits.
+
+    Drop-in for the ``poll_log = logger.warning if transient else
+    logger.error`` chooser shape: the monitor loop owns one instance and
+    passes it down the poll cycle; direct one-shot invocations (tests,
+    admin commands) get a fresh instance and behave exactly as before.
+    """
+
+    def __init__(self, log: Any, *, interval_seconds: float = 900.0) -> None:
+        self._log = log
+        self._interval = interval_seconds
+        self._state: dict[str, tuple[float, int]] = {}
+
+    @classmethod
+    def ensure(cls, dedup: PollLogDedup | None, log: Any) -> PollLogDedup:
+        """Return the given instance or a fresh one — keeps the fallback
+        branch out of the poll functions (c901 ratchet)."""
+        return dedup if dedup is not None else cls(log)
+
+    def warning(self, msg: str, *args: Any) -> None:
+        self._emit("warning", msg, args)
+
+    def error(self, msg: str, *args: Any) -> None:
+        self._emit("error", msg, args)
+
+    def _emit(self, level: str, msg: str, args: tuple[Any, ...]) -> None:
+        now = time.monotonic()
+        last, suppressed = self._state.get(msg, (0.0, 0))
+        if last and now - last < self._interval:
+            self._state[msg] = (last, suppressed + 1)
+            return
+        self._state[msg] = (now, 0)
+        suffix = f" (+{suppressed} identical repeats suppressed)" if suppressed else ""
+        getattr(self._log, level)(msg + suffix, *args)
+
+
 def tx_sealed_confirmed(tx: dict[str, Any]) -> bool:
     """#1916: sealed-for-money-movement means ``status == 'confirmed'`` AND a
     ``block_height``. ``sync_block_import`` stores apply-failed txs as
