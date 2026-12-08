@@ -359,13 +359,32 @@ def _prepare_repo(args: argparse.Namespace) -> tuple[Path | None, int | None]:
 _HEALTH_PREFIX = "aitbc-ipfs-health:"
 
 
+def _repo_api_multiaddr(repo: Path) -> str | None:
+    """The daemon API address from the island repo config, when configured."""
+    try:
+        config = json.loads((repo / "config").read_text())
+    except (OSError, json.JSONDecodeError):
+        return None
+    api = config.get("Addresses", {}).get("API")
+    if isinstance(api, str) and api.startswith("/"):
+        return api
+    return None
+
+
 def _ipfs_cli(repo: Path, args: list[str], timeout: float, stdin_text: str | None = None):
     "#4066-style env scrub + timeout; returns CompletedProcess or None on any failure."
     env = subprocess_env(include_prefixes=("IPFS_", "GOLOG_"))
     env["IPFS_PATH"] = str(repo)
+    # Without --api an offline `ipfs id` opens the repo directly and can win
+    # the repo.lock race against the daemon child during service startup.
+    cmd = [_ipfs_bin()]
+    api = _repo_api_multiaddr(repo)
+    if api:
+        cmd.append(f"--api={api}")
+    cmd.extend(args)
     try:
         return subprocess.run(
-            [_ipfs_bin(), *args],
+            cmd,
             env=env,
             input=stdin_text,
             capture_output=True,
