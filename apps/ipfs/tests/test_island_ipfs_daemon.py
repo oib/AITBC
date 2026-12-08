@@ -226,6 +226,7 @@ def test_main_hub_still_generates(tmp_path, monkeypatch):
     monkeypatch.setenv("AITBC_DATA_DIR", str(tmp_path))
     monkeypatch.delenv("ISLAND_SWARM_KEY", raising=False)
     monkeypatch.setenv("ISLAND_IPFS_HUB", "true")
+    monkeypatch.setenv("ISLAND_IPFS_SWARM_PROBE", "0")  # no watchdog thread under test
     repo = tmp_path / "ipfs-island" / "ok-island"
     # _init_repo would call the real ipfs binary — stub it; the daemon
     # launch gets a fake proc so main() returns cleanly.
@@ -281,6 +282,8 @@ def test_main_init_failure_exits_nonzero(tmp_path, monkeypatch):
 
     monkeypatch.setattr(daemon.subprocess, "run", _fail)
     assert daemon.main(["--island-id", "ok-island"]) == 1
+
+
 def test_run_passes_golog_env(monkeypatch):
     """#4066: GOLOG_* reaches ipfs CLI children; unrelated vars stay scrubbed."""
     monkeypatch.setenv("GOLOG_LOG_LEVEL", "debug")
@@ -309,6 +312,7 @@ def test_daemon_env_passes_golog(tmp_path, monkeypatch):
     monkeypatch.setenv("AITBC_DATA_DIR", str(tmp_path))
     monkeypatch.delenv("ISLAND_SWARM_KEY", raising=False)
     monkeypatch.setenv("ISLAND_IPFS_HUB", "true")
+    monkeypatch.setenv("ISLAND_IPFS_SWARM_PROBE", "0")  # no watchdog thread under test
     monkeypatch.setenv("GOLOG_LOG_LEVEL", "info")
     monkeypatch.setattr(daemon, "_init_repo", lambda r: r.mkdir(parents=True, exist_ok=True))
     monkeypatch.setattr(daemon, "_set_island_config", lambda *a, **k: None)
@@ -331,3 +335,191 @@ def test_daemon_env_passes_golog(tmp_path, monkeypatch):
     assert env.get("GOLOG_LOG_LEVEL") == "info"
     assert env.get("IPFS_FORCE_PNET") == "1"
     assert "AITBC_TEST_SECRET" not in env
+
+
+# ── #4473: directional bitswap wedge watchdog ──────────────────────────────
+
+
+def _proc(rc=0, out=""):
+    class _P:
+        returncode = rc
+        stdout = out
+        stderr = ""
+
+    return _P()
+
+
+def test_health_content_names_peer():
+    assert daemon._health_content("12D3KooWABC") == "aitbc-ipfs-health:12D3KooWABC"
+
+
+def test_health_cid_uses_only_hash_and_parses(tmp_path, monkeypatch):
+    calls = []
+
+    def fake_cli(repo, args, timeout, stdin_text=None):
+        calls.append((args, stdin_text))
+        return _proc(0, "QmHealthCid\n")
+
+    monkeypatch.setattr(daemon, "_ipfs_cli", fake_cli)
+    assert daemon._health_cid(tmp_path, "peer1") == "QmHealthCid"
+    args, stdin_text = calls[0]
+    assert "--only-hash" in args and "-Q" in args
+    assert stdin_text == "aitbc-ipfs-health:peer1"
+
+
+def test_health_cid_none_on_failure(tmp_path, monkeypatch):
+    monkeypatch.setattr(daemon, "_ipfs_cli", lambda *a, **k: _proc(1))
+    assert daemon._health_cid(tmp_path, "peer1") is None
+    monkeypatch.setattr(daemon, "_ipfs_cli", lambda *a, **k: None)
+    assert daemon._health_cid(tmp_path, "peer1") is None
+
+
+def test_swarm_peers_parses_multiaddrs(tmp_path, monkeypatch):
+    out = "/ip4/10.0.0.1/tcp/4002/p2p/12D3PeerA\n/ip4/10.0.0.2/tcp/4002/p2p/12D3PeerB\nnot-a-multiaddr-line\n"
+    monkeypatch.setattr(daemon, "_ipfs_cli", lambda *a, **k: _proc(0, out))
+    assert daemon._swarm_peers(tmp_path) == [
+        ("12D3PeerA", "/ip4/10.0.0.1/tcp/4002/p2p/12D3PeerA"),
+        ("12D3PeerB", "/ip4/10.0.0.2/tcp/4002/p2p/12D3PeerB"),
+    ]
+
+
+def test_peer_provides_matches_peer_id(tmp_path, monkeypatch):
+    monkeypatch.setattr(daemon, "_ipfs_cli", lambda *a, **k: _proc(0, "QmX <---> 12D3PeerA\n"))
+    assert daemon._peer_provides(tmp_path, "QmX", "12D3PeerA", 5) is True
+    assert daemon._peer_provides(tmp_path, "QmX", "12D3PeerB", 5) is False
+    monkeypatch.setattr(daemon, "_ipfs_cli", lambda *a, **k: None)
+    assert daemon._peer_provides(tmp_path, "QmX", "12D3PeerA", 5) is None
+
+
+def test_fetch_health_evicts_then_cats(tmp_path, monkeypatch):
+    calls = []
+
+    def fake_cli(repo, args, timeout, stdin_text=None):
+        calls.append(args)
+        if args[0] == "cat":
+            return _proc(0, "aitbc-ipfs-health:x")
+        return _proc(0)
+
+    monkeypatch.setattr(daemon, "_ipfs_cli", fake_cli)
+    assert daemon._fetch_health(tmp_path, "QmX", 5) is True
+    assert calls[0][:2] == ["block", "rm"] and calls[1][0] == "cat"
+
+
+def test_probe_peer_ok_skips_heal(tmp_path, monkeypatch):
+    monkeypatch.setattr(daemon, "_health_cid", lambda *a, **k: "QmX")
+    monkeypatch.setattr(daemon, "_fetch_health", lambda *a, **k: True)
+    monkeypatch.setattr(daemon, "_heal_conn", lambda *a, **k: pytest.fail("must not heal"))
+    assert daemon._probe_peer(tmp_path, "p1", "/ip4/1.1.1.1/tcp/1/p2p/p1", 5) == "ok"
+
+
+def test_probe_peer_unserved_does_not_bounce(tmp_path, monkeypatch):
+    """A peer that never pinned its health object (pre-#4473 build) must
+    not get its healthy conn bounced every interval."""
+    monkeypatch.setattr(daemon, "_health_cid", lambda *a, **k: "QmX")
+    monkeypatch.setattr(daemon, "_fetch_health", lambda *a, **k: False)
+    monkeypatch.setattr(daemon, "_peer_provides", lambda *a, **k: False)
+    monkeypatch.setattr(daemon, "_heal_conn", lambda *a, **k: pytest.fail("must not heal"))
+    assert daemon._probe_peer(tmp_path, "p1", "/ip4/1.1.1.1/tcp/1/p2p/p1", 5) == "unserved"
+
+
+def test_probe_peer_heals_and_recovers(tmp_path, monkeypatch):
+    heals = []
+    monkeypatch.setattr(daemon, "_health_cid", lambda *a, **k: "QmX")
+    monkeypatch.setattr(daemon, "_peer_provides", lambda *a, **k: True)
+    monkeypatch.setattr(daemon.time, "sleep", lambda s: None)
+    monkeypatch.setattr(daemon, "_heal_conn", lambda repo, addr: heals.append(addr))
+    monkeypatch.setattr(daemon, "_fetch_health", lambda *a, **k: len(heals) > 0)
+    assert daemon._probe_peer(tmp_path, "p1", "/ip4/1.1.1.1/tcp/1/p2p/p1", 5) == "healed"
+    assert heals == ["/ip4/1.1.1.1/tcp/1/p2p/p1"]
+
+
+def test_probe_peer_wedge_when_heal_fails(tmp_path, monkeypatch):
+    monkeypatch.setattr(daemon, "_health_cid", lambda *a, **k: "QmX")
+    monkeypatch.setattr(daemon, "_peer_provides", lambda *a, **k: True)
+    monkeypatch.setattr(daemon.time, "sleep", lambda s: None)
+    monkeypatch.setattr(daemon, "_heal_conn", lambda *a, **k: None)
+    monkeypatch.setattr(daemon, "_fetch_health", lambda *a, **k: False)
+    assert daemon._probe_peer(tmp_path, "p1", "/ip4/1.1.1.1/tcp/1/p2p/p1", 5) == "wedge"
+
+
+def test_probe_peer_unknown_providers_still_heals(tmp_path, monkeypatch):
+    """findprovs itself failing (None) must not be read as 'does not
+    provide' — a real wedge would be skipped forever."""
+    monkeypatch.setattr(daemon, "_health_cid", lambda *a, **k: "QmX")
+    monkeypatch.setattr(daemon, "_peer_provides", lambda *a, **k: None)
+    monkeypatch.setattr(daemon.time, "sleep", lambda s: None)
+    monkeypatch.setattr(daemon, "_fetch_health", lambda *a, **k: False)
+    monkeypatch.setattr(daemon, "_heal_conn", lambda *a, **k: None)
+    assert daemon._probe_peer(tmp_path, "p1", "/ip4/1.1.1.1/tcp/1/p2p/p1", 5) == "wedge"
+
+
+def test_probe_cycle_skips_self_and_counts_wedges(tmp_path, monkeypatch):
+    streak = {}
+    monkeypatch.setattr(
+        daemon,
+        "_swarm_peers",
+        lambda *a, **k: [
+            ("self", "/ip4/0.0.0.0/tcp/1/p2p/self"),
+            ("p1", "/ip4/1.1.1.1/tcp/1/p2p/p1"),
+        ],
+    )
+    seen = []
+    monkeypatch.setattr(daemon, "_probe_peer", lambda repo, pid, addr, t: seen.append(pid) or "wedge")
+    daemon._probe_cycle(tmp_path, "self", 5, streak)
+    assert seen == ["p1"]
+    assert streak == {"p1": 1}
+    daemon._probe_cycle(tmp_path, "self", 5, streak)
+    assert streak == {"p1": 2}
+
+
+def test_probe_cycle_clears_streak_on_recovery(tmp_path, monkeypatch):
+    streak = {"p1": 3}
+    monkeypatch.setattr(daemon, "_swarm_peers", lambda *a, **k: [("p1", "/ip4/1.1.1.1/tcp/1/p2p/p1")])
+    monkeypatch.setattr(daemon, "_probe_peer", lambda *a, **k: "ok")
+    daemon._probe_cycle(tmp_path, "self", 5, streak)
+    assert streak == {}
+
+
+def test_ensure_own_health_pin_adds_and_pins(tmp_path, monkeypatch):
+    calls = []
+
+    def fake_cli(repo, args, timeout, stdin_text=None):
+        calls.append(args)
+        if args[0] == "add":
+            return _proc(0, "QmOwn\n")
+        return _proc(0)
+
+    monkeypatch.setattr(daemon, "_ipfs_cli", fake_cli)
+    assert daemon._ensure_own_health_pin(tmp_path, "ownpeer") is True
+    assert calls[0][0] == "add" and calls[1] == ["pin", "add", "QmOwn"]
+
+
+def test_start_swarm_probe_disabled_by_env(monkeypatch):
+    monkeypatch.setenv("ISLAND_IPFS_SWARM_PROBE", "0")
+    started = []
+    monkeypatch.setattr(daemon.threading, "Thread", lambda **k: started.append(k))
+    daemon._start_swarm_probe(Path("/tmp/x"))
+    assert started == []
+
+
+def test_start_swarm_probe_spawns_daemon_thread(monkeypatch):
+    monkeypatch.delenv("ISLAND_IPFS_SWARM_PROBE", raising=False)
+    started = []
+
+    class _T:
+        def __init__(self, **kwargs):
+            started.append(kwargs)
+
+        def start(self):
+            pass
+
+    monkeypatch.setattr(daemon.threading, "Thread", _T)
+    daemon._start_swarm_probe(Path("/tmp/x"))
+    assert len(started) == 1 and started[0]["daemon"] is True
+
+
+def test_swarm_probe_loop_gives_up_without_api(tmp_path, monkeypatch):
+    monkeypatch.setattr(daemon, "_own_peer_id", lambda *a, **k: None)
+    monkeypatch.setattr(daemon.time, "sleep", lambda s: None)
+    # api_wait=0 -> deadline already passed -> immediate return
+    assert daemon._swarm_probe_loop(tmp_path, 1, 1, api_wait=0) is None
