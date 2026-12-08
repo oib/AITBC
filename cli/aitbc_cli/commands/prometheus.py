@@ -47,6 +47,23 @@ def _prometheus_url(ctx: click.Context, url: str | None) -> str:
     return DEFAULT_PROMETHEUS_URL
 
 
+# One shared client for the watch loop: the module-level httpx.get builds a
+# fresh Client (pool, TLS context, proxy resolution) per call and drops it
+# after one request — in the 15s watch cadence that construction churn was
+# the dominant allocator-fragmentation driver behind the watcher's monotone
+# RSS growth (#4487). A shared client is also just correct for a polling
+# loop. httpx sync Clients are thread-safe; the per-call timeout override
+# below is a documented request-level httpx feature.
+_SHARED_PROMETHEUS_CLIENT: httpx.Client | None = None
+
+
+def _shared_prometheus_client() -> httpx.Client:
+    global _SHARED_PROMETHEUS_CLIENT
+    if _SHARED_PROMETHEUS_CLIENT is None:
+        _SHARED_PROMETHEUS_CLIENT = httpx.Client()
+    return _SHARED_PROMETHEUS_CLIENT
+
+
 def _prometheus_get(url: str, path: str, params: dict[str, Any] | None = None, timeout: int = 10) -> dict[str, Any]:
     """Issue a GET against the Prometheus expression/admin API."""
     try:
@@ -55,7 +72,7 @@ def _prometheus_get(url: str, path: str, params: dict[str, Any] | None = None, t
         # watchdog even though "timeout=10" looked bounded. connect is capped
         # separately so a dead listener fails fast while a slow query still
         # gets the full read window.
-        response = httpx.get(
+        response = _shared_prometheus_client().get(
             f"{url}{path}",
             params=params,
             timeout=httpx.Timeout(
