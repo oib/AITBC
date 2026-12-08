@@ -34,6 +34,8 @@ ALERT_COUNTERS = (
     "sync_reorgs_total",
     "sync_divergence_rejected_total",
     "block_version_stamp_mismatch_total",
+    "bridge_finalizer_release_redrive_exhausted_total",
+    "bridge_finalizer_refunded_source_row_total",
 )
 
 
@@ -165,3 +167,12 @@ def test_reset_clears_drop_state() -> None:
     # After reset the full key space is available again.
     reg.increment("dropped")
     assert reg._counters["dropped"] == 1.0
+
+
+def test_refunded_source_row_counter_preseeded_at_import() -> None:
+    """#4474: BridgeFinalizerRefundedSourceRow reads this counter — it must
+    exist from process start or the first refunded source row is invisible
+    to increase()[15m] (the dead-rule-check flagged it fleet-wide)."""
+    from aitbc_chain.metrics import metrics_registry
+
+    assert "bridge_finalizer_refunded_source_row_total" in metrics_registry._counters
