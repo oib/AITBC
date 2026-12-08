@@ -219,6 +219,25 @@ def _pull_trigger(gap: int) -> str | None:
     return None
 
 
+def _preinitialise_daemon_metric_series() -> None:
+    """#4457: materialise lazily-labelled counter children THIS daemon
+    increments.
+
+    ``poa_broadcast_skipped_total`` is only incremented inside the node
+    daemon (``consensus/poa_ops.py``) and exported on :9009 — the rpc
+    app's lifespan call materialises the children on :8202 where nothing
+    ever increments them, so the first skipped broadcast per chain would
+    still be born at 1 and invisible to ``increase[5m]``. Best-effort:
+    metric pre-init must never block startup.
+    """
+    try:
+        from .metrics import preinitialise_broadcast_skip_series
+
+        preinitialise_broadcast_skip_series()
+    except Exception as e:  # noqa: BLE001
+        logger.warning("Failed to pre-initialise daemon metric series: %s", e)
+
+
 class BlockchainNode:
     def __init__(self) -> None:
         self._stop_event = asyncio.Event()
@@ -532,6 +551,10 @@ class BlockchainNode:
 
         if getattr(settings, "db_integrity_check_enabled", True):
             self._task_registry.create_task(functools.partial(self._db_integrity_sweep, chains), name="db_integrity_sweep")
+        # #4457: this daemon is the only process that increments
+        # poa_broadcast_skipped_total — its :9009 exporter needs the
+        # chain_id children at 0 before the first skip event.
+        _preinitialise_daemon_metric_series()
         if getattr(settings, "node_metrics_snapshot_enabled", True):
             from .node_metrics_snapshot import snapshot_loop
 
