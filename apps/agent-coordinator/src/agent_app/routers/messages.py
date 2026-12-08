@@ -400,33 +400,65 @@ async def _verify_and_gate_signature(req: SendMessageRequest, message_id: str) -
     return signature_status
 
 
+def _stamp_task_escrow_evidence(
+    entry: Any, req: SendMessageRequest, content: dict[str, Any], message_id: str, now: float
+) -> None:
+    """Stamp the verified party-bound evidence keys for one task envelope."""
+    if req.message_type == "task_result":
+        if content.get("status") == "success":
+            entry.metadata.setdefault("result_delivered_at", now)
+            entry.metadata["result_delivered_message_id"] = message_id
+    elif req.message_type == "task_quote":
+        price = content.get("price")
+        if price not in (None, ""):
+            entry.metadata["provider_quote_price"] = str(price)
+            entry.metadata["provider_quote_offer_id"] = str(content.get("offer_id") or "")
+            entry.metadata["provider_quote_message_id"] = message_id
+    elif req.message_type == "task_accept":
+        price = entry.metadata.get("provider_quote_price")
+        quoted_offer = str(entry.metadata.get("provider_quote_offer_id") or "")
+        accepted_offer = str(content.get("offer_id") or "")
+        if price and (not accepted_offer or not quoted_offer or accepted_offer == quoted_offer):
+            entry.metadata["accepted_quote_price"] = str(price)
+            entry.metadata["accepted_quote_message_id"] = message_id
+    else:
+        job_tx_hash = content.get("job_tx_hash")
+        if isinstance(job_tx_hash, str) and job_tx_hash:
+            entry.metadata["attestation_claimed_job_tx_hash"] = job_tx_hash
+            entry.metadata["attestation_claimed_at"] = now
+            attested_result_hash = content.get("result_hash")
+            if attested_result_hash:
+                entry.metadata["attestation_claimed_result_hash"] = str(attested_result_hash)
+
+
 def _note_task_escrow_evidence(req: SendMessageRequest, message_id: str, signature_status: str | None) -> None:
     """#3085: stamp delivery/attestation evidence on the task's escrow row.
 
     The paid-delegation protocol transits this endpoint, so the coordinator
-    observes ``task_result``/``task_attest`` envelopes even after the
-    provider executor's volatile quote state is pruned. ``result_delivered_at``
-    feeds the never-attest unpaid-work flag when the escrow expires;
+    observes ``task_quote``/``task_accept``/``task_result``/``task_attest``
+    envelopes even after the provider executor's volatile quote state is
+    pruned. The provider-signed quote plus buyer-signed accept pair is price
+    evidence for the agreed quote (#4480). ``result_delivered_at`` feeds the
+    never-attest unpaid-work flag when the escrow expires;
     ``attestation_claimed_*`` records the buyer's *unverified* claim of a
-    ``job_tx_hash`` for audit only — message content is never proof, so these
-    keys deliberately do NOT share the ``attestation_job_tx_hash`` name that
-    only on-chain-verified paths (the release sweep, the admin settle
-    endpoint) stamp. Every release path re-verifies the hash on-chain
-    regardless, so a forged message can only ever fail verification, never
-    move funds — and can never suppress the unpaid-work flag. Best-effort:
-    never fails the send.
+    ``job_tx_hash`` for audit only — that claim is never proof of chain
+    state, so these keys deliberately do NOT share the
+    ``attestation_job_tx_hash`` name that only on-chain-verified paths (the
+    release sweep, the admin settle endpoint) stamp. Every release path
+    re-verifies the hash on-chain regardless, so a forged message can only
+    ever fail verification, never move funds — and can never suppress the
+    unpaid-work flag. Best-effort: never fails the send.
 
-    #3435: evidence is stamped ONLY for a ``verified`` envelope whose
-    signer is the escrow's bound party — ``entry.agent`` for
-    ``task_result`` (the provider's delivery claim) and ``entry.requester``
-    for ``task_attest`` (the buyer's attestation claim). Unsigned or
-    unverifiable envelopes — including everything sent while signature
-    mode is ``disabled``/``advisory`` — are ignored: any registered agent
-    who knows a task_id could otherwise plant ``result_delivered_at`` to
-    forge an UNPAID-WORK-RISK flag or overwrite the buyer's
-    ``attestation_claimed_*`` audit trail.
+    #3435/#4480: evidence is stamped ONLY for a ``verified`` envelope whose
+    signer is the escrow's bound party — ``entry.agent`` for provider
+    ``task_quote``/``task_result`` and ``entry.requester`` for buyer
+    ``task_accept``/``task_attest``. Unsigned or unverifiable envelopes —
+    including everything sent while signature mode is
+    ``disabled``/``advisory`` — are ignored: any registered agent who knows
+    a task_id could otherwise plant evidence or overwrite the buyer's audit
+    trail.
     """
-    if req.message_type not in ("task_result", "task_attest"):
+    if req.message_type not in ("task_result", "task_attest", "task_quote", "task_accept"):
         return
     if signature_status != "verified" or not req.signer:
         return
@@ -436,19 +468,7 @@ def _note_task_escrow_evidence(req: SendMessageRequest, message_id: str, signatu
         return
     content = req.content if isinstance(req.content, dict) else {}
     try:
-        now = time.time()
-        if req.message_type == "task_result":
-            if content.get("status") == "success":
-                entry.metadata.setdefault("result_delivered_at", now)
-                entry.metadata["result_delivered_message_id"] = message_id
-        else:
-            job_tx_hash = content.get("job_tx_hash")
-            if isinstance(job_tx_hash, str) and job_tx_hash:
-                entry.metadata["attestation_claimed_job_tx_hash"] = job_tx_hash
-                entry.metadata["attestation_claimed_at"] = now
-                attested_result_hash = content.get("result_hash")
-                if attested_result_hash:
-                    entry.metadata["attestation_claimed_result_hash"] = str(attested_result_hash)
+        _stamp_task_escrow_evidence(entry, req, content, message_id, time.time())
         escrow.persist_entry(entry)
     # evidence stamping is best-effort, never fails the send
     except Exception:  # noqa: BLE001
@@ -458,12 +478,12 @@ def _note_task_escrow_evidence(req: SendMessageRequest, message_id: str, signatu
 def _bound_escrow_entry(req: SendMessageRequest) -> Any:
     """The LOCKED escrow entry this envelope may stamp evidence on, or None.
 
-    #3435: resolves ``content.task_id`` to the escrow row and requires the
-    verified envelope's signer to be the escrow's bound party —
-    ``entry.agent`` for ``task_result`` (the provider's delivery claim) and
-    ``entry.requester`` for ``task_attest`` (the buyer's attestation claim).
-    Anything else — unknown task, terminal escrow, wrong signer — returns
-    None so no evidence key is touched.
+    #3435/#4480: resolves ``content.task_id`` to the escrow row and requires
+    the verified envelope's signer to be the escrow's bound party —
+    ``entry.agent`` for provider quote/result envelopes and
+    ``entry.requester`` for buyer accept/attestation envelopes. Anything
+    else — unknown task, terminal escrow, wrong signer — returns None so no
+    evidence key is touched.
     """
     if state.payment_escrow is None:
         return None
@@ -477,7 +497,7 @@ def _bound_escrow_entry(req: SendMessageRequest) -> Any:
         entry = state.payment_escrow.get_escrow_for_task(task_id)
         if entry is None or entry.status != EscrowStatus.LOCKED:
             return None
-        bound_party = entry.agent if req.message_type == "task_result" else entry.requester
+        bound_party = entry.agent if req.message_type in {"task_result", "task_quote"} else entry.requester
         if canonical_address(req.signer or "") != canonical_address(bound_party):
             return None
         return entry
