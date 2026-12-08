@@ -269,10 +269,12 @@ def test_offer_list_status_all_is_not_a_filter(runner, monkeypatch, router):
     """`market offer-list --status all` keeps every status for this provider."""
     _patch_market_list(monkeypatch, router)
     monkeypatch.setattr(offers_mod, "get_market_wallet", lambda *a, **kw: (_WALLET, None, "test"))
-    router.get_routes["/v1/market/offers"] = [
-        {"offer_id": "o-active", "provider_address": _WALLET, "service_type": "whisper", "status": "active"},
-        {"offer_id": "o-inactive", "provider_address": _WALLET, "service_type": "whisper", "status": "inactive"},
-    ]
+    router.get_routes["/v1/market/offer"] = {
+        "offers": [
+            {"offer_id": "o-active", "provider_address": _WALLET, "service_type": "whisper", "status": "active"},
+            {"offer_id": "o-inactive", "provider_address": _WALLET, "service_type": "whisper", "status": "inactive"},
+        ]
+    }
 
     result = runner.invoke(market, ["offer-list", "--status", "all", "--output", "json"], obj={"output_format": "json"})
 
