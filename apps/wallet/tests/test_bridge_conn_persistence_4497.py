@@ -102,3 +102,46 @@ def test_cache_is_bounded_and_eviction_really_closes(isolated_db, tmp_path):
         conns[0].execute("SELECT 1")
     # the freshest is alive
     assert conns[-1].execute("SELECT 1").fetchone() == (1,)
+
+
+def test_close_restores_legacy_isolation_after_autocommit_poison(isolated_db):
+    """The third-respin validator defect: insert_sell_quote_capped sets
+    isolation_level=None on the shared connection. close() must reset it so
+    the next user gets legacy implicit-transaction semantics — otherwise DML
+    autocommits silently and rollback-on-close has nothing to roll back."""
+    conn = bridge_db._connect_db()
+    conn.execute("CREATE TABLE iso (x INTEGER)")
+    conn.commit()
+    # simulate the sell helper: autocommit + explicit transaction control
+    conn.isolation_level = None
+    conn.execute("BEGIN IMMEDIATE")
+    conn.execute("INSERT INTO iso VALUES (1)")
+    conn.execute("COMMIT")
+    conn.close()  # end-of-use — must reset factory state
+    again = bridge_db._connect_db()
+    assert again is conn
+    assert again.isolation_level == "", again.isolation_level
+    # legacy semantics actually govern the next write: an uncommitted DML
+    # opens an implicit transaction and is rolled back on close
+    again.execute("INSERT INTO iso VALUES (2)")
+    assert again.in_transaction  # implicit transaction — impossible in autocommit
+    again.close()
+    assert again.execute("SELECT COUNT(*) FROM iso WHERE x = 2").fetchone() == (0,)
+    assert again.execute("SELECT COUNT(*) FROM iso WHERE x = 1").fetchone() == (1,)
+
+
+def test_close_restores_row_factory(isolated_db):
+    """Same poisoning class: a caller mutating row_factory must not pass it
+    to the next user — fresh transient connections always returned tuples."""
+    import sqlite3 as _s
+
+    conn = bridge_db._connect_db()
+    conn.execute("CREATE TABLE rf (x INTEGER)")
+    conn.commit()
+    conn.row_factory = _s.Row
+    conn.close()
+    again = bridge_db._connect_db()
+    assert again is conn
+    assert again.row_factory is None
+    row = again.execute("SELECT 1 AS x").fetchone()
+    assert isinstance(row, tuple)

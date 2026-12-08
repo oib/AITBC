@@ -225,6 +225,21 @@ class _PersistentConn(sqlite3.Connection):
     unaffected (it is already durable); only the error path changes back
     to the old semantics.
 
+    ``close()`` also restores the factory-default connection state —
+    ``isolation_level`` back to legacy ``""`` and ``row_factory`` back to
+    ``None`` (plain tuples). In the transient world every helper opened a
+    fresh connection, so a caller mutating these attributes could never
+    affect anyone else; on a shared cached connection the mutation would
+    otherwise be inherited by the next user. The concrete case is
+    ``insert_sell_quote_capped`` setting ``isolation_level = None`` for
+    explicit BEGIN/COMMIT control: without the reset, subsequent legacy
+    DML on the cached connection never opens an implicit transaction, so
+    there is nothing for commit/rollback semantics to govern — silent
+    autocommit where the caller expects transactional behaviour (the
+    validator's third-respin isolation-poisoning reproduction). Resetting
+    at end-of-use keeps every checkout indistinguishable from a fresh
+    open, which is exactly the transient-world invariant.
+
     Descriptor lifetime is bounded by the LRU cache below: eviction calls
     the REAL close (base-class method), so throwaway-path test suites and
     any path diversity cannot accumulate fds without limit — the validator's
@@ -234,6 +249,11 @@ class _PersistentConn(sqlite3.Connection):
     def close(self) -> None:
         if self.in_transaction:
             self.rollback()
+        # "" is the genuine fresh-connection default in python 3.13 (verified:
+        # sqlite3.connect(':memory:').isolation_level == '') — typeshed types
+        # the attribute narrower than the runtime reality.
+        self.isolation_level = ""  # type: ignore[assignment]
+        self.row_factory = None
 
     def _really_close(self) -> None:
         """The genuine close — eviction/thread-teardown path only."""
