@@ -197,6 +197,34 @@ class TestServerSideAttestationRelease:
         assert rpc.release_calls[0]["amount_units"] == 100
         assert entry.status == EscrowStatus.RELEASED
 
+    def test_quote_priced_attestation_releases_quote_not_lock(self, env):
+        """#4480 repro: max-price lock, lower accepted quote, honest attestation."""
+        escrow, rpc = env
+        rpc.rows = [_attestation_row("t-quote", actual_cost="0.02")]
+        entry = _locked(escrow, "t-quote", amount=ait_to_units("0.03"))
+        entry.metadata["accepted_quote_price"] = "0.02"
+        escrow.persist_entry(entry)
+
+        _attestation_release_pass(escrow)
+
+        assert rpc.release_calls[0]["amount_units"] == ait_to_units("0.02")
+        assert entry.status == EscrowStatus.RELEASED
+        assert "unpaid_work_review" not in entry.metadata
+
+    def test_under_attested_accepted_quote_still_holds_for_review(self, env):
+        """The quote, not the max lock, is the agreed price the buyer must cover."""
+        escrow, rpc = env
+        rpc.rows = [_attestation_row("t-quote-low", actual_cost="0.01")]
+        entry = _locked(escrow, "t-quote-low", amount=ait_to_units("0.03"))
+        entry.metadata["accepted_quote_price"] = "0.02"
+        escrow.persist_entry(entry)
+
+        _attestation_release_pass(escrow)
+
+        assert rpc.release_calls == []
+        assert entry.status == EscrowStatus.LOCKED
+        assert entry.metadata["unpaid_work_review"] == "attested_below_agreed_price"
+
     def test_newest_attestation_wins(self, env):
         escrow, rpc = env
         older = _attestation_row("t-multi", tx_hash="0x" + "01" * 32, actual_cost="0.5")

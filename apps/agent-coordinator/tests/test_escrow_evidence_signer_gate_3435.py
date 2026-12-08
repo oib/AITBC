@@ -90,6 +90,26 @@ class TestSignerGate:
         )
         assert entry.metadata["attestation_claimed_job_tx_hash"] == "0x" + "ab" * 32
 
+    def test_quote_and_accept_stamp_accepted_price(self, escrow, monkeypatch):
+        entry = _locked(escrow, "t-quote-evidence")
+        persists = []
+        monkeypatch.setattr(escrow, "persist_entry", lambda row: persists.append(row))
+        _note_task_escrow_evidence(
+            _req("task_quote", "t-quote-evidence", signer=PROVIDER, price="0.02", offer_id="offer-1"), "mq", "verified"
+        )
+        assert entry.metadata["provider_quote_price"] == "0.02"
+        assert "accepted_quote_price" not in entry.metadata
+        _note_task_escrow_evidence(_req("task_accept", "t-quote-evidence", signer=BUYER, offer_id="offer-1"), "ma", "verified")
+        assert entry.metadata["accepted_quote_price"] == "0.02"
+        assert persists
+
+    def test_wrong_signers_cannot_stamp_quote_evidence(self, escrow):
+        entry = _locked(escrow, "t-quote-wrong")
+        _note_task_escrow_evidence(_req("task_quote", "t-quote-wrong", signer=BUYER, price="0.02"), "mq", "verified")
+        _note_task_escrow_evidence(_req("task_accept", "t-quote-wrong", signer=PROVIDER), "ma", "verified")
+        assert "provider_quote_price" not in entry.metadata
+        assert "accepted_quote_price" not in entry.metadata
+
     def test_provider_verified_result_still_stamps(self, escrow):
         entry = _locked(escrow, "t-res-ok")
         _note_task_escrow_evidence(_req("task_result", "t-res-ok", signer=PROVIDER, status="success"), "m4", "verified")

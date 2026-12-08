@@ -400,6 +400,28 @@ def _lock_seal_position(client: Any, entry: Any) -> tuple[tuple[int, int] | None
 _ATTESTATION_CLIENT_UNSET = object()
 
 
+def _entry_agreed_units(entry: Any) -> int:
+    """Agreed price in chain units for a paid task, capped by its escrow lock.
+
+    Quote-negotiated tasks lock the buyer's max price, not the provider's
+    accepted quote. A buyer-signed ``task_accept`` observed by the coordinator
+    records the provider-signed quote in metadata; without that durable proof
+    the old lock amount remains the conservative agreed-price ceiling.
+    """
+    raw = (entry.metadata or {}).get("accepted_quote_price")
+    if raw in (None, ""):
+        return int(entry.amount)
+    try:
+        from decimal import Decimal
+
+        from aitbc.utils.units import ait_to_units
+
+        units = int(ait_to_units(Decimal(str(raw))))
+    except (ArithmeticError, ValueError, TypeError):
+        return int(entry.amount)
+    return max(0, min(units, int(entry.amount)))
+
+
 def _attestation_release_pass(
     mgr: Any, *, only_entries: list[Any] | None = None, client: Any = _ATTESTATION_CLIENT_UNSET
 ) -> AttestationPassResult:
@@ -503,8 +525,9 @@ def _attestation_release_entry(
         # expire path may refund on.
         return
     found[entry.task_id] = attestation.tx_hash
-    # #3393: entry.amount is the price locked at escrow creation — the only
-    # durable agreed price. A sealed attestation whose actual_cost falls
+    # #3393/#4480: the agreed price is the accepted provider quote when
+    # the coordinator durably observed one; otherwise the lock amount is the
+    # conservative fallback. A sealed attestation whose actual_cost falls
     # below it is the buyer's post-delivery word unilaterally cutting the
     # provider's pay, and no provider consent exists on this path (the
     # provider's signed amount_units only arrives via /complete, which
@@ -514,7 +537,8 @@ def _attestation_release_entry(
     # LOCKED — still in ``found``, so never refunded — and is flagged for
     # the operator settle path, which can release the agreed amount or the
     # provider can still /complete with an explicit consented amount_units.
-    if attestation.attested_units < entry.amount:
+    agreed_units = _entry_agreed_units(entry)
+    if attestation.attested_units < agreed_units:
         entry.metadata["attestation_job_tx_hash"] = attestation.tx_hash
         entry.metadata["unpaid_work_review"] = "attested_below_agreed_price"
         entry.metadata["attested_units"] = str(attestation.attested_units)
@@ -526,10 +550,10 @@ def _attestation_release_entry(
             entry.escrow_id,
             entry.task_id,
             attestation.attested_units,
-            entry.amount,
+            agreed_units,
         )
         return
-    billed_units = min(attestation.attested_units, entry.amount)
+    billed_units = min(attestation.attested_units, agreed_units)
     if billed_units <= 0:
         return
     try:
