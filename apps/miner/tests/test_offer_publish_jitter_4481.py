@@ -83,8 +83,8 @@ async def test_offer_publish_reschedule_carries_jitter(monkeypatch):
     monkeypatch.setattr(production_miner, "OFFER_PUBLISH_INTERVAL", 100.0)
     monkeypatch.setattr(production_miner, "OFFER_PUBLISH_JITTER", 30.0)
     monkeypatch.setattr(production_miner.random, "uniform", lambda a, b: 30.0)
-    monkeypatch.setattr(production_miner, "send_heartbeat", lambda: None)
-    monkeypatch.setattr(production_miner, "send_pool_hub_heartbeat", lambda: "ok")
+    monkeypatch.setattr(production_miner, "send_heartbeat", lambda *a: None)
+    monkeypatch.setattr(production_miner, "send_pool_hub_heartbeat", lambda *a: "ok")
     cycle = AsyncMock(return_value=True)
     monkeypatch.setattr(production_miner, "offer_publish_cycle", cycle)
 
@@ -103,8 +103,8 @@ async def test_offer_publish_jittered_timestamp_suppresses_next_fire(monkeypatch
     monkeypatch.setattr(production_miner, "OFFER_PUBLISH_INTERVAL", 100.0)
     monkeypatch.setattr(production_miner, "OFFER_PUBLISH_JITTER", 30.0)
     monkeypatch.setattr(production_miner.random, "uniform", lambda a, b: 30.0)
-    monkeypatch.setattr(production_miner, "send_heartbeat", lambda: None)
-    monkeypatch.setattr(production_miner, "send_pool_hub_heartbeat", lambda: "ok")
+    monkeypatch.setattr(production_miner, "send_heartbeat", lambda *a: None)
+    monkeypatch.setattr(production_miner, "send_pool_hub_heartbeat", lambda *a: "ok")
     cycle = AsyncMock(return_value=True)
     monkeypatch.setattr(production_miner, "offer_publish_cycle", cycle)
 
@@ -126,8 +126,8 @@ async def test_offer_publish_not_due_before_interval(monkeypatch):
     until interval + jitter has elapsed."""
     monkeypatch.setattr(production_miner, "OFFER_PUBLISH_INTERVAL", 100.0)
     monkeypatch.setattr(production_miner, "OFFER_PUBLISH_JITTER", 30.0)
-    monkeypatch.setattr(production_miner, "send_heartbeat", lambda: None)
-    monkeypatch.setattr(production_miner, "send_pool_hub_heartbeat", lambda: "ok")
+    monkeypatch.setattr(production_miner, "send_heartbeat", lambda *a: None)
+    monkeypatch.setattr(production_miner, "send_pool_hub_heartbeat", lambda *a: "ok")
     cycle = AsyncMock(return_value=True)
     monkeypatch.setattr(production_miner, "offer_publish_cycle", cycle)
 
