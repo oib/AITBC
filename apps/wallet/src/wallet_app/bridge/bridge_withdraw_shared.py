@@ -162,7 +162,7 @@ class PollLogDedup:
     def __init__(self, log: Any, *, interval_seconds: float = 900.0) -> None:
         self._log = log
         self._interval = interval_seconds
-        self._state: dict[str, tuple[float, int]] = {}
+        self._state: dict[tuple[str, str], tuple[float, int]] = {}
 
     @classmethod
     def ensure(cls, dedup: PollLogDedup | None, log: Any) -> PollLogDedup:
@@ -176,13 +176,35 @@ class PollLogDedup:
     def error(self, msg: str, *args: Any) -> None:
         self._emit("error", msg, args)
 
+    # State is keyed on rendered messages, so a chatty-but-volatile failure
+    # stream would grow the dict without bound — cap it. Entries older than
+    # the window only carry their suppressed count; evicting them loses at
+    # most that annotation, never an emission.
+    _STATE_CAP = 512
+
     def _emit(self, level: str, msg: str, args: tuple[Any, ...]) -> None:
         now = time.monotonic()
-        last, suppressed = self._state.get(msg, (0.0, 0))
-        if last and now - last < self._interval:
-            self._state[msg] = (last, suppressed + 1)
+        # Render exactly like logging does — the rendered text is the identity
+        # of the failure. Unformattable messages emit without dedup rather
+        # than risk being lost.
+        try:
+            rendered = msg % args if args else msg
+        except Exception:  # noqa: BLE001
+            getattr(self._log, level)(msg, *args)
             return
-        self._state[msg] = (now, 0)
+        key = (level, rendered)
+        if len(self._state) >= self._STATE_CAP:
+            self._state = {k: v for k, v in self._state.items() if now - v[0] < self._interval}
+            if len(self._state) >= self._STATE_CAP:
+                # A volatile stream fills the cap inside one window — evict the
+                # oldest quarter. Loss is bounded to suppressed-count annotations.
+                ordered = sorted(self._state.items(), key=lambda kv: kv[1][0])
+                self._state = dict(ordered[len(ordered) // 4 :])
+        last, suppressed = self._state.get(key, (0.0, 0))
+        if last and now - last < self._interval:
+            self._state[key] = (last, suppressed + 1)
+            return
+        self._state[key] = (now, 0)
         suffix = f" (+{suppressed} identical repeats suppressed)" if suppressed else ""
         getattr(self._log, level)(msg + suffix, *args)
 
