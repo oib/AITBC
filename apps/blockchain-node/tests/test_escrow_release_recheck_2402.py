@@ -13,7 +13,6 @@ from decimal import Decimal
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
-from fastapi import HTTPException
 
 from aitbc_chain.contracts.escrow import EscrowState
 from aitbc_chain.rpc import escrow_routes as er
@@ -65,12 +64,14 @@ async def _settle_with_submit_result(submit_result, recheck_result, seal_state="
 async def test_lost_submit_response_finds_in_flight_release():
     """Submit returns None but the tx is in mempool: adopt it, do not 502.
 
-    #3502: an adopted *pending* hash is not yet settlement — the route
-    answers 425 so the caller retries; the retry's dedup then finds the
-    leg sealed and marks it."""
-    with pytest.raises(HTTPException) as excinfo:
-        await _settle_with_submit_result(None, "0xpending-release", seal_state="pending")
-    assert excinfo.value.status_code == 425
+    #3502+#4491: an adopted *pending* hash is not yet settlement — the route
+    answers with the truthful inflight payload (the endpoint emits 202);
+    the retry's dedup then finds the leg sealed and marks it."""
+    result, _mgr, _recheck = await _settle_with_submit_result(None, "0xpending-release", seal_state="pending")
+    assert result["inflight"] is True
+    assert result["success"] is False
+    assert result["tx_hash"] == "0xpending-release"
+    assert result["settlement_status"] == "inflight"
 
 
 @pytest.mark.asyncio

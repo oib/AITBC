@@ -330,7 +330,12 @@ class IpfsRentalSweeper:
                 if isinstance(tx_hash, str) and tx_hash:
                     return tx_hash, "released"
                 return await self._adopt_sealed_verdict(job_id)
-            logger.warning("Escrow release for %s was not successful: %s", job_id, result)
+            if result and result.get("inflight"):
+                # #4491: admitted-but-unsealed is not a failure — the next
+                # pass re-drives and dedup adopts the same in-flight hash.
+                logger.info("Escrow release for %s in flight (tx %s); re-driving next pass", job_id, result.get("tx_hash"))
+            else:
+                logger.warning("Escrow release for %s was not successful: %s", job_id, result)
         except _OPS_ERRORS as e:
             logger.error("Failed to release escrow %s: %s", job_id, e)
         return None
