@@ -6,6 +6,7 @@ SQLite database for tracking ETH deposits and AIT minting operations.
 import logging
 import os
 import sqlite3
+import threading
 from decimal import Decimal
 from typing import TYPE_CHECKING, Any
 
@@ -203,16 +204,58 @@ def _money_str(value: Decimal | float | str | None) -> str:
 # contention surfaced as "database is locked" far earlier than intended
 # (#1559). busy_timeout is per-connection; journal_mode is persistent but
 # re-asserting it on an already-WAL file is a no-op read.
-def _connect_db(path: str | None = None) -> sqlite3.Connection:
-    """Open a bridge DB connection with Decimal conversion enabled."""
+class _PersistentConn(sqlite3.Connection):
+    """A sqlite3.Connection whose ``close()`` is a no-op (#4497).
+
+    In WAL mode the transient open/write/close cycle is itself the write
+    amplifier — closing the last connection to the database attempts a
+    checkpoint, and every fresh open rebuilds wal-index (shm) state, so
+    the per-poll helper calls dirtied shm pages and fed WAL/checkpoint
+    write volume even when no row content changed (the validator's strace:
+    80 openings/75s, 704 shm-page writes). Every helper body in this module
+    family already ends in ``conn.close()``; caching one connection per
+    thread per path and making close a no-op converts those call sites
+    without touching them. Subclassing (not a proxy) keeps the type
+    contract exact for the internal helpers annotated on Connection.
+    """
+
+    def close(self) -> None:
+        pass  # persistent — per-use close is a no-op by design
+
+
+# Thread-local cache: asyncio monitor loops share one connection per thread
+# per database path, and FastAPI's sync-endpoint threadpool threads each get
+# their own (bounded by the pool). check_same_thread stays satisfied because
+# no connection ever crosses threads. WAL readers/writers coexist across
+# processes, so holding connections open does not lock out the
+# bridge-monitor service — and intra-process interleaving is impossible for
+# the synchronous helpers (no await can land mid-call).
+_thread_local = threading.local()
+
+
+def _connect_db(path: str | None = None) -> _PersistentConn:
+    """Open the thread's persistent bridge DB connection (Decimal-enabled).
+
+    #4497: one long-lived connection per thread per path — see
+    _PersistentConn for why the transient cycle was the amplifier.
+    """
+    key = path or DB_PATH
+    cache: dict[str, _PersistentConn] = getattr(_thread_local, "bridge_conns", None) or {}
+    if not cache:
+        _thread_local.bridge_conns = cache
+    cached = cache.get(key)
+    if cached is not None:
+        return cached
     conn = sqlite3.connect(
-        path or DB_PATH,
+        key,
         detect_types=sqlite3.PARSE_DECLTYPES,
         timeout=30,
+        factory=_PersistentConn,
     )
     conn.execute("PRAGMA journal_mode=WAL")
     conn.execute("PRAGMA synchronous=NORMAL")
     conn.execute("PRAGMA busy_timeout=30000")
+    cache[key] = conn
     return conn
 
 
