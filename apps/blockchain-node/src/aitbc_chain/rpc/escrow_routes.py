@@ -15,7 +15,7 @@ from datetime import UTC, datetime
 from decimal import Decimal, InvalidOperation
 from typing import Any
 
-from fastapi import APIRouter, Depends, HTTPException, Security as Security, status as status
+from fastapi import APIRouter, Depends, HTTPException, Response, Security as Security, status as status
 from fastapi.security import APIKeyHeader
 from sqlalchemy.exc import SQLAlchemyError as SQLAlchemyError
 from starlette.concurrency import run_in_threadpool
@@ -894,12 +894,19 @@ async def create_escrow(body: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+def _mark_inflight_response_status(result: dict[str, Any], response: Response) -> None:
+    """#4491: an admitted-but-unsealed release leg is reported with the truthful
+    202 Accepted — the mutation is in flight exactly once — not a 4xx failure."""
+    if result.get("inflight"):
+        response.status_code = 202
+
+
 @router.post(
     "/escrow/{job_id}/release",
     summary="Release escrow to provider",
     dependencies=[Depends(verify_rpc_fleet_peer_key), Depends(verify_rpc_settlement_key)],
 )
-async def release_escrow(job_id: str, request: dict[str, Any]) -> dict[str, Any]:
+async def release_escrow(job_id: str, request: dict[str, Any], response: Response) -> dict[str, Any]:
     """Release locked funds to the provider after job completion.
     Accepts optional job_tx_hash as proof of work reference."""
     mgr = get_escrow_manager()
@@ -964,7 +971,9 @@ async def release_escrow(job_id: str, request: dict[str, Any]) -> dict[str, Any]
             # so the guard is what keeps a sweeper demote + coordinator retry from
             # replaying the v2 dead-set without an operator go.
             await _refuse_v2_lock(job_id)
-            return await _release_settle_locked(mgr, job_id, request, requested_amount, plan, txn)
+            result = await _release_settle_locked(mgr, job_id, request, requested_amount, plan, txn)
+            _mark_inflight_response_status(result, response)
+            return result
     except EscrowBusy:
         raise _escrow_busy(job_id) from None
 

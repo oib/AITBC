@@ -370,6 +370,35 @@ def _release_unsettled_result(
     }
 
 
+def _release_inflight_result(contract_id: str, job_id: str, tx_hash: str, leg_amount: _er.Decimal) -> dict[str, _er.Any]:
+    """Report a release leg that was admitted but has not sealed yet (#4491).
+
+    This is deliberately NOT a success payload: the row is unmarked, nothing
+    is settled, and callers must not record the release as done — but it is
+    not a failure either: the mutation is in flight exactly once, and a
+    retry dedups to the same hash rather than double-submitting. The route
+    surfaces it as 202 Accepted; ``success`` stays false so a consumer that
+    predates the inflight contract fails safe into its old retry path
+    instead of marking a dead tx as settled.
+    """
+    return {
+        "success": False,
+        "inflight": True,
+        "contract_id": contract_id,
+        "job_id": job_id,
+        "message": "escrow release leg submitted and admitted; settlement pending seal",
+        "released_amount": "0",
+        "refunded_amount": "0",
+        "refund_tx_hash": None,
+        "tx_hash": tx_hash,
+        "leg_amount": str(leg_amount),
+        "settlement_status": "inflight",
+        "released_at": None,
+        "reinvest_amount": "0",
+        "reinvest_stake_id": None,
+    }
+
+
 def _release_reinvest(
     request: dict[str, _er.Any], provider_addr: str, released_amount: _er.Decimal, job_id: str
 ) -> tuple[str | None, _er.Decimal]:
@@ -519,8 +548,9 @@ async def _release_seal_gate(tx_hash: str, job_id: str) -> str:
     not settlement — a tx the apply side rejects (the obligation bound, a
     lost race) must never leave ``released``/``release_tx_hash`` pointing
     at a dead hash. ``unsettled`` means the leg is provably dead; a
-    still-pending leg raises 425 (the unsealed-lock gate's retry contract —
-    callers defer and re-drive, and the dedup lookups adopt the in-flight
+    still-pending leg reports ``pending`` so the caller answers with the
+    truthful inflight result (#4491 — the mutation is admitted; a 4xx
+    rejection would be a lie, and the dedup lookups adopt the in-flight
     hash on the retry); an unavailable probe raises 503 so an outage is
     never mistaken for "not sealed".
     """
@@ -534,11 +564,10 @@ async def _release_seal_gate(tx_hash: str, job_id: str) -> str:
     if seal_state in ("rejected", "absent"):
         return "unsettled"
     if seal_state != "sealed":
-        raise _er.HTTPException(
-            status_code=425,
-            detail="escrow release leg submitted but not yet sealed; retry",
-            headers={"Retry-After": "5"},
-        )
+        # #4491: a submitted-but-unsealed leg is not a rejection — the tx was
+        # admitted and seals shortly. The caller gets the truthful inflight
+        # result (202) instead of a 4xx failure signal.
+        return "pending"
     return "mark"
 
 
@@ -604,8 +633,11 @@ async def _release_settle_locked_impl(
     # pointing at a dead hash. 425 shares the unsealed-lock gate's retry
     # contract: callers defer and re-drive, and the dedup lookups adopt
     # the in-flight hash on the retry.
-    if await _release_seal_gate(tx_hash, job_id) == "unsettled":
+    seal_gate = await _release_seal_gate(tx_hash, job_id)
+    if seal_gate == "unsettled":
         return _release_unsettled_result(mgr, contract_id, job_id, provider_addr, leg_amount)
+    if seal_gate == "pending":
+        return _release_inflight_result(contract_id, job_id, tx_hash, leg_amount)
 
     # #687: seal the job's signed receipt on-chain with a RECEIPT_CLAIM. The
     # claim carries the issuance record, so every node materialises the same

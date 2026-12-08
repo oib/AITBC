@@ -32,6 +32,36 @@ from .shared import (
 from .jobs import _JobsMixin
 
 
+def _require_successful_release(result: dict[str, Any] | None, job_id: str) -> dict[str, Any]:
+    """The chain answer must be a settlement or a truthful inflight — nothing else.
+
+    Returns the narrowed non-None result so the caller's field reads type-check.
+    """
+    if result is not None and result.get("inflight") and not result.get("success"):
+        # #4491: the chain admitted the leg but it has not sealed
+        # — not a failure, not a settlement. The caller gets the
+        # truthful inflight answer (the endpoint maps it to 202);
+        # the row stays escrowed and a later drive adopts the
+        # same in-flight hash rather than double-submitting.
+        raise EscrowReleaseInflight(job_id, result)
+    if result is None or not result.get("success"):
+        raise ValueError(f"Escrow release failed for job {job_id}: {result}")
+    return result
+
+
+class EscrowReleaseInflight(Exception):
+    """The chain admitted the release leg but it has not sealed yet (#4491).
+
+    Carries the chain's inflight payload so the endpoint can answer 202
+    truthfully. Not a failure: the mutation is in flight exactly once.
+    """
+
+    def __init__(self, job_id: str, payload: dict) -> None:
+        super().__init__(f"escrow release for job {job_id} is in flight (tx {payload.get('tx_hash')})")
+        self.job_id = job_id
+        self.payload = payload
+
+
 logger = get_logger(__name__)
 
 
@@ -841,8 +871,7 @@ class _JobsSettlementMixin(_JobsMixin):
                     result = await self._rpc_client.release_escrow(escrow_key, {"amount": str(billed)})
                 else:
                     result = await self._rpc_client.release_escrow(escrow_key)
-                if not (result and result.get("success")):
-                    raise ValueError(f"Escrow release failed for job {job_id}: {result}")
+                result = _require_successful_release(result, job_id)
                 tx_hash = result.get("tx_hash") or None
                 released_amount = result.get("released_amount")
 
@@ -894,6 +923,12 @@ class _JobsSettlementMixin(_JobsMixin):
             await self.session.refresh(job)
 
             return self._job_to_dict(job)
+        except EscrowReleaseInflight:
+            # #4491: not an error — the leg is admitted and sealing; the
+            # endpoint answers 202. Roll back the unwritten settle attempt
+            # quietly instead of error-logging a routine timing state.
+            await self.session.rollback()
+            raise
         except Exception as e:
             await self.session.rollback()
             logger.error("Error in release_market_job_payment: %s: %s", type(e).__name__, e)

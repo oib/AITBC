@@ -46,6 +46,19 @@ logger = get_logger(__name__)
 # above follower lag and any restart window, bounded churn instead of
 # either instant-terminal or forever-silent.
 DEFAULT_SETTLE_DEFERRAL_MAX_SECONDS = 6 * 3600
+
+
+def _release_not_yet_outcome(result: dict[str, Any] | None) -> str:
+    """The deferral reason for a falsy release answer — accurately (#4491)."""
+    # #4491: an inflight answer is not a rollback — the leg is admitted
+    # and sealing; the deferral re-drives and dedup adopts the same hash.
+    if result is not None and result.get("inflight"):
+        return f"release leg in flight, sealing ({result.get('tx_hash')})"
+    if result is None:
+        return "no escrow row on the queried node (404)"
+    return f"rolled back by the node, retryable ({result.get('message')})"
+
+
 META_SETTLE_DEFERRAL_FIRST_AT = "settle_deferral_first_at"
 
 # HTTP statuses the escrow settle routes return for a *deterministic*
@@ -983,11 +996,7 @@ class MarketJobSweeper:
         # Falsy answers are 'not yet': a 404 means 'no escrow row on the node
         # asked' (absent, wrong node, or a lag), {success:false} is the node's
         # rolled-back retryable reply. Neither may go terminal in one pass.
-        outcome = (
-            "no escrow row on the queried node (404)"
-            if result is None
-            else f"rolled back by the node, retryable ({result.get('message')})"
-        )
+        outcome = _release_not_yet_outcome(result)
         return await self._settlement_not_yet(session, job, payment, outcome, escrow_key, "released")
 
     async def _fire_release(

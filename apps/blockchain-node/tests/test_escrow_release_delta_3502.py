@@ -16,7 +16,7 @@ Two defects pinned here:
    inflate the settled sums (that is also what wrote released_amount
    35,100,000 = 17.55M + the rejected 17.55M).
 2. The route marks ``released``/``release_tx_hash`` only after the
-   submitted hash verifies sealed: pending → 425 retry, rejected/absent →
+   submitted hash verifies sealed: pending → 202 inflight (#4491), rejected/absent →
    unsettled rollback, probe failure → 503.
 """
 
@@ -244,17 +244,30 @@ class TestSealGatedMarking:
         with contextlib.ExitStack() as stack:
             for m in mocks:
                 stack.enter_context(m)
+            response = SimpleNamespace(status_code=200)
             try:
-                result = await escrow_routes.release_escrow(JOB, {})
-                outcome = ("result", result)
+                result = await escrow_routes.release_escrow(JOB, {}, response)
+                outcome = ("result", result, response.status_code)
             except HTTPException as e:
                 outcome = ("http", e.status_code)
         return outcome, state, mgr
 
     @pytest.mark.asyncio
-    async def test_pending_leg_answers_425_and_marks_nothing(self, monkeypatch) -> None:
+    async def test_pending_leg_answers_202_inflight_and_marks_nothing(self, monkeypatch) -> None:
+        # #4491: an admitted-but-unsealed leg is not a rejection — the caller
+        # gets 202 + the inflight payload carrying the tx hash, nothing marks.
         outcome, state, _mgr = await self._run(monkeypatch, "pending")
-        assert outcome == ("http", 425)
+        assert outcome[0] == "result"
+        result, status = outcome[1], outcome[2]
+        assert status == 202
+        assert result["inflight"] is True
+        assert result["success"] is False
+        assert result["tx_hash"] == "0xnewleg"
+        assert result["settlement_status"] == "inflight"
+        # a consumer that predates the inflight contract must fail safe: the
+        # payload must not look like a settled release
+        assert result["released_amount"] == "0"
+        assert result["released_at"] is None
         assert state.record.released_at is None
         assert state.record.status == "locked"
         assert state.record.release_tx_hash is None
