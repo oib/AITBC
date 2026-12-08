@@ -1649,10 +1649,14 @@ def offer_list(
         hub_url = _hub_base_url(config)
 
         client = AITBCHTTPClient(base_url=hub_url, timeout=15)
-        # GET /v1/market/offers returns a bare JSON array; get() narrows via
-        # expect_object and raises TypeError on non-object bodies. Accept the
-        # wrapped {"offers": [...]} / {"data": [...]} shape too (#543).
-        result = client.get_json("/v1/market/offers")
+        # PLAY-MKT-OFFERS-LISTING-EMPTY-1 (#4490): the software offers this
+        # command exists to list live in the singular catalog registry —
+        # the publish path writes the chain listing plus POST /v1/market/offer
+        # and nothing ever writes the plural GPU-marketplace table, so the
+        # plural listing was empty for software offers by construction.
+        # The catalog answers {"offers": [...], "total": n}; the bare-array
+        # and {"data": [...]} shapes stay accepted for older services (#543).
+        result = client.get_json("/v1/market/offer")
         offers: list[dict[str, Any]] = []
         if isinstance(result, list):
             offers = result
