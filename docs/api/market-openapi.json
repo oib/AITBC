@@ -2263,6 +2263,24 @@
                 }
               }
             }
+          },
+          "425": {
+            "description": "Too Early",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "error": {
+                      "title": "Error"
+                    },
+                    "retryable": {
+                      "title": "Retryable"
+                    }
+                  }
+                }
+              }
+            }
           }
         }
       }

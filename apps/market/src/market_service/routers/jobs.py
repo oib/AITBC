@@ -47,6 +47,7 @@ from ..gates import (
 )
 from ..services.market_service import (
     AccessKeyConflict,
+    EscrowReleaseNotYetSealed,
     JobProviderBindingError,
     MarketService,
     ShopTokenOfferUnresolvable,
@@ -675,6 +676,15 @@ async def release_market_job_payment(
         # #4491: the chain admitted the leg — answer 202 with the inflight
         # payload, never a 5xx. The client retries and dedup adopts the hash.
         return JSONResponse(status_code=202, content=e.payload)
+    except EscrowReleaseNotYetSealed as e:
+        # PLAY-MKT-RELEASE-425-AS-500-1: the chain's 425 'lock not yet sealed'
+        # is a routine timing answer, not a server fault — pass it through as
+        # a retryable 425 with Retry-After instead of an unhandled 500.
+        return JSONResponse(
+            status_code=425,
+            content={"error": e.detail, "retryable": True},
+            headers={"Retry-After": e.retry_after or "5"},
+        )
     except ValueError as e:
         return JSONResponse(status_code=400, content={"error": str(e)})
     except Exception as e:
