@@ -3,16 +3,13 @@ Market offer commands: list, cancel, status, match, providers, offer
 """
 
 import hashlib
-import ipaddress
 import json
-import re
-import subprocess
 import socket
 import time
 from datetime import datetime
 from decimal import Decimal
 from typing import Any, cast
-from urllib.parse import quote, urlparse
+from urllib.parse import quote
 
 import click
 from tabulate import tabulate
@@ -26,6 +23,13 @@ from ...utils import DECIMAL, OUTPUT_FORMAT_OPTION, error, info, output, resolve
 from ...utils.http_client import AITBCHTTPClient, NetworkError, get_logger, normalize_base_url, server_answered_status
 from aitbc.crypto.crypto import sign_transaction_data
 from aitbc.market.offer_registration import offer_body_hash, registration_message
+from aitbc.market.offer_spec import (
+    compute_plugin_id as _compute_plugin_id,
+    ipfs_public_multiaddr as _ipfs_public_multiaddr,
+    listing_is_identical as _listing_is_identical,
+)
+from aitbc.market.offer_spec import offer_endpoints as _shared_offer_endpoints
+from aitbc.market.offer_spec import resolve_offer_gpu as _shared_resolve_offer_gpu
 
 # Initialize logger
 logger = get_logger(__name__)
@@ -68,11 +72,6 @@ _SENTINEL_IDENTITIES = {"default", "none", "n/a"}
 
 def _is_sentinel_identity(value: Any) -> bool:
     return str(value or "").strip().lower() in _SENTINEL_IDENTITIES
-
-
-def _compute_plugin_id(service_type: str, model: str) -> str:
-    """Derive the plugin_id used by the market service."""
-    return f"{service_type}-{model.replace(':', '-')}"
 
 
 def _to_decimal(value: Any) -> Decimal:
@@ -190,50 +189,6 @@ def _sort_offers(offers: list[dict[str, Any]], sort: str) -> list[dict[str, Any]
         return sorted(offers, key=_availability_key)
     # default is the same as reputation, but we keep a named branch above
     return sorted(offers, key=_reputation_key)
-
-
-def _discover_local_gpus() -> list[dict[str, Any]]:
-    """Discover local NVIDIA GPUs with full specs via nvidia-smi."""
-    try:
-        result = subprocess.run(
-            [
-                "nvidia-smi",
-                "--query-gpu=index,name,memory.total,compute_cap,uuid",
-                "--format=csv,noheader,nounits",
-            ],
-            capture_output=True,
-            text=True,
-            timeout=5,
-        )
-        if result.returncode != 0:
-            logger.debug("nvidia-smi query failed: %s", result.stderr)
-            return []
-        gpus = []
-        for line in result.stdout.strip().split("\n"):
-            if not line:
-                continue
-            parts = [p.strip() for p in line.split(",")]
-            if len(parts) < 3:
-                continue
-            gpus.append(
-                {
-                    "index": str(int(parts[0])),
-                    "name": parts[1],
-                    "memory_gb": int(parts[2]) // 1024,
-                    "compute_capability": parts[3] if len(parts) > 3 else "",
-                    "uuid": parts[4] if len(parts) > 4 else "",
-                }
-            )
-        return gpus
-    except FileNotFoundError:
-        logger.debug("nvidia-smi not found - GPU discovery skipped")
-        return []
-    except subprocess.TimeoutExpired:
-        logger.debug("nvidia-smi timeout - GPU discovery skipped")
-        return []
-    except (OSError, subprocess.SubprocessError, ValueError, TypeError, AttributeError, RuntimeError) as e:
-        logger.debug("Error running nvidia-smi: %s", e)
-        return []
 
 
 @market.command(
@@ -905,90 +860,6 @@ def _provider_rows(grouped: dict[str, list[dict[str, Any]]]) -> list[dict[str, A
     return rows
 
 
-def _resolve_offer_gpu(service_type: str, is_cloud: bool, gpu_name, gpu_device) -> dict[str, Any]:
-    """Fill in gpu_* offer fields — explicit args, nvidia-smi discovery, or stubs."""
-    gpu: dict[str, Any] = {
-        "gpu_name": gpu_name,
-        "gpu_device": gpu_device,
-        "gpu_uuid": None,
-        "gpu_memory_gb": 0,
-        "compute_capability": "",
-        "gpu_model": "",
-    }
-    if service_type == "ipfs":
-        gpu.update(gpu_name="N/A (IPFS)", gpu_device="N/A", gpu_uuid="N/A", compute_capability="N/A", gpu_model="N/A")
-    if not is_cloud and service_type != "ipfs":
-        _discover_offer_gpu(gpu)
-    elif gpu_name is None and is_cloud:
-        gpu.update(gpu_name="N/A (cloud)", gpu_device="N/A", gpu_uuid="N/A", compute_capability="N/A", gpu_model="N/A")
-    elif gpu_device is None and not is_cloud:
-        gpu["gpu_device"] = "0"  # Default to first GPU
-    return gpu
-
-
-def _discover_offer_gpu(gpu: dict[str, Any]) -> None:
-    """Populate gpu fields from nvidia-smi, honoring an explicit name/device pick."""
-    gpu_name, gpu_device = gpu["gpu_name"], gpu["gpu_device"]
-    discovered_gpus = _discover_local_gpus()
-    selected_gpu = None
-    if discovered_gpus:
-        if gpu_device is not None:
-            selected_gpu = next((g for g in discovered_gpus if g["index"] == gpu_device), discovered_gpus[0])
-        elif gpu_name is not None:
-            selected_gpu = next((g for g in discovered_gpus if g["name"] == gpu_name), discovered_gpus[0])
-        else:
-            selected_gpu = discovered_gpus[0]
-    if selected_gpu:
-        gpu.update(
-            gpu_name=selected_gpu["name"],
-            gpu_device=selected_gpu["index"],
-            gpu_uuid=selected_gpu["uuid"],
-            gpu_memory_gb=selected_gpu["memory_gb"],
-            compute_capability=selected_gpu["compute_capability"],
-            gpu_model=selected_gpu["name"],
-        )
-        info(
-            f"Auto-detected GPU: {gpu['gpu_name']} ({gpu['gpu_memory_gb']} GB, "
-            f"compute {gpu['compute_capability']}, device {gpu['gpu_device']}, UUID: {gpu['gpu_uuid']})"
-        )
-    elif gpu_name is None:
-        warning("Failed to auto-detect GPU info")
-        gpu.update(gpu_name="Unknown GPU", gpu_device="0", gpu_model="Unknown GPU")
-    else:
-        gpu["gpu_model"] = gpu_name
-        if gpu_device is None:
-            gpu["gpu_device"] = "0"
-
-
-def _ipfs_public_multiaddr(addrs: list[str]) -> str:
-    """Best buyer-dialable multiaddr: public IPv4, then private IPv4, then IPv6.
-
-    Private IPv4 still beats IPv6: on an all-private swarm (sandbox/incus
-    meshes, NATed fleets) every /ip4/ candidate used to be skipped, so the
-    fallback returned an IPv6 ULA addr peers may not dial (#4025).
-    """
-    v4_public: list[str] = []
-    v4_private: list[str] = []
-    v6: list[str] = []
-    for addr in addrs:
-        m4 = re.match(r"/ip4/(\d+)\.(\d+)\.(\d+)\.(\d+)", addr)
-        if m4:
-            first, second = int(m4.group(1)), int(m4.group(2))
-            if first == 127:
-                continue
-            if first == 10 or (first == 172 and 16 <= second <= 31) or (first == 192 and second == 168):
-                v4_private.append(addr)
-            else:
-                v4_public.append(addr)
-            continue
-        if re.match(r"/ip6/(?!::1(?:/|$))", addr):
-            v6.append(addr)
-    for group in (v4_public, v4_private, v6):
-        if group:
-            return group[0]
-    return addrs[-1] if addrs else ""
-
-
 def _verify_ollama(model_or_variant: str) -> None:
     try:
         client = AITBCHTTPClient(base_url="http://localhost:11434", timeout=5)
@@ -1052,6 +923,30 @@ def _verify_hermes(model_or_variant: str) -> None:
         raise click.Abort() from e
 
 
+def _resolve_offer_gpu(service_type: str, is_cloud: bool, gpu_name, gpu_device) -> dict[str, Any]:
+    """Fill in gpu_* offer fields — thin printing wrapper over the shared
+    pure resolver (aitbc.market.offer_spec, #4482). The identical logic must
+    not diverge from the miner gate's, so the events the shared resolver
+    returns are replayed through the CLI's info/warning here."""
+    gpu, events = _shared_resolve_offer_gpu(service_type, is_cloud, gpu_name, gpu_device)
+    for level, message in events:
+        (info if level == "info" else warning)(message)
+    return gpu
+
+
+def _offer_endpoints(config, service_type: str, ipfs_port: int, ipfs_public_multiaddr: str) -> tuple[str, str]:
+    """Config-object adapter over aitbc.market.offer_spec.offer_endpoints —
+    the derivation itself lives in the shared module so the miner's
+    unchanged-gate computes the same endpoints (#4482)."""
+    return _shared_offer_endpoints(
+        service_type,
+        ipfs_port,
+        ipfs_public_multiaddr,
+        hub_host=getattr(config, "hub_discovery_url", None),
+        shop_url=getattr(config, "shop_url", None),
+    )
+
+
 _SERVICE_VERIFIERS = {
     "ollama": _verify_ollama,
     "whisper": _verify_whisper,
@@ -1096,88 +991,6 @@ def _probe_ipfs() -> tuple[int, str]:
     except NetworkError as e:
         error(f"Could not query IPFS peer identity: {e}")
         raise click.Abort() from e
-
-
-def _url_hostname(value: str | None) -> str:
-    raw = str(value or "").strip()
-    if not raw:
-        return ""
-    return (urlparse(raw if "://" in raw else f"//{raw}").hostname or "").lower()
-
-
-def _is_ip_host(hostname: str) -> bool:
-    try:
-        ipaddress.ip_address(hostname)
-    except ValueError:
-        return False
-    return True
-
-
-def _configured_shop_public_base(config) -> str:
-    raw = getattr(config, "shop_url", None)
-    if not raw:
-        return ""
-    base = str(raw).strip().rstrip("/")
-    if base.endswith("/v1"):
-        base = base[:-3].rstrip("/")
-    if not base:
-        return ""
-    if "://" not in base:
-        base = f"https://{base}"
-    parsed = urlparse(base)
-    host = (parsed.hostname or "").lower()
-    if (
-        parsed.scheme not in {"http", "https"}
-        or not parsed.netloc
-        or parsed.username
-        or parsed.password
-        or parsed.query
-        or parsed.fragment
-        or host in {"localhost", "127.0.0.1", "::1", "0.0.0.0"}
-    ):
-        logger.warning("Ignoring invalid shop_url for market offer public endpoint: %s", raw)
-        return ""
-    return base
-
-
-def _offer_endpoints(config, service_type: str, ipfs_port: int, ipfs_public_multiaddr: str) -> tuple[str, str]:
-    """Public nginx-routed endpoint buyers use + the local loopback endpoint."""
-    local_ports = {"ollama": 11434, "whisper": 8110, "ffmpeg": 8230, "ipfs": 0, "hermes": 8270}
-    local_port = ipfs_port if service_type == "ipfs" and ipfs_port else local_ports.get(service_type, 8110)
-    hub_hostname = _url_hostname(getattr(config, "hub_discovery_url", None)) or "hub.aitbc.invalid"
-    base_domain = "" if _is_ip_host(hub_hostname) else hub_hostname.removeprefix("hub.")
-    node_hostname = socket.getfqdn()
-    # If FQDN doesn't end with the base domain, construct it from short hostname + base domain
-    if base_domain and not node_hostname.endswith(base_domain):
-        node_hostname = f"{socket.gethostname()}.{base_domain}"
-    # nginx routes: /whisper/ → :8110, /ollama/ → :11434 (see deployment/nginx-aitbc.conf)
-    nginx_paths = {"ollama": "ollama", "whisper": "whisper", "ffmpeg": "ffmpeg", "ipfs": "ipfs", "hermes": "hermes"}
-    nginx_path = nginx_paths.get(service_type, service_type)
-    shop_base = _configured_shop_public_base(config)
-    if ipfs_public_multiaddr:
-        public = ipfs_public_multiaddr
-    elif shop_base:
-        public = f"{shop_base}/{nginx_path}"
-    else:
-        public = f"https://{node_hostname}/{nginx_path}"
-    return public, f"http://localhost:{local_port}"
-
-
-def _listing_is_identical(
-    listing, description, service_type, model_or_variant, price, unit, gpu, disk_quota_mb, public_endpoint
-) -> bool:
-    return (
-        float(listing.get("price", 0)) == float(price)
-        and listing.get("price_unit") == unit
-        and listing.get("description", "") == (description or f"{service_type} — {model_or_variant} at {price} AIT/{unit}")
-        and listing.get("gpu_name", "") == (gpu["gpu_name"] or "")
-        and listing.get("gpu_model", "") == (gpu["gpu_model"] or "")
-        and str(listing.get("gpu_device", "")) == str(gpu["gpu_device"] or "")
-        and listing.get("memory_gb") == gpu["gpu_memory_gb"]
-        and listing.get("disk_quota_mb") == disk_quota_mb
-        and listing.get("compute_capability", "") == (gpu["compute_capability"] or "")
-        and listing.get("endpoint", "") == public_endpoint
-    )
 
 
 def _find_replaced_offers(
