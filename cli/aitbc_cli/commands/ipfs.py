@@ -123,15 +123,21 @@ def _daemon_available(ipfs_api: str = IPFS_API) -> bool:
 def resolve_ipfs_api() -> str | None:
     """First reachable Kubo API endpoint, or None when no daemon answers.
 
-    ``IPFS_API_URL`` wins outright; otherwise probe the stock Kubo port
-    (``IPFS_API``, :5001) then the island daemon port (:5002) — the same
-    coverage ``market host`` uses, so content uploaded here is visible to
-    the daemon the market commands pin against (#2263).
+    ``IPFS_API_URL`` wins outright; otherwise probe the island daemon port
+    (:5002) BEFORE the stock Kubo port (``IPFS_API``, :5001). On an
+    island-topology node both daemons answer, and the market commands pin
+    against the island daemon — content uploaded to the public Kubo is
+    invisible to the island swarm, so every island-dependent flow downstream
+    breaks (#4496). Nodes without an island daemon fall through to :5001
+    exactly as before.
     """
-    candidates = [IPFS_API]
     island_api = "http://127.0.0.1:5002"
-    if IPFS_API != island_api:
-        candidates.append(island_api)
+    if os.environ.get("IPFS_API_URL"):
+        # Explicit operator override keeps first priority; the island daemon
+        # stays the fallback exactly as before (#2263).
+        candidates = [IPFS_API] if IPFS_API == island_api else [IPFS_API, island_api]
+    else:
+        candidates = [island_api, IPFS_API] if IPFS_API != island_api else [IPFS_API]
     for candidate in candidates:
         if _daemon_available(candidate):
             return candidate
@@ -175,13 +181,18 @@ def _ipfs_add_file(ipfs_api: str, file_path: Path) -> str | None:
         return None
 
 
-def _ipfs_pin_cid(ipfs_api: str, cid: str) -> bool:
-    """Pin a CID on an IPFS API."""
+def _ipfs_pin_cid(ipfs_api: str, cid: str, timeout: float = TIMEOUT) -> bool:
+    """Pin a CID on an IPFS API.
+
+    ``timeout`` is the only deadline on kubo's internal bitswap fetch when
+    the block is absent from the swarm — pin/add itself has no fetch bound,
+    so callers pinning content that should already be local pass a shorter
+    one (#4496)."""
     try:
         response = requests.post(
             f"{ipfs_api.rstrip('/')}/api/v0/pin/add",
             params={"arg": cid},
-            timeout=TIMEOUT,
+            timeout=timeout,
         )
         response.raise_for_status()
         return True

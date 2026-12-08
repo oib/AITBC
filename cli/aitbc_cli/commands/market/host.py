@@ -344,6 +344,9 @@ def _release_and_track(
     return release_result
 
 
+_PRE_LOCK_PIN_TIMEOUT = 30
+
+
 def _pin_hosting_cid(ipfs_api: str, cid: str) -> tuple[bool, bool]:
     """Pin ``cid`` for hosting; return ``(pinned, pin_created)``.
 
@@ -352,7 +355,13 @@ def _pin_hosting_cid(ipfs_api: str, cid: str) -> tuple[bool, bool]:
     (IPFS-PIN-LEAK-1, #1687).
     """
     was_pinned = _ipfs_is_pinned(ipfs_api, cid)
-    pinned = _ipfs_pin_cid(ipfs_api, cid)
+    # #4496: this is the buyer's pre-lock pin — the content was uploaded from
+    # this node moments ago and should be local, so a bitswap wait beyond a
+    # short bound almost always means the upload landed on the wrong daemon
+    # (public kubo instead of the island daemon). pin/add has no internal
+    # fetch deadline; without the short timeout the CLI hangs the full 120s
+    # before the abort.
+    pinned = _ipfs_pin_cid(ipfs_api, cid, timeout=_PRE_LOCK_PIN_TIMEOUT)
     return pinned, bool(pinned and not was_pinned)
 
 
@@ -706,7 +715,10 @@ def _run_ipfs_hosting(
         if not pinned:
             error(
                 f"Failed to pin CID {cid} on {ipfs_api} — aborting before the escrow lock. "
-                "The content must be reachable/pinnable on this node's daemon first."
+                "The content must be reachable/pinnable on this node's daemon first. "
+                "If the upload ran without IPFS_API_URL set, the block may have landed on the "
+                "public kubo (:5001) instead of the island daemon (:5002) — re-upload against "
+                "the island daemon and retry."
             )
             raise click.Abort()
 
