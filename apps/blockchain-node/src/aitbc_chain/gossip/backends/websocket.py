@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import random
 import ssl
 import time
 import uuid
@@ -145,6 +146,13 @@ class WebsocketGossipBackend(GossipBackend):
         self._sent_lock = asyncio.Lock()
         self._reconnecting: set[str] = set()
         self._reconnect_backoff: dict[str, float] = {}
+        # #4500: monotonic timestamp before which no fresh dial may be
+        # attempted for the topic, shared by the subscriber-reconnect loop
+        # AND the publish path. Set (with jitter) whenever a dial fails;
+        # cleared on connect success. Before this, publishes redialed at
+        # full consensus-round cadence with zero backoff — a mass-outage
+        # never healed because the reconnect storm was self-sustaining.
+        self._connect_cooloff_until: dict[str, float] = {}
         self._ack_timeout = ack_timeout
         # #1308: msg_id -> (ack event, attempt number) for the in-flight wait.
         self._ack_events: dict[str, tuple[asyncio.Event, int]] = {}
@@ -373,13 +381,53 @@ class WebsocketGossipBackend(GossipBackend):
         )
 
     async def _ensure_connection_unsafe(self, topic: str) -> None:
-        import websockets
-
         existing = self._websockets.get(topic)
         if existing is not None and self._is_websocket_open(existing):
             return
         if existing is not None:
             await self._cleanup_websocket_unsafe(topic)
+
+        # #4500: shared dial backoff. Any fresh dial — subscriber reconnect
+        # or publish-driven — must respect the cooloff set by the last
+        # failure. Refusing here is what makes publish attempts fail fast
+        # instead of stampeding a fresh handshake every consensus round.
+        cooloff = self._connect_cooloff_until.get(topic)
+        if cooloff is not None and time.monotonic() < cooloff:
+            remaining = cooloff - time.monotonic()
+            gossip_peer_connection_events_total.labels(
+                peer=self._peer_name,
+                topic_class=bounded_topic_label(topic),
+                event="connect_backoff_skip",
+                code_class="none",
+            ).inc()
+            gossip_event(
+                "connect_backoff_skip",
+                peer=self._peer_name,
+                topic=topic,
+                cooloff_remaining_s=round(remaining, 2),
+                _level="info",
+            )
+            raise RuntimeError(
+                f"Gossip websocket dial for {topic} skipped: connect backoff active ({remaining:.1f}s remaining)"
+            )
+
+        try:
+            await self._dial_and_setup_unsafe(topic)
+        except Exception:
+            # Any escape means no usable connection — engage the shared
+            # cooloff. The width doubles per failure (cap 30s) with ±25%
+            # jitter so synchronized mesh-wide reconnects do not re-create
+            # the storm on a fixed cadence.
+            width = self._reconnect_backoff.get(topic, 0.5)
+            jittered = width * random.uniform(0.75, 1.25)
+            self._connect_cooloff_until[topic] = time.monotonic() + jittered
+            self._reconnect_backoff[topic] = min(width * 2, 30.0)
+            raise
+        self._reconnect_backoff[topic] = 0.5
+        self._connect_cooloff_until.pop(topic, None)
+
+    async def _dial_and_setup_unsafe(self, topic: str) -> None:
+        import websockets
 
         url = self._build_url(topic)
         connect_t0 = time.monotonic()
@@ -427,7 +475,6 @@ class WebsocketGossipBackend(GossipBackend):
             self._reader(topic, ws),
             name=f"ws-gossip-reader:{topic}",
         )
-        self._reconnect_backoff[topic] = 0.5
         gossip_peer_connection_events_total.labels(
             peer=self._peer_name,
             topic_class=bounded_topic_label(topic),
@@ -645,7 +692,16 @@ class WebsocketGossipBackend(GossipBackend):
         try:
             if not self._running or self._ref_counts.get(topic, 0) <= 0:
                 return
-            delay = self._reconnect_backoff.get(topic, 0.5)
+            cooloff = self._connect_cooloff_until.get(topic)
+            if cooloff is not None:
+                # #4500: sleep out the shared cooloff the last dial failure
+                # set (already jittered there) — one timing source for both
+                # reconnects and publish probes.
+                delay = max(cooloff - time.monotonic(), 0.05)
+            else:
+                # First probe after a drop: jitter the width so a mesh-wide
+                # simultaneous drop (hub restart) does not redial in lockstep.
+                delay = self._reconnect_backoff.get(topic, 0.5) * random.uniform(0.75, 1.25)
             # #1308: reconnect attempt telemetry — attempts/delay/outcome per peer.
             gossip_peer_reconnect_delay_seconds.labels(peer=self._peer_name, topic_class=bounded_topic_label(topic)).observe(
                 delay
@@ -687,8 +743,9 @@ class WebsocketGossipBackend(GossipBackend):
             AttributeError,
             LookupError,
         ) as e:
-            current = self._reconnect_backoff.get(topic, 0.5)
-            self._reconnect_backoff[topic] = min(current * 2, 30.0)
+            # #4500: backoff growth now happens in the dial layer
+            # (_ensure_connection_unsafe) at failure time, shared with the
+            # publish path — this loop only schedules the next attempt.
             gossip_peer_reconnect_attempts_total.labels(
                 peer=self._peer_name, topic_class=bounded_topic_label(topic), outcome="failed"
             ).inc()

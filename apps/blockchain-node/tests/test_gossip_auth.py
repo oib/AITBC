@@ -149,7 +149,11 @@ def test_canonical_scope_crosscheck() -> None:
 
 
 def test_mint_rate_limit_is_per_ip() -> None:
-    for _ in range(20):
+    # Rate derived from the configured limiter rather than hardcoded — the
+    # pin is the per-IP shape (one IP exhausts, another is unaffected), not
+    # the sizing itself, which is documented in gossip_auth (#4500).
+    rate = gossip_auth._challenge_mint_rate.rate
+    for _ in range(rate):
         assert gossip_auth.create_challenge("10.0.0.9") is not None
     assert gossip_auth.create_challenge("10.0.0.9") is None
     assert gossip_auth.create_challenge("10.0.0.10") is not None
