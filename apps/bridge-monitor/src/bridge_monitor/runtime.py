@@ -9,7 +9,10 @@ import os
 import sys
 import time
 from decimal import Decimal
-from typing import Any
+from typing import TYPE_CHECKING, Any
+
+if TYPE_CHECKING:
+    import httpx
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "../../../.."))
 from aitbc.aitbc_logging import get_logger
@@ -40,6 +43,10 @@ logger = get_logger("bridge_monitor.main")
 
 class BridgeMonitorRuntime:
     """Poll-cycle runtime mixin for BridgeMonitor — see main.py."""
+
+    if TYPE_CHECKING:
+        # Provided by ``BridgeMonitor`` itself (main.py).
+        def _rpc_http(self) -> httpx.Client: ...
 
     def _fail_orphaned_manual_payouts(self) -> None:
         """Fail stale ``manual-*`` rows stuck in PENDING (#1433).
@@ -154,7 +161,7 @@ class BridgeMonitorRuntime:
         try:
             import httpx
 
-            resp = httpx.get(f"{self.blockchain_rpc_url}/rpc/account/{self.genesis_wallet_address}", timeout=5)
+            resp = self._rpc_http().get(f"{self.blockchain_rpc_url}/rpc/account/{self.genesis_wallet_address}", timeout=5)
             if resp.status_code == 200:
                 balance = parse_account_balance(resp.json())
                 if balance is None:

@@ -6,6 +6,10 @@ import math
 import os
 import sys
 from decimal import Decimal, InvalidOperation
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    import httpx
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "../../../.."))
 from aitbc.aitbc_logging import configure_logging, get_logger
@@ -165,9 +169,10 @@ class BridgeMonitor(BridgeMonitorRuntime):
         self.bridge_eth_address = bridge_eth.lower()
         # Dedicated payout wallet: BRIDGE_PAYOUT_* is the production path.
         # GENESIS_WALLET_* is kept as a transitional fallback only.
-        self.genesis_wallet_address = os.getenv("BRIDGE_PAYOUT_ADDRESS") or os.getenv("GENESIS_WALLET_ADDRESS")
-        if not self.genesis_wallet_address:
+        payout_addr = os.getenv("BRIDGE_PAYOUT_ADDRESS") or os.getenv("GENESIS_WALLET_ADDRESS")
+        if not payout_addr:
             raise RuntimeError("BRIDGE_PAYOUT_ADDRESS or GENESIS_WALLET_ADDRESS environment variable is required")
+        self.genesis_wallet_address = payout_addr
         try:
             canonical_address(self.genesis_wallet_address, strict=True)
         except ValueError as e:
@@ -290,6 +295,7 @@ class BridgeMonitor(BridgeMonitorRuntime):
         # nonce-slot occupation (alert now, auto-abandon proof owns recovery)
         # from an ordinary transport failure.
         self._last_post_rejection = None
+        self._rpc_http_client: httpx.Client | None = None
         init_db()
         # Publish the payout account in the shared ledger state so the
         # wallet-side auto-mint can detect a shared nonce space and refuse
@@ -307,6 +313,14 @@ class BridgeMonitor(BridgeMonitorRuntime):
             return os.path.getmtime(self.kick_file)
         except OSError:
             return None
+
+    def _rpc_http(self) -> "httpx.Client":
+        """Shared RPC HTTP client; recreating one per probe fragments the heap (#4488)."""
+        import httpx
+
+        if self._rpc_http_client is None:
+            self._rpc_http_client = httpx.Client()
+        return self._rpc_http_client
 
     def parse_ait_recipient(self, tx_data: str | bytes) -> str | None:
         """Parse AIT recipient address from transaction data field.
@@ -439,11 +453,12 @@ class BridgeMonitor(BridgeMonitorRuntime):
         try:
             import json
 
-            import httpx
             from eth_keys import keys
             from eth_utils import keccak, to_checksum_address
 
-            sender_response = httpx.get(f"{self.blockchain_rpc_url}/rpc/account/{self.genesis_wallet_address}", timeout=5)
+            sender_response = self._rpc_http().get(
+                f"{self.blockchain_rpc_url}/rpc/account/{self.genesis_wallet_address}", timeout=5
+            )
             if sender_response.status_code != 200:
                 logger.error("Failed to get sender account: %s", sender_response.text)
                 return None
@@ -489,9 +504,7 @@ class BridgeMonitor(BridgeMonitorRuntime):
         """POST an already-signed payout envelope; returns its chain tx hash."""
         self._last_post_rejection = None
         try:
-            import httpx
-
-            submit_response = httpx.post(
+            submit_response = self._rpc_http().post(
                 f"{self.blockchain_rpc_url}/rpc/transaction",
                 json=transaction,
                 timeout=10,
@@ -522,7 +535,7 @@ class BridgeMonitor(BridgeMonitorRuntime):
         try:
             import httpx
 
-            resp = httpx.get(f"{self.blockchain_rpc_url}/rpc/head", timeout=5)
+            resp = self._rpc_http().get(f"{self.blockchain_rpc_url}/rpc/head", timeout=5)
             if resp.status_code == 200:
                 return int(resp.json().get("height", 0))
         except (httpx.HTTPError, AttributeError, TypeError, ValueError) as e:
@@ -1254,10 +1267,8 @@ class BridgeMonitor(BridgeMonitorRuntime):
     def _probe_payout_status(self, payout_hash: str) -> tuple[int | None, bool]:
         """Fetch the payout tx status; returns (sealed_height, failed_on_chain).
         A fetch failure leaves both unset — the payout stays SUBMITTED."""
-        import httpx
-
         try:
-            resp = httpx.get(f"{self.blockchain_rpc_url}/rpc/transaction/{payout_hash}", timeout=5)
+            resp = self._rpc_http().get(f"{self.blockchain_rpc_url}/rpc/transaction/{payout_hash}", timeout=5)
             if resp.status_code == 200:
                 body = resp.json()
                 sealed_height = body.get("block_height")
@@ -1421,7 +1432,7 @@ class BridgeMonitor(BridgeMonitorRuntime):
         try:
             import httpx
 
-            resp = httpx.get(f"{self.blockchain_rpc_url}/rpc/account/{address}", timeout=5)
+            resp = self._rpc_http().get(f"{self.blockchain_rpc_url}/rpc/account/{address}", timeout=5)
             if resp.status_code == 200:
                 nonce = parse_account_nonce(resp.json())
                 if nonce is None:
@@ -1483,12 +1494,10 @@ class BridgeMonitor(BridgeMonitorRuntime):
     def _payout_account_tx_page(self, before_id: int | None) -> list[dict] | None:
         """One newest-first page of payout-account transactions, or None on failure."""
         try:
-            import httpx
-
-            params: dict[str, object] = {"sender": self.genesis_wallet_address, "limit": self._PAYOUT_TX_PAGE_SIZE}
+            params: dict[str, str | int] = {"sender": self.genesis_wallet_address, "limit": self._PAYOUT_TX_PAGE_SIZE}
             if before_id is not None:
                 params["before_id"] = before_id
-            resp = httpx.get(
+            resp = self._rpc_http().get(
                 f"{self.blockchain_rpc_url}/rpc/transactions",
                 params=params,
                 timeout=10,
@@ -1593,7 +1602,7 @@ class BridgeMonitor(BridgeMonitorRuntime):
         try:
             import httpx
 
-            resp = httpx.get(f"{self.blockchain_rpc_url}/rpc/transaction/{tx_hash}", timeout=5)
+            resp = self._rpc_http().get(f"{self.blockchain_rpc_url}/rpc/transaction/{tx_hash}", timeout=5)
             if resp.status_code == 200:
                 return resp.json().get("block_height") is not None
             if resp.status_code == 404:
