@@ -790,15 +790,15 @@ def swarm_key(
             raise click.Abort()
 
     resolved_coordinator_url = _default_coordinator_url(coordinator_url)
-    resolved_api_key = _resolve_swarm_api_key(api_key)
+    api_key_candidates = _resolve_swarm_api_key_candidates(api_key)
 
     base = resolved_coordinator_url.rstrip("/")
     if base.endswith("/v1"):
         base = base[:-3]
 
-    nonce = _request_swarm_nonce(ctx, base, resolved_api_key, chain_id, island_id, member_address)
+    nonce, working_api_key = _request_swarm_nonce(ctx, base, api_key_candidates, chain_id, island_id, member_address)
     request = _build_swarm_key_request(chain_id, island_id, member_address, nonce, private_key)
-    response = _post_swarm_key(ctx, base, resolved_api_key, request)
+    response = _post_swarm_key(ctx, base, working_api_key, request)
 
     data = response.json()
     key = data.get("swarm_key", "")
@@ -809,45 +809,68 @@ def swarm_key(
     click.echo(json.dumps({"success": True, "data": result_data}, indent=2))
 
 
-def _resolve_swarm_api_key(api_key: str | None) -> str:
-    resolved_api_key = api_key
-    if not resolved_api_key:
-        resolved_api_key = getattr(get_config(), "api_key", None)
-    if not resolved_api_key:
-        resolved_api_key = _resolve_api_key({})
-    if not resolved_api_key:
+def _resolve_swarm_api_key_candidates(api_key: str | None) -> list[str]:
+    """Ordered unique credential candidates for the coordinator swarm-key flow.
+
+    #4495: the generic config ``api_key`` slot is provisioned with the
+    *market* service key on current deployments, which the coordinator
+    middleware rejects — and because it was consulted first it shadowed the
+    node-local coordinator credential resolution entirely. Order is explicit
+    flag, then env/env-file resolution (``AITBC_API_KEY``,
+    ``/etc/aitbc/aitbc-cli.env``, ``/etc/aitbc/aitbc-coordinator-api.env``
+    miner keys — node-local truth), then the generic config key last. Every
+    candidate is tried in turn because a drifted-but-present key 401s rather
+    than missing.
+    """
+    candidates: list[str] = []
+    for candidate in (api_key, _resolve_api_key({}), getattr(get_config(), "api_key", None)):
+        if candidate and str(candidate) not in candidates:
+            candidates.append(str(candidate))
+    if not candidates:
         abort(None, "No API key available; set AITBC_API_KEY, add api_key to config, or pass --api-key")
         raise AssertionError("unreachable: abort always raises")
-    return resolved_api_key
+    return candidates
 
 
-def _request_swarm_nonce(ctx, base: str, api_key: str, chain_id: str, island_id: str, member_address: str) -> str:
-    """Fetch the server-issued swarm-key nonce; aborts on failure."""
+def _request_swarm_nonce(
+    ctx, base: str, api_keys: list[str], chain_id: str, island_id: str, member_address: str
+) -> tuple[str, str]:
+    """Fetch the server-issued swarm-key nonce; aborts on failure.
+
+    Returns ``(nonce, api_key)`` — the credential the coordinator accepted,
+    which the signed retrieval POST must reuse. A 401 means the credential
+    class is wrong, not the flow: the next candidate is tried (#4495).
+    """
     # V13-RES2-IPFS-SWARM-1 (#1712): the nonce is server-issued — single-use,
     # expiring, and bound to (chain_id, island_id, member_address) — and the
     # signed challenge covers chain_id so it cannot be replayed elsewhere.
-    try:
-        nonce_response = requests.post(
-            f"{base}/v1/ipfs/island/swarm-key/nonce",
-            json={
-                "chain_id": chain_id,
-                "island_id": island_id,
-                "member_address": member_address,
-            },
-            headers={"X-Api-Key": api_key},
-            timeout=30,
-        )
-        nonce_response.raise_for_status()
-        nonce = str(nonce_response.json().get("nonce") or "")
-    except requests.RequestException as e:
-        if isinstance(e, requests.HTTPError) and e.response is not None:
-            click.echo(e.response.text, err=True)
-        abort(ctx, f"Failed to request swarm key: {e}", from_exception=e)
-        return ""
-    if not nonce:
-        abort(ctx, "Failed to request swarm key: coordinator returned no nonce", from_exception=None)
-        return ""
-    return nonce
+    nonce = ""
+    for index, api_key in enumerate(api_keys):
+        last = index == len(api_keys) - 1
+        try:
+            nonce_response = requests.post(
+                f"{base}/v1/ipfs/island/swarm-key/nonce",
+                json={
+                    "chain_id": chain_id,
+                    "island_id": island_id,
+                    "member_address": member_address,
+                },
+                headers={"X-Api-Key": api_key},
+                timeout=30,
+            )
+            if nonce_response.status_code == 401 and not last:
+                continue
+            nonce_response.raise_for_status()
+            nonce = str(nonce_response.json().get("nonce") or "")
+        except requests.RequestException as e:
+            if isinstance(e, requests.HTTPError) and e.response is not None:
+                click.echo(e.response.text, err=True)
+            abort(ctx, f"Failed to request swarm key: {e}", from_exception=e)
+            return "", ""
+        if nonce:
+            return nonce, api_key
+    abort(ctx, "Failed to request swarm key: coordinator returned no nonce", from_exception=None)
+    return "", ""
 
 
 def _build_swarm_key_request(chain_id: str, island_id: str, member_address: str, nonce: str, private_key: PrivateKey) -> dict:
