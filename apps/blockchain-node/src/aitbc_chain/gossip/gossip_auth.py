@@ -114,7 +114,21 @@ _MAX_PENDING_CHALLENGES = 4096
 # Per-client-IP mint limiter for challenge issuers (GET /gossip/challenge
 # and the ws auth_challenge frame). Unauthenticated endpoints would
 # otherwise let an attacker churn the pending set.
-_challenge_mint_rate = RateLimiter(rate=20, per=60)
+#
+# Sizing (#4500): legitimate consumption is bounded by the client-side
+# dial backoff — per restricted topic at most one dial per cooloff window
+# (30s cap) → ~2 mints/min/topic, ~8/min for a node's 4 restricted topics
+# in the worst partially-degraded-server shape (server mints but auth
+# never completes); healthy operation is a ~4-5 mint burst per reconnect
+# cycle then zero. 60/60 gives >7x headroom over that worst case so a
+# healthy mass-reconnecting mesh can never trip it — at 20/60 the #4499
+# incident showed the limiter itself becoming the feedback loop (refused
+# mints → failed auth → zero-backoff redial → more mints). Flood cost is
+# still bounded: the 4096-entry pending table self-evicts oldest-unused
+# and entries expire by TTL, so the limiter is the second layer, not the
+# only one. Assumes one public IP per node (true for the fleet topology);
+# nodes sharing a NAT egress multiply consumption linearly.
+_challenge_mint_rate = RateLimiter(rate=60, per=60)
 
 
 def create_challenge(client_ip: str = "") -> tuple[str, float] | None:
