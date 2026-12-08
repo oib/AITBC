@@ -128,6 +128,32 @@ def test_run_scrubs_service_env(monkeypatch):
     assert "PATH" in env
 
 
+def test_ipfs_cli_uses_configured_daemon_api(tmp_path, monkeypatch):
+    """#4479: probe CLI calls must not open repo.lock while the daemon starts."""
+    import json as _json
+
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    (repo / "config").write_text(_json.dumps({"Addresses": {"API": "/ip4/127.0.0.1/tcp/5002"}}))
+    captured = {}
+
+    class _Proc:
+        returncode = 0
+        stdout = ""
+        stderr = ""
+
+    def fake_run(cmd, **kwargs):
+        captured["cmd"] = cmd
+        captured["kwargs"] = kwargs
+        return _Proc()
+
+    monkeypatch.setattr(daemon.subprocess, "run", fake_run)
+    assert daemon._ipfs_cli(repo, ["id", "-f", "<id>"], 5) is not None
+    assert captured["cmd"][1] == "--api=/ip4/127.0.0.1/tcp/5002"
+    assert captured["cmd"][-3:] == ["id", "-f", "<id>"]
+    assert captured["kwargs"]["env"]["IPFS_PATH"] == str(repo)
+
+
 # ── #4059: ISLAND_SWARM_KEY must never silently destroy a valid key ────────
 
 
