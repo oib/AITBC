@@ -417,6 +417,30 @@ async def _refund_escrow_after_failed_distribution(task_id: str, escrow_id: str 
         entry = await run_blocking(state.payment_escrow.get_escrow, escrow_id)
         if entry is None or entry.status != EscrowStatus.LOCKED:
             return
+        # #4494: the distribution verdict only covers the balancer delivery
+        # path — a targeted hire transits the messaging quote flow instead,
+        # and the coordinator stamps that evidence on this very row as the
+        # envelopes pass (#3085). Quote/acceptance/result evidence means the
+        # task is alive on the provider's side; refunding here would steal a
+        # payable escrow mid-negotiation or mid-execution. The timeout sweep
+        # remains the backstop for a genuinely stalled task.
+        metadata = entry.metadata or {}
+        if any(
+            metadata.get(key)
+            for key in (
+                "provider_quote_message_id",
+                "accepted_quote_message_id",
+                "result_delivered_at",
+                "attestation_claimed_at",
+            )
+        ):
+            logger.warning(
+                "Skipping distribution-failure refund for escrow %s (task %s): "
+                "quote/acceptance/result evidence exists on the messaging path — task is not undistributed",
+                escrow_id,
+                task_id,
+            )
+            return
         refunded = False
         unsealed_lock = False
         if state.escrow_rpc is not None:

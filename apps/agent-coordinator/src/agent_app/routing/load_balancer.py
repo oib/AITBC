@@ -24,6 +24,9 @@ from aitbc.aitbc_logging import get_logger
 from aitbc.network.url_safety import avalidate_fleet_outbound_url
 
 from ..protocols.communication import AgentMessage
+from aitbc.async_tasks import create_task_with_logging
+
+from ..config import settings as _settings
 from ..protocols.message_types import create_task_message
 from .agent_discovery import AgentRegistry, AgentStatus
 
@@ -1164,12 +1167,10 @@ class TaskDistributor:
                     )
                 else:
                     logger.warning("Failed to distribute task: no suitable agent found")
-                self.distribution_stats["tasks_failed"] += 1
-                await self._notify_distribution_failed(task_info)
+                await self._retry_or_fail_distribution(task_info)
         except _OPS_ERRORS as e:
             logger.error("Error distributing task: %s", e)
-            self.distribution_stats["tasks_failed"] += 1
-            await self._notify_distribution_failed(task_info)
+            await self._retry_or_fail_distribution(task_info)
         finally:
             distribution_time = (datetime.now(UTC) - start_time).total_seconds()
             total_distributed = self.distribution_stats["tasks_distributed"]
@@ -1179,6 +1180,77 @@ class TaskDistributor:
                 if total_distributed > 0
                 else distribution_time
             )
+
+    async def _retry_or_fail_distribution(self, task_info: dict[str, Any]) -> None:
+        """Terminal-failure entry point for a delivery pass: requeue inside the
+        grace window, otherwise count the failure and fire the callback.
+        Call sites stay branch-free — the distribution function's complexity
+        is ratcheted (c901)."""
+        if self._requeue_within_grace(task_info):
+            return
+        self.distribution_stats["tasks_failed"] += 1
+        await self._notify_distribution_failed(task_info)
+
+    def _task_age_seconds(self, task_info: dict[str, Any]) -> float:
+        """Age of the queued task from its first submission."""
+        submitted = task_info.get("submitted_at")
+        if isinstance(submitted, datetime):
+            return (datetime.now(UTC) - submitted).total_seconds()
+        return 0.0
+
+    def _requeue_within_grace(self, task_info: dict[str, Any]) -> bool:
+        """#4494: a delivery failure inside the grace window requeues instead of
+        firing the terminal refund callback.
+
+        The verdict must grant at least one full quote round-trip — and the
+        agent re-registration cadence — before declaring a task undeliverable:
+        a same-second verdict refunds a hire whose provider was about to
+        quote, exactly the race that broke paid hiring on the fixed mesh.
+        Returns True when the task was requeued (the caller must NOT count it
+        failed or fire the callback). Past the window — or when the queue
+        cannot take the re-entry — returns False and the terminal path runs.
+        """
+        grace = _settings.task_distribution_grace_seconds
+        # A missing timestamp starts the clock now rather than disabling the
+        # window either way — aged-at-zero forever would requeue endlessly,
+        # aged-at-infinity would instant-refund, and both are wrong.
+        if not isinstance(task_info.get("submitted_at"), datetime):
+            task_info["submitted_at"] = datetime.now(UTC)
+        if grace <= 0 or self._task_age_seconds(task_info) >= grace:
+            return False
+        delay = max(0.0, _settings.task_distribution_retry_seconds)
+        task_info["requeue_count"] = int(task_info.get("requeue_count") or 0) + 1
+        logger.info(
+            "Requeuing task %s for delivery retry %d in %.0fs (age %.1fs < grace %.0fs) (#4494)",
+            task_info["task_data"].get("task_id"),
+            task_info["requeue_count"],
+            delay,
+            self._task_age_seconds(task_info),
+            grace,
+        )
+        create_task_with_logging(self._delayed_requeue(task_info, delay), name="task_distribution_requeue")
+        return True
+
+    async def _delayed_requeue(self, task_info: dict[str, Any], delay: float) -> None:
+        """Re-enter the task onto its priority queue after the retry delay.
+
+        A full queue degrades to the terminal failure path — the buyer is
+        refunded rather than the task silently vanishing."""
+        if delay > 0:
+            await asyncio.sleep(delay)
+        priority = task_info.get("priority", TaskPriority.NORMAL)
+        try:
+            self.priority_queues[priority].put_nowait(task_info)
+        except asyncio.QueueFull:
+            logger.warning(
+                "Requeue failed for task %s: %s queue full — falling through to terminal failure",
+                task_info["task_data"].get("task_id"),
+                priority.value,
+            )
+            self.distribution_stats["tasks_failed"] += 1
+            await self._notify_distribution_failed(task_info)
+            return
+        self._work_event.set()  # ratchet: unawaited-async
 
     async def _notify_distribution_failed(self, task_info: dict[str, Any]) -> None:
         """Await the submitter's failure callback once (#3384).

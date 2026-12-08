@@ -176,6 +176,16 @@ class Settings(ServiceSettings):
     # not-money: a duration in seconds; interval between expire_stale() sweeps (0 disables)
     task_payment_sweep_seconds: float = float(os.getenv("TASK_PAYMENT_SWEEP_SECONDS", "60"))
     task_max_retries: int = 3
+    # #4494: how long the distributor retries a task whose delivery fails
+    # (no eligible agent, every send failed) before the terminal verdict
+    # fires the escrow-refund callback. Must cover at least one full quote
+    # round-trip plus the agent re-registration cadence — a same-second
+    # verdict races the provider quote and refunds a hire that was about
+    # to be accepted.
+    # not-money: a duration in seconds; only the escrow it guards is money
+    task_distribution_grace_seconds: float = float(os.getenv("TASK_DISTRIBUTION_GRACE_SECONDS", "90"))
+    # not-money: a duration in seconds; delay between requeued delivery attempts
+    task_distribution_retry_seconds: float = float(os.getenv("TASK_DISTRIBUTION_RETRY_SECONDS", "10"))
 
     # Orphaned atask escrow reconciler (#2998): PENDING/REJECTED escrow rows
     # whose on-chain lock landed anyway (ambiguous submit 502, lost persist).

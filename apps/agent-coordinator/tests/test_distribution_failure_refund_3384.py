@@ -79,6 +79,16 @@ async def _run_task(td: TaskDistributor, task_id: str, **kwargs) -> tuple[list, 
     return calls, task_info
 
 
+@pytest.fixture(autouse=True)
+def _terminal_grace(monkeypatch: pytest.MonkeyPatch):
+    """#4494 redefined the contract: delivery failure inside the grace window
+    REQUEUES instead of firing the terminal callback. These tests pin the
+    terminal path itself — grace 0 makes every failure terminal immediately,
+    exactly the semantics they were written for. The grace-window behavior
+    has its own pins in test_distribution_grace_requeue_4494.py."""
+    monkeypatch.setattr(settings, "task_distribution_grace_seconds", 0.0)
+
+
 class TestFailureCallback:
     async def test_no_eligible_agent_fires_callback(self) -> None:
         """The audit repro: empty registry → assign_task returns None → the
