@@ -728,9 +728,22 @@ def get_withdraw_scan_cursor() -> int | None:
 
 
 def set_withdraw_scan_cursor(cursor: int | None) -> None:
-    """Persist (or clear, when None) the withdraw scan's resume point."""
+    """Persist (or clear, when None) the withdraw scan's resume point.
+
+    #4497: read-then-write like the other monitor-state setters — sqlite has
+    no write avoidance, so an unconditional INSERT OR REPLACE of the same
+    value still dirtied pages and fed WAL churn every poll.
+    """
     conn = _connect_db()
     try:
+        row = conn.execute(
+            "SELECT value FROM bridge_monitor_state WHERE key = ?",
+            (_WITHDRAW_SCAN_CURSOR_KEY,),
+        ).fetchone()
+        current = row[0] if row else None
+        target = None if cursor is None else str(cursor)
+        if current == target:
+            return
         if cursor is None:
             conn.execute(
                 "DELETE FROM bridge_monitor_state WHERE key = ?",
