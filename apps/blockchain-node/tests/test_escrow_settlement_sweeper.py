@@ -858,3 +858,84 @@ def test_confirmed_tx_without_height_is_not_landed(session):
     row = _refresh(session, session.get(Escrow, JOB))
     assert stats["verified"] == 0 and stats["demoted"] == 1
     assert row.status == "settlement_failed"
+
+
+# --------------------------------------- #4503 locked-row adoption
+
+
+def test_locked_row_with_sealed_release_is_adopted(session):
+    """#4503 incident shape: the seal gate answered pending, the caller treated
+    the 202 inflight answer as terminal and never re-drove, the leg sealed
+    seconds later anyway. The sweep must settle the row from chain truth —
+    mark, hash, amount, status and state all heal in one pass."""
+    _tx(session, "ESCROW_RELEASE", "0xsealed-release")
+    _row(session, status="locked")
+    stats = ess.sweep_once(session, NOW, set())
+    row = _refresh(session, session.get(Escrow, JOB))
+    assert stats["remarked"] == 1 and stats["demoted"] == 0
+    assert row.released_at is not None
+    assert row.release_tx_hash == "0xsealed-release"
+    assert row.released_amount == 100  # the sealed leg's value
+    assert row.status == "released"
+    assert row.state == "released"
+
+
+def test_locked_row_with_sealed_refund_is_adopted(session):
+    """The symmetric refund shape — the same caller gap can strand those."""
+    _tx(session, "ESCROW_REFUND", "0xsealed-refund")
+    _row(session, status="locked")
+    stats = ess.sweep_once(session, NOW, set())
+    row = _refresh(session, session.get(Escrow, JOB))
+    assert stats["remarked"] == 1
+    assert row.refunded_at is not None
+    assert row.refund_tx_hash == "0xsealed-refund"
+    assert row.status == "refunded"
+    # a refund-adopted row carries no release mark — the legs stay separate
+    assert row.released_at is None
+
+
+def test_null_status_row_with_sealed_release_is_adopted(session):
+    """Legacy NULL-status rows are locked-shaped for every other reader; the
+    adoption must cover them too."""
+    _tx(session, "ESCROW_RELEASE", "0xsealed-release")
+    _row(session, status=None)
+    stats = ess.sweep_once(session, NOW, set())
+    row = _refresh(session, session.get(Escrow, JOB))
+    assert stats["remarked"] == 1
+    assert row.status == "released"
+    assert row.release_tx_hash == "0xsealed-release"
+
+
+def test_locked_row_without_sealed_leg_is_untouched(session):
+    """A live or abandoned lock with no sealed settlement leg is never marked:
+    adoption fires on chain proof only."""
+    _row(session, status="locked")
+    stats = ess.sweep_once(session, NOW, set())
+    row = _refresh(session, session.get(Escrow, JOB))
+    assert stats["remarked"] == 0 and stats["demoted"] == 0
+    assert row.released_at is None and row.refunded_at is None
+    assert row.status == "locked"
+
+
+def test_locked_row_with_unsealed_release_is_untouched(session):
+    """A mempool-only release (no block height) is not settlement — adoption
+    must wait for the money-sealed shape exactly like every other reader."""
+    _tx(session, "ESCROW_RELEASE", "0xinflight", status="pending", height=None)
+    _row(session, status="locked")
+    stats = ess.sweep_once(session, NOW, set())
+    row = _refresh(session, session.get(Escrow, JOB))
+    assert stats["remarked"] == 0
+    assert row.released_at is None
+    assert row.status == "locked"
+
+
+def test_locked_row_unmatched_by_other_jobs_legs_is_untouched(session):
+    """Settlement legs for OTHER jobs must never adopt this row — the IN probe
+    is scoped by payload job_id."""
+    _tx(session, "ESCROW_RELEASE", "0xother-job-release", job_id="someone-elses-job")
+    _row(session, status="locked")
+    stats = ess.sweep_once(session, NOW, set())
+    row = _refresh(session, session.get(Escrow, JOB))
+    assert stats["remarked"] == 0
+    assert row.released_at is None
+    assert row.status == "locked"

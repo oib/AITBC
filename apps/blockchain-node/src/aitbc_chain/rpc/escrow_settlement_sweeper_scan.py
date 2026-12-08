@@ -132,21 +132,27 @@ def _sealed_by_hashes(session, hashes: set[str]) -> dict[str, Transaction]:
     return {tx.tx_hash: tx for tx in found}
 
 
-def _sealed_by_jobs(session, legs: list[tuple[str, str]]) -> dict[tuple[str, str], Transaction]:
-    """One bounded probe for legs whose stored hash did not resolve: every
-    sealed ``tx_type`` row for the types still in question, matched to
-    ``(job_id, tx_type)`` in memory. Settlement rows are few and type-indexed,
-    so one query covers all unmatched legs per tick."""
-    types = {tx_type for _, tx_type in legs}
+def _sealed_settlement_legs(session, types: set[str]) -> dict[tuple[str, str], Transaction]:
+    """Every sealed settlement row of the given types, keyed ``(job_id, tx_type)``,
+    first per pair. Settlement rows are few and type-indexed, so one scan per
+    tick feeds both the unmatched-leg probe and the locked-row adoption scan."""
     if not types:
         return {}
     resolved: dict[tuple[str, str], Transaction] = {}
     stmt = _where_money_sealed(select(Transaction).where(Transaction.type.in_(types)))  # type: ignore[attr-defined]
     for tx in session.exec(stmt):
         job_id = (tx.payload or {}).get("job_id")
-        if isinstance(job_id, str) and (job_id, tx.type) in legs and (job_id, tx.type) not in resolved:
+        if isinstance(job_id, str) and (job_id, tx.type) not in resolved:
             resolved[(job_id, tx.type)] = tx
     return resolved
+
+
+def _sealed_by_jobs(session, legs: list[tuple[str, str]]) -> dict[tuple[str, str], Transaction]:
+    """One bounded probe for legs whose stored hash did not resolve: every
+    sealed ``tx_type`` row for the types still in question, matched to
+    ``(job_id, tx_type)`` in memory."""
+    wanted = set(legs)
+    return {pair: tx for pair, tx in _sealed_settlement_legs(session, {t for _, t in legs}).items() if pair in wanted}
 
 
 def _claiming(row: Escrow, leg_status: str, mark) -> bool:
@@ -184,16 +190,52 @@ def _sweep_scan(session):
     stored_hashes = {h for r in rows for h in (r.release_tx_hash, r.refund_tx_hash) if h}
     sealed_map = _sealed_by_hashes(session, stored_hashes)
 
-    # Phase 2: one bounded job-id probe for legs still unresolved.
-    unmatched: list[tuple[str, str]] = []
+    # One type-indexed scan per tick feeds both resolution paths below —
+    # settlement rows are few, so the scan is cheap regardless of lock volume.
+    sealed_legs = _sealed_settlement_legs(session, {"ESCROW_RELEASE", "ESCROW_REFUND"})
+
+    # Phase 2: stored claim hashes that did not resolve fall back to the
+    # job-id probe (a re-drive may have sealed under a different hash).
+    by_job: dict[tuple[str, str], Transaction] = {}
     for r in rows:
         for tx_type, stored in (
             ("ESCROW_RELEASE", r.release_tx_hash),
             ("ESCROW_REFUND", r.refund_tx_hash),
         ):
-            if (stored or "") not in sealed_map:
-                unmatched.append((r.job_id, tx_type))
-    by_job = _sealed_by_jobs(session, unmatched)
+            if (stored or "") not in sealed_map and (r.job_id, tx_type) in sealed_legs:
+                by_job[(r.job_id, tx_type)] = sealed_legs[(r.job_id, tx_type)]
+
+    # Phase 3 (#4503): locked-row adoption. The release/refund route marks a
+    # row only when its seal gate sees the leg sealed inside the request; a
+    # "pending" verdict answers 202 inflight and the design expects the caller
+    # to re-drive. A caller that treats the inflight answer as terminal never
+    # does — the leg seals on-chain seconds later while the row stays locked
+    # forever, invisible to the claiming-rows scan above, and the owed-change
+    # pass (which keys off released rows) never activates. Chain truth settles
+    # this independent of caller behaviour: a sealed settlement leg naming the
+    # job IS the settlement, and the re-mark path in _sweep_leg already heals
+    # mark/hash/amount from it — the row only has to reach the scan. Rows with
+    # no sealed leg (live or abandoned locks) never match the IN probe, so the
+    # scan cost tracks real settlement activity, not lock volume.
+    settled_jobs = {job_id for job_id, _ in sealed_legs}
+    if settled_jobs:
+        seen = {r.job_id for r in rows}
+        adopted = session.exec(
+            select(Escrow).where(
+                Escrow.job_id.in_(settled_jobs),  # type: ignore[attr-defined]
+                (Escrow.status == "locked") | Escrow.status.is_(None),  # type: ignore[attr-defined]
+            )
+        ).all()
+        rows = list(rows)
+        for r in adopted:
+            if r.job_id in seen:
+                continue
+            seen.add(r.job_id)
+            rows.append(r)
+            for tx_type in ("ESCROW_RELEASE", "ESCROW_REFUND"):
+                pair = (r.job_id, tx_type)
+                if pair in sealed_legs and pair not in by_job:
+                    by_job[pair] = sealed_legs[pair]
     return rows, sealed_map, by_job
 
 
