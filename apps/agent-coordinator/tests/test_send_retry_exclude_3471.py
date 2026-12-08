@@ -9,6 +9,9 @@ import time
 from datetime import UTC, datetime
 from unittest.mock import AsyncMock
 
+import pytest
+
+from agent_app.config import settings
 from agent_app.routing.agent_discovery import AgentInfo, AgentStatus, AgentType
 from agent_app.routing.load_balancer import (
     _MAX_SEND_ATTEMPTS,
@@ -18,6 +21,16 @@ from agent_app.routing.load_balancer import (
     TaskDistributor,
     TaskPriority,
 )
+
+
+@pytest.fixture(autouse=True)
+def _terminal_grace(monkeypatch: pytest.MonkeyPatch):
+    """#4494: delivery failure inside the grace window requeues rather than
+    counting terminal — these tests pin the per-pass send/retry/benching
+    mechanics, so grace 0 keeps every failure immediately terminal exactly
+    as the pins were written. The window itself is pinned in
+    test_distribution_grace_requeue_4494.py."""
+    monkeypatch.setattr(settings, "task_distribution_grace_seconds", 0.0)
 
 
 def _agent_info(agent_id: str, endpoints: dict[str, str] | None = None) -> AgentInfo:
