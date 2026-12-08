@@ -79,6 +79,7 @@ from .bridge_withdraw_shared import (
     _receipt_status,
     _release_intent_age_seconds,
     _withdrawal_release_intent_recorded,
+    PollLogDedup,
     PollSkipWarner,  # noqa: F401
     canonical_recheck_verdict,
     get_bridge_withdraw_transactions,
@@ -1600,8 +1601,9 @@ async def _drain_pending_releases() -> dict[str, int]:
     return drained
 
 
-async def poll_withdrawals_once() -> dict[str, Any]:
+async def poll_withdrawals_once(dedup: PollLogDedup | None = None) -> dict[str, Any]:
     """Run a single withdrawal poll cycle."""
+    dedup = PollLogDedup.ensure(dedup, logger)
     if not BRIDGE_ENABLED or not WITHDRAW_ENABLED:
         return {"scanned": 0, "recorded": 0, "skipped": True, "reason": "bridge/withdraw not enabled"}
     if not release_lane_role_allows():
@@ -1638,7 +1640,7 @@ async def poll_withdrawals_once() -> dict[str, Any]:
         head_height = await _fetch_chain_head_height()
     # head fetch containment — no head, no release
     except Exception as e:  # noqa: BLE001
-        poll_log = logger.warning if is_transient_rpc_error(e) else logger.error
+        poll_log = dedup.warning if is_transient_rpc_error(e) else dedup.error
         poll_log("Could not fetch chain head — skipping withdraw scan this poll: %s", e)
         return {"scanned": 0, "recorded": 0, "skipped": True, "reason": f"chain head unavailable: {e}"}
     if head_height is None:
@@ -1839,10 +1841,10 @@ async def _startup_gate_error() -> str | None:
     return await wcfg.verify_configured_chain(_eth_rpc, _eth_chain_id(), ETH_NETWORK)
 
 
-async def _poll_once_logged() -> None:
+async def _poll_once_logged(dedup: PollLogDedup | None = None) -> None:
     """One withdraw poll with activity-aware logging; errors are contained per-iteration."""
     try:
-        summary = await poll_withdrawals_once()
+        summary = await poll_withdrawals_once(dedup)
         if not summary.get("skipped"):
             # INFO on activity (a recorded row or any outcome bucket),
             # DEBUG on a routine empty sweep — see bridge_monitor.py.
@@ -1876,13 +1878,14 @@ async def withdrawal_monitor_loop() -> None:
     logger.info("Starting AIT->ETH withdrawal monitor")
     logger.info("Withdrawal poll interval: %ss", WITHDRAW_POLL_INTERVAL)
 
+    dedup = PollLogDedup(logger)
     while True:
         if not _withdraw_polling_enabled:
             logger.info("Withdrawal auto-poll disabled, sleeping")
             await asyncio.sleep(1)
             continue
 
-        await _poll_once_logged()
+        await _poll_once_logged(dedup)
 
         for _ in range(WITHDRAW_POLL_INTERVAL):
             if not _withdraw_polling_enabled:

@@ -1106,14 +1106,17 @@ def _settlement_preflight() -> tuple[ExchangeCfg | None, str | None]:
     return cfg, None
 
 
-async def _run_lane(summary: dict[str, Any], key: str, label: str, awaitable: Any) -> None:
+async def _run_lane(
+    summary: dict[str, Any], key: str, label: str, awaitable: Any, dedup: wdm.PollLogDedup | None = None
+) -> None:
     """One poll lane: a failure lands in the summary as 'failed: …' and is
     logged — the other lanes still run."""
+    dedup = wdm.PollLogDedup.ensure(dedup, logger)
     try:
         summary[key] = await awaitable
     # lane containment — other lanes still run
     except Exception as e:  # noqa: BLE001
-        poll_log = logger.warning if wdm.is_transient_rpc_error(e) else logger.error
+        poll_log = dedup.warning if wdm.is_transient_rpc_error(e) else dedup.error
         poll_log("%s failed this poll: %s", label, e)
         summary[key] = f"failed: {e}"
 
@@ -1135,8 +1138,9 @@ async def _drain_open_settlements(cfg: ExchangeCfg, summary: dict[str, Any]) -> 
     summary["processed"] = processed
 
 
-async def poll_exchange_settlements_once() -> dict[str, Any]:
+async def poll_exchange_settlements_once(dedup: wdm.PollLogDedup | None = None) -> dict[str, Any]:
     """Run a single settlement poll cycle."""
+    dedup = wdm.PollLogDedup.ensure(dedup, logger)
     cfg, skip_reason = _settlement_preflight()
     if cfg is None:
         return {"skipped": True, "reason": skip_reason}
@@ -1148,13 +1152,13 @@ async def poll_exchange_settlements_once() -> dict[str, Any]:
         head: int | None = await sellmon._chain_height()
     # height probe containment — lane skipped this poll
     except Exception as e:  # noqa: BLE001
-        poll_log = logger.warning if wdm.is_transient_rpc_error(e) else logger.error
+        poll_log = dedup.warning if wdm.is_transient_rpc_error(e) else dedup.error
         poll_log("Chain height unavailable — expiry lane skipped this poll: %s", e)
         head = None
 
-    await _run_lane(summary, "locks", "Escrow lock scan", _scan_order_locks(cfg, head))
-    await _run_lane(summary, "credits", "Prepay scan", _scan_prepay_credits(cfg, head))
-    await _run_lane(summary, "backing", "Backing scan", _scan_backing(cfg, head))
+    await _run_lane(summary, "locks", "Escrow lock scan", _scan_order_locks(cfg, head), dedup)
+    await _run_lane(summary, "credits", "Prepay scan", _scan_prepay_credits(cfg, head), dedup)
+    await _run_lane(summary, "backing", "Backing scan", _scan_backing(cfg, head), dedup)
 
     try:
         new_rows = _ensure_trade_rows(cfg)
@@ -1166,7 +1170,7 @@ async def poll_exchange_settlements_once() -> dict[str, Any]:
         summary["new_rows"] = f"failed: {e}"
 
     await _drain_open_settlements(cfg, summary)
-    await _run_lane(summary, "mirrored", "Mirror pass", _mirror_pass(cfg))
+    await _run_lane(summary, "mirrored", "Mirror pass", _mirror_pass(cfg), dedup)
     return summary
 
 
@@ -1193,13 +1197,14 @@ async def exchange_settlement_loop() -> None:
     )
     logger.info("Exchange settlement poll interval: %ss", cfg.poll_interval)
     skip_warner = wdm.PollSkipWarner(logger)
+    dedup = wdm.PollLogDedup(logger)
     while True:
         if not _exchange_polling_enabled:
             logger.info("Exchange settlement auto-poll disabled, sleeping")
             await asyncio.sleep(1)
             continue
         try:
-            summary = await poll_exchange_settlements_once()
+            summary = await poll_exchange_settlements_once(dedup)
             skip_warner.note(summary, "Exchange settlement monitor")
             if not summary.get("skipped"):
                 # INFO on settlements processed, rows created, or a

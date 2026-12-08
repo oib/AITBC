@@ -41,7 +41,7 @@ def monitor_env(monkeypatch: pytest.MonkeyPatch):
             return state["key_errors"].pop(0)
         return None
 
-    async def _poll():
+    async def _poll(dedup=None):
         state["poll_calls"] += 1
         return {"scanned": 0, "recorded": 0, "processed": 0, "skipped": False}
 
@@ -109,7 +109,7 @@ class TestStartupRetry:
         tri-state the gate and status document read."""
         seen = []
 
-        async def _poll():
+        async def _poll(dedup=None):
             seen.append(sellmon.sell_monitor_liveness()["alive"])
             if len(seen) >= 2:
                 raise asyncio.CancelledError

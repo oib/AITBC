@@ -2271,7 +2271,7 @@ async def test_loop_warns_on_preflight_skip(exchange_env, monkeypatch, caplog):
     """#2354: a skipped poll must surface in the journal — the 19→21 Nov
     escrow-key outage ran ~2 days silent because skips only reached DEBUG."""
 
-    async def _skipped():
+    async def _skipped(dedup=None):
         return {"skipped": True, "reason": "escrow key slot unusable: missing"}
 
     monkeypatch.setattr(esm, "poll_exchange_settlements_once", _skipped)

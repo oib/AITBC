@@ -963,8 +963,9 @@ def _expire_stale_quotes(cfg: SellConfig) -> int:
     return expired
 
 
-async def poll_sells_once() -> dict[str, Any]:
+async def poll_sells_once(dedup: wdm.PollLogDedup | None = None) -> dict[str, Any]:
     """Run a single sell-escrow poll cycle."""
+    dedup = wdm.PollLogDedup.ensure(dedup, logger)
     enabled, reason = sell_config_status()
     if not enabled:
         return {"scanned": 0, "recorded": 0, "processed": 0, "skipped": True, "reason": reason}
@@ -999,7 +1000,7 @@ async def poll_sells_once() -> dict[str, Any]:
         # A failed scan means the chain view is unverifiable this poll —
         # process nothing. Deadline/orphan/refund decisions only ever run
         # on successful polls; an RPC outage can never drive a refund.
-        poll_log = logger.warning if wdm.is_transient_rpc_error(e) else logger.error
+        poll_log = dedup.warning if wdm.is_transient_rpc_error(e) else dedup.error
         poll_log("Sell lock scan failed — skipping poll: %s", e)
         return {"scanned": 0, "recorded": 0, "processed": 0, "skipped": True, "reason": f"scan failed: {e}"}
 
@@ -1040,13 +1041,14 @@ async def sell_monitor_loop() -> None:
         logger.info("Sell poll interval: %ss", cfg.poll_interval)
 
         skip_warner = wdm.PollSkipWarner(logger)
+        dedup = wdm.PollLogDedup(logger)
         while True:
             if not _sell_polling_enabled:
                 logger.info("Sell auto-poll disabled, sleeping")
                 await asyncio.sleep(1)
                 continue
             try:
-                summary = await poll_sells_once()
+                summary = await poll_sells_once(dedup)
                 _sell_monitor_state["last_poll_at"] = utc_now().isoformat()
                 skip_warner.note(summary, "Sell escrow monitor")
                 if not summary.get("skipped"):
