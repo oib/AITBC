@@ -39,6 +39,24 @@ def _unit_like_files() -> list[Path]:
     return sorted(paths)
 
 
+def _unquote(value: str) -> str:
+    return value.strip("\"'")
+
+
+def _exec_start_workers(line: str) -> str | None:
+    if not line.startswith("ExecStart=") or ("uvicorn" not in line and "gunicorn" not in line):
+        return None
+    match = re.search(r"(?:^|\s)--workers(?:\s+|=)(\"[^\"]*\"|'[^']*'|[^\s]+)", line)
+    return _unquote(match.group(1)) if match else None
+
+
+def _environment_value(line: str, key: str) -> str | None:
+    if not line.startswith("Environment="):
+        return None
+    match = re.search(rf"(?:^|\s){re.escape(key)}\s*=\s*(\"[^\"]*\"|'[^']*'|[^\s]+)", line)
+    return _unquote(match.group(1)) if match else None
+
+
 def test_repo_units_never_launch_multiple_uvicorn_workers() -> None:
     """Ratchet: no repo-managed unit or drop-in may shard metrics by worker."""
     offenders: list[str] = []
@@ -46,14 +64,12 @@ def test_repo_units_never_launch_multiple_uvicorn_workers() -> None:
         rel = path.relative_to(REPO_ROOT)
         for lineno, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
             stripped = line.strip()
-            if stripped.startswith("ExecStart=") and "uvicorn" in stripped:
-                match = re.search(r"(?:^|\s)--workers(?:\s+|=)([^\s]+)", stripped)
-                if match and match.group(1) != "1":
-                    offenders.append(f"{rel}:{lineno}: --workers {match.group(1)}")
-            if stripped.startswith("Environment=") and "RPC_WORKERS" in stripped:
-                match = re.search(r"RPC_WORKERS\s*=\s*([^\s\"]+)", stripped)
-                if match and match.group(1) not in {"", "1"}:
-                    offenders.append(f"{rel}:{lineno}: RPC_WORKERS={match.group(1)}")
+            workers = _exec_start_workers(stripped)
+            if workers is not None and workers != "1":
+                offenders.append(f"{rel}:{lineno}: --workers {workers}")
+            rpc_workers = _environment_value(stripped, "RPC_WORKERS")
+            if rpc_workers is not None and rpc_workers not in {"", "1"}:
+                offenders.append(f"{rel}:{lineno}: RPC_WORKERS={rpc_workers}")
     assert offenders == []
 
 
