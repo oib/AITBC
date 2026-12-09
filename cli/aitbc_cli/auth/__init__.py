@@ -188,8 +188,13 @@ class AuthManager:
 
     # -- public API ---------------------------------------------------------------
 
-    def store_credential(self, name: str, api_key: str, environment: str = "default") -> bool:
-        """Store an API key. Returns True on success."""
+    def store_credential(self, name: str, api_key: str, environment: str = "default", quiet: bool = False) -> bool:
+        """Store an API key. Returns True on success.
+
+        ``quiet`` suppresses the success/warning chatter for machine-driven
+        re-stores (the silent re-login renewal, #4508) that run mid-command —
+        interactive ``auth login`` keeps the confirmation output.
+        """
         key = self._key(name, environment)
         try:
             if self._keyring is not None:
@@ -204,10 +209,65 @@ class AuthManager:
             error(f"Failed to store credential '{name}' for environment '{environment}': {exc}")
             return False
 
-        if self.backend_name == "file":
-            warning(f"No OS keyring available; stored in {self._store_path} (owner-readable only)")
-        success(f"Credential '{name}' stored for environment '{environment}'")
+        if not quiet:
+            if self.backend_name == "file":
+                warning(f"No OS keyring available; stored in {self._store_path} (owner-readable only)")
+            success(f"Credential '{name}' stored for environment '{environment}'")
         return True
+
+    # -- re-login metadata (#4508) -------------------------------------------------
+    # A wallet-derived credential can renew itself non-interactively: the wallet
+    # is the root credential and the 24h JWT merely a cache of it. The metadata
+    # needed for that renewal — wallet name, address, coordinator URL — is not
+    # secret (no key material, no password) but lives under the same backend so
+    # it inherits the store's ownership hygiene. Ad-hoc-key logins never write
+    # it, so they can never silently renew.
+
+    @staticmethod
+    def _relogin_key(name: str, environment: str) -> str:
+        return f"{environment}_{name}:relogin"
+
+    def store_relogin_metadata(self, name: str, environment: str, metadata_json: str) -> bool:
+        """Persist the re-login metadata blob beside the credential."""
+        key = self._relogin_key(name, environment)
+        try:
+            if self._keyring is not None:
+                self._keyring.set_password(self.SERVICE_NAME, key, metadata_json)
+            else:
+                data = self._read_file_store()
+                data[key] = metadata_json
+                self._write_file_store(data)
+        # Best-effort by design — metadata loss degrades to pre-#4508 behavior
+        except Exception:  # noqa: BLE001
+            return False
+        return True
+
+    def get_relogin_metadata(self, name: str, environment: str = "default") -> str | None:
+        """Read the re-login metadata blob, or None when absent/unreadable."""
+        key = self._relogin_key(name, environment)
+        try:
+            if self._keyring is not None:
+                value: str | None = self._keyring.get_password(self.SERVICE_NAME, key)
+                return value
+            return self._read_file_store().get(key)
+        # Best-effort by design — absence degrades to pre-#4508 behavior
+        except Exception:  # noqa: BLE001
+            return None
+
+    def delete_relogin_metadata(self, name: str, environment: str = "default") -> None:
+        """Drop the re-login metadata blob (logout/cleanup paths)."""
+        key = self._relogin_key(name, environment)
+        try:
+            if self._keyring is not None:
+                self._keyring.delete_password(self.SERVICE_NAME, key)
+            else:
+                data = self._read_file_store()
+                if key in data:
+                    del data[key]
+                    self._write_file_store(data)
+        # Best-effort by design — leftover metadata degrades to a failed renewal
+        except Exception:  # noqa: BLE001,S110
+            pass
 
     def get_credential(self, name: str, environment: str = "default", quiet: bool = False) -> str | None:
         """Retrieve an API key, or None if absent.
@@ -244,7 +304,17 @@ class AuthManager:
             message instead of a bare 401.
         """
         admin = self.get_credential("admin", environment, quiet=True)
+        slot = "admin" if admin else "client"
         token = admin or self.get_credential("client", environment, quiet=True)
+        if token and _is_token_expired(token):
+            # #4508: a wallet-derived expired JWT renews silently before the
+            # caller ever sees the expiry — the raise below is the fallback
+            # for credentials that cannot renew (ad-hoc keys, missing wallet,
+            # unreachable coordinator). Renewal must use the slot the token
+            # was read from: its metadata drives the re-login.
+            from .relogin import renew_if_expired
+
+            token = renew_if_expired(self, token, slot, environment)
         if token and _is_token_expired(token):
             raise ExpiredAdminToken("The stored admin credential has expired. Run `aitbc auth login` to refresh it.")
         if token and warn_within_seconds is not None:
@@ -260,6 +330,11 @@ class AuthManager:
             sending a credential the server will reject with a bare 401 (#2138).
         """
         token = self.get_credential("client", environment, quiet=True)
+        if token and _is_token_expired(token):
+            # #4508: silent renewal first — see get_admin_token.
+            from .relogin import renew_if_expired
+
+            token = renew_if_expired(self, token, "client", environment)
         if token and _is_token_expired(token):
             raise ExpiredClientToken("The stored client credential has expired. Run `aitbc auth login` to refresh it.")
         if token and warn_within_seconds is not None:
