@@ -426,6 +426,16 @@ class WebsocketGossipBackend(GossipBackend):
         self._reconnect_backoff[topic] = 0.5
         self._connect_cooloff_until.pop(topic, None)
 
+    async def _close_orphaned_dial(self, ws: Any) -> None:
+        """Best-effort close of a freshly dialed websocket whose setup was
+        abandoned (failure or cancellation) before ownership transferred to
+        ``self._websockets``/the reader task. Suppresses everything including
+        a re-delivered cancellation: teardown of the transport matters more
+        than promptness here, and the original exception is re-raised by the
+        caller either way."""
+        with suppress(BaseException):
+            await asyncio.wait_for(asyncio.shield(ws.close()), timeout=2.0)
+
     async def _dial_and_setup_unsafe(self, topic: str) -> None:
         import websockets
 
@@ -457,18 +467,33 @@ class WebsocketGossipBackend(GossipBackend):
             )
             raise RuntimeError(f"Failed to connect to gossip websocket for {topic}: {e}") from e
 
+        # #4526: the whole post-connect handshake phase is guarded as one
+        # block, and the guard catches BaseException — not Exception — so a
+        # cancellation landing mid-auth (mesh close() cancelling a retry
+        # task, peer_publish_timeout expiring on a publish-driven dial) still
+        # closes the freshly connected socket. ``except Exception`` let
+        # CancelledError escape with the websocket neither closed nor
+        # registered in ``self._websockets``: no owner, no reader, nothing
+        # ever closed it — when the server later dropped the connection the
+        # client fd rotted in CLOSE_WAIT for the life of the process (the
+        # Recv-Q>0 leak fingerprint from the #4526 audit).
         try:
             await self._authenticate(topic, ws)
-        except Exception as e:
-            with suppress(Exception):
-                await ws.close()
+        except BaseException as e:
+            await self._close_orphaned_dial(ws)
+            if isinstance(e, asyncio.CancelledError):
+                raise
             raise RuntimeError(f"Gossip websocket auth failed for {topic}: {e}") from e
 
         # peer_auth goes out only after the challenge handshake completes:
         # the server's peer_auth_ok/error reply would otherwise land in
         # _authenticate's auth_ok wait slot and be misread as a rejection
         # (#1874 follow-up — stalled fleet consensus gossip).
-        await self._send_peer_auth(ws)
+        try:
+            await self._send_peer_auth(ws)
+        except BaseException:
+            await self._close_orphaned_dial(ws)
+            raise
 
         self._websockets[topic] = ws
         self._readers[topic] = create_task_with_logging(
