@@ -16,6 +16,8 @@ packages:
   - theme-provider
   - web
 
-# GHSA-g3hv-75wg-m249: force minimatch >= 11.0.1 across the workspace.
+# Security floors for transitive dependencies across the workspace.
 overrides:
-  minimatch: ^11.0.1
+  cross-spawn: 7.1.1
+  minimatch: 11.0.10
+  ws: 8.23.1
