@@ -1041,7 +1041,55 @@ class _JobsMixin(_CoreMixin):
         # anchored at the server-set requested_at (not caller-writable).
         if job.expires_at is not None and job.expires_at > job.requested_at + timedelta(seconds=MAX_JOB_TTL_SECONDS):
             raise ValueError(f"expires_at must not exceed {MAX_JOB_TTL_SECONDS} seconds after requested_at")
+        self._clamp_expires_to_hire_duration(job)
         return job
+
+    @staticmethod
+    def _clamp_expires_to_hire_duration(job: MarketJob) -> None:
+        """#4524: bound escrow exposure by the declared hire duration.
+
+        ``payload.days`` and ``expires_at`` are independent buyer inputs and
+        the incident shape is their incoherence: ``days=1`` with
+        ``expires_at=+365d`` — the buyer means a one-day job, yet the escrow
+        stays locked until expiry because refund of a still-open job requires
+        ``expires_at`` to have passed (escrow_refund_relay fails closed by
+        design, and correctly so for genuinely live hires). A dead job then
+        holds buyer money for the better part of a year with no recourse.
+
+        Resolution: contradictory inputs are clamped toward the explicitly
+        declared service duration. The expiry ceiling becomes
+        ``requested_at + days + max(24h, 2 × days)`` — the window keeps its
+        delivery-late purpose (a hired provider can still deliver late, with
+        a conservative margin) while exposure scales with the job instead of
+        the buyer's keyboard. Buyer input *shorter* than the ceiling passes
+        through unmodified — the clamp is a ceiling, never a floor. Since
+        #4386 derives the billed lifetime from ``expires_at``, clamping also
+        keeps the charged amount coherent with the declared duration.
+
+        When ``payload.days`` is absent or unparseable there is no declared
+        duration to scale to and the input passes through unclamped — the
+        #2326 absolute ceiling remains the outer bound either way.
+        """
+        if job.expires_at is None or job.requested_at is None:
+            return
+        payload = job.payload if isinstance(job.payload, dict) else {}
+        try:
+            days = Decimal(str(payload.get("days"))) if payload.get("days") is not None else None
+        except (InvalidOperation, ValueError):
+            days = None
+        if days is None or not days.is_finite() or days <= 0:
+            return
+        margin_seconds = max(Decimal("86400"), days * 2 * Decimal("86400"))
+        ceiling = job.requested_at + timedelta(seconds=int(days * Decimal("86400") + margin_seconds))
+        if job.expires_at > ceiling:
+            logger.info(
+                "Market job %s: expires_at clamped from %s to %s (days=%s hire-duration ceiling, #4524)",
+                job.id,
+                job.expires_at,
+                ceiling,
+                days,
+            )
+            job.expires_at = ceiling
 
     @staticmethod
     def _apply_job_defaults(job: MarketJob) -> None:
