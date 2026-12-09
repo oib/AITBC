@@ -1438,7 +1438,52 @@ class _ProposalGatesMixin(_PoaBaseMixin):
                 )
             ).all()
             existing_tx_map = {row[0]: row[1] for row in existing_tx_rows}
+        pending_txs = self._canonicalize_enforced_nonce_order(pending_txs, block_version)
         return pending_txs, account_map, existing_tx_map, reserved_hashes, stale_nonce_txs
+
+    @staticmethod
+    def _canonicalize_enforced_nonce_order(pending_txs: list[Any], block_version: int) -> list[Any]:
+        """Stable within-sender nonce ordering for nonce-enforced txs (#4522).
+
+        The block's sealed transaction order is what strict-replay importers
+        apply. When same-sender signed txs reach the mempool in non-nonce order
+        (gossip races, overlapping client submissions), the proposer's apply
+        pipeline can still succeed — conflict-aware execution resolves them in
+        a valid order — but the serialization preserved the inverted arrival
+        order, so catch-up import applying in sealed order failed the nonce
+        check on the inverted-first tx, diverged on state root, and rejected a
+        block the live mesh had accepted (the restart/rejoin split). Ordering
+        the enforced-nonce txs per-sender at collection makes sealed order a
+        valid application order by construction.
+
+        Only order within each sender's own positions: cross-sender relative
+        order is load-bearing (a tx may fund a later tx's sender), so the
+        reorder never moves a tx across another sender's slot. Unsigned and
+        nonce-overridden txs carry no authoritative nonce — they stay exactly
+        where they are and signed txs order around them within the sender's
+        own positions only when every tx in that sender's group is enforced.
+        """
+        sender_positions: dict[str, list[int]] = {}
+        for idx, tx in enumerate(pending_txs):
+            sender = _to_ait_address(tx.content.get("from", ""))
+            if sender:
+                sender_positions.setdefault(sender, []).append(idx)
+        if all(len(idxs) < 2 for idxs in sender_positions.values()):
+            return pending_txs
+        result = list(pending_txs)
+        for idxs in sender_positions.values():
+            if len(idxs) < 2:
+                continue
+            group = [pending_txs[i] for i in idxs]
+            # Mixed enforced/non-enforced groups stay untouched: the override
+            # path derives nonce ordering at apply time and reordering only
+            # the signed subset could invert intended sequencing.
+            if not all(_ProposalGatesMixin._nonce_is_enforced(tx.content, block_version) for tx in group):
+                continue
+            ordered = sorted(group, key=lambda tx: tx.content.get("nonce", 0))
+            for idx, tx in zip(idxs, ordered, strict=False):
+                result[idx] = tx
+        return result
 
     @staticmethod
     def _nonce_is_enforced(tx_data: dict[str, Any], block_version: int) -> bool:
