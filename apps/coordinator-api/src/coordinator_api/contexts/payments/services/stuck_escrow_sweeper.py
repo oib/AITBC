@@ -1079,7 +1079,11 @@ class StrandedEscrowRefundSweeper:
         if before_id is not None:
             url += f"&before_id={before_id}"
         try:
-            rows: Any = await client.get(url)
+            # /rpc/transactions returns a JSON array, so it must go through
+            # the union-returning accessor: client.get() is object-only and
+            # raises TypeError on arrays (#4521 respin 3 — every real probe
+            # deferred forever before this fix).
+            rows: Any = await client.get_json(url)
         except _OPS_ERRORS as e:
             logger.warning("Sealed-lock probe failed for job %s: %s", job_id, e)
             return None
