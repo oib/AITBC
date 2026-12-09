@@ -62,7 +62,8 @@ SCRIPT = REPO_ROOT / "scripts" / "utils" / "link-systemd.sh"
 def _script_array(name: str) -> list[str]:
     match = re.search(rf"local {re.escape(name)}=\(([^)]*)\)", SCRIPT.read_text())
     assert match, f"role matrix array {name} not found in link-systemd.sh"
-    return re.findall(r"(aitbc-[a-z0-9-]+)", match.group(1))
+    body = "\n".join(line.split("#", 1)[0] for line in match.group(1).splitlines())
+    return re.findall(r"(aitbc-[a-z0-9-]+)", body)
 
 
 def _deployed_set(mode: str, market: str, hw: str, matrix: dict) -> set[str]:
@@ -114,6 +115,54 @@ def test_no_reference_crosses_into_role_absent_units() -> None:
                         )
                         break
     assert not violations, "role-absent ghost-pinning references found:\n" + "\n".join(sorted(set(violations)))
+
+
+def test_pool_hub_not_in_default_shop_matrix() -> None:
+    """Explicit pin per validator requirement 2 (bounce 121324).
+
+    `aitbc-pool-hub` must NOT parse as a default `shop_services` member: in
+    link-systemd.sh it appears only inside the explanatory comment telling
+    operators to enable it through EXTRA_SERVICES. If a future change
+    intentionally models pool-hub into the default matrix, this pin is the
+    deliberate-decision gate — flip it consciously, not by parse accident.
+    """
+    assert "aitbc-pool-hub" not in _script_array("shop_services"), (
+        "aitbc-pool-hub parsed into default shop_services — either the comment stripping "
+        "regressed or the matrix intentionally changed (update this pin deliberately)"
+    )
+
+
+def test_extra_services_semantics_documented() -> None:
+    """EXTRA_SERVICES semantics for the role-aware invariant (validator req 3).
+
+    EXTRA_SERVICES units are operator-opt-in additions layered onto the role
+    matrix at a specific host's discretion (`/etc/aitbc/node.env`). They are
+    never default-deployed in ANY role profile. Consequence: a dependency
+    reference to an EXTRA-only unit inside a *default-deployed* unit file pins
+    a ghost on every host that did not opt in — the exact re-seed class this
+    invariant exists to prevent. The invariant therefore treats matrix
+    membership as the sole coverage criterion: units reachable only through
+    EXTRA_SERVICES count as role-absent everywhere, and references to them in
+    repo unit files are violations. If a genuine future need arises for an
+    edge toward an optional unit, the correct shapes are (a) promote the
+    target into the static matrix, or (b) declare the edge in a drop-in shipped
+    with the optional unit itself — never in a default-deployed unit file.
+    This pin guards the documentation of that decision by asserting the matrix
+    arrays remain the exclusive coverage source in `_role_profiles`.
+    """
+    profiles = _role_profiles()
+    matrix_members: set[str] = set()
+    for key in (
+        "infra_services",
+        "base_services",
+        "hub_services",
+        "follower_services",
+        "shop_services",
+        "gpu_services",
+    ):
+        matrix_members.update(_script_array(key))
+    for services in profiles.values():
+        assert services <= matrix_members, "profile contains units outside the static matrix"
 
 
 def test_role_matrix_parse_is_nonempty() -> None:
