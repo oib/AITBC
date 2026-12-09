@@ -343,16 +343,6 @@ class PaymentReleaseMixin(PaymentCoreMixin):
             release_body["energy_is_protected"] = True
             release_body["energy_quote"] = meta.get("energy_quote")
             release_body["energy_quote_digest"] = meta.get("energy_quote_digest")
-        provider_address = meta.get("provider_address")
-        auto_reinvest_pct = meta.get("auto_reinvest_pct")
-        # P2.4: if the payment was created before constraints stored reinvest, fall
-        # back to the job's constraints.
-        if auto_reinvest_pct is None and job and job.constraints:
-            auto_reinvest_pct = job.constraints.get("auto_reinvest_pct")
-        if provider_address and auto_reinvest_pct:
-            release_body["provider_address"] = provider_address
-            release_body["auto_reinvest_pct"] = str(auto_reinvest_pct)
-            release_body["auto_reinvest_address"] = provider_address
         # #687: hand the signed receipt of record to the node so the release can
         # seal its RECEIPT_CLAIM — the claim tx carries the record, so apply
         # materialises the receipt row deterministically on every node.
@@ -438,7 +428,6 @@ class PaymentReleaseMixin(PaymentCoreMixin):
         if job is not None:
             job.payment_status = "released"
             self.session.add(job)
-        self._mirror_reinvest_on_receipt(payment, job, release_data)
         escrow = self.session.execute(select(PaymentEscrow).where(PaymentEscrow.payment_id == payment_id)).scalars().first()
         if escrow:
             escrow.is_released = True
@@ -447,40 +436,6 @@ class PaymentReleaseMixin(PaymentCoreMixin):
         self.session.commit()
         logger.info("Released payment %s for job %s", payment_id, job_id)
         return True
-
-    def _mirror_reinvest_on_receipt(
-        self,
-        payment: JobPayment,
-        job: Job,
-        release_data: dict[str, Any],
-    ) -> None:
-        reinvest_stake_id = release_data.get("reinvest_stake_id")
-        reinvest_amount = release_data.get("reinvest_amount")
-        if not reinvest_stake_id and not reinvest_amount:
-            return
-        meta = dict(payment.meta_data or {})
-        if reinvest_stake_id:
-            meta["reinvest_stake_id"] = str(reinvest_stake_id)
-        if reinvest_amount:
-            meta["reinvest_amount"] = str(reinvest_amount)
-        meta["reinvest_status"] = "staked" if reinvest_stake_id else "scheduled"
-        payment.meta_data = meta
-        # Mirror onto the denormalised job receipt so the JobView and
-        # the CLI can show it. The JobReceipt payload is the signed
-        # record and is not touched; job.receipt is only a display
-        # copy. Doing it here rather than in the miner-result router
-        # is what matters: the release may equally come from the
-        # acceptance sweeper, the client-accept route, the admin
-        # retry, or the reconciler, and none of those ran the router
-        # helper (GAP-43).
-        if job.receipt:
-            receipt_with_reinvest = dict(job.receipt)
-            receipt_with_reinvest["reinvest_status"] = meta["reinvest_status"]
-            if reinvest_stake_id:
-                receipt_with_reinvest["reinvest_stake_id"] = meta["reinvest_stake_id"]
-            if reinvest_amount:
-                receipt_with_reinvest["reinvest_amount"] = meta["reinvest_amount"]
-            job.receipt = receipt_with_reinvest
 
     async def _submit_release(
         self,

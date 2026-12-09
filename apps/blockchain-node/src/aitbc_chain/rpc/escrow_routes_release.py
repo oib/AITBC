@@ -365,8 +365,6 @@ def _release_unsettled_result(
         "tx_hash": None,
         "settlement_status": "unsettled",
         "released_at": None,
-        "reinvest_amount": "0",
-        "reinvest_stake_id": None,
     }
 
 
@@ -394,46 +392,7 @@ def _release_inflight_result(contract_id: str, job_id: str, tx_hash: str, leg_am
         "leg_amount": str(leg_amount),
         "settlement_status": "inflight",
         "released_at": None,
-        "reinvest_amount": "0",
-        "reinvest_stake_id": None,
     }
-
-
-def _release_reinvest(
-    request: dict[str, _er.Any], provider_addr: str, released_amount: _er.Decimal, job_id: str
-) -> tuple[str | None, _er.Decimal]:
-    """Best-effort auto-reinvestment of a share of the released amount; returns (stake_id, amount)."""
-    # Reinvestment must be paid to the escrow's recorded provider; the caller must
-    # not be able to name an arbitrary stake address (CHOKE-POINT).
-    reinvest_address = provider_addr
-    auto_reinvest_pct = request.get("auto_reinvest_pct")
-    reinvest_stake_id = None
-    reinvest_amount = _er.Decimal(0)
-    if auto_reinvest_pct and reinvest_address and released_amount > 0:
-        try:
-            pct = _er.Decimal(str(auto_reinvest_pct))
-            if 0 < pct <= 100:
-                reinvest_amount_ait = (released_amount * pct / 100).quantize(_er.Decimal("0.00000001"))
-                if reinvest_amount_ait > 0:
-                    reinvest_amount_units = _er.ait_to_units(reinvest_amount_ait)
-                    if reinvest_amount_units > 0:
-                        reinvest_stake_id = _er._auto_stake(reinvest_address, reinvest_amount_units, _er._chain_id(), job_id)
-                        # Report the amount only when a stake actually came
-                        # back — _auto_stake is retired (v9) and returns None,
-                        # and callers record reinvest_amount as "scheduled"
-                        # when it is non-zero without a stake id (#2663).
-                        if reinvest_stake_id is not None:
-                            reinvest_amount = reinvest_amount_ait
-                    _er._logger.info(
-                        "Escrow reinvestment: job_id=%s stake_id=%s amount=%s pct=%s",
-                        job_id,
-                        reinvest_stake_id,
-                        reinvest_amount,
-                        pct,
-                    )
-        except (ArithmeticError, RuntimeError, ValueError, TypeError, AttributeError, KeyError) as e:
-            _er._logger.warning("Failed to auto-reinvest for job %s: %s", job_id, e)
-    return reinvest_stake_id, reinvest_amount
 
 
 def _release_row_update(
@@ -694,7 +653,6 @@ async def _release_settle_locked_impl(
         await txn.write(_write_released_row)
     except _er._DB_PROBE_ERRORS as e:
         _er._logger.warning("Failed to update released_at/job_tx_hash in DB: %s", e)
-    reinvest_stake_id, reinvest_amount = _release_reinvest(request, provider_addr, leg_amount, job_id)
     _er._logger.info("Escrow released: contract_id=%s job_id=%s tx=%s", contract_id, job_id, tx_hash)
     return {
         "success": True,
@@ -709,6 +667,4 @@ async def _release_settle_locked_impl(
         "receipt_claim_tx_hash": claim_tx_hash,
         "settlement_status": "settled" if tx_hash else "unsettled",
         "released_at": released_at.isoformat(),
-        "reinvest_amount": str(reinvest_amount),
-        "reinvest_stake_id": reinvest_stake_id,
     }

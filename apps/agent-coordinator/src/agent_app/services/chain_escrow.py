@@ -222,24 +222,17 @@ class ChainEscrowClient:
         *,
         job_tx_hash: str | None = None,
         amount_units: int | None = None,
-        auto_reinvest_pct: float | None = None,
     ) -> dict[str, Any]:
         """Release escrow to the provider; returns the RPC response dict.
 
         ``amount_units`` bills a partial amount (the chain refunds the unbilled
         remainder to the buyer); omitting it releases the whole lock.
-        ``auto_reinvest_pct`` asks the chain to stake that share of the release
-        for the escrow's recorded provider — the stake address is derived from
-        the contract on the chain side, so it cannot be redirected from here.
-        The response may then carry ``reinvest_stake_id``/``reinvest_amount``.
         """
         body: dict[str, Any] = {}
         if job_tx_hash:
             body["job_tx_hash"] = job_tx_hash
         if amount_units is not None:
             body["amount"] = str(units_to_ait(amount_units))
-        if auto_reinvest_pct is not None:
-            body["auto_reinvest_pct"] = str(auto_reinvest_pct)
         result = self._post(f"/rpc/escrow/{_quote_job_id(job_id)}/release", body, settlement=True)
         tx_hash = result.get("tx_hash") or result.get("release_tx_hash")
         logger.info("On-chain escrow released: job_id=%s tx=%s", job_id, tx_hash)
@@ -519,15 +512,13 @@ def make_release_submitter(
     task_id: str,
     job_tx_hash: str | None = None,
     amount_units: int | None = None,
-    auto_reinvest_pct: float | None = None,
     entry: Any = None,
 ) -> EscrowCallback:
     """Build a submitter that releases the on-chain escrow for ``task_id``.
 
     Returns ``(chain_id, from, to, amount) -> tx_hash``; like
     ``make_lock_submitter`` the chain's full response is kept on
-    ``last_response`` so the router can read the reinvest outcome
-    (``reinvest_stake_id``/``reinvest_amount``) off it.
+    ``last_response``.
 
     ``entry`` binds the settle to the local row (#3381): the chain record
     must name the same buyer/provider/amount/lock before the release POST
@@ -538,9 +529,7 @@ def make_release_submitter(
     def _submit(chain_id: str, from_addr: str, to_addr: str, amount: int) -> str:
         if entry is not None:
             _verify_record_binding(client, task_id, entry)
-        result = client.release(
-            task_id, job_tx_hash=job_tx_hash, amount_units=amount_units, auto_reinvest_pct=auto_reinvest_pct
-        )
+        result = client.release(task_id, job_tx_hash=job_tx_hash, amount_units=amount_units)
         last_response.update(result)
         if result.get("inflight"):
             # #4506: a 202 inflight payload carries the in-flight hash in

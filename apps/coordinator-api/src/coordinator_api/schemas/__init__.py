@@ -56,9 +56,6 @@ class JobPaymentCreate(BaseModel):
         max_length=128,
         description="Market job id the buyer signed into the ESCROW_LOCK payload (#2326 alias binding)",
     )
-    auto_reinvest_pct: Decimal | None = Field(
-        default=None, ge=Decimal("0"), le=Decimal("100"), description="Percentage of released payment to auto-stake"
-    )
 
     @model_validator(mode="after")
     def _lock_signature_needs_nonce(self):
@@ -67,6 +64,19 @@ class JobPaymentCreate(BaseModel):
         if self.buyer_lock_signature and self.buyer_lock_nonce is None:
             raise ValueError("buyer_lock_nonce is required when buyer_lock_signature is given")
         return self
+
+    @model_validator(mode="before")
+    @classmethod
+    def _reject_auto_reinvest_pct(cls, data):
+        # #4534: chain-side AUTO_STAKE emission was retired (v9) and the type is
+        # consensus-unsealable — reject loudly instead of accepting a reinvestment
+        # promise that can never be kept.
+        if isinstance(data, dict) and data.get("auto_reinvest_pct") is not None:
+            raise ValueError(
+                "auto_reinvest_pct is not supported: chain-side auto-stake emission was removed "
+                "(AUTO_STAKE is consensus-unsealable, see #4534)"
+            )
+        return data
 
     # G1: the quote this amount came from, kept so a settlement can be audited against
     # what was advertised rather than only against what was charged.
@@ -415,9 +425,6 @@ class JobView(BaseModel):
     payload: dict[str, Any] | None = None
     result: dict[str, Any] | None = None
     zk_proof_id: str | None = None
-    auto_reinvest_pct: Decimal | None = None
-    reinvest_status: str | None = None
-    reinvest_stake_id: str | None = None
     # G3: when the held escrow releases on its own if the customer says nothing.
     acceptance_deadline: datetime | None = None
     # #2359: the sealed ESCROW_LOCK tx and the release tx, so `ai status`

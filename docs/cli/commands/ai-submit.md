@@ -30,7 +30,7 @@ aitbc ai submit [OPTIONS]
 | `--min-reputation` | float | — | no | Minimum provider reputation score (0-1) required for this job |
 | `--zk-proof-required`, `--no-zk-proof-required` | flag | `false` | no | Require a ZK receipt proof before escrow release |
 | `--confidential` | flag | `false` | no | Mark this job as confidential (unsupported: rejected — TEE attestation removed in #2375) |
-| `--auto-reinvest-pct` | float | — | no | Percentage of released payment to auto-stake as reinvestment |
+| `--auto-reinvest-pct` | float | — | no | Percentage of released payment to auto-stake (unsupported: rejected — the AUTO_STAKE emitters were removed and the type is consensus-unsealable, see #4534) |
 | `--bond-required`, `--no-bond-required` | flag | `false` | no | Require the provider to have an active performance bond |
 | `--min-bond-amount` | float | — | no | Minimum bond amount required for provider eligibility |
 | `--deterministic-decoding`, `--no-deterministic-decoding` | flag | `false` | no | Use deterministic decoding for reproducible verification |

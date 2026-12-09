@@ -492,7 +492,6 @@ def _attestation_release_entry(
     """
     from .services.attestation import find_sealed_attestation
     from .services.chain_escrow import make_release_submitter
-    from .routers.tasks import _record_reinvest_outcome
 
     # #3382: bind the attestation to THIS escrow instance — only a record
     # sealed after this row's own lock can be its completion proof. A
@@ -560,13 +559,11 @@ def _attestation_release_entry(
         # The whole release-attempt span stays inside per-entry
         # containment: a corrupt metadata value or a submitter-build
         # failure must not kill the sweep before expire_stale runs.
-        auto_reinvest_pct = entry.metadata.get("auto_reinvest_pct")
         submitter = make_release_submitter(
             client,
             entry.task_id,
             job_tx_hash=attestation.tx_hash,
             amount_units=billed_units,
-            auto_reinvest_pct=float(auto_reinvest_pct) if auto_reinvest_pct is not None else None,
             entry=entry,
         )
         released = mgr.release(entry.escrow_id, submitter=submitter)
@@ -606,7 +603,6 @@ def _attestation_release_entry(
     entry.metadata["released_via"] = "attestation_sweep"
     entry.metadata.pop("attestation_release_error", None)
     entry.metadata.pop("attestation_release_attempts", None)
-    _record_reinvest_outcome(mgr, released, submitter)
     mgr.persist_entry(released)
     # #3477: the balancer settle is deferred to the event loop — this
     # pass runs inside asyncio.to_thread and must not mutate

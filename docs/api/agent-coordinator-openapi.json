@@ -8854,16 +8854,14 @@
           "auto_reinvest_pct": {
             "anyOf": [
               {
-                "type": "number",
-                "maximum": 100.0,
-                "minimum": 0.0
+                "type": "number"
               },
               {
                 "type": "null"
               }
             ],
             "title": "Auto Reinvest Pct",
-            "description": "Percentage of released payment to auto-stake as reinvestment"
+            "description": "Unsupported \u2014 rejected when set (chain-side auto-stake removed, #4534)"
           }
         },
         "type": "object",

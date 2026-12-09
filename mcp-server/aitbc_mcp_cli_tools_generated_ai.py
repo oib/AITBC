@@ -505,7 +505,10 @@ def aitbc_ai_submit(
         Field(description="Mark this job as confidential (unsupported: rejected — TEE attestation removed in #2375)"),
     ] = None,
     auto_reinvest_pct: Annotated[
-        float | None, Field(description="Percentage of released payment to auto-stake as reinvestment")
+        float | None,
+        Field(
+            description="Percentage of released payment to auto-stake (unsupported: rejected — the AUTO_STAKE emitters were removed and the type is consensus-unsealable, see #4534)"
+        ),
     ] = None,
     bond_required: Annotated[bool | None, Field(description="Require the provider to have an active performance bond")] = None,
     min_bond_amount: Annotated[

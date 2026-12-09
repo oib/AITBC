@@ -564,9 +564,6 @@ class JobListEntry:
     payload_model: str | None = None
     zk_status: str | None = None
     zk_proof: dict[str, Any] | None = None
-    reinvest_status: str | None = None
-    reinvest_stake_id: str | None = None
-    auto_reinvest_pct: str | None = None
 
 
 class JobService:
@@ -764,9 +761,6 @@ class JobService:
                 _job_json_text(Job.payload, "model").label("list_payload_model"),
                 _job_json_text(Job.receipt, "zk_status").label("list_zk_status"),
                 _job_json_text(Job.receipt, "zk_proof").label("list_zk_proof"),
-                _job_json_text(Job.receipt, "reinvest_status").label("list_reinvest_status"),
-                _job_json_text(Job.receipt, "reinvest_stake_id").label("list_reinvest_stake_id"),
-                _job_json_text(Job.constraints, "auto_reinvest_pct").label("list_auto_reinvest_pct"),
             )
             .where(
                 *self._job_filter_clauses(
@@ -796,9 +790,6 @@ class JobService:
                     payload_model=row.list_payload_model,
                     zk_status=row.list_zk_status,
                     zk_proof=zk_proof,
-                    reinvest_status=row.list_reinvest_status,
-                    reinvest_stake_id=row.list_reinvest_stake_id,
-                    auto_reinvest_pct=row.list_auto_reinvest_pct,
                 )
             )
         return entries
@@ -868,13 +859,8 @@ class JobService:
         Shared by ``_build_view`` (full row, detail endpoints) and
         ``_build_list_view`` (#3864 list projection) so the two can never
         drift on settlement/offer semantics. ``meta`` is returned alongside
-        the view kwargs because ``reinvest_*`` falls back to receipt fields
-        that only the caller's row source can supply.
+        the view kwargs.
         """
-        # The payment's meta_data is the settlement record: release_payment writes
-        # the reinvest outcome there on every release path, while the receipt only
-        # carries it when the row was patched after the fact (GAP-43 -- a release
-        # via the acceptance sweeper left the receipt, and so this view, null).
         meta: dict[str, Any] = payment.meta_data if payment and payment.meta_data else {}
         acceptance_deadline: datetime | None = None
         offer_id: str | None = None
@@ -918,7 +904,7 @@ class JobService:
         receipt = job.receipt or {}
         zk_proof = receipt.get("zk_proof") or {}
         fields = self._payment_view_fields(job, payment)
-        meta: dict[str, Any] = fields.pop("meta")
+        fields.pop("meta")
         return JobView(
             job_id=job.id,
             state=job.state,
@@ -933,9 +919,6 @@ class JobService:
             node_wallet_address=self.payment_service._get_node_wallet_address() or None,
             zk_status=receipt.get("zk_status"),
             zk_proof_id=zk_proof.get("circuit_hash"),
-            auto_reinvest_pct=(job.constraints or {}).get("auto_reinvest_pct"),
-            reinvest_status=meta.get("reinvest_status") or receipt.get("reinvest_status"),
-            reinvest_stake_id=meta.get("reinvest_stake_id") or receipt.get("reinvest_stake_id"),
             **fields,
         )
 
@@ -953,16 +936,10 @@ class JobService:
         """
         job = entry.job
         fields = self._payment_view_fields(job, payment)
-        meta: dict[str, Any] = fields.pop("meta")
+        fields.pop("meta")
         payload = {
             key: value for key, value in (("type", entry.payload_type), ("model", entry.payload_model)) if value is not None
         }
-        auto_reinvest_pct: Decimal | None = None
-        if entry.auto_reinvest_pct is not None:
-            try:
-                auto_reinvest_pct = Decimal(str(entry.auto_reinvest_pct))
-            except (InvalidOperation, TypeError, ValueError):
-                auto_reinvest_pct = None
         return JobView(
             job_id=job.id,
             state=job.state,
@@ -977,9 +954,6 @@ class JobService:
             node_wallet_address=self.payment_service._get_node_wallet_address() or None,
             zk_status=entry.zk_status,
             zk_proof_id=(entry.zk_proof or {}).get("circuit_hash"),
-            auto_reinvest_pct=auto_reinvest_pct,
-            reinvest_status=meta.get("reinvest_status") or entry.reinvest_status,
-            reinvest_stake_id=meta.get("reinvest_stake_id") or entry.reinvest_stake_id,
             **fields,
         )
 

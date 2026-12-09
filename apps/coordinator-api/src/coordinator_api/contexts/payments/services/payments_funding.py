@@ -197,8 +197,6 @@ class PaymentFundingMixin(PaymentEscrowMixin):
             meta["buyer_agent_id"] = payment_data.buyer_agent_id
         if payment_data.provider_agent_id:
             meta["provider_agent_id"] = payment_data.provider_agent_id
-        if payment_data.auto_reinvest_pct is not None:
-            meta["auto_reinvest_pct"] = str(payment_data.auto_reinvest_pct)
         # G1: the advertised terms, stored as strings beside the payee they name.
         # Without them a released escrow records only the total, and there is no
         # way to check afterwards that it matched the offer the buyer saw.

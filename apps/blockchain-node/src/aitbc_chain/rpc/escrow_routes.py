@@ -58,7 +58,6 @@ _raw_rpc_url = os.getenv("HUB_RPC_URL", BLOCKCHAIN_RPC_URL).rstrip("/")
 _HUB_RPC_URL = _raw_rpc_url if _raw_rpc_url.endswith("/rpc") else f"{_raw_rpc_url}/rpc"
 _NODE_WALLET = os.getenv("NODE_WALLET_ADDRESS", os.getenv("GENESIS_WALLET_ADDRESS", ""))
 _logger = get_logger(__name__)
-_AUTO_STAKE_RETIRED_LOGGED = False
 _FALLBACK_MAX_RATE_AGE_SECONDS = DEFAULT_MAX_RATE_AGE_SECONDS
 _RPC_API_KEY = os.getenv("BLOCKCHAIN_RPC_API_KEY", "")
 _api_key_header: APIKeyHeader = APIKeyHeader(name="X-API-Key", auto_error=False)
@@ -200,29 +199,6 @@ from .escrow_routes_refund import (
 from .escrow_routes_residue import residue_settle as residue_settle
 
 router = APIRouter(tags=["escrow"])
-
-
-def _auto_stake(provider: str, amount: int, chain_id: str, job_id: str | None = None) -> str | None:
-    """Stake a portion of released escrow for the provider without requiring a signature.
-
-    This is a protocol-level reinvestment triggered from the escrow release path.
-    The provider's on-chain account is expected to have just been credited by the
-    ESCROW_RELEASE transaction. If job_id is supplied the address is also checked
-    against the escrow's recorded provider so a caller cannot route reinvestment to
-    an unrelated stake.
-    """
-    if not provider or amount <= 0:
-        return None
-    # Retired unconditionally at v9 — protocol-escrow transfers cannot seal;
-    # the escrow release is unaffected.
-    global _AUTO_STAKE_RETIRED_LOGGED
-    if not _AUTO_STAKE_RETIRED_LOGGED:
-        _AUTO_STAKE_RETIRED_LOGGED = True
-        _logger.warning(
-            "AUTO_STAKE skipped permanently: retired at v9 (protocol-escrow transfers cannot seal); "
-            "the escrow release is unaffected"
-        )
-    return None
 
 
 def _parse_create_request(body: dict[str, Any]) -> tuple[str, str, str, Decimal, str | None, str | None]:
