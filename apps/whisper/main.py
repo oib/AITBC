@@ -101,6 +101,17 @@ _UPLOAD_CHUNK = 1024 * 1024
 # already given up. 600s is the outermost bound in that chain; earlier
 # give-ups are handled by the disconnect check before billing.
 _TRANSCRIBE_TIMEOUT_SECONDS = float(os.getenv("WHISPER_TRANSCRIBE_TIMEOUT_SECONDS", "600"))
+# #4514: CUDA device visibility after a host/boot restart is racy — the incus
+# unix-char devices arrive with the container but the shared host driver may
+# still be reinitializing when the service first starts. nvidia-persistenced
+# cannot manage persistence inside an unprivileged container at all (it is
+# deliberately masked fleet-wide), so there is no device guarantee to order
+# against. The service therefore retries a CUDA-absence-shaped startup
+# failure instead of hard-failing once: the window default covers slow host
+# boots, the failure surfaces only after it expires. Errors that are not
+# device-absence (bad model revision, incompatible library) never retry.
+_CUDA_STARTUP_RETRY_WINDOW = float(os.getenv("WHISPER_CUDA_STARTUP_RETRY_SECONDS", "900"))
+_CUDA_STARTUP_RETRY_INTERVAL = float(os.getenv("WHISPER_CUDA_STARTUP_RETRY_INTERVAL_SECONDS", "15"))
 # The whole request body, not just the file part: multipart adds boundaries and
 # the other form fields on top, so the header check needs slack the per-file
 # limit does not.
@@ -120,6 +131,24 @@ def _ensure_temp_disk_space() -> None:
         raise HTTPException(status_code=503, detail="Insufficient disk space for transcription")
 
 
+_CUDA_ABSENCE_MARKERS = (
+    "no cuda-capable device",
+    "cuda_error_no_device",
+    "cudadevicenotfound",
+)
+
+
+def _is_cuda_absence(exc: BaseException) -> bool:
+    """True for the transient device-invisibility failure shapes (#4514).
+
+    Deliberately narrow: a genuine configuration defect (incompatible
+    library, missing model revision) must surface immediately, not burn
+    the retry window.
+    """
+    text = str(exc).lower()
+    return any(marker in text for marker in _CUDA_ABSENCE_MARKERS)
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     global _model
@@ -137,7 +166,23 @@ async def lifespan(app: FastAPI):
     from faster_whisper import WhisperModel  # type: ignore[import-untyped]
 
     logger.info(f"Loading Whisper model '{_model_name}' on {_device} ({_compute_type})...")
-    _model = WhisperModel(_model_name, device=_device, compute_type=_compute_type, revision=_model_revision)
+    # #4514: retry only the transient CUDA-absence shape, bounded by the
+    # window; everything else fails startup immediately as before.
+    deadline = time.monotonic() + _CUDA_STARTUP_RETRY_WINDOW
+    while True:
+        try:
+            _model = WhisperModel(_model_name, device=_device, compute_type=_compute_type, revision=_model_revision)
+            break
+        except RuntimeError as exc:
+            if _device != "cuda" or not _is_cuda_absence(exc) or time.monotonic() >= deadline:
+                raise
+            logger.warning(
+                "CUDA device not visible yet (%s) — retrying in %ds (window %ds, #4514)",
+                exc,
+                _CUDA_STARTUP_RETRY_INTERVAL,
+                _CUDA_STARTUP_RETRY_WINDOW,
+            )
+            await asyncio.sleep(_CUDA_STARTUP_RETRY_INTERVAL)
     logger.info("Whisper model ready.")
     yield
     _model = None
