@@ -314,8 +314,11 @@ class _HttpxStatusFilter(logging.Filter):
 
     A GET that answers 404 is the same expected-miss shape the RPC server
     already logs below WARNING for account/tx/escrow lookups (#2430):
-    "no such resource" on a read is data, not an error. It stays at INFO
-    — still redacted, still in the journal — while every other 4xx keeps
+    "no such resource" on a read is data, not an error. It originally stayed
+    at INFO — but expected-miss volume scales with backlog, not failure:
+    the settlement reconciler re-probing a stuck batch produced ~26 lines
+    per 5-minute cycle on hub (#4516). It now downgrades to DEBUG — still
+    redacted, still available when debugging — while every other 4xx keeps
     the WARNING upgrade.
     """
 
@@ -329,6 +332,8 @@ class _HttpxStatusFilter(logging.Filter):
                 status = -1
             if 400 <= status < 500:
                 if status == 404 and self._is_get(msg):
+                    record.levelno = logging.DEBUG
+                    record.levelname = "DEBUG"
                     record.msg = redact_text(msg)
                     record.args = ()
                     return True
