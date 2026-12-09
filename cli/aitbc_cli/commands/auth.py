@@ -171,6 +171,16 @@ def login(
     signature = _sign_login_message(ctx, account, address, nonce)
     token = _post_login(ctx, client, address, nonce, signature)
     _store_login_token(ctx, token, address, environment, credential_name)
+    # #4508: wallet-derived credentials can renew silently when the 24h JWT
+    # expires — persist the non-secret re-login metadata (never key material,
+    # never the password). Ad-hoc --private-key logins get nothing: the key
+    # must not persist beyond the process that used it.
+    if wallet and not private_key and not private_key_file:
+        AuthManager().store_relogin_metadata(
+            credential_name,
+            environment,
+            json.dumps({"wallet": wallet, "address": address, "coordinator_url": coord_url}),
+        )
 
     # Audit the credential issuance (#2421) — address/environment/name
     # only; the JWT itself is never logged.
@@ -343,6 +353,10 @@ def logout(ctx, environment: str, credential_name: str):
     """Delete the stored coordinator credential for an environment."""
     manager = AuthManager()
     if manager.delete_credential(credential_name, environment=environment):
+        # #4508: the re-login metadata must die with the credential — a
+        # leftover blob would let a later expired-token read renew a session
+        # the user deliberately ended.
+        manager.delete_relogin_metadata(credential_name, environment)
         success(f"Logged out of environment '{environment}'")
         # Audit the credential deletion (#2421) — only on an actual removal.
         from ..utils.secure_audit import try_log_action

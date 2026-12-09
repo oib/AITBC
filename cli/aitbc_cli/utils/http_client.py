@@ -123,9 +123,20 @@ def auth_client_kwargs(
             # May raise ExpiredAdminToken — callers surface it as a re-auth hint.
             token = manager.get_admin_token(warn_within_seconds=warn_within_seconds)
         else:
-            token = manager.get_credential(credential, quiet=True)
+            slot = credential
+            token = manager.get_credential(slot, quiet=True)
             if not token and credential != "client":
-                token = manager.get_credential("client", quiet=True)
+                slot = "client"
+                token = manager.get_credential(slot, quiet=True)
+            # #4508: an expired wallet-derived JWT renews itself silently —
+            # the wallet is the root credential, the token only a 24h cache
+            # of it. Without this every coordinator call (the escrow-refund
+            # money path included) degraded into a bare 401 one day after
+            # login and buyer money read as trapped. Renewal uses the slot
+            # the token was read from — its metadata drives the re-login.
+            from ..auth.relogin import renew_if_expired  # late import: auth imports ..utils
+
+            token = renew_if_expired(manager, token, slot)
     if not token:
         token = config_key
     if not token:
