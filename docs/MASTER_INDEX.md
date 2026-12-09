@@ -2,7 +2,7 @@
 
 **Complete catalog of all documentation files and directories**
 
-**Last Updated**: 2026-12-06
+**Last Updated**: 2026-12-09
 
 ---
 
@@ -58,7 +58,7 @@ docs/
 ## Directory stats
 
 - **Top-level directories**: 36
-- **Markdown files under docs/**: 1491
+- **Markdown files under docs/**: 1492
 
 | Directory | Files | Description |
 |---|---|---|
@@ -92,7 +92,7 @@ docs/
 | [policy](policy/) | 1 | Operator-approved policies (content, terms) |
 | [reference](reference/) | 16 | Quick lookup: ports, glossary, FAQ |
 | [releases](releases/) | 289 | Release notes, changelogs, and status |
-| [scenarios](scenarios/) | 87 | End-to-end usage scenarios |
+| [scenarios](scenarios/) | 88 | End-to-end usage scenarios |
 | [security](security/) | 19 | Security architecture and audits |
 | [testing](testing/) | 5 | Test suite and validation documentation |
 | [troubleshooting](troubleshooting/) | 9 | Troubleshooting guides |
@@ -1566,6 +1566,7 @@ Inbound markdown links per document (top referrers).
 | [scenarios/93_cross_mesh_parity.md](scenarios/93_cross_mesh_parity.md) | [scenarios/README.md](scenarios/README.md) |
 | [scenarios/94_fresh_genesis_bootstrap.md](scenarios/94_fresh_genesis_bootstrap.md) | [scenarios/README.md](scenarios/README.md) |
 | [scenarios/95_version_skew_upgrade_drills.md](scenarios/95_version_skew_upgrade_drills.md) | [scenarios/README.md](scenarios/README.md) |
+| [scenarios/96_buyer_escrow_protection.md](scenarios/96_buyer_escrow_protection.md) | [scenarios/README.md](scenarios/README.md) |
 | [scenarios/PLAYER.md](scenarios/PLAYER.md) | [scenarios/README.md](scenarios/README.md) |
 | [scenarios/README.md](scenarios/README.md) | [archive/scenarios/74_confidential_payments.md](archive/scenarios/74_confidential_payments.md), [development/2_setup.md](development/2_setup.md), [development/5_developer-guide.md](development/5_developer-guide.md), +78 more |
 | [scenarios/_TEMPLATE.md](scenarios/_TEMPLATE.md) | [scenarios/PLAYER.md](scenarios/PLAYER.md), [scenarios/README.md](scenarios/README.md) |
