@@ -53,7 +53,7 @@ def _exec_start_workers(line: str) -> str | None:
 def _environment_value(line: str, key: str) -> str | None:
     if not line.startswith("Environment="):
         return None
-    match = re.search(rf"(?:^|\s){re.escape(key)}\s*=\s*(\"[^\"]*\"|'[^']*'|[^\s]+)", line)
+    match = re.search(rf"(?:^|[\s=\"']){re.escape(key)}\s*=\s*(\"[^\"]*\"|'[^']*'|[^\s]+)", line)
     return _unquote(match.group(1)) if match else None
 
 
@@ -71,6 +71,27 @@ def test_repo_units_never_launch_multiple_uvicorn_workers() -> None:
             if rpc_workers is not None and rpc_workers not in {"", "1"}:
                 offenders.append(f"{rel}:{lineno}: RPC_WORKERS={rpc_workers}")
     assert offenders == []
+
+
+def test_unit_option_parsers_cover_quoted_systemd_spellings() -> None:
+    env_cases = {
+        "Environment=RPC_WORKERS=2": "2",
+        'Environment=RPC_WORKERS="2"': "2",
+        'Environment="RPC_WORKERS=2"': "2",
+        "Environment=FOO=1 RPC_WORKERS='2'": "2",
+        "Environment=FOO_RPC_WORKERS=2": None,
+    }
+    for line, expected in env_cases.items():
+        assert _environment_value(line, "RPC_WORKERS") == expected
+
+    exec_cases = {
+        "ExecStart=/opt/aitbc/venv/bin/python -m uvicorn app:app --workers 4": "4",
+        'ExecStart=/opt/aitbc/venv/bin/python -m uvicorn app:app --workers="4"': "4",
+        "ExecStart=/opt/aitbc/venv/bin/python -m gunicorn app:app -k uvicorn.workers.UvicornWorker --workers '4'": "4",
+        "ExecStart=/opt/aitbc/venv/bin/python -m uvicorn app:app --workers 1": "1",
+    }
+    for line, expected in exec_cases.items():
+        assert _exec_start_workers(line) == expected
 
 
 def _free_port() -> int:
