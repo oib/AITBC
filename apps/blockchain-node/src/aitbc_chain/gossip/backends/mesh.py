@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import os
 import time
 from collections import OrderedDict, defaultdict
 from collections.abc import Callable
@@ -17,7 +18,21 @@ from .._internal import (
     _set_queue_gauge,
     bounded_topic_label,
 )
+
 from ..telemetry import gossip_event, gossip_mesh_cap_terminal_total, gossip_mesh_message_forward_total
+
+
+def _message_forward_level() -> str:
+    """Journal level for per-message forward events (#4516). INFO was chosen
+    for req-5 cross-node reconstruction, but reconstruction is episodic
+    debugging while the volume is permanent — 1034 lines/2h on hub, the
+    fleet's largest single noise source. Default DEBUG; flip to ``info``
+    via AITBC_GOSSIP_FORWARD_LEVEL for a reconstruction session. Volume/
+    attribution statistics are level-independent — the prometheus counter
+    above emits regardless."""
+    return os.getenv("AITBC_GOSSIP_FORWARD_LEVEL", "debug")
+
+
 from .base import GossipBackend, TopicSubscription
 
 
@@ -481,7 +496,7 @@ class _MeshSubscription:
                 peer=name,
                 topic=self._topic,
                 event_id=event_id,
-                _level="info",
+                _level=_message_forward_level(),
             )
             await self._queue.put(message)
             _set_queue_gauge(self._topic, self._queue.qsize())

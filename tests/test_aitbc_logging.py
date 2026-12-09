@@ -312,13 +312,16 @@ class TestHttpxRequestLineGate:
         assert "x=y" not in out
         assert "https://rpc.example.invalid" in out
 
-    def test_get_404_stays_info_and_url_redacted(self):
+    def test_get_404_downgrades_to_debug_and_url_redacted(self):
         """#2430: a GET 404 is the expected-miss shape (escrow/account/tx
-        lookups) — it must not reach WARNING, but the line is kept at INFO
-        with the URL still rewritten to scheme://host."""
+        lookups) — it must not reach WARNING. #4516 superseded the level:
+        expected-miss volume scales with backlog, not failure (the
+        settlement reconciler re-probing a stuck batch produced ~26 lines
+        per 5-minute cycle on hub), so the line downgrades to DEBUG —
+        still redacted, still available when debugging."""
         record = self._record('"HTTP/1.1 404 Not Found"', method="GET")
         assert _HttpxStatusFilter().filter(record) is True
-        assert record.levelno == logging.INFO
+        assert record.levelno == logging.DEBUG
         out = self._formatted(record)
         assert "FAKEKEY123" not in out
         assert "x=y" not in out
