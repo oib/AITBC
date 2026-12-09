@@ -17,7 +17,7 @@ import pytest
 from fastapi import HTTPException, Response
 from sqlalchemy.exc import SQLAlchemyError
 
-from test_escrow_lock_gate import (
+from .test_escrow_lock_gate import (
     _env,
     _funded_contract,
     _mgr,
