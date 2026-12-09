@@ -301,6 +301,18 @@ _HTTPX_STATUS_RE = re.compile(r'"HTTP/\d+(?:\.\d+)? (\d{3})[^"]*"')
 _HTTPX_REQUEST_MARK = "HTTP Request:"
 
 
+def _httpx_get_404_logging_enabled() -> bool:
+    """True when GET-404 request lines should reach the journal after all.
+
+    Default off (#4516): an expected-miss read is data, not an error, and its
+    volume scales with backlog rather than failure — the settlement sweeper
+    re-probing a stuck batch produced ~26 lines per 5-minute cycle on hub.
+    Set ``AITBC_HTTPX_LOG_GET_404`` truthy for a debugging session that needs
+    the lines; they then pass redacted at the emitted INFO level.
+    """
+    return os.getenv("AITBC_HTTPX_LOG_GET_404", "").strip().lower() in ("1", "true", "yes", "on")
+
+
 class _HttpxStatusFilter(logging.Filter):
     """Gate httpx request logs: drop routine lines, keep errors — redacted.
 
@@ -314,11 +326,11 @@ class _HttpxStatusFilter(logging.Filter):
 
     A GET that answers 404 is the same expected-miss shape the RPC server
     already logs below WARNING for account/tx/escrow lookups (#2430):
-    "no such resource" on a read is data, not an error. It originally stayed
-    at INFO — but expected-miss volume scales with backlog, not failure:
-    the settlement reconciler re-probing a stuck batch produced ~26 lines
-    per 5-minute cycle on hub (#4516). It now downgrades to DEBUG — still
-    redacted, still available when debugging — while every other 4xx keeps
+    "no such resource" on a read is data, not an error. Expected-miss volume
+    scales with backlog, not failure — the settlement reconciler re-probing
+    a stuck batch produced ~26 lines per 5-minute cycle on hub (#4516) — so
+    the line is dropped entirely by default; ``AITBC_HTTPX_LOG_GET_404``
+    re-enables it (redacted) for a debugging session. Every other 4xx keeps
     the WARNING upgrade.
     """
 
@@ -332,8 +344,14 @@ class _HttpxStatusFilter(logging.Filter):
                 status = -1
             if 400 <= status < 500:
                 if status == 404 and self._is_get(msg):
-                    record.levelno = logging.DEBUG
-                    record.levelname = "DEBUG"
+                    if not _httpx_get_404_logging_enabled():
+                        # Structural suppression (#4516 respin): mutating the
+                        # record to DEBUG does NOT keep it out of the journal —
+                        # handler levels are not re-tested during propagation
+                        # and the journal handler is NOTSET, so the line still
+                        # prints. Dropping the record here is the only shape
+                        # that actually silences it.
+                        return False
                     record.msg = redact_text(msg)
                     record.args = ()
                     return True
