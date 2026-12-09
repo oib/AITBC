@@ -44,6 +44,23 @@ class EscrowRPCError(RuntimeError):
         self.retry_after = retry_after
 
 
+class EscrowReleaseInflight(EscrowRPCError):
+    """The chain admitted the release leg but it has not sealed yet (#4506).
+
+    A 202/inflight answer is neither success nor failure: the mutation is in
+    flight exactly once and a re-drive dedups to the same hash chain-side.
+    Raising here — instead of handing the in-flight hash back as a release
+    hash — keeps the coordinator payment-escrow row LOCKED (non-terminal)
+    until a later settle sees the sealed success, so the row never claims a
+    settled release during the pre-seal window. ``tx_hash`` carries the
+    in-flight hash for bookkeeping/dedup evidence.
+    """
+
+    def __init__(self, message: str, *, tx_hash: str | None = None, **kwargs: Any) -> None:
+        super().__init__(message, **kwargs)
+        self.tx_hash = tx_hash
+
+
 from aitbc.island_deferral import IslandDegradedError as _IslandDegradedError
 
 
@@ -525,6 +542,17 @@ def make_release_submitter(
             task_id, job_tx_hash=job_tx_hash, amount_units=amount_units, auto_reinvest_pct=auto_reinvest_pct
         )
         last_response.update(result)
+        if result.get("inflight"):
+            # #4506: a 202 inflight payload carries the in-flight hash in
+            # ``tx_hash`` — handing it back as the release hash would mark the
+            # payment-escrow row terminally RELEASED during the pre-seal
+            # window. Raise instead: the row stays LOCKED and the caller's
+            # retry path re-drives (chain dedups to the same leg).
+            inflight_hash = result.get("tx_hash")
+            raise EscrowReleaseInflight(
+                f"escrow release for {task_id} admitted but not sealed (inflight)",
+                tx_hash=str(inflight_hash) if inflight_hash else None,
+            )
         tx_hash = result.get("tx_hash") or result.get("release_tx_hash")
         if not tx_hash:
             raise EscrowRPCError(f"escrow release for {task_id} returned no tx hash")

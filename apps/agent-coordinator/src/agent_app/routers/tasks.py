@@ -20,7 +20,7 @@ from aitbc.rate_limiting import rate_limit
 
 from .. import state
 from ..blocking import run_blocking
-from .tasks_escrow import _record_reinvest_outcome, _release_submitter
+from .tasks_escrow import _record_reinvest_outcome, _release_submitter, _run_release_translated
 from ..config import settings
 from ..models import TaskPayment, TaskSubmission
 from ..routing.load_balancer import TaskPriority, refund_cleared_tasks
@@ -1582,20 +1582,15 @@ async def complete_task(request: Request, task_id: str, principal: OptionalAgent
     # settle then failed.
     result_ref = body.get("result_ref")
     record_result_ref = result_ref_signed and isinstance(result_ref, str) and _PAYLOAD_CID_RE.fullmatch(result_ref) is not None
-    try:
-        # On-chain release only when the lock actually settled on-chain;
-        # bookkeeping-only escrows stay off-chain.
-        submitter = _release_submitter(entry, task_id, job_tx_hash, amount_units, state.escrow_rpc)
-        # #1750: the release submitter is synchronous httpx — off the loop.
-        entry = await run_blocking(escrow_mgr.release, entry.escrow_id, submitter=submitter)
-    except ValueError as e:
-        raise HTTPException(status_code=409, detail=str(e)) from None
-    except Exception:
-        logger.exception("On-chain escrow release failed for task %s", task_id)
-        raise HTTPException(
-            status_code=502,
-            detail="On-chain escrow release failed; the payment was not released",
-        ) from None
+    # On-chain release only when the lock actually settled on-chain;
+    # bookkeeping-only escrows stay off-chain. The release itself plus its
+    # inflight/error translation lives in tasks_escrow under the c901 ratchet.
+    entry, submitter = await _run_release_translated(
+        escrow_mgr,
+        entry,
+        lambda: _release_submitter(entry, task_id, job_tx_hash, amount_units, state.escrow_rpc),
+        log_context=f"task {task_id}",
+    )
     # Post-release bookkeeping — the release already committed; a failure
     # here must not answer 502 'not released' for a paid escrow (#3399).
     try:
@@ -1889,15 +1884,12 @@ async def admin_release_escrow(
     job_tx_hash = _validate_admin_settle_body(body, entry)
     if job_tx_hash is not None:
         await _verify_buyer_attestation(entry, entry.task_id, job_tx_hash, body.amount_units, {})
-    try:
-        submitter = _release_submitter(entry, entry.task_id, job_tx_hash, body.amount_units, state.escrow_rpc)
-        # #1750: the release submitter is synchronous httpx — off the loop.
-        entry = await run_blocking(escrow_mgr.release, entry.escrow_id, submitter=submitter)
-    except ValueError as e:
-        raise HTTPException(status_code=409, detail=str(e)) from None
-    except Exception:
-        logger.exception("Operator escrow release failed for %s", escrow_id)
-        raise HTTPException(status_code=502, detail="On-chain escrow release failed; the payment was not released") from None
+    entry, submitter = await _run_release_translated(
+        escrow_mgr,
+        entry,
+        lambda: _release_submitter(entry, entry.task_id, job_tx_hash, body.amount_units, state.escrow_rpc),
+        log_context=escrow_id,
+    )
     # Post-release bookkeeping — the payment already landed on-chain; a
     # failure here must not report the release as failed (#3399).
     try:
