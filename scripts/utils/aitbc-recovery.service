@@ -1,7 +1,7 @@
 [Unit]
 Description=AITBC Service Recovery — relinks systemd units and loads secrets after reboot
 After=network.target
-Before=aitbc-blockchain-node.service aitbc-coordinator-api.service aitbc-market.service
+Before=aitbc-blockchain-node.service
 
 [Service]
 # Runs as root by design: links systemd units and loads keystore secrets
