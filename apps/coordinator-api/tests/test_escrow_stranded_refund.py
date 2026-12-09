@@ -875,7 +875,14 @@ class TestAbsentProjectionTruthAndBackoff:
                 return pool[:500]
             return record
 
-        client.get = AsyncMock(side_effect=_get)
+        async def _get_object_only(url: str):
+            """Mirror the real client.get(): object-only, TypeError on arrays."""
+            if "/rpc/transactions" in url or "/rpc/mempool" in url or "/rpc/pending" in url:
+                raise TypeError(f"{url} returned a JSON array, not an object")
+            return record
+
+        client.get = AsyncMock(side_effect=_get_object_only)
+        client.get_json = AsyncMock(side_effect=_get)
         client.post = AsyncMock(return_value={"success": True, "refund_tx_hash": "0xrefundtx"})
         return client
 
@@ -902,7 +909,7 @@ class TestAbsentProjectionTruthAndBackoff:
         args, _ = client.post.await_args
         assert args[0].endswith("/rpc/escrow/job-truth-1/refund")
         # The probe must hit the sealed transaction table filtered by job.
-        probe_urls = [c.args[0] for c in client.get.await_args_list if "/rpc/transactions" in c.args[0]]
+        probe_urls = [c.args[0] for c in client.get_json.await_args_list if "/rpc/transactions" in c.args[0]]
         assert probe_urls and "transaction_type=ESCROW_LOCK" in probe_urls[0] and "job_id=job-truth-1" in probe_urls[0]
         sweep_session.expire_all()
         assert sweep_session.get(JobPayment, "pay-truth-1").status == "refunded"
@@ -1118,7 +1125,7 @@ class TestSealedProbeTruthClassification:
         client = self._client([rejected, confirmed])
         counts = self._run_one(sweep_session, client)
         assert counts["refunded"] == 1
-        assert client.get.await_count >= 2  # proof the cursor paged
+        assert client.get_json.await_count >= 2  # proof the cursor paged
 
     def test_malformed_row_shape_defers_not_absent(self, sweep_session):
         """Validator pin: ambiguous shapes defer rather than prove absence."""
