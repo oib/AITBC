@@ -24,10 +24,15 @@ from aitbc.exceptions import NetworkError
 from aitbc_shared import JobPayment, PaymentEscrow
 from coordinator_api.contexts.infrastructure.domain.job import Job
 from coordinator_api.contexts.payments.services.settlement_reconciler import SettlementReconciler
+from coordinator_api.contexts.payments.domain.escrow_relay import EscrowRelay
 from coordinator_api.contexts.payments.services.stuck_escrow_sweeper import (
+    META_ABSENT_LAST_PROBE_AT,
+    META_ABSENT_PROBE_COUNT,
     META_ESCROW_LOCK_TX_HASH,
     META_STRANDED_REFUND,
     StrandedEscrowRefundSweeper,
+    _absent_backoff_seconds,
+    _absent_probe_due,
     _escrow_record_is_refunded,
     _escrow_record_is_stranded,
     _is_unreachable_stranded_refund,
@@ -828,3 +833,214 @@ class TestStrandedRefundRequeueLifecycle:
         client.post.assert_not_awaited()
         sweep_session.expire_all()
         assert sweep_session.get(JobPayment, "pay-plain").status == "settlement_failed"
+
+
+@pytest.mark.unit
+class TestAbsentProjectionTruthAndBackoff:
+    """#4521 respin — the chain-truth + graduated-backoff rework.
+
+    The buyer pre-signs the lock envelope, so every create-failure shape
+    leaves a bearer instrument that can seal later through the public
+    mempool endpoint regardless of WHY the create was refused. No absence
+    proof is ever terminal: rows back their probe interval off toward a
+    24h cap but always re-probe, a sealed lock found under an absent
+    projection is refunded immediately, and a live relay envelope vetoes
+    the backoff entirely.
+    """
+
+    @staticmethod
+    def _truth_client(record, probe_rows=None, probe_error=None) -> MagicMock:
+        """URL-routing fake chain client: escrow point-read vs transactions probe."""
+        client = MagicMock()
+
+        async def _get(url: str):
+            if "/rpc/transactions" in url:
+                if probe_error is not None:
+                    raise probe_error
+                return probe_rows if probe_rows is not None else []
+            return record
+
+        client.get = AsyncMock(side_effect=_get)
+        client.post = AsyncMock(return_value={"success": True, "refund_tx_hash": "0xrefundtx"})
+        return client
+
+    def test_sealed_lock_found_under_absent_projection_is_refunded(self, sweep_session):
+        """Req-4 reconcile — the post-submit 425 and different-sealed-lock 409 shapes.
+
+        Both live shapes share the money truth: the create call failed but a
+        same-job ESCROW_LOCK sealed anyway, so buyer funds ARE locked for a
+        job that never ran. The projection 404 must not read as 'nothing to
+        do': the sweeper probes the sealed transaction table directly and
+        submits the refund against that chain truth.
+        """
+        _make_failed_payment(sweep_session, "job-truth-1", "pay-truth-1")
+        client = self._truth_client(None, probe_rows=[{"tx_hash": "0xsealedlock", "transaction_type": "ESCROW_LOCK"}])
+        sweeper = StrandedEscrowRefundSweeper(session_factory=lambda: sweep_session, grace_seconds=900)
+
+        counts = _run(sweeper, client)
+
+        assert counts["candidates"] == 1
+        assert counts["refunded"] == 1
+        client.post.assert_awaited_once()
+        args, _ = client.post.await_args
+        assert args[0].endswith("/rpc/escrow/job-truth-1/refund")
+        # The probe must hit the sealed transaction table filtered by job.
+        probe_urls = [c.args[0] for c in client.get.await_args_list if "/rpc/transactions" in c.args[0]]
+        assert probe_urls and "transaction_type=ESCROW_LOCK" in probe_urls[0] and "job_id=job-truth-1" in probe_urls[0]
+        sweep_session.expire_all()
+        assert sweep_session.get(JobPayment, "pay-truth-1").status == "refunded"
+
+    @pytest.mark.parametrize("shape", ["nonce_occupancy", "insufficient_balance", "invalid_signature"])
+    def test_absent_lock_shapes_stamp_backoff_never_park(self, sweep_session, shape):
+        """The dynamic-refusal and static-refusal shapes are treated identically.
+
+        nonce-occupancy and insufficient-balance are state-dependent and can
+        become valid; invalid-signature is envelope-terminal TODAY — but the
+        buyer-signed envelope is a bearer instrument submittable through the
+        public mempool endpoint at any future time, so even it is never
+        parked. All three shapes accrue one absence proof and stay failed.
+        """
+        _make_failed_payment(sweep_session, f"job-{shape}", f"pay-{shape}")
+        client = self._truth_client(None, probe_rows=[])
+        sweeper = StrandedEscrowRefundSweeper(session_factory=lambda: sweep_session, grace_seconds=900)
+
+        counts = _run(sweeper, client)
+
+        assert counts["absent"] == 1
+        assert counts["refunded"] == 0
+        client.post.assert_not_awaited()
+        sweep_session.expire_all()
+        payment = sweep_session.get(JobPayment, f"pay-{shape}")
+        assert payment.status == "failed"
+        assert payment.meta_data[META_ABSENT_PROBE_COUNT] == 1
+        assert payment.meta_data[META_ABSENT_LAST_PROBE_AT]
+
+    def test_probe_error_defers_without_stamp(self, sweep_session):
+        """A chain-truth probe that errors is 'unknown', never 'absent'.
+
+        Failing closed here is what keeps transport noise from masquerading
+        as chain truth — the row stays full-cadence and unstamped.
+        """
+        _make_failed_payment(sweep_session, "job-perr", "pay-perr")
+        client = self._truth_client(None, probe_error=NetworkError("chain rpc unreachable"))
+        sweeper = StrandedEscrowRefundSweeper(session_factory=lambda: sweep_session, grace_seconds=900)
+
+        counts = _run(sweeper, client)
+
+        assert counts["deferred"] == 1
+        assert counts["absent"] == 0
+        sweep_session.expire_all()
+        payment = sweep_session.get(JobPayment, "pay-perr")
+        assert payment.status == "failed"
+        assert META_ABSENT_PROBE_COUNT not in (payment.meta_data or {})
+
+    def test_relay_envelope_vetoes_backoff(self, sweep_session):
+        """A live relay envelope means resubmission is one retry away.
+
+        The coordinator itself can re-drive the buyer-signed lock, so the
+        row keeps the full probe cadence — backoff is a noise optimisation,
+        never worth delaying the refund a live envelope is owed.
+        """
+        _make_failed_payment(sweep_session, "job-relay", "pay-relay")
+        sweep_session.add(EscrowRelay(client_id="client-1", job_id="job-relay", lock_hash="ab" * 32))
+        sweep_session.commit()
+        client = self._truth_client(None, probe_rows=[])
+        sweeper = StrandedEscrowRefundSweeper(session_factory=lambda: sweep_session, grace_seconds=900)
+
+        counts = _run(sweeper, client)
+
+        assert counts["absent"] == 0
+        assert counts["skipped"] == 1
+        sweep_session.expire_all()
+        payment = sweep_session.get(JobPayment, "pay-relay")
+        assert META_ABSENT_PROBE_COUNT not in (payment.meta_data or {})
+
+    def test_stamped_row_inside_interval_is_not_a_candidate(self, sweep_session):
+        """The scan filter enforces the backoff: freshly stamped rows skip."""
+        _make_failed_payment(
+            sweep_session,
+            "job-quiet",
+            "pay-quiet",
+            meta_data={
+                META_ABSENT_PROBE_COUNT: 1,
+                META_ABSENT_LAST_PROBE_AT: datetime.now(UTC).isoformat(),
+            },
+        )
+        client = self._truth_client(None, probe_rows=[])
+        sweeper = StrandedEscrowRefundSweeper(session_factory=lambda: sweep_session, grace_seconds=900)
+
+        counts = _run(sweeper, client)
+
+        assert counts["candidates"] == 0
+        client.get.assert_not_awaited()
+
+    def test_stamped_row_past_cap_interval_reprobes(self, sweep_session):
+        """The never-terminal invariant: even the deepest backoff re-probes.
+
+        A row with 100 consecutive absence proofs sits at the 24h cap; one
+        second past the cap it is a candidate again. No stamp, however old
+        or however high the count, ever reads as parked — this is the pin
+        the money-safety bounce demands: nothing is ever written off.
+        """
+        _make_failed_payment(
+            sweep_session,
+            "job-deep",
+            "pay-deep",
+            meta_data={
+                META_ABSENT_PROBE_COUNT: 100,
+                META_ABSENT_LAST_PROBE_AT: (datetime.now(UTC) - timedelta(seconds=86401)).isoformat(),
+            },
+        )
+        client = self._truth_client(None, probe_rows=[])
+        sweeper = StrandedEscrowRefundSweeper(session_factory=lambda: sweep_session, grace_seconds=900)
+
+        counts = _run(sweeper, client)
+
+        assert counts["candidates"] == 1
+        assert counts["absent"] == 1
+        sweep_session.expire_all()
+        assert sweep_session.get(JobPayment, "pay-deep").meta_data[META_ABSENT_PROBE_COUNT] == 101
+
+    def test_settlement_failed_rows_never_back_off(self):
+        """settlement_failed rows are active refund recoveries, full cadence always."""
+        payment = SimpleNamespace(
+            status="settlement_failed",
+            meta_data={
+                META_ABSENT_PROBE_COUNT: 50,
+                META_ABSENT_LAST_PROBE_AT: datetime.now(UTC).isoformat(),
+            },
+        )
+        assert _absent_probe_due(payment, datetime.now(UTC)) is True
+
+    def test_absent_backoff_progression_reaches_cap(self):
+        """The interval ladder: geometric growth bounded by the 24h cap."""
+        assert _absent_backoff_seconds(0) == 0
+        assert _absent_backoff_seconds(1) == 300
+        assert _absent_backoff_seconds(2) == 1200
+        assert _absent_backoff_seconds(3) == 4800
+        assert _absent_backoff_seconds(8) >= 86400
+        assert _absent_backoff_seconds(100) == 86400
+
+    def test_absent_probe_due_edges(self):
+        """Unstamped rows are due; corrupt stamps fail open; fresh stamps wait."""
+        now = datetime.now(UTC)
+        assert _absent_probe_due(SimpleNamespace(status="failed", meta_data={}), now) is True
+        assert (
+            _absent_probe_due(
+                SimpleNamespace(
+                    status="failed", meta_data={META_ABSENT_PROBE_COUNT: 3, META_ABSENT_LAST_PROBE_AT: "not-a-date"}
+                ),
+                now,
+            )
+            is True
+        )
+        assert (
+            _absent_probe_due(
+                SimpleNamespace(
+                    status="failed",
+                    meta_data={META_ABSENT_PROBE_COUNT: 1, META_ABSENT_LAST_PROBE_AT: now.isoformat()},
+                ),
+                now,
+            )
+            is False
+        )
