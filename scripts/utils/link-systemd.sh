@@ -90,6 +90,22 @@ get_node_role() {
         done
     done
 
+    # A role axis carrying whitespace or '#' is corrupted input, not a role —
+    # systemd-faithful parsing keeps an inline ' # comment' inside an
+    # unquoted value, so a legacy env file yields e.g.
+    # MARKET_ROLE='shop            # customer | shop | provider'. That value
+    # silently mismatches every axis branch below, and the sweep then deletes
+    # the node's live shop/gpu service links as "modeled but excluded"
+    # (INC-NODE2-SHOP-GHOST-UNITS-9DEC-1, #4512). Comments belong on their
+    # own line; refuse to sweep on a corrupted role.
+    local axis_val
+    for axis_val in "$blockchain_mode" "$market_role" "$hardware_profile"; do
+        if [[ -n "$axis_val" && "$axis_val" =~ [[:space:]#] ]]; then
+            echo "❌ role axis value '$axis_val' carries whitespace or '#' — move inline comments onto their own line; refusing to sweep on a corrupted role" >&2
+            return 1
+        fi
+    done
+
     # Output both axes so get_allowed_services can combine them
     echo "${blockchain_mode:-follower}:${market_role:-customer}:${hardware_profile:-nogpu}"
 }
