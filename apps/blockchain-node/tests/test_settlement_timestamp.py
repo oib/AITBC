@@ -15,6 +15,7 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
+from fastapi import Response
 
 from aitbc_chain.base_models import Escrow
 
@@ -100,7 +101,7 @@ def _run_release(routes, record):
         patch.object(routes, "_submit_payment_tx", AsyncMock(return_value="0xdeadbeef")),
         patch.object(routes, "session_scope", fake_scope),
     ):
-        return asyncio.run(routes.release_escrow("job-1", {}))
+        return asyncio.run(routes.release_escrow("job-1", {}, Response()))
 
 
 @pytest.mark.parametrize("stored", [ORIGINAL, ORIGINAL.replace(tzinfo=None)])

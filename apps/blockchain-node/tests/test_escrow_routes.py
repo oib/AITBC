@@ -5,7 +5,7 @@ from decimal import Decimal
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
-from fastapi import HTTPException
+from fastapi import HTTPException, Response
 
 from aitbc_chain.rpc.utils import sign_transaction_data
 
@@ -952,7 +952,7 @@ async def test_release_leaves_change_leg_to_sweeper(release_key, monkeypatch):
     ):
         for m in mocks:
             stack.enter_context(m)
-        result = await escrow_routes.release_escrow("job-1", {"amount": "0.6"})
+        result = await escrow_routes.release_escrow("job-1", {"amount": "0.6"}, Response())
 
     refund_spy.assert_not_awaited()
     assert result["change_owed_amount"] == "0.4"
@@ -988,7 +988,7 @@ async def test_release_quantizes_sub_unit_amount(release_key, monkeypatch):
         # Entered last so this spy (not the helper's patch) captures the amount.
         stack.enter_context(patch.object(escrow_routes, "_submit_payment_tx", submit_spy))
         # The CLI's real shape: Decimal("1234")/1000 * Decimal("0.0073")
-        result = await escrow_routes.release_escrow("job-1", {"amount": "0.0090082"})
+        result = await escrow_routes.release_escrow("job-1", {"amount": "0.0090082"}, Response())
 
     assert result["tx_hash"] == "0xrel"
     # ROUND_HALF_UP(324295.2) = 324295 billed units, recorded under the leg's hash.
@@ -1063,7 +1063,7 @@ async def test_release_rejects_non_finite_amount(release_key, monkeypatch, bad):
         for m in _release_drive_mocks(escrow_routes, unsealed=True):
             stack.enter_context(m)
         with pytest.raises(HTTPException) as exc:
-            await escrow_routes.release_escrow("job-1", {"amount": bad})
+            await escrow_routes.release_escrow("job-1", {"amount": bad}, Response())
         assert exc.value.status_code == 400
 
 
@@ -1088,7 +1088,7 @@ async def test_release_refuses_protected_contract_without_row(release_key, monke
         expose["contract"].protected = True
         expose["session"].get = MagicMock(return_value=None)
         with pytest.raises(HTTPException) as exc:
-            await escrow_routes.release_escrow("job-1", {"amount": "0.6"})
+            await escrow_routes.release_escrow("job-1", {"amount": "0.6"}, Response())
         assert exc.value.status_code == 409
 
 
@@ -1115,7 +1115,7 @@ async def test_unprotected_row_ignores_stale_fee_basis_points(release_key, monke
         stack.enter_context(patch.object(escrow_routes, "_submit_payment_tx", submit_spy))
         expose["record"].protected = False
         expose["record"].energy_fee_basis_points = 0
-        result = await escrow_routes.release_escrow("job-1", {"amount": "0.6"})
+        result = await escrow_routes.release_escrow("job-1", {"amount": "0.6"}, Response())
 
     assert result["tx_hash"] == "0xrel"
     sealed_units = ait_to_units(submit_spy.await_args.args[2])
@@ -1142,7 +1142,7 @@ async def test_release_records_billed_gross_per_submission(release_key, monkeypa
     with contextlib.ExitStack() as stack:
         for m in mocks:
             stack.enter_context(m)
-        result = await escrow_routes.release_escrow("job-1", {"amount": "0.6"})
+        result = await escrow_routes.release_escrow("job-1", {"amount": "0.6"}, Response())
 
     assert result["tx_hash"] == "0xrel"
     # billed_gross = min(requested 0.6, locked 1.0) — recorded in units under
@@ -1169,7 +1169,7 @@ async def test_release_never_signs_change_leg_even_when_release_sealed(release_k
     ):
         for m in mocks:
             stack.enter_context(m)
-        result = await escrow_routes.release_escrow("job-1", {"amount": "0.6"})
+        result = await escrow_routes.release_escrow("job-1", {"amount": "0.6"}, Response())
 
     refund_spy.assert_not_awaited()
     assert result["change_owed_amount"] == "0.4"
@@ -1199,7 +1199,7 @@ async def test_release_retry_at_lock_cannot_reenter_submission(release_key, monk
         # contract — before any submission or restore can happen.
         mgr.release_payment = AsyncMock(return_value=(False, "Cannot release payment in released state"))
         with pytest.raises(HTTPException) as exc:
-            await escrow_routes.release_escrow("job-1", {"amount": "0.6"})
+            await escrow_routes.release_escrow("job-1", {"amount": "0.6"}, Response())
         assert exc.value.status_code == 400
         escrow_routes._submit_payment_tx.assert_not_awaited()
         # #833: refusal now evicts the cached contract on the way out — every
@@ -1234,7 +1234,7 @@ async def test_release_defers_sweep_until_settlement_legs_seal(release_key, monk
         for m in mocks:
             stack.enter_context(m)
         with contextlib.suppress(asyncio.TimeoutError):
-            await asyncio.wait_for(escrow_routes.release_escrow("job-1", {"amount": "0.6"}), timeout=5)
+            await asyncio.wait_for(escrow_routes.release_escrow("job-1", {"amount": "0.6"}, Response()), timeout=5)
 
     sweep_spy.assert_not_awaited()
 

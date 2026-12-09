@@ -24,7 +24,7 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
-from fastapi import HTTPException
+from fastapi import HTTPException, Response
 from sqlmodel import Session, create_engine
 from sqlalchemy.pool import StaticPool
 
@@ -643,7 +643,7 @@ async def test_v2_failed_row_release_409(monkeypatch):
     p = _route_patches(er, mgr=mgr, scope=scope, lock_tx=V2_LOCK)
     with p[0], p[1], p[2], p[3], p[4], p[5], p[6], p[7], p[8] as submit_release, p[9], p[11]:
         with pytest.raises(HTTPException) as exc:
-            await er.release_escrow("j1", {})
+            await er.release_escrow("j1", {}, Response())
         assert exc.value.status_code == 409
         submit_release.assert_not_called()  # never resubmits a v2-era lock
     assert not session.committed
@@ -681,7 +681,7 @@ async def test_v3_failed_row_redrives_and_replaces_dead_hash(monkeypatch):
     mgr = _mgr(er, contract)
     p = _route_patches(er, mgr=mgr, scope=scope, lock_tx=V3_LOCK)
     with p[0], p[1], p[2], p[3], p[4], p[5], p[6], p[7], p[8], p[9], p[11]:
-        result = await er.release_escrow("j1", {})
+        result = await er.release_escrow("j1", {}, Response())
     assert result.get("tx_hash") == "0xnewrelease"
     assert record.release_tx_hash == "0xnewrelease"  # dead hash replaced
     assert record.status == "released"
@@ -701,7 +701,7 @@ async def test_v2_failed_row_without_lock_defers_425(monkeypatch):
     p = _route_patches(er, mgr=mgr, scope=scope, lock_tx=None)
     with p[0], p[1], p[2], p[3], p[4], p[5], p[6], p[7], p[8], p[9], p[11]:
         with pytest.raises(HTTPException) as exc:
-            await er.release_escrow("j1", {})
+            await er.release_escrow("j1", {}, Response())
         assert exc.value.status_code == 425
     assert not session.committed
 
@@ -719,7 +719,7 @@ async def test_unverifiable_lock_era_refuses(monkeypatch):
     p = _route_patches(er, mgr=mgr, scope=scope, lock_tx=lock_no_height)
     with p[0], p[1], p[2], p[3], p[4], p[5], p[6], p[7], p[8], p[9], p[11]:
         with pytest.raises(HTTPException) as exc:
-            await er.release_escrow("j1", {})
+            await er.release_escrow("j1", {}, Response())
         assert exc.value.status_code == 409
     assert not session.committed
 

@@ -14,7 +14,7 @@ from decimal import Decimal
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
-from fastapi import HTTPException
+from fastapi import HTTPException, Response
 from sqlalchemy.exc import SQLAlchemyError
 
 from test_escrow_lock_gate import (
@@ -55,7 +55,7 @@ async def test_release_state_read_failure_returns_503(monkeypatch):
         patches[9],
     ):
         with pytest.raises(HTTPException) as excinfo:
-            await er.release_escrow("job-1", {})
+            await er.release_escrow("job-1", {}, Response())
     assert excinfo.value.status_code == 503
     mgr.release_payment.assert_not_awaited()
     submit_pay.assert_not_awaited()
@@ -87,9 +87,9 @@ async def test_release_state_read_retry_after_failure_settles(monkeypatch):
         patches[9],
     ):
         with pytest.raises(HTTPException) as excinfo:
-            await er.release_escrow("job-1", {})
+            await er.release_escrow("job-1", {}, Response())
         assert excinfo.value.status_code == 503
-        result = await er.release_escrow("job-1", {})
+        result = await er.release_escrow("job-1", {}, Response())
     assert result["success"] is True
     assert result["tx_hash"] == "0xreleasehash"
     submit_pay.assert_awaited_once()
