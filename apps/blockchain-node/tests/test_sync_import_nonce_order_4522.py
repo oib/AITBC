@@ -112,15 +112,37 @@ def test_control_sequential_order_imports_cleanly(tmp_path):
     assert state["accounts"][ADDR_A][1] == 2  # both nonces consumed
 
 
-def test_inverted_same_sender_signed_pair_is_not_applied_partially(tmp_path):
-    """The #4522 shape: inverted sealed order. Characterize the failure exactly —
-    the dangerous outcome is a PARTIAL application (one tx applied, one failed),
-    which is what diverged the rejoining validator's state from the mesh."""
+def test_inverted_same_sender_signed_pair_applies_partially_and_persists_divergent(tmp_path):
+    """The #4522 shape pinned decisively: inverted sealed order [nonce1, nonce0]
+    strictly replayed partial-applies — the inverted-first tx fails the nonce
+    check, the second consumes its nonce — and the block PERSISTS with a state
+    divergent from correct full application. That divergence is exactly what
+    the live mesh's state-root validation then rejects on a rejoining validator
+    (the sandbox wedge); with validation skipped the divergence is silent, which
+    is why the proposer-side canonical ordering fix is the only sound cure."""
     engine, factory = _make_db(tmp_path, "inverted")
     txs = _pair()
     inverted = [txs[1], txs[0]]  # nonce 1 first — the h23858 shape
     res = _import(factory, inverted)
     state = _state(engine)
-    print("\ncharacterization: accepted={} reason={}".format(res.accepted, getattr(res, "reason", None)))
-    print("accounts:", state["accounts"])
-    print("blocks:", state["blocks"], "txs:", state["txs"])
+
+    # The block is taken (no validation here — the divergent persist is the point).
+    assert res.accepted, getattr(res, "reason", None)
+    assert state["blocks"] == [0, 1]
+
+    # Exact partial-application shape: the inverted-first (nonce 1) tx row failed,
+    # the nonce-0 tx row confirmed — matching the incident journal lines.
+    tx_rows = dict(state["txs"])
+    assert tx_rows["0xbb" + "00" * 31] == "failed", tx_rows
+    assert tx_rows["0xaa" + "00" * 31] == "confirmed", tx_rows
+
+    # Divergent state: only the nonce-0 transfer applied — nonce consumed once,
+    # and the recipient gained exactly its amount (10), never the pair's 21.
+    # (Sender-side exactness is fee-dependent; the recipient amount is verbatim.)
+    _, nonce = state["accounts"][ADDR_A]
+    assert nonce == 1, f"expected partial nonce consumption, got {nonce}"
+    recip_balance, _ = state["accounts"][ADDR_B]
+    assert recip_balance == 10, f"partial application expected — recipient got {recip_balance}, full application yields 21"
+    # And pin the divergence itself: this end state differs from correct
+    # full-application order (control test), which is the consensus split.
+    assert recip_balance != 21
