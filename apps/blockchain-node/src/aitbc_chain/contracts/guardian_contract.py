@@ -13,6 +13,7 @@ wallets from unlimited spending in case of compromise. It provides:
 import json
 import os
 import sqlite3
+from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -32,6 +33,23 @@ def _to_checksum_address(address: str) -> str:
     from eth_utils import to_checksum_address
 
     return to_checksum_address(address)
+
+
+@contextmanager
+def _tx(db_path):
+    """Transaction context that actually closes. #4519: ``with
+    sqlite3.connect(...) as conn`` is a *transaction* context — commit or
+    rollback on exit — but never closes the connection, and in a long-lived
+    blockchain-node process the unclosed objects pin db/wal/shm fds until
+    the cyclic GC happens to reap them (same defect class as #4515).
+    ``with conn:`` inside preserves the exact commit/rollback semantics the
+    bare form had; the close is what the bare form never did."""
+    conn = sqlite3.connect(db_path)
+    try:
+        with conn:
+            yield conn
+    finally:
+        conn.close()
 
 
 @dataclass
@@ -120,7 +138,7 @@ class GuardianContract:
 
     def _init_storage(self) -> None:
         """Initialize SQLite database for persistent storage"""
-        with sqlite3.connect(self.db_path) as conn:
+        with _tx(self.db_path) as conn:
             conn.execute("""
                 CREATE TABLE IF NOT EXISTS spending_history (
                     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -175,7 +193,7 @@ class GuardianContract:
 
     def _load_state(self) -> None:
         """Load contract state from persistent storage"""
-        with sqlite3.connect(self.db_path) as conn:
+        with _tx(self.db_path) as conn:
             cursor = conn.execute(
                 "SELECT nonce, paused, emergency_mode FROM contract_state WHERE agent_address = ?", (self.agent_address,)
             )
@@ -197,7 +215,7 @@ class GuardianContract:
 
     def _save_state(self) -> None:
         """Save contract state to persistent storage"""
-        with sqlite3.connect(self.db_path) as conn:
+        with _tx(self.db_path) as conn:
             conn.execute(
                 "UPDATE contract_state SET nonce = ?, paused = ?, emergency_mode = ?, last_updated = CURRENT_TIMESTAMP WHERE agent_address = ?",
                 (self.nonce, self.paused, self.emergency_mode, self.agent_address),
@@ -206,7 +224,7 @@ class GuardianContract:
 
     def _load_spending_history(self) -> None:
         """Load spending history from persistent storage"""
-        with sqlite3.connect(self.db_path) as conn:
+        with _tx(self.db_path) as conn:
             cursor = conn.execute(
                 "SELECT operation_id, to_address, amount, data, timestamp, executed_at, status, nonce FROM spending_history WHERE agent_address = ? ORDER BY timestamp DESC LIMIT ?",
                 (self.agent_address, self.MAX_SPENDING_HISTORY_RECORDS),
@@ -229,7 +247,7 @@ class GuardianContract:
 
     def _save_spending_record(self, record: dict[str, Any]) -> None:
         """Save spending record to persistent storage"""
-        with sqlite3.connect(self.db_path) as conn:
+        with _tx(self.db_path) as conn:
             conn.execute(
                 """INSERT OR REPLACE INTO spending_history
                    (operation_id, agent_address, to_address, amount, data, timestamp, executed_at, status, nonce)
@@ -263,7 +281,7 @@ class GuardianContract:
 
     def _load_pending_operations(self) -> None:
         """Load pending operations from persistent storage"""
-        with sqlite3.connect(self.db_path) as conn:
+        with _tx(self.db_path) as conn:
             cursor = conn.execute(
                 "SELECT operation_id, operation_data, status FROM pending_operations WHERE agent_address = ?",
                 (self.agent_address,),
@@ -277,7 +295,7 @@ class GuardianContract:
 
     def _save_pending_operation(self, operation_id: str, operation: dict[str, Any]) -> None:
         """Save pending operation to persistent storage"""
-        with sqlite3.connect(self.db_path) as conn:
+        with _tx(self.db_path) as conn:
             conn.execute(
                 """INSERT OR REPLACE INTO pending_operations
                    (operation_id, agent_address, operation_data, status, updated_at)
@@ -288,7 +306,7 @@ class GuardianContract:
 
     def _remove_pending_operation(self, operation_id: str) -> None:
         """Remove pending operation from persistent storage"""
-        with sqlite3.connect(self.db_path) as conn:
+        with _tx(self.db_path) as conn:
             conn.execute(
                 "DELETE FROM pending_operations WHERE operation_id = ? AND agent_address = ?",
                 (operation_id, self.agent_address),
@@ -314,7 +332,7 @@ class GuardianContract:
         Called once per executed (completed) transaction — the same set of
         records the old history scan filtered on ``status == "completed"``.
         """
-        with sqlite3.connect(self.db_path) as conn:
+        with _tx(self.db_path) as conn:
             for period in ("hour", "day", "week"):
                 conn.execute(
                     "INSERT INTO period_spend (period_type, period_key, total) VALUES (?, ?, ?) "
@@ -333,7 +351,7 @@ class GuardianContract:
             timestamp = datetime.now(UTC)
 
         period_key = self._get_period_key(timestamp, period)
-        with sqlite3.connect(self.db_path) as conn:
+        with _tx(self.db_path) as conn:
             row = conn.execute(
                 "SELECT total FROM period_spend WHERE period_type = ? AND period_key = ?",
                 (period, period_key),
@@ -371,7 +389,7 @@ class GuardianContract:
                 sums[key] = sums.get(key, 0) + int(record["amount"])
         if not sums:
             return
-        with sqlite3.connect(self.db_path) as conn:
+        with _tx(self.db_path) as conn:
             for (period, period_key), total in sums.items():
                 conn.execute(
                     "INSERT INTO period_spend (period_type, period_key, total) VALUES (?, ?, ?) "
