@@ -35,6 +35,7 @@ from ....config import settings
 from ....storage.db import get_engine
 from ...infrastructure.domain.job import Job
 from ..acceptance import DISPUTED, HELD_STATES, META_DISPUTED_AT, REFUNDABLE_STATES, SETTLEMENT_FAILED
+from ..domain.escrow_relay import EscrowRelay
 from ..provider_binding import same_address
 from .escrow_relay_metrics import (
     STUCK_ESCROW_REASON_REFUND_ERROR,
@@ -586,6 +587,58 @@ META_ESCROW_LOCK_TX_HASH = "escrow_lock_tx_hash"
 
 STRANDED_REFUND_REASON = "escrow_lock_sealed_after_payment_failed"
 
+# #4521: a failed payment whose chain projection 404s is NOT proof no lock
+# exists — the row is written at submit time but can be lost with the create
+# response or deleted by the stale-create path while the buyer-signed
+# envelope (a bearer instrument submittable through the public
+# /transactions/market endpoint) still sits in the mempool or even sealed.
+# Terminal parking on absence is therefore never correct; instead the sweep
+# probes sealed chain truth directly and backs the re-probe interval off
+# geometrically while absence keeps proving clean. No row is ever parked:
+# even at the backoff cap every row is re-probed daily, so a late-sealing
+# lock is always found and refunded — the backoff only buys journal
+# quiet, it never decides money.
+META_ABSENT_PROBE_COUNT = "escrow_absent_probe_count"
+META_ABSENT_LAST_PROBE_AT = "escrow_absent_last_probe_at"
+
+
+def _absent_backoff_seconds(probe_count: int) -> int:
+    """Re-probe delay after ``probe_count`` consecutive clean absence proofs.
+
+    5min -> 20min -> 80min -> ~5.3h -> 24h cap (env-tunable). The count is
+    monotone per row and never reset: a row that once proved absent ten
+    times keeps its long interval even across restarts, because nothing
+    about the row's money-safety ever depends on the probe rate.
+    """
+    base = _env_int("ESCROW_ABSENT_BACKOFF_BASE_SECONDS", 300)
+    multiplier = _env_int("ESCROW_ABSENT_BACKOFF_MULTIPLIER", 4)
+    cap = _env_int("ESCROW_ABSENT_BACKOFF_CAP_SECONDS", 86400)
+    if probe_count <= 0:
+        return 0
+    return int(min(base * (multiplier ** (probe_count - 1)), cap))
+
+
+def _absent_probe_due(payment: JobPayment, now: datetime) -> bool:
+    """True when a ``failed`` row's next absence re-probe is due.
+
+    Rows without the stamp are always due (first probe). A stamp with an
+    unparseable timestamp fails open (probe rather than silence). Only
+    plain ``failed`` rows back off — ``settlement_failed`` rows are active
+    refund recoveries and keep the full cadence.
+    """
+    if payment.status != "failed":
+        return True
+    meta = payment.meta_data if isinstance(payment.meta_data, dict) else {}
+    count = meta.get(META_ABSENT_PROBE_COUNT)
+    raw_last = meta.get(META_ABSENT_LAST_PROBE_AT)
+    if not isinstance(count, int) or count <= 0 or not isinstance(raw_last, str):
+        return True
+    last = _parse_utc(raw_last)
+    if last is None:
+        return True
+    return (now - last).total_seconds() >= _absent_backoff_seconds(count)
+
+
 # Chain escrow states/statuses where the lock is live and refunding is safe.
 # Anything settled (released/refunded/expired), mid-work (job_completed,
 # disputed, resolved) or unknown stays untouched — the refund endpoint's own
@@ -824,6 +877,8 @@ class StrandedEscrowRefundSweeper:
                 continue
             if payment.status == SETTLEMENT_FAILED and not _is_unreachable_stranded_refund(payment, job):
                 continue
+            if not _absent_probe_due(payment, datetime.now(UTC)):
+                continue
             out.append((payment, job))
         return out
 
@@ -985,7 +1040,10 @@ class StrandedEscrowRefundSweeper:
             )
             return
         if not _escrow_record_is_stranded(record):
-            counts[self._handle_settled_record(session, payment, job, record)] += 1
+            if record is None:
+                counts[await self._reconcile_absent_projection(session, client, rpc_url, payment, job)] += 1
+            else:
+                counts[self._handle_settled_record(session, payment, job, record)] += 1
             return
         if not _escrow_record_belongs_to_payment(record, payment):
             counts["skipped"] += 1
@@ -1006,9 +1064,109 @@ class StrandedEscrowRefundSweeper:
             return
         counts[await self._submit_and_mark(session, client, rpc_url, payment, job, record)] += 1
 
+    async def _probe_sealed_lock(self, client: AsyncAITBCHTTPClient, rpc_url: str, job_id: str) -> str:
+        """Direct sealed-chain-truth probe: is any ESCROW_LOCK for ``job_id`` sealed?
+
+        Returns ``"found"``, ``"absent"`` or ``"unknown"``. This is the
+        probe the escrow projection cannot give (#4521): the projection row
+        is written at submit time and can be lost with a create response or
+        deleted by the stale-create path while the lock lives on-chain.
+        ``/rpc/transactions`` reads the sealed transaction table, so a hit
+        is proof funds are locked; an empty page is only meaningful because
+        any error raises instead of reading as absence.
+        """
+        try:
+            rows: Any = await client.get(f"{rpc_url}/rpc/transactions?transaction_type=ESCROW_LOCK&job_id={job_id}&limit=5")
+        except _OPS_ERRORS as e:
+            logger.warning("Sealed-lock probe failed for job %s: %s", job_id, e)
+            return "unknown"
+        if not isinstance(rows, list):
+            return "unknown"
+        return "found" if rows else "absent"
+
+    def _has_relay_envelope(self, session: Any, job_id: str) -> bool:
+        """True when the escrow relay holds an envelope for this job (#4521).
+
+        A relay row means a buyer-signed lock can still be resubmitted
+        through a path the coordinator itself operates — the closest thing
+        to a live resubmission channel there is. While one exists the row
+        keeps the full probe cadence; the backoff is a noise optimisation,
+        never worth delaying the refund a live envelope is owed.
+        """
+        try:
+            row = session.execute(select(EscrowRelay.id).where(col(EscrowRelay.job_id) == job_id).limit(1)).first()
+        except SQLAlchemyError as e:
+            # Schema drift or a broken session must never crash the sweep —
+            # fail open (treat as a live envelope: no backoff) and free the
+            # session so the rest of the pass can still use it.
+            logger.warning("Escrow-relay veto check failed for job %s, failing open: %s", job_id, e)
+            session.rollback()
+            return True
+        return row is not None
+
+    def _stamp_absent_probe(self, session: Any, payment: JobPayment) -> bool:
+        """Record one more clean absence proof; False when the row moved on.
+
+        The status predicate is the multi-worker guard — a row that left
+        ``failed`` since the scan must not accrue backoff it no longer
+        needs. Losing the write race is harmless either way: the worst
+        outcome is one extra probe next cycle, never a missed refund.
+        """
+        now = datetime.now(UTC)
+        meta = dict(payment.meta_data) if isinstance(payment.meta_data, dict) else {}
+        count = meta.get(META_ABSENT_PROBE_COUNT)
+        meta[META_ABSENT_PROBE_COUNT] = (count if isinstance(count, int) else 0) + 1
+        meta[META_ABSENT_LAST_PROBE_AT] = now.isoformat()
+        result = session.execute(
+            update(JobPayment)
+            .where(col(JobPayment.id) == payment.id)
+            .where(col(JobPayment.status) == "failed")
+            .values(meta_data=meta, updated_at=now)
+            .execution_options(synchronize_session=False)
+        )
+        if result.rowcount != 1:
+            session.rollback()
+            return False
+        session.commit()
+        payment.meta_data = meta
+        return True
+
+    async def _reconcile_absent_projection(
+        self,
+        session: Any,
+        client: AsyncAITBCHTTPClient,
+        rpc_url: str,
+        payment: JobPayment,
+        job: Job,
+    ) -> str:
+        """Handle a candidate whose escrow projection 404s (#4521).
+
+        Order matters: probe the sealed chain truth FIRST. A sealed lock
+        with no projection is exactly the req-4 shape — the buyer's money
+        is locked for a job that never ran, so the refund is submitted
+        immediately (the chain refund route reconstructs the row+contract
+        from the on-chain lock itself). Only when the sealed truth is
+        clean does the backoff advance, and never while a relay envelope
+        lives. Nothing is ever parked: the backoff caps at a day, so even
+        a row misclassified by every layer above is still re-probed.
+        """
+        probe = await self._probe_sealed_lock(client, rpc_url, payment.job_id)
+        if probe == "unknown":
+            return "deferred"
+        if probe == "found":
+            logger.info(
+                "Stranded-escrow sweep: projection absent but a sealed ESCROW_LOCK exists for job %s — refunding against chain truth",
+                payment.job_id,
+            )
+            return await self._submit_and_mark(session, client, rpc_url, payment, job, None)
+        if payment.status == "failed" and not self._has_relay_envelope(session, payment.job_id):
+            self._stamp_absent_probe(session, payment)
+            return "absent"
+        return "skipped"
+
     async def run_once(self) -> dict[str, int]:
         """One reconciliation pass. Returns counts for logging and tests."""
-        counts = {"candidates": 0, "stranded": 0, "refunded": 0, "failed": 0, "deferred": 0, "skipped": 0}
+        counts = {"candidates": 0, "stranded": 0, "refunded": 0, "failed": 0, "deferred": 0, "skipped": 0, "absent": 0}
         rpc_url = settings.blockchain_rpc_url.rstrip("/")
         client = AsyncAITBCHTTPClient(timeout=10.0, api_key=settings.blockchain_rpc_api_key)
         with self._session_factory() as session:
@@ -1016,13 +1174,14 @@ class StrandedEscrowRefundSweeper:
                 counts["candidates"] += 1
                 await self._reconcile_candidate(session, client, rpc_url, payment, job, counts)
         logger.debug(
-            "Stranded escrow sweep complete: candidates=%s stranded=%s refunded=%s failed=%s deferred=%s skipped=%s",
+            "Stranded escrow sweep complete: candidates=%s stranded=%s refunded=%s failed=%s deferred=%s skipped=%s absent=%s",
             counts["candidates"],
             counts["stranded"],
             counts["refunded"],
             counts["failed"],
             counts["deferred"],
             counts["skipped"],
+            counts["absent"],
         )
         return counts
 
@@ -1045,11 +1204,12 @@ class StrandedEscrowRefundSweeper:
                 continue
             if counts["candidates"]:
                 logger.info(
-                    "Stranded escrow sweep: candidates=%s stranded=%s refunded=%s failed=%s deferred=%s skipped=%s",
+                    "Stranded escrow sweep: candidates=%s stranded=%s refunded=%s failed=%s deferred=%s skipped=%s absent=%s",
                     counts["candidates"],
                     counts["stranded"],
                     counts["refunded"],
                     counts["failed"],
                     counts["deferred"],
                     counts["skipped"],
+                    counts["absent"],
                 )
