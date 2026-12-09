@@ -617,6 +617,66 @@ else
 fi
 
 echo
+echo "👻 Purging ghost unit skeletons..."
+# systemd keeps an inactive not-found skeleton for any unit NAME referenced in
+# a live unit file's dependency lines (After/Before/Wants/Requires/...). Neither
+# daemon-reload nor reset-failed ever purges these (#4513): teardown of a
+# removed service completes only once nothing on the node still names it. The
+# repo-side invariant test keeps unit files from re-introducing references to
+# absent units; this sweep finishes the job on nodes whose deployed unit files
+# are plain copies that predate the scrub. An unsatisfiable edge is a no-op, so
+# scrubbing it can never change behavior.
+ghost_purged=0
+if systemctl --version >/dev/null 2>&1; then
+    ghost_units=$(systemctl list-units --all --no-legend 2>/dev/null | awk '$1 ~ /^aitbc-/ && $0 ~ /not-found/ {print $1}')
+    scrubbed_any=0
+    for ghost in $ghost_units; do
+        pinned=0
+        for unit_file in "$ACTIVE_SYSTEMD_DIR"/aitbc-*; do
+            [[ -f "$unit_file" ]] || continue
+            [[ -L "$unit_file" ]] && continue  # symlinked files converge via the repo scrub
+            grep -qE "^(After|Before|Wants|Requires|BindsTo|PartOf|Conflicts)=.*\b${ghost}\b" "$unit_file" 2>/dev/null || continue
+            pinned=1
+            tmp=$(mktemp)
+            awk -v ghost="$ghost" '
+                /^(After|Before|Wants|Requires|BindsTo|PartOf|Conflicts)=/ {
+                    key=$0; sub(/=.*/, "", key)
+                    rest=substr($0, length(key)+2)
+                    n=split(rest, toks, /[ \t]+/)
+                    out=""
+                    for (i=1; i<=n; i++) if (toks[i] != "" && toks[i] != ghost) out = out (out == "" ? "" : " ") toks[i]
+                    if (out != "") print key "=" out
+                    next
+                }
+                { print }
+            ' "$unit_file" > "$tmp" && cat "$tmp" > "$unit_file" && rm -f "$tmp"
+            echo "    ✂️  Scrubbed reference to $ghost from $(basename "$unit_file")"
+            scrubbed_any=1
+        done
+        if [[ $pinned -eq 0 ]]; then
+            echo "    ℹ️  $ghost not pinned by any deployed unit file — skeleton harmless/self-clearing"
+        fi
+    done
+    if [[ $scrubbed_any -eq 1 ]]; then
+        systemctl daemon-reload 2>/dev/null || true
+        for ghost in $ghost_units; do
+            state=$(systemctl show -p LoadState --value "$ghost" 2>/dev/null)
+            # querying a unit lazily instantiates the skeleton; the honest check is list-units
+            if ! systemctl list-units --all --no-legend 2>/dev/null | awk '{print $1}' | grep -qx "$ghost"; then
+                echo "    ✅ Purged: $ghost"
+                ghost_purged=$((ghost_purged + 1))
+            else
+                echo "    ⚠️  Still present after scrub ($state): $ghost"
+            fi
+        done
+    else
+        echo "    ✅ None pinned"
+    fi
+else
+    echo "    ⏭️  systemctl unavailable, skipped"
+fi
+
+echo
 echo "📁 Deploying tmpfiles.d configurations..."
 if [[ -d "$REPO_CONFIG_DIR" ]]; then
     for file in "$REPO_CONFIG_DIR"/*.conf; do

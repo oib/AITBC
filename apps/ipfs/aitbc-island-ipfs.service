@@ -1,7 +1,6 @@
 [Unit]
 Description=AITBC Island IPFS Daemon (private swarm)
-After=network.target aitbc-coordinator-api.service
-Wants=aitbc-coordinator-api.service
+After=network.target
 
 [Service]
 Type=simple
