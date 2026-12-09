@@ -284,6 +284,30 @@ def _compute_plugin_id(service_type: str, model: str) -> str:
     return f"{service_type}-{model.replace(':', '-')}"
 
 
+_SERVICE_TYPE_COMMAND_HINTS = {
+    "ollama": "run",
+    "whisper": "transcribe",
+    "ffmpeg": "process",
+    "hermes": "hermes",
+}
+
+
+def _require_offer_service_type(offer: dict[str, Any], expected: str) -> None:
+    """Abort before any escrow work when the offer's service_type does not
+    match the command's runner — #4509: `market process` accepted a whisper
+    offer unchecked, locked buyer escrow, and only then 404'd against the
+    wrong endpoint shape, stranding the funds until chain-expiry refund."""
+    actual = str(offer.get("service_type") or "")
+    if actual == expected:
+        return
+    hint = _SERVICE_TYPE_COMMAND_HINTS.get(actual)
+    msg = f"Offer {offer.get('offer_id') or '?'} is service_type '{actual or 'unknown'}', not '{expected}'"
+    if hint and hint != expected:
+        msg += f" — use `aitbc market {hint}` for this offer"
+    error(msg)
+    raise click.Abort()
+
+
 def _offer_listed_minimum(offer: dict[str, Any]) -> Decimal | None:
     """Listed minimum the market service enforces for one paid job."""
     try:
@@ -631,6 +655,7 @@ def _run_ollama(
     provider_agent_id: str | None = None,
 ) -> None:
     """Run an Ollama inference job against a software offer and pay metered escrow."""
+    _require_offer_service_type(offer, "ollama")
     config = get_config()
     get_chain_id()
 
@@ -915,6 +940,7 @@ def _run_whisper(
     provider_agent_id: str | None = None,
 ) -> None:
     """Transcribe audio using a Whisper software offer and pay metered escrow."""
+    _require_offer_service_type(offer, "whisper")
     config = get_config()
     chain_id = get_chain_id()
 
@@ -1038,6 +1064,7 @@ def _run_ffmpeg(
     provider_agent_id: str | None = None,
 ) -> None:
     """Process video using an FFmpeg software offer and pay metered escrow."""
+    _require_offer_service_type(offer, "ffmpeg")
     import urllib.request as _urllib
 
     config = get_config()
@@ -1049,7 +1076,7 @@ def _run_ffmpeg(
     model = offer.get("model", "default")
     offer_id = offer.get("offer_id", "")
 
-    info(f"Offer: ffmpeg/{model} at {price} AIT/{price_unit} — provider {provider_address}")
+    info(f"Offer: {offer.get('service_type', 'ffmpeg')}/{model} at {price} AIT/{price_unit} — provider {provider_address}")
     info(f"Input file: {input_file}")
 
     ffmpeg_endpoint = offer.get("public_endpoint") or offer.get("endpoint") or "http://localhost:8230"
@@ -1271,6 +1298,7 @@ def _run_hermes(
     provider_agent_id: str | None = None,
 ) -> None:
     """Run a one-shot Hermes Agent prompt via a software offer and pay metered escrow."""
+    _require_offer_service_type(offer, "hermes")
     config = get_config()
     chain_id = get_chain_id()
 
