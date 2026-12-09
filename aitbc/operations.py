@@ -30,6 +30,7 @@ and "did we record it".
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import hashlib
 import json
 import sqlite3
@@ -38,6 +39,7 @@ from dataclasses import dataclass
 from enum import Enum
 from pathlib import Path
 from typing import Any
+from collections.abc import Iterator
 
 from .aitbc_logging import get_logger
 
@@ -163,7 +165,7 @@ class OperationLedger:
         return conn
 
     def _ensure_schema(self) -> None:
-        with self._own_conn() as conn:
+        with self._owned_tx() as conn:
             self._ensure_schema_on(conn)
         self._schema_ready = True
 
@@ -179,6 +181,27 @@ class OperationLedger:
             self._ensure_schema_on(conn)
             self._schema_ready = True
         return conn
+
+    @contextlib.contextmanager
+    def _owned_tx(self) -> Iterator[sqlite3.Connection]:
+        """``with``-form of :meth:`_own_conn` that actually closes.
+
+        #4515: ``with sqlite3.connect(...) as conn`` is a *transaction*
+        context — it commits or rolls back on exit but NEVER closes the
+        connection, and CPython does not reliably reap these objects (in
+        WAL mode each one pins three fds: db + wal + shm). Every inspection
+        and reconcile call through this class leaked one connection, and
+        the wallet's 300s reconcile/purge loop grew the process by ~6 fds
+        per cycle toward the 1024 soft limit. This manager keeps the exact
+        transaction semantics (commit on success, rollback on exception)
+        and adds the close the bare ``with conn:`` never did.
+        """
+        conn = self._own_conn()
+        try:
+            with conn:
+                yield conn
+        finally:
+            conn.close()
 
     # ------------------------------------------------------------------
     # begin / complete / fail
@@ -412,7 +435,7 @@ class OperationLedger:
     # ------------------------------------------------------------------
 
     def get(self, key: str) -> Operation | None:
-        with self._own_conn() as conn:
+        with self._owned_tx() as conn:
             row = conn.execute(
                 """
                 SELECT idempotency_key, operation_type, request_hash, state, attempt,
@@ -424,7 +447,7 @@ class OperationLedger:
         return self._to_operation(row) if row else None
 
     def list_uncertain(self, limit: int = 500) -> list[Operation]:
-        with self._own_conn() as conn:
+        with self._owned_tx() as conn:
             rows = conn.execute(
                 """
                 SELECT idempotency_key, operation_type, request_hash, state, attempt,
@@ -442,7 +465,7 @@ class OperationLedger:
         chain history, wallet ledger) that the attempt's side effect did not
         land — or that the client should simply retry.
         """
-        with self._own_conn() as conn:
+        with self._owned_tx() as conn:
             cur = conn.execute(
                 "UPDATE operations SET state='failed', error=?, updated_at=? "
                 "WHERE service=? AND idempotency_key=? AND state='uncertain'",
@@ -458,7 +481,7 @@ class OperationLedger:
         counts for monitoring.
         """
         now = time.time()
-        with self._own_conn() as conn:
+        with self._owned_tx() as conn:
             conn.execute("BEGIN IMMEDIATE")
             adoptable = conn.execute(
                 "UPDATE operations SET state='failed', error=?, updated_at=? "
@@ -482,7 +505,7 @@ class OperationLedger:
         ``uncertain`` rows are never purged — they need an operator decision.
         """
         cutoff = time.time() - retention_seconds
-        with self._own_conn() as conn:
+        with self._owned_tx() as conn:
             cur = conn.execute(
                 "DELETE FROM operations WHERE service=? AND state IN ('completed','failed') AND updated_at<?",
                 (self._service, cutoff),
