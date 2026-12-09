@@ -42,8 +42,8 @@ async def test_cancelled_dial_during_auth_closes_socket(monkeypatch: pytest.Monk
             # surfaces here promptly when the client closes its transport.
             while True:
                 await ws.recv()
-        except Exception:
-            pass
+        except websockets.ConnectionClosed:
+            return
         finally:
             server_disconnect.set()
 
