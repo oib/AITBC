@@ -1064,6 +1064,48 @@ class StrandedEscrowRefundSweeper:
             return
         counts[await self._submit_and_mark(session, client, rpc_url, payment, job, record)] += 1
 
+    _SEALED_TX_PAGE_LIMIT = 500  # endpoint clamp is [1, 500]
+    _SEALED_TX_MAX_PAGES = 10  # 5000 rows for one job_id is already absurd
+
+    async def _fetch_tx_page(
+        self,
+        client: AsyncAITBCHTTPClient,
+        rpc_url: str,
+        job_id: str,
+        before_id: int | None,
+    ) -> list[Any] | None:
+        """One page of the job's ESCROW_LOCK rows, or None on any ambiguity."""
+        url = f"{rpc_url}/rpc/transactions?transaction_type=ESCROW_LOCK&job_id={job_id}&limit={self._SEALED_TX_PAGE_LIMIT}"
+        if before_id is not None:
+            url += f"&before_id={before_id}"
+        try:
+            rows: Any = await client.get(url)
+        except _OPS_ERRORS as e:
+            logger.warning("Sealed-lock probe failed for job %s: %s", job_id, e)
+            return None
+        return rows if isinstance(rows, list) else None
+
+    @staticmethod
+    def _classify_tx_page(rows: list[Any]) -> tuple[bool, int | None] | None:
+        """``(found, min_transaction_id)`` for one page; None on a malformed row.
+
+        Only a row with a sealing height AND ``status='confirmed'`` is
+        lock truth (#4521 respin 2): rejected artifacts persist with
+        ``block_height=NULL``/``status='rejected'`` and a sealed-but-failed
+        apply has a height but no lock.
+        """
+        found = False
+        min_id: int | None = None
+        for row in rows:
+            if not isinstance(row, dict):
+                return None
+            tid = row.get("transaction_id")
+            if isinstance(tid, int) and not isinstance(tid, bool):
+                min_id = tid if min_id is None else min(min_id, tid)
+            if row.get("block_height") is not None and row.get("status") == "confirmed":
+                found = True
+        return found, min_id
+
     async def _probe_sealed_lock(self, client: AsyncAITBCHTTPClient, rpc_url: str, job_id: str) -> str:
         """Direct sealed-chain-truth probe: is any ESCROW_LOCK for ``job_id`` sealed?
 
@@ -1071,18 +1113,35 @@ class StrandedEscrowRefundSweeper:
         probe the escrow projection cannot give (#4521): the projection row
         is written at submit time and can be lost with a create response or
         deleted by the stale-create path while the lock lives on-chain.
-        ``/rpc/transactions`` reads the sealed transaction table, so a hit
-        is proof funds are locked; an empty page is only meaningful because
-        any error raises instead of reading as absence.
+
+        List presence is NOT truth (#4521 respin 2): the transaction table
+        also persists rejected proposal artifacts — same type, same job
+        binding, ``block_height=NULL``, ``status='rejected'`` — and a
+        newest-first page can crowd an older confirmed lock out. So the
+        probe walks the job's rows with the ``before_id`` cursor until the
+        job's history is exhausted, and only a row with a sealing height
+        AND ``status='confirmed'`` counts as found. Absence is claimed only
+        after a complete enumeration; anything ambiguous — transport error,
+        non-list page, malformed row, page cap — is ``unknown`` and defers,
+        never reads as absent.
         """
-        try:
-            rows: Any = await client.get(f"{rpc_url}/rpc/transactions?transaction_type=ESCROW_LOCK&job_id={job_id}&limit=5")
-        except _OPS_ERRORS as e:
-            logger.warning("Sealed-lock probe failed for job %s: %s", job_id, e)
-            return "unknown"
-        if not isinstance(rows, list):
-            return "unknown"
-        return "found" if rows else "absent"
+        before_id: int | None = None
+        for _page in range(self._SEALED_TX_MAX_PAGES):
+            page = await self._fetch_tx_page(client, rpc_url, job_id, before_id)
+            if page is None:
+                return "unknown"
+            verdict = self._classify_tx_page(page)
+            if verdict is None:
+                return "unknown"
+            found, min_id = verdict
+            if found:
+                return "found"
+            if len(page) < self._SEALED_TX_PAGE_LIMIT:
+                return "absent"
+            if min_id is None:
+                return "unknown"
+            before_id = min_id
+        return "unknown"
 
     def _has_relay_envelope(self, session: Any, job_id: str) -> bool:
         """True when the escrow relay holds an envelope for this job (#4521).
@@ -1131,6 +1190,36 @@ class StrandedEscrowRefundSweeper:
         payment.meta_data = meta
         return True
 
+    def _clear_absent_stamp(self, session: Any, payment: JobPayment) -> None:
+        """Drop the absence backoff stamp once chain truth says a lock exists.
+
+        Called on probe-found BEFORE the refund attempt so that a
+        transient refund failure retries at full cadence next cycle
+        instead of sitting out the remaining backoff (#4521 respin 2).
+        Losing the race is harmless: the row is about to be refunded or
+        retried either way.
+        """
+        meta = dict(payment.meta_data) if isinstance(payment.meta_data, dict) else {}
+        if META_ABSENT_PROBE_COUNT not in meta and META_ABSENT_LAST_PROBE_AT not in meta:
+            return
+        meta.pop(META_ABSENT_PROBE_COUNT, None)
+        meta.pop(META_ABSENT_LAST_PROBE_AT, None)
+        result = session.execute(
+            update(JobPayment)
+            .where(col(JobPayment.id) == payment.id)
+            .where(col(JobPayment.status) == "failed")
+            # Deliberately NOT bumping updated_at: the grace window keys off
+            # it, and a found-lock row that owes a refund must retry next
+            # sweep, not re-enter the 15-minute grace quarantine.
+            .values(meta_data=meta)
+            .execution_options(synchronize_session=False)
+        )
+        if result.rowcount != 1:
+            session.rollback()
+            return
+        session.commit()
+        payment.meta_data = meta
+
     async def _reconcile_absent_projection(
         self,
         session: Any,
@@ -1154,6 +1243,11 @@ class StrandedEscrowRefundSweeper:
         if probe == "unknown":
             return "deferred"
         if probe == "found":
+            # Cadence semantics (#4521 respin 2): a found lock means this row
+            # may owe money NOW — clear any absence backoff before the refund
+            # attempt so a transient refund failure retries next cycle at
+            # full cadence rather than sleeping out the remaining interval.
+            self._clear_absent_stamp(session, payment)
             logger.info(
                 "Stranded-escrow sweep: projection absent but a sealed ESCROW_LOCK exists for job %s — refunding against chain truth",
                 payment.job_id,
