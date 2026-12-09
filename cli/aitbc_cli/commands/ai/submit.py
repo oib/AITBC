@@ -317,7 +317,6 @@ def _apply_simple_constraints(
     *,
     min_reputation,
     zk_proof_required,
-    auto_reinvest_pct,
     bond_required,
     min_bond_amount,
     deterministic_decoding,
@@ -329,8 +328,6 @@ def _apply_simple_constraints(
         constraints["min_reputation"] = min_reputation
     if zk_proof_required:
         constraints["zk_proof_required"] = True
-    if auto_reinvest_pct is not None:
-        constraints["auto_reinvest_pct"] = auto_reinvest_pct
     if bond_required:
         constraints["bond_required"] = True
     if min_bond_amount is not None:
@@ -341,6 +338,18 @@ def _apply_simple_constraints(
             constraints["decode_seed"] = decode_seed
     if acceptance_window is not None:
         constraints["acceptance_window_seconds"] = acceptance_window
+
+
+def _reject_auto_reinvest(ctx, auto_reinvest_pct) -> None:
+    """#4534: fail closed — chain-side AUTO_STAKE emission was retired (v9,
+    the type is in DEAD_RECORD_TYPES and consensus-unsealable), so accepting
+    the flag would report a ``scheduled`` reinvestment that never happens."""
+    if auto_reinvest_pct is not None:
+        _ai.abort(
+            ctx,
+            "--auto-reinvest-pct is not supported: chain-side auto-stake emission was removed "
+            "(AUTO_STAKE is consensus-unsealable, see #4534) and no reinvestment would ever happen",
+        )
 
 
 def _reject_confidential(ctx, confidential: bool) -> None:
@@ -671,7 +680,10 @@ def _secure_escrow(
     help="Mark this job as confidential (unsupported: rejected — TEE attestation removed in #2375)",
 )
 @click.option(
-    "--auto-reinvest-pct", type=float, default=None, help="Percentage of released payment to auto-stake as reinvestment"
+    "--auto-reinvest-pct",
+    type=float,
+    default=None,
+    help="Percentage of released payment to auto-stake (unsupported: rejected — the AUTO_STAKE emitters were removed and the type is consensus-unsealable, see #4534)",
 )
 @click.option(
     "--bond-required/--no-bond-required",
@@ -744,6 +756,7 @@ def submit(
     try:
         _require_media_input(ctx, job_type or "inference", input_url)
         _reject_confidential(ctx, confidential)
+        _reject_auto_reinvest(ctx, auto_reinvest_pct)
 
         # Get coordinator URL
         coord_url = _ai._coordinator_base_url(ctx, coordinator_url)
@@ -795,7 +808,6 @@ def submit(
             job_data["constraints"],
             min_reputation=min_reputation,
             zk_proof_required=zk_proof_required,
-            auto_reinvest_pct=auto_reinvest_pct,
             bond_required=bond_required,
             min_bond_amount=min_bond_amount,
             deterministic_decoding=deterministic_decoding,

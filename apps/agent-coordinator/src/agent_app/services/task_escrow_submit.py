@@ -54,11 +54,9 @@ def escrow_for_task_submit(
             # not inherit the first submission's escrow — that would let one
             # buyer's retry key hijack (or be hijacked by) another buyer's
             # payment. Mismatched terms are a conflict, not a replay.
-            # #2864: timeout_seconds and auto_reinvest_pct are escrow terms too —
-            # omitting them let a retry with different terms silently inherit the
-            # first submission's escrow. Both are recorded on the entry metadata
-            # at create time (auto_reinvest_pct already was; timeout_seconds is
-            # new). Entries written before this fix lack the keys and compare as
+            # #2864: timeout_seconds is an escrow term too — omitting it let a
+            # retry with different terms silently inherit the first submission's
+            # escrow. Entries written before this fix lack the key and compare as
             # None — a mismatched retry conflicts rather than replaying wrong
             # terms, which is the safe direction for a money path.
             same_terms = (
@@ -68,8 +66,6 @@ def escrow_for_task_submit(
                 and existing.fee == payment.fee
                 and existing.chain_id == chain_id
                 and existing.metadata.get("timeout_seconds") == str(payment.timeout_seconds)
-                and existing.metadata.get("auto_reinvest_pct")
-                == (str(payment.auto_reinvest_pct) if payment.auto_reinvest_pct is not None else None)
             )
             if not same_terms:
                 raise ValueError(f"task_id {task_id} already has an active escrow with different payment terms")
@@ -111,14 +107,9 @@ def escrow_for_task_submit(
                 timeout=payment.timeout_seconds,
             )
             # #2864: record the full payment terms on the entry so the replay
-            # check above can prove identical terms — timeout_seconds joins
-            # auto_reinvest_pct here (P2.4/GAP-43: the release path reads
-            # auto_reinvest_pct back off the entry and forwards it to the chain;
-            # keep it on the entry so it survives a restart between submit and
-            # complete — the store serialises metadata).
+            # check above can prove identical terms (the store serialises
+            # metadata, so they survive a restart between submit and complete).
             escrow.metadata["timeout_seconds"] = str(payment.timeout_seconds)
-            if payment.auto_reinvest_pct is not None:
-                escrow.metadata["auto_reinvest_pct"] = str(payment.auto_reinvest_pct)
             # #3388: record the submitting principal so a same-terms replay can
             # be bound to the original submitter once the escrow is live.
             if submitter is not None:

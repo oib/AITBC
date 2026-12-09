@@ -39015,24 +39015,6 @@
             ],
             "title": "Min Reputation"
           },
-          "auto_reinvest_pct": {
-            "anyOf": [
-              {
-                "type": "number",
-                "maximum": 100.0,
-                "minimum": 0.0
-              },
-              {
-                "type": "string",
-                "pattern": "^(?!^[-+.]*$)[+-]?0*\\d*\\.?\\d*$"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Auto Reinvest Pct",
-            "description": "Percentage of released payment to auto-stake as reinvestment"
-          },
           "acceptance_window_seconds": {
             "anyOf": [
               {
@@ -39184,19 +39166,6 @@
               }
             ],
             "title": "Min Reputation"
-          },
-          "auto_reinvest_pct": {
-            "anyOf": [
-              {
-                "type": "string",
-                "pattern": "^(?!^[-+.]*$)[+-]?0*\\d*\\.?\\d*$"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Auto Reinvest Pct",
-            "description": "Percentage of released payment to auto-stake as reinvestment"
           },
           "acceptance_window_seconds": {
             "anyOf": [
@@ -42393,24 +42362,6 @@
             "title": "Market Job Id",
             "description": "Market job id the buyer signed into the ESCROW_LOCK payload (#2326 alias binding)"
           },
-          "auto_reinvest_pct": {
-            "anyOf": [
-              {
-                "type": "number",
-                "maximum": 100.0,
-                "minimum": 0.0
-              },
-              {
-                "type": "string",
-                "pattern": "^(?!^[-+.]*$)[+-]?0*\\d*\\.?\\d*$"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Auto Reinvest Pct",
-            "description": "Percentage of released payment to auto-stake"
-          },
           "offer_id": {
             "anyOf": [
               {
@@ -43723,40 +43674,6 @@
               }
             ],
             "title": "Zk Proof Id"
-          },
-          "auto_reinvest_pct": {
-            "anyOf": [
-              {
-                "type": "string",
-                "pattern": "^(?!^[-+.]*$)[+-]?0*\\d*\\.?\\d*$"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Auto Reinvest Pct"
-          },
-          "reinvest_status": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Reinvest Status"
-          },
-          "reinvest_stake_id": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Reinvest Stake Id"
           },
           "acceptance_deadline": {
             "anyOf": [

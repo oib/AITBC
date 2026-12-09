@@ -177,8 +177,6 @@ class TestJobListBlobNarrowing:
             # receipt/constraints scalars the view still surfaces survive.
             assert item["zk_status"] == "ok"
             assert item["zk_proof_id"] == "abc"
-            assert item["reinvest_status"] == "done"
-            assert item["auto_reinvest_pct"] is not None
 
         # The detail endpoint is untouched: full payload and result.
         detail = client.get(f"{BASE}/jobs/{job.id}", headers=_headers("client1"))

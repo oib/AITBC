@@ -74,6 +74,14 @@ class Constraints(BaseModel):
             return data
         if RETIRED_CONSTRAINT_KEYS & data.keys() or data.get("confidential"):
             raise ValueError(CONFIDENTIAL_UNSUPPORTED_MSG)
+        # #4534: chain-side AUTO_STAKE emission was retired (v9) and the type is
+        # consensus-unsealable — reject loudly instead of accepting a reinvestment
+        # promise that can never be kept. Same extra="ignore" trap as the TEE keys.
+        if data.get("auto_reinvest_pct") is not None:
+            raise ValueError(
+                "auto_reinvest_pct is not supported: chain-side auto-stake emission was removed "
+                "(AUTO_STAKE is consensus-unsealable, see #4534)"
+            )
         return data
 
     @classmethod
@@ -87,6 +95,7 @@ class Constraints(BaseModel):
         cleaned = {k: v for k, v in raw.items() if k not in RETIRED_CONSTRAINT_KEYS}
         if cleaned.get("confidential"):
             cleaned["confidential"] = False
+        cleaned.pop("auto_reinvest_pct", None)
         return cls(**cleaned)
 
     gpu: str | None = None
@@ -97,12 +106,6 @@ class Constraints(BaseModel):
     max_price: Decimal | None = None
     zk_proof_required: bool = Field(default=False, description="Require a ZK receipt proof for this job")
     min_reputation: float | None = None
-    auto_reinvest_pct: Decimal | None = Field(
-        default=None,
-        ge=Decimal("0"),
-        le=Decimal("100"),
-        description="Percentage of released payment to auto-stake as reinvestment",
-    )
     # G3: how long this job's customer may review the result before the escrow
     # releases. None takes the operator's default; the coordinator clamps it.
     acceptance_window_seconds: int | None = Field(

@@ -269,7 +269,6 @@ async def _submit_job_impl(
                     buyer_lock_signature=req.buyer_lock_signature,
                     buyer_lock_nonce=req.buyer_lock_nonce,
                     buyer_lock_fee=req.buyer_lock_fee,
-                    auto_reinvest_pct=req.constraints.auto_reinvest_pct if req.constraints else None,
                     offer_id=quote.offer_id if quote else None,
                     offer_unit_price=quote.unit_price if quote else None,
                     offer_price_unit=quote.price_unit if quote else None,

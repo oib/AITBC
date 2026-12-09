@@ -162,11 +162,23 @@ class TaskPayment(BaseModel):
     timeout_seconds: float = Field(3600.0, gt=0, le=2_592_000, allow_inf_nan=False, description="Escrow timeout")
     lock_tx: dict[str, Any] | None = Field(None, description="Buyer-signed ESCROW_LOCK transaction")
     lock_signature: str | None = Field(None, description="Signature over lock_tx")
-    # P2.4/GAP-43: forwarded to the chain at release time; the chain stakes that
-    # share of the released amount for the escrow's recorded provider.
+    # #4534: chain-side AUTO_STAKE emission was retired (v9) and the type is
+    # consensus-unsealable, so the feature cannot exist — any non-None value
+    # is rejected loudly at validation instead of reporting a reinvestment
+    # that never happens.
     auto_reinvest_pct: float | None = Field(
-        None, ge=0, le=100, description="Percentage of released payment to auto-stake as reinvestment"
+        None, description="Unsupported — rejected when set (chain-side auto-stake removed, #4534)"
     )
+
+    @field_validator("auto_reinvest_pct")
+    @classmethod
+    def _reject_auto_reinvest_pct(cls, v: float | None) -> float | None:
+        if v is not None:
+            raise ValueError(
+                "auto_reinvest_pct is not supported: chain-side auto-stake emission was removed "
+                "(AUTO_STAKE is consensus-unsealable, see #4534)"
+            )
+        return v
 
 
 class TaskSubmission(BaseModel):

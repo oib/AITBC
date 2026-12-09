@@ -20,7 +20,7 @@ from aitbc.rate_limiting import rate_limit
 
 from .. import state
 from ..blocking import run_blocking
-from .tasks_escrow import _record_reinvest_outcome, _release_submitter, _run_release_translated
+from .tasks_escrow import _release_submitter, _run_release_translated
 from ..config import settings
 from ..models import TaskPayment, TaskSubmission
 from ..routing.load_balancer import TaskPriority, refund_cleared_tasks
@@ -891,10 +891,6 @@ def get_escrow_status(
             "locked_at": entry.locked_at,
             "released_at": entry.released_at,
             "expires_at": entry.expires_at,
-            "auto_reinvest_pct": entry.metadata.get("auto_reinvest_pct"),
-            "reinvest_status": entry.metadata.get("reinvest_status"),
-            "reinvest_stake_id": entry.metadata.get("reinvest_stake_id"),
-            "reinvest_amount": entry.metadata.get("reinvest_amount"),
             # #3085: set when an expired escrow refunded although a result was
             # delivered and the buyer never attested — the never-attest
             # unpaid-work shape, flagged for operator review.
@@ -1594,9 +1590,6 @@ async def complete_task(request: Request, task_id: str, principal: OptionalAgent
     # Post-release bookkeeping — the release already committed; a failure
     # here must not answer 502 'not released' for a paid escrow (#3399).
     try:
-        # The chain reports the reinvestment it performed; record it on the
-        # entry so the escrow/task views can show it after the fact.
-        await run_blocking(_record_reinvest_outcome, escrow_mgr, entry, submitter)
         if record_result_ref:
             entry.metadata["result_ref_signed"] = result_ref
             await run_blocking(escrow_mgr.persist_entry, entry)
@@ -1612,9 +1605,6 @@ async def complete_task(request: Request, task_id: str, principal: OptionalAgent
         "escrow_id": entry.escrow_id,
         "tx_hash_release": entry.tx_hash_release,
         "released_at": datetime.now(UTC).isoformat(),
-        "reinvest_status": entry.metadata.get("reinvest_status"),
-        "reinvest_stake_id": entry.metadata.get("reinvest_stake_id"),
-        "reinvest_amount": entry.metadata.get("reinvest_amount"),
     }
 
 
@@ -1731,10 +1721,6 @@ def get_task_escrow(
             "locked_at": entry.locked_at,
             "released_at": entry.released_at,
             "expires_at": entry.expires_at,
-            "auto_reinvest_pct": entry.metadata.get("auto_reinvest_pct"),
-            "reinvest_status": entry.metadata.get("reinvest_status"),
-            "reinvest_stake_id": entry.metadata.get("reinvest_stake_id"),
-            "reinvest_amount": entry.metadata.get("reinvest_amount"),
             "unpaid_work_review": entry.metadata.get("unpaid_work_review"),
             "unpaid_work_review_resolved": entry.metadata.get("unpaid_work_review_resolved"),
             "result_delivered_at": entry.metadata.get("result_delivered_at"),
@@ -1893,7 +1879,6 @@ async def admin_release_escrow(
     # Post-release bookkeeping — the payment already landed on-chain; a
     # failure here must not report the release as failed (#3399).
     try:
-        await run_blocking(_record_reinvest_outcome, escrow_mgr, entry, submitter)
         entry.metadata["operator_release_reason"] = body.reason
         entry.metadata["operator_release_at"] = time.time()
         if job_tx_hash:
