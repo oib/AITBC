@@ -45,3 +45,79 @@ def test_no_unit_file_references_absent_aitbc_units() -> None:
 
 def test_inventory_is_nonempty() -> None:
     assert len(_unit_inventory()) >= 20
+
+
+# --- invariant v2 (#4513 respin): role-aware reference integrity -------------
+# The validator's live falsification exposed the class v1 cannot see: a unit
+# that EXISTS in the repo but is absent from a node's deployed role set still
+# ghost-pins when a deployed unit references it (aitbc-agent-coordinator on
+# node2, referenced by edge/market, deployed hub-only). A reference is only
+# legitimate when the target deploys in EVERY role profile the source deploys
+# in. The role matrix is parsed from link-systemd.sh itself — the same source
+# the deploy procedure uses — so the check cannot drift from reality.
+
+SCRIPT = REPO_ROOT / "scripts" / "utils" / "link-systemd.sh"
+
+
+def _script_array(name: str) -> list[str]:
+    match = re.search(rf"local {re.escape(name)}=\(([^)]*)\)", SCRIPT.read_text())
+    assert match, f"role matrix array {name} not found in link-systemd.sh"
+    return re.findall(r"(aitbc-[a-z0-9-]+)", match.group(1))
+
+
+def _deployed_set(mode: str, market: str, hw: str, matrix: dict) -> set[str]:
+    services = set(matrix["infra_services"]) | set(matrix["base_services"])
+    services |= set(matrix["hub_services"]) if mode == "hub" else set(matrix["follower_services"])
+    if market == "shop":
+        services |= set(matrix["shop_services"])
+        if hw == "gpu":
+            services |= set(matrix["gpu_services"])
+    return services
+
+
+def _role_profiles() -> dict[tuple, set[str]]:
+    matrix = {
+        key: _script_array(key)
+        for key in (
+            "infra_services",
+            "base_services",
+            "hub_services",
+            "follower_services",
+            "shop_services",
+            "gpu_services",
+        )
+    }
+    return {
+        (mode, market, hw): _deployed_set(mode, market, hw, matrix)
+        for mode in ("hub", "follower")
+        for market in ("customer", "shop")
+        for hw in ("gpu", "nogpu")
+    }
+
+
+def test_no_reference_crosses_into_role_absent_units() -> None:
+    """For every reference A -> B in repo unit files: every role profile that
+    deploys A must also deploy B — otherwise B ghost-pins as a not-found
+    skeleton on nodes in the violating profile."""
+    profiles = _role_profiles()
+    violations: list[str] = []
+    for name, path in sorted(_unit_inventory().items()):
+        unit = name[: -len(".service")]
+        for lineno, line in _dependency_lines(path):
+            for ref in set(UNIT_RE.findall(line)) - {name}:
+                ref_base = ref[: -len(".service")]
+                for (mode, market, hw), services in profiles.items():
+                    if unit in services and ref_base not in services:
+                        violations.append(
+                            f"{path.relative_to(REPO_ROOT)}:{lineno} references {ref_base}, "
+                            f"absent in role ({mode},{market},{hw})"
+                        )
+                        break
+    assert not violations, "role-absent ghost-pinning references found:\n" + "\n".join(sorted(set(violations)))
+
+
+def test_role_matrix_parse_is_nonempty() -> None:
+    # Guard against the parser silently emptying if the script's array syntax
+    # changes — a vacuous matrix would pass every violation.
+    for key in ("base_services", "hub_services", "shop_services", "gpu_services"):
+        assert len(_script_array(key)) >= 2, f"{key} parsed empty — matrix parse broken"

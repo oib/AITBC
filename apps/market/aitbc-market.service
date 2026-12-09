@@ -1,7 +1,7 @@
 [Unit]
 Description=AITBC Market Service
 After=network.target aitbc-blockchain-rpc.service
-Wants=aitbc-blockchain-rpc.service aitbc-agent-coordinator.service
+Wants=aitbc-blockchain-rpc.service
 
 [Service]
 Type=simple
