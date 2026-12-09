@@ -849,15 +849,30 @@ class TestAbsentProjectionTruthAndBackoff:
     """
 
     @staticmethod
-    def _truth_client(record, probe_rows=None, probe_error=None) -> MagicMock:
-        """URL-routing fake chain client: escrow point-read vs transactions probe."""
+    def _truth_client(record, probe_rows=None, probe_error=None, probe_pages=None) -> MagicMock:
+        """URL-routing fake chain client: escrow point-read vs transactions probe.
+
+        ``probe_pages`` (list of row-lists, newest-first) simulates the real
+        endpoint's before_id cursor pagination; ``probe_rows`` is the
+        single-page shorthand. Pages are served by filtering on the
+        before_id query param exactly like the chain does.
+        """
         client = MagicMock()
+        pages = probe_pages if probe_pages is not None else [probe_rows if probe_rows is not None else []]
 
         async def _get(url: str):
             if "/rpc/transactions" in url:
                 if probe_error is not None:
                     raise probe_error
-                return probe_rows if probe_rows is not None else []
+                before = None
+                for part in url.split("&"):
+                    if part.startswith("before_id="):
+                        before = int(part.split("=", 1)[1])
+                pool = [r for page in pages for r in page]
+                pool.sort(key=lambda r: r.get("transaction_id", 0), reverse=True)
+                if before is not None:
+                    pool = [r for r in pool if isinstance(r.get("transaction_id"), int) and r["transaction_id"] < before]
+                return pool[:500]
             return record
 
         client.get = AsyncMock(side_effect=_get)
@@ -874,7 +889,9 @@ class TestAbsentProjectionTruthAndBackoff:
         submits the refund against that chain truth.
         """
         _make_failed_payment(sweep_session, "job-truth-1", "pay-truth-1")
-        client = self._truth_client(None, probe_rows=[{"tx_hash": "0xsealedlock", "transaction_type": "ESCROW_LOCK"}])
+        client = self._truth_client(
+            None, probe_rows=[{"transaction_id": 41, "tx_hash": "0xsealedlock", "block_height": 123, "status": "confirmed"}]
+        )
         sweeper = StrandedEscrowRefundSweeper(session_factory=lambda: sweep_session, grace_seconds=900)
 
         counts = _run(sweeper, client)
@@ -1044,3 +1061,113 @@ class TestAbsentProjectionTruthAndBackoff:
             )
             is False
         )
+
+
+@pytest.mark.unit
+class TestSealedProbeTruthClassification:
+    """#4521 respin 2 — list presence is NOT lock truth.
+
+    The transaction table persists rejected proposal artifacts (same type,
+    same job binding, block_height NULL, status='rejected') and a
+    newest-first page can crowd an older confirmed lock out. Only a row
+    with a sealing height AND status='confirmed' is found; absence needs a
+    complete enumeration; anything ambiguous defers.
+    """
+
+    @staticmethod
+    def _client(pages) -> MagicMock:
+        client = TestAbsentProjectionTruthAndBackoff._truth_client(None, probe_pages=pages)
+        client.post = AsyncMock(return_value={"success": True, "refund_tx_hash": "0xrefundtx"})
+        return client
+
+    def _run_one(self, sweep_session, client, job="job-cls"):
+        _make_failed_payment(sweep_session, job, f"pay-{job}")
+        sweeper = StrandedEscrowRefundSweeper(session_factory=lambda: sweep_session, grace_seconds=900)
+        return _run(sweeper, client)
+
+    def test_rejected_artifact_does_not_count_as_found(self, sweep_session):
+        """Validator pin: rejected ESCROW_LOCK with block_height=None is not lock truth."""
+        client = self._client([[{"transaction_id": 9, "block_height": None, "status": "rejected"}]])
+        counts = self._run_one(sweep_session, client)
+        assert counts["absent"] == 1
+        assert counts["refunded"] == 0
+        client.post.assert_not_awaited()
+
+    def test_sealed_but_failed_row_does_not_count_as_found(self, sweep_session):
+        """A height with status='failed' is a failed apply, not a lock."""
+        client = self._client([[{"transaction_id": 9, "block_height": 88, "status": "failed"}]])
+        counts = self._run_one(sweep_session, client)
+        assert counts["absent"] == 1
+        client.post.assert_not_awaited()
+
+    def test_confirmed_sealed_row_counts_as_found(self, sweep_session):
+        """Validator pin: confirmed sealed row IS lock truth — refund fires."""
+        client = self._client([[{"transaction_id": 9, "block_height": 88, "status": "confirmed"}]])
+        counts = self._run_one(sweep_session, client)
+        assert counts["refunded"] == 1
+        client.post.assert_awaited_once()
+
+    def test_rejected_crowding_pages_back_to_confirmed_lock(self, sweep_session):
+        """Validator completeness hazard: rejected spam must not crowd out an older lock.
+
+        Page 1 is a FULL page of rejected artifacts (500 rows) so the probe
+        must page with before_id to reach the confirmed lock on page 2.
+        """
+        rejected = [{"transaction_id": 1000 - i, "block_height": None, "status": "rejected"} for i in range(500)]
+        confirmed = [{"transaction_id": 100, "block_height": 50, "status": "confirmed"}]
+        client = self._client([rejected, confirmed])
+        counts = self._run_one(sweep_session, client)
+        assert counts["refunded"] == 1
+        assert client.get.await_count >= 2  # proof the cursor paged
+
+    def test_malformed_row_shape_defers_not_absent(self, sweep_session):
+        """Validator pin: ambiguous shapes defer rather than prove absence."""
+        client = self._client([["not-a-dict-row"]])
+        counts = self._run_one(sweep_session, client)
+        assert counts["deferred"] == 1
+        assert counts["absent"] == 0
+
+    def test_page_cap_defers_not_absent(self, sweep_session):
+        """Beyond the page cap completeness is unprovable -> unknown -> defer."""
+        full_page = [{"transaction_id": 5000 - i, "block_height": None, "status": "rejected"} for i in range(500)]
+        # every page full and never short -> hits the 10-page cap
+        client = self._client([full_page] * 11)
+        counts = self._run_one(sweep_session, client)
+        assert counts["deferred"] == 1
+        assert counts["absent"] == 0
+
+    def test_found_then_refund_failure_retries_next_cycle_full_cadence(self, sweep_session):
+        """Validator secondary note: found + transient refund failure must not
+        sit out the remaining backoff — the stamp is cleared on found."""
+        _make_failed_payment(
+            sweep_session,
+            "job-cad",
+            "pay-cad",
+            meta_data={META_ABSENT_PROBE_COUNT: 1, META_ABSENT_LAST_PROBE_AT: datetime.now(UTC).isoformat()},
+        )
+        client = self._client([[{"transaction_id": 9, "block_height": 88, "status": "confirmed"}]])
+        client.post = AsyncMock(side_effect=NetworkError("refund rpc down"))
+        sweeper = StrandedEscrowRefundSweeper(session_factory=lambda: sweep_session, grace_seconds=900)
+
+        # First sweep: row is stamped fresh so it is NOT a candidate yet —
+        # age the stamp past its interval so it becomes due.
+        sweep_session.expire_all()
+        payment = sweep_session.get(JobPayment, "pay-cad")
+        payment.meta_data = {
+            **payment.meta_data,
+            META_ABSENT_LAST_PROBE_AT: (datetime.now(UTC) - timedelta(seconds=301)).isoformat(),
+        }
+        sweep_session.add(payment)
+        sweep_session.commit()
+
+        first = _run(sweeper, client)
+        assert first["failed"] == 1  # refund POST raised -> failed count
+        sweep_session.expire_all()
+        payment = sweep_session.get(JobPayment, "pay-cad")
+        assert payment.status == "failed"
+        # The deep stamp was cleared on found: next sweep is a candidate again.
+        assert META_ABSENT_PROBE_COUNT not in (payment.meta_data or {})
+
+        second = _run(sweeper, client)
+        assert second["candidates"] == 1
+        assert second["failed"] == 1  # still failing, but still being retried
