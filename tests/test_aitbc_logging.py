@@ -312,16 +312,23 @@ class TestHttpxRequestLineGate:
         assert "x=y" not in out
         assert "https://rpc.example.invalid" in out
 
-    def test_get_404_downgrades_to_debug_and_url_redacted(self):
-        """#2430: a GET 404 is the expected-miss shape (escrow/account/tx
-        lookups) — it must not reach WARNING. #4516 superseded the level:
-        expected-miss volume scales with backlog, not failure (the
-        settlement reconciler re-probing a stuck batch produced ~26 lines
-        per 5-minute cycle on hub), so the line downgrades to DEBUG —
-        still redacted, still available when debugging."""
+    def test_get_404_is_dropped_by_default(self, monkeypatch):
+        """#4516 respin: the GET-404 line is dropped structurally. The first
+        fix downgraded the record to DEBUG and returned True — cosmetic,
+        because handler levels are not re-tested during propagation and the
+        journal handler is NOTSET, so the line still printed (the Validator
+        reproduced it on the landed commit). Only returning False silences
+        the line."""
+        monkeypatch.delenv("AITBC_HTTPX_LOG_GET_404", raising=False)
+        assert _HttpxStatusFilter().filter(self._record('"HTTP/1.1 404 Not Found"', method="GET")) is False
+
+    def test_get_404_passes_redacted_when_env_gated(self, monkeypatch):
+        """The debugging escape hatch: AITBC_HTTPX_LOG_GET_404 truthy keeps
+        the line — redacted, at the emitted INFO level, no level mutation."""
+        monkeypatch.setenv("AITBC_HTTPX_LOG_GET_404", "true")
         record = self._record('"HTTP/1.1 404 Not Found"', method="GET")
         assert _HttpxStatusFilter().filter(record) is True
-        assert record.levelno == logging.DEBUG
+        assert record.levelno == logging.INFO
         out = self._formatted(record)
         assert "FAKEKEY123" not in out
         assert "x=y" not in out
@@ -732,3 +739,47 @@ class TestLogFilePathResolution:
         log_dir = os.environ.get("LOG_DIR", "")
         assert log_dir, "root conftest did not set LOG_DIR"
         assert not log_dir.startswith("/var/log"), f"LOG_DIR still points at live logs: {log_dir}"
+
+
+class TestHttpxGet404JournalIntegration:
+    """#4516 respin — integration proof over the real propagation chain.
+
+    Mirrors production: the ``httpx`` logger carries the filter and
+    propagates to a handler whose level is NOTSET (level 0), exactly like
+    the journal console handler. The Validator falsified the first fix on
+    precisely this chain: a DEBUG-mutated record still prints.
+    """
+
+    def _emit(self, method: str) -> str:
+        stream = StringIO()
+        handler = logging.StreamHandler(stream)
+        handler.setLevel(logging.NOTSET)  # the journal console handler's shape
+        handler.setFormatter(JournalFormatter())
+        httpx_logger = logging.getLogger("httpx")
+        httpx_logger.addHandler(handler)
+        try:
+            httpx_logger.info(f'HTTP Request: {method} https://rpc.example.invalid/v3/FAKEKEY123?x=y "HTTP/1.1 404 Not Found"')
+        finally:
+            httpx_logger.removeHandler(handler)
+        return stream.getvalue()
+
+    def test_default_configuration_emits_no_journal_line(self, monkeypatch):
+        monkeypatch.delenv("AITBC_HTTPX_LOG_GET_404", raising=False)
+        configure_logging()  # attaches the filter, production shape
+        assert self._emit("GET") == ""
+
+    def test_env_gate_emits_the_redacted_line(self, monkeypatch):
+        monkeypatch.setenv("AITBC_HTTPX_LOG_GET_404", "1")
+        configure_logging()
+        out = self._emit("GET")
+        assert "404" in out
+        assert "FAKEKEY123" not in out
+
+    def test_post_404_still_emits_at_warning(self, monkeypatch):
+        """The suppression is GET-404-only: a mutation hitting a missing
+        resource keeps its journal line at WARNING."""
+        monkeypatch.delenv("AITBC_HTTPX_LOG_GET_404", raising=False)
+        configure_logging()
+        out = self._emit("POST")
+        assert "WARNING" in out
+        assert "404" in out
