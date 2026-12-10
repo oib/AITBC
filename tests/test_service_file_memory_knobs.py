@@ -70,9 +70,16 @@ def _bytes(val: str) -> int:
     return int(float(m.group(1)) * _SUFFIX.get(m.group(2), 1))
 
 
+# Every systemd restart policy except ``no`` — the scanner boundary is part
+# of the policy (#4527 validator bounce): a long-running unit on
+# ``Restart=always`` (aitbc-blockchain-rpc) escaped all coverage assertions
+# when this was ``== "on-failure"`` only.
+_RESTART_POLICIES = {"always", "on-success", "on-failure", "on-abnormal", "on-abort", "on-watchdog"}
+
+
 def _long_running(path: Path) -> bool:
     svc = _section_service(path)
-    return svc.get("Restart") == "on-failure" and svc.get("Type") != "oneshot"
+    return svc.get("Restart") in _RESTART_POLICIES and svc.get("Type") != "oneshot"
 
 
 LONG_RUNNING = [p for p in _units() if _long_running(p)]
