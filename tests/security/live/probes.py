@@ -113,11 +113,11 @@ def bridge_admin_ops_not_public(client: httpx.Client) -> ProbeResult:
 
 
 def market_gpu_list_public(client: httpx.Client) -> ProbeResult:
-    """``/v1/market/gpu/list`` is a public coordinator-api route (#2155):
-    the edge must route the ``/v1/market/(gpu|providers|bonds|…)`` family
-    to coordinator :8203, not marketplace :8102 which has no such route.
-    A 404 here means the live vhost dropped the coordinator-family regex
-    location that ``examples/nginx/nginx-aitbc.conf.example`` carries."""
+    """``/v1/market/gpu/list`` is a public coordinator-api route (#2155).
+    The edge must carry the narrow exact location for this route — not the
+    broad coordinator-family regex whose restoration re-exposed orders and
+    other duplicate surfaces (#4537). A 404 means the exact public route is
+    missing; a 200 here does not by itself prove the broad regex is absent."""
     resp = _get(client, "/v1/market/gpu/list")
     if resp.status_code != 200:
         return ProbeResult(
@@ -126,6 +126,17 @@ def market_gpu_list_public(client: httpx.Client) -> ProbeResult:
             f"{resp.status_code} — /v1/market/gpu/* not reaching coordinator-api",
         )
     return ProbeResult("market_gpu_list_public", "PASS", "200")
+
+
+def market_orders_not_public(client: httpx.Client) -> ProbeResult:
+    """Coordinator ``/v1/market/orders`` enumerates per-booking operational
+    rows and must not be reachable on the public market prefix (#4537).
+    Any non-200 is a pass: marketplace_service has no such route, and an
+    auth/edge denial is also in the safe direction."""
+    resp = _get(client, "/v1/market/orders?limit=1")
+    if resp.status_code == 200:
+        return ProbeResult("market_orders_not_public", "FAIL", "200 — per-booking orders exposed")
+    return ProbeResult("market_orders_not_public", "PASS", f"{resp.status_code}")
 
 
 # --- gateway auth gate (#1189-adjacent) ---
@@ -189,6 +200,7 @@ PROBES: list[Callable[[httpx.Client], ProbeResult]] = [
     exchange_public_alias_alive,
     bridge_admin_ops_not_public,
     market_gpu_list_public,
+    market_orders_not_public,
     gateway_missing_credentials_401,
     gateway_wrong_key_403,
     rate_limit_bucket_and_xff,

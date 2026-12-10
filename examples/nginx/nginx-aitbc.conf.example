@@ -804,11 +804,13 @@ server {
 
     # ── Marketplace API ───────────────────────────────────────
 
-    # Coordinator-owned marketplace families (GPU marketplace, providers,
-    # bonds, pricing) — everything else under /v1/market/ belongs to
-    # the marketplace service below. The regex location wins over the
-    # plain prefix block for these sub-paths.
-    location ~ ^/v1/market/(gpu|providers|bonds|miner-offers|native-energy|orders|pricing|sync-offers)(/|$) {
+    # #4537: the only coordinator-owned public market route is the GPU
+    # list. #2155 needed exactly this route; restoring the whole coordinator
+    # family regex re-exposed orders/pricing/providers/bonds and undid the
+    # #1184 perimeter split. Everything else under /v1/market/ belongs to
+    # marketplace_service below. Keep this as an exact location so future
+    # repairs cannot widen it by accident.
+    location = /v1/market/gpu/list {
         limit_req zone=aitbc_api burst=30 nodelay;
         limit_req_status 429;
         proxy_pass http://coordinator_api;
@@ -817,38 +819,7 @@ server {
         proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
         proxy_set_header X-Forwarded-Proto $scheme;
         add_header Access-Control-Allow-Origin * always;
-        add_header Access-Control-Allow-Methods "GET, POST, OPTIONS, DELETE" always;
-        add_header Access-Control-Allow-Headers "Content-Type, Accept" always;
-        add_header Strict-Transport-Security "max-age=31536000; includeSubDomains" always;
-    }
-
-    # Coordinator owns the public /v1/market/offers + /plugins names
-    # (operator decision 2026-09-23). Exact-match beats the /v1/market/
-    # prefix below, so offers/plugins subroutes still reach :8102.
-    location = /v1/market/offers {
-        limit_req zone=aitbc_api burst=30 nodelay;
-        limit_req_status 429;
-        proxy_pass http://coordinator_api/v1/market/offers;
-        proxy_set_header Host $host;
-        proxy_set_header X-Real-IP $remote_addr;
-        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
-        proxy_set_header X-Forwarded-Proto $scheme;
-        add_header Access-Control-Allow-Origin * always;
-        add_header Access-Control-Allow-Methods "GET, POST, OPTIONS, DELETE" always;
-        add_header Access-Control-Allow-Headers "Content-Type, Accept" always;
-        add_header Strict-Transport-Security "max-age=31536000; includeSubDomains" always;
-    }
-
-    location = /v1/market/plugins {
-        limit_req zone=aitbc_api burst=30 nodelay;
-        limit_req_status 429;
-        proxy_pass http://coordinator_api/v1/market/plugins;
-        proxy_set_header Host $host;
-        proxy_set_header X-Real-IP $remote_addr;
-        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
-        proxy_set_header X-Forwarded-Proto $scheme;
-        add_header Access-Control-Allow-Origin * always;
-        add_header Access-Control-Allow-Methods "GET, POST, OPTIONS, DELETE" always;
+        add_header Access-Control-Allow-Methods "GET, OPTIONS" always;
         add_header Access-Control-Allow-Headers "Content-Type, Accept" always;
         add_header Strict-Transport-Security "max-age=31536000; includeSubDomains" always;
     }
