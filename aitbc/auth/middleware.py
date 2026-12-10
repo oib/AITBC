@@ -303,8 +303,10 @@ class RateLimiter:
 
         self.redis_url: str = redis_url or os.getenv("REDIS_URL", "redis://localhost:6379/0") or "redis://localhost:6379/0"
         self.redis_client: Any | None = None
+        self._redis_connect_attempted = False
         # Guards concurrent mutation of the in-memory rate-limiting cache.
         self._lock = asyncio.Lock()
+        self._redis_connect_lock = asyncio.Lock()
         self.memory_requests: dict[str, deque[float]] = {}
         self._memory_last_sweep = 0.0
         self.limits = {
@@ -312,20 +314,25 @@ class RateLimiter:
             "admin": {"requests": 1000, "window": 3600},
             "api_key": {"requests": 10000, "window": 3600},
         }
-        # The import lives inside the try alongside the connection attempt: this module is
-        # instantiated at import time (see `rate_limiter` below), so neither a missing redis
-        # package nor an unreachable server may escape. Broad `except` is deliberate --
-        # redis.exceptions.ConnectionError does not subclass the builtin ConnectionError.
-        try:
-            import redis
 
-            self.redis_client = redis.from_url(self.redis_url, decode_responses=True)
-            self.redis_client.ping()
-            logger.info("RateLimiter connected to Redis")
-        # fail-safe: any redis import/connect failure falls back to in-memory
-        except Exception as e:  # noqa: BLE001
-            logger.warning("Redis unavailable, falling back to in-memory rate limiting: %s", e)
-            self.redis_client = None
+    async def _ensure_redis_client(self) -> Any | None:
+        """Lazy async Redis connect so import-time module init never blocks the event loop."""
+        if self._redis_connect_attempted:
+            return self.redis_client
+        async with self._redis_connect_lock:
+            if not self._redis_connect_attempted:
+                self._redis_connect_attempted = True
+                try:
+                    import redis.asyncio as aioredis
+
+                    client = aioredis.from_url(self.redis_url, decode_responses=True)
+                    await client.ping()
+                    self.redis_client = client
+                    logger.info("RateLimiter connected to Redis")
+                except Exception as e:  # noqa: BLE001
+                    logger.warning("Redis unavailable, falling back to in-memory rate limiting: %s", e)
+                    self.redis_client = None
+        return self.redis_client
 
     async def is_allowed(self, user_id: str, user_role: str = "default") -> dict[str, Any]:
         """Check if user is allowed to make request."""
@@ -335,29 +342,27 @@ class RateLimiter:
         limit_config = self.limits.get(user_role, self.limits["default"])
         max_requests = limit_config["requests"]
         window_seconds = limit_config["window"]
-        if self.redis_client is None:
+        client = await self._ensure_redis_client()
+        if client is None:
             return await self._is_allowed_memory(user_id, user_role, current_time, max_requests, window_seconds)
         try:
             key = f"ratelimit:{user_id}:{user_role}"
-            self.redis_client.zremrangebyscore(key, 0, current_time - window_seconds)
-            current_count = self.redis_client.zcard(key)
+            await client.zremrangebyscore(key, 0, current_time - window_seconds)
+            current_count = await client.zcard(key)
             if current_count < max_requests:
-                # sync redis client
-                self.redis_client.zadd(key, {str(current_time): current_time})  # ratchet: unawaited-async
-                # sync redis client
-                self.redis_client.expire(key, window_seconds)  # ratchet: unawaited-async
+                await client.zadd(key, {str(current_time): current_time})
+                await client.expire(key, window_seconds)
                 return {
                     "allowed": True,
                     "remaining": max_requests - current_count - 1,
                     "reset_time": current_time + window_seconds,
                 }
+            oldest = await client.zrange(key, 0, 0, withscores=True)
+            if oldest:
+                reset_time = float(oldest[0][1]) + window_seconds
             else:
-                oldest = self.redis_client.zrange(key, 0, 0, withscores=True)
-                if oldest:
-                    reset_time = float(oldest[0][1]) + window_seconds
-                else:
-                    reset_time = current_time + window_seconds
-                return {"allowed": False, "remaining": 0, "reset_time": reset_time}
+                reset_time = current_time + window_seconds
+            return {"allowed": False, "remaining": 0, "reset_time": reset_time}
         # fail-safe: any redis op/shape failure falls back to in-memory
         except Exception as e:  # noqa: BLE001
             logger.error("Redis rate limiting error, falling back to in-memory: %s", e)

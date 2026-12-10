@@ -30,6 +30,7 @@ def _memory_limiter(monkeypatch: pytest.MonkeyPatch, cap: int = 100) -> RateLimi
     """A RateLimiter with Redis disabled and a small tracked-key cap."""
     monkeypatch.setattr(auth_middleware, "_MAX_TRACKED_KEYS", cap)
     limiter = RateLimiter(redis_url="redis://127.0.0.1:1/0")
+    limiter._redis_connect_attempted = True
     limiter.redis_client = None  # force the memory path regardless of env
     return limiter
 

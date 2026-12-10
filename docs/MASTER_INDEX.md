@@ -58,7 +58,7 @@ docs/
 ## Directory stats
 
 - **Top-level directories**: 36
-- **Markdown files under docs/**: 1493
+- **Markdown files under docs/**: 1494
 
 | Directory | Files | Description |
 |---|---|---|
@@ -77,7 +77,7 @@ docs/
 | [contracts](contracts/) | 14 | Smart contract and ZK verification docs |
 | [database](database/) | 1 | Database schema, RLS, and migration docs |
 | [decisions](decisions/) | 3 | Decision log — dated choices with recorded reasons |
-| [deployment](deployment/) | 19 | Deployment and infrastructure setup |
+| [deployment](deployment/) | 20 | Deployment and infrastructure setup |
 | [design](design/) | 19 | Design documents and decisions |
 | [developer](developer/) | 6 | Developer-facing quickstarts and integration guides |
 | [development](development/) | 15 | Developer guides and workflow |
@@ -935,11 +935,12 @@ Inbound markdown links per document (top referrers).
 | [deployment/bc2-reset-runbook.md](deployment/bc2-reset-runbook.md) | [deployment/README.md](deployment/README.md), [deployment/environment-configuration.md](deployment/environment-configuration.md) |
 | [deployment/bc3-genesis/README.md](deployment/bc3-genesis/README.md) | — |
 | [deployment/configuration.md](deployment/configuration.md) | [deployment/DEPENDENCIES.md](deployment/DEPENDENCIES.md), [deployment/README.md](deployment/README.md), [deployment/SERVICE_USERS.md](deployment/SERVICE_USERS.md), +5 more |
-| [deployment/environment-configuration.md](deployment/environment-configuration.md) | [agent/guides/open-island-joining-guide.md](agent/guides/open-island-joining-guide.md), [blockchain/2_configuration.md](blockchain/2_configuration.md), [contracts/GPU-REGISTRATION.md](contracts/GPU-REGISTRATION.md), +2 more |
+| [deployment/environment-configuration.md](deployment/environment-configuration.md) | [agent/guides/open-island-joining-guide.md](agent/guides/open-island-joining-guide.md), [blockchain/2_configuration.md](blockchain/2_configuration.md), [contracts/GPU-REGISTRATION.md](contracts/GPU-REGISTRATION.md), +3 more |
 | [deployment/fleet-roles.md](deployment/fleet-roles.md) | [README.md](README.md) |
 | [deployment/health-checks.md](deployment/health-checks.md) | [deployment/README.md](deployment/README.md), [features/12-infrastructure.md](features/12-infrastructure.md) |
 | [deployment/local-setup.md](deployment/local-setup.md) | [deployment/configuration.md](deployment/configuration.md) |
 | [deployment/multi-server.md](deployment/multi-server.md) | [deployment/README.md](deployment/README.md) |
+| [deployment/redis-fleet.md](deployment/redis-fleet.md) | [deployment/README.md](deployment/README.md), [deployment/environment-configuration.md](deployment/environment-configuration.md) |
 | [deployment/script-environment.md](deployment/script-environment.md) | [deployment/README.md](deployment/README.md), [deployment/configuration.md](deployment/configuration.md) |
 | [deployment/single-server.md](deployment/single-server.md) | [deployment/DEPENDENCIES.md](deployment/DEPENDENCIES.md), [deployment/README.md](deployment/README.md), [deployment/local-setup.md](deployment/local-setup.md) |
 | [deployment/sla-monitoring.md](deployment/sla-monitoring.md) | [README.md](README.md) |
