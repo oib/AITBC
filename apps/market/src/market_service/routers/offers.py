@@ -106,14 +106,32 @@ async def get_offer(offer_id: str, svc: Annotated[MarketService, Depends(get_mar
         raise
 
 
-async def _create_escrow_bg(job_id: str, buyer: str, provider: str, amount: Decimal) -> None:
+# Lock-material keys a booking may carry for the escrow create (#4539).
+# ``/rpc/escrow/create`` validates the lock thoroughly chain-side (type,
+# buyer/provider/amount/job binding, signature), so the market forwards
+# exactly these keys and nothing else from the booking body.
+_LOCK_FORWARD_KEYS = ("lock_tx", "lock_signature", "lock_nonce", "lock_fee")
+
+
+def escrow_lock_material(booking_data: dict[str, Any]) -> dict[str, Any]:
+    """The buyer-signed escrow lock material in a booking body, if any.
+
+    Only the buyer can produce the ESCROW_LOCK signature the chain escrow
+    create requires — without one of these keys the create can only fail
+    with "escrow lock is required", which is what the fire-and-forget
+    background task hit on every booking before #4539.
+    """
+    return {k: booking_data[k] for k in _LOCK_FORWARD_KEYS if k in booking_data and booking_data[k] is not None}
+
+
+async def _create_escrow_bg(job_id: str, buyer: str, provider: str, amount: Decimal, lock_material: dict[str, Any]) -> None:
     """Fire-and-forget escrow creation — runs outside the SQLAlchemy session."""
     try:
         headers = {"X-API-Key": settings.blockchain_rpc_api_key} if settings.blockchain_rpc_api_key else {}
         async with httpx.AsyncClient(timeout=5.0) as client:
             resp = await client.post(
                 f"{settings.blockchain_rpc_url}/rpc/escrow/create",
-                json={"job_id": job_id, "buyer": buyer, "provider": provider, "amount": str(amount)},
+                json={"job_id": job_id, "buyer": buyer, "provider": provider, "amount": str(amount), **lock_material},
                 headers=headers,
             )
             if resp.status_code == 200:
@@ -184,8 +202,19 @@ async def book_offer(
             amount = Decimal("0")
         bid_id = result.get("bid_id")
         if bid_id and buyer and provider and amount.is_finite() and amount > 0:
-            background_tasks.add_task(_create_escrow_bg, bid_id, buyer, provider, amount)
-            result["escrow_contract_id"] = "(pending — created in background)"
+            lock_material = escrow_lock_material(booking_data)
+            if lock_material:
+                background_tasks.add_task(_create_escrow_bg, bid_id, buyer, provider, amount, lock_material)
+                result["escrow_contract_id"] = "(pending — created in background)"
+                result["escrow_status"] = "lock_submitted"
+            else:
+                # #4539: without buyer-signed lock material the escrow create
+                # can only fail — the chain requires a lock_tx/lock_signature
+                # only the buyer can produce. Say so honestly instead of the
+                # false "pending" claim; the buyer completes the escrow by
+                # re-posting the booking keys to the chain escrow create (or
+                # a future market lock endpoint) with lock material.
+                result["escrow_status"] = "awaiting_buyer_lock"
         if key:
             await _get_operations_ledger().complete_async(key, attempt, result)
         return result
