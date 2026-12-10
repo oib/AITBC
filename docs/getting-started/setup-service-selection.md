@@ -75,12 +75,13 @@ In addition to the blockchain mode services, shop nodes get:
 | `aitbc-pool-hub` | 8210 | Mining pool hub (pool join/leave, miner registration) † |
 | `aitbc-market` | 8102 | Market service (hardware/software bundle listings — needed by edge) |
 
-† **Fleet divergence (verified 2026-10-04):** both †-marked units are still in
+† **Fleet divergence (verified 2026-10-04, placement rechecked B4 2026-12-10):** both †-marked units are still in
 `setup.sh`'s shop enable list — a fresh `setup.sh` shop install still enables
 them — but neither runs on the fleet shop node2: `aitbc-coordinator-api` was
 removed in the Oct-1 teardown (the miner coordinates against the hub), and
 `aitbc-pool-hub` is excluded from `link-systemd.sh`'s shop link set
-(`EXTRA_SERVICES` opt-in) and runs on the hub only (127.0.0.1:8210).
+(`EXTRA_SERVICES` opt-in) and runs on **hub and hub1** only (not node2).
+`aitbc-coordinator-api` and `aitbc-api-gateway` are **hub-only** for coordinator; api-gateway also runs on node2 (:8201). hub1 runs neither unit.
 
 Two more units run on the fleet shop without being in `setup.sh`'s shop list:
 
