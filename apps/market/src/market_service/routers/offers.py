@@ -9,7 +9,7 @@ from decimal import Decimal, InvalidOperation
 from typing import Annotated, Any
 
 import httpx
-from fastapi import APIRouter, BackgroundTasks, Depends, Request
+from fastapi import APIRouter, Depends, Request
 from fastapi.encoders import jsonable_encoder
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field, field_validator, model_validator
@@ -124,8 +124,57 @@ def escrow_lock_material(booking_data: dict[str, Any]) -> dict[str, Any]:
     return {k: booking_data[k] for k in _LOCK_FORWARD_KEYS if k in booking_data and booking_data[k] is not None}
 
 
-async def _create_escrow_bg(job_id: str, buyer: str, provider: str, amount: Decimal, lock_material: dict[str, Any]) -> None:
-    """Fire-and-forget escrow creation — runs outside the SQLAlchemy session."""
+def _int_parseable(value: Any) -> bool:
+    try:
+        int(value)
+        return True
+    except (TypeError, ValueError):
+        return False
+
+
+def lock_material_state(booking_data: dict[str, Any]) -> tuple[dict[str, Any], str]:
+    """Classify a booking body's lock material as complete/incomplete/absent (#4539).
+
+    ``/rpc/escrow/create`` accepts exactly two lock shapes — a pre-built
+    ``lock_tx`` object of type ESCROW_LOCK, or a ``lock_signature`` the
+    chain rebuilds the envelope from, which requires ``lock_nonce`` (the
+    nonce is inside the signed envelope and cannot be reconstructed) with
+    an optional integer ``lock_fee``. Anything short of those is guaranteed
+    dead chain-side, so the market must say so at the boundary, before the
+    booking consumes the offer — a caller who learns only afterwards cannot
+    correct the mistake through the same booking. The chain remains the
+    authoritative validator of everything the market cannot check (the
+    signature itself, the amount/buyer binding); this classification only
+    filters shapes the chain is documented to reject outright.
+    """
+    material = escrow_lock_material(booking_data)
+    if not material:
+        return {}, "absent"
+    lock_tx = material.get("lock_tx")
+    if lock_tx is not None:
+        if isinstance(lock_tx, dict) and lock_tx.get("type") == "ESCROW_LOCK":
+            return material, "complete"
+        return material, "incomplete"
+    if material.get("lock_signature"):
+        nonce = material.get("lock_nonce")
+        fee = material.get("lock_fee")
+        if nonce is not None and _int_parseable(nonce) and (fee is None or _int_parseable(fee)):
+            return material, "complete"
+    return material, "incomplete"
+
+
+async def _create_escrow(
+    job_id: str, buyer: str, provider: str, amount: Decimal, lock_material: dict[str, Any]
+) -> tuple[bool, str]:
+    """Synchronous escrow create — returns ``(ok, contract_id_or_error)`` (#4539).
+
+    Runs inline after the booking commit so the response can state the
+    escrow outcome honestly: the fire-and-forget shape this replaces
+    reported ``lock_submitted`` + a pending contract id even when the chain
+    rejected, timed out, or was unreachable, with the failure existing only
+    in the journal. The booking itself is already committed either way —
+    the return value only decides what the response says about the escrow.
+    """
     try:
         headers = {"X-API-Key": settings.blockchain_rpc_api_key} if settings.blockchain_rpc_api_key else {}
         async with httpx.AsyncClient(timeout=5.0) as client:
@@ -135,18 +184,21 @@ async def _create_escrow_bg(job_id: str, buyer: str, provider: str, amount: Deci
                 headers=headers,
             )
             if resp.status_code == 200:
-                logger.info("Escrow created for job %s: %s", job_id, resp.json().get("contract_id"))
-            else:
-                logger.warning("Escrow creation returned %s: %s", resp.status_code, resp.text)
+                contract_id = str(resp.json().get("contract_id") or "")
+                logger.info("Escrow created for job %s: %s", job_id, contract_id)
+                return True, contract_id
+            detail = resp.text[:300]
+            logger.warning("Escrow creation for job %s returned %s: %s", job_id, resp.status_code, detail)
+            return False, f"chain escrow create returned {resp.status_code}: {detail}"
     except _OPS_ERRORS as e:
-        logger.warning("Escrow creation skipped (non-fatal): %s", e)
+        logger.warning("Escrow creation for job %s failed: %s", job_id, e)
+        return False, f"escrow create failed: {type(e).__name__}: {e}"
 
 
 @router.post("/v1/market/offers/{offer_id}/book", dependencies=[Depends(require_market_api_key)])
 async def book_offer(
     offer_id: str,
     booking_data: dict[str, Any],
-    background_tasks: BackgroundTasks,
     request: Request,
     svc: Annotated[MarketService, Depends(get_market_service)],
 ) -> Any:
@@ -184,6 +236,24 @@ async def book_offer(
                 attempt,
                 JSONResponse(status_code=400, content={"error": f"Offer is not available (status={offer.status})"}),
             )
+        # #4539: lock material that is present but incomplete (signature
+        # without nonce, nonce/fee alone, a non-ESCROW_LOCK lock_tx) is
+        # guaranteed dead at the chain create — reject it here, BEFORE the
+        # booking consumes the offer, so the caller can correct and retry.
+        lock_material, lock_state = lock_material_state(booking_data)
+        if lock_state == "incomplete":
+            return await _reject_operation(
+                key,
+                attempt,
+                JSONResponse(
+                    status_code=400,
+                    content={
+                        "error": "incomplete escrow lock material: the chain accepts either a lock_tx object of type "
+                        "ESCROW_LOCK, or lock_signature together with integer lock_nonce (and optional integer "
+                        "lock_fee); partial material cannot create the escrow"
+                    },
+                ),
+            )
         result = await svc.book_offer(offer_id, booking_data)
         logger.info("POST /v1/market/offers/%s/book completed", offer_id)
         buyer = booking_data.get("wallet") or booking_data.get("buyer")
@@ -202,11 +272,18 @@ async def book_offer(
             amount = Decimal("0")
         bid_id = result.get("bid_id")
         if bid_id and buyer and provider and amount.is_finite() and amount > 0:
-            lock_material = escrow_lock_material(booking_data)
-            if lock_material:
-                background_tasks.add_task(_create_escrow_bg, bid_id, buyer, provider, amount, lock_material)
-                result["escrow_contract_id"] = "(pending — created in background)"
-                result["escrow_status"] = "lock_submitted"
+            if lock_state == "complete":
+                # #4539: synchronous create — the response states the actual
+                # outcome (created with the contract id, or lock_failed with
+                # the chain's error) instead of the fire-and-forget shape
+                # that claimed a pending contract id whatever happened.
+                ok, detail = await _create_escrow(bid_id, buyer, provider, amount, lock_material)
+                if ok:
+                    result["escrow_status"] = "created"
+                    result["escrow_contract_id"] = detail or None
+                else:
+                    result["escrow_status"] = "lock_failed"
+                    result["escrow_error"] = detail
             else:
                 # #4539: without buyer-signed lock material the escrow create
                 # can only fail — the chain requires a lock_tx/lock_signature

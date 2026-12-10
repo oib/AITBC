@@ -429,7 +429,7 @@
             }
           },
           "400": {
-            "description": "Offer is not available (status={offer.status})",
+            "description": "Offer is not available (status={offer.status}) / incomplete escrow lock material: the chain accepts either a lock_tx object of type ESCROW_LOCK, or lock_signature together with integer lock_nonce (and optional integer lock_fee); partial material cannot create the escrow",
             "content": {
               "application/json": {
                 "schema": {
