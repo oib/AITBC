@@ -48,5 +48,14 @@ ReadWritePaths=/var/lib/aitbc /var/log/aitbc /run/aitbc
 # Security hardening (v0.5.0)
 # WatchdogSec=30 # Disabled - requires application-level sd_notify support
 
+# Resource-control policy (#4527): class M — observed fleet RSS max 79M; caps make
+# a leak time-boxed instead of host-fatal.
+MemoryHigh=384M
+MemoryMax=512M
+# no CPUQuota: compute-adjacent orchestrator on large shop nodes only.
+# fd limits deliberately untouched: the systemd default soft=1024 is a
+# load-bearing leak canary (#4515/#4526 were time-boxed by it) — do not
+# raise without leak-rate monitoring in place.
+
 [Install]
 WantedBy=multi-user.target

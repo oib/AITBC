@@ -56,5 +56,14 @@ ReadWritePaths=/var/lib/aitbc/data /var/log/aitbc /run/aitbc
 InaccessiblePaths=-/var/lib/aitbc/keystore -/var/lib/aitbc/wallets -/var/lib/aitbc/wallets-retired -/var/lib/aitbc/agent_keys -/var/lib/aitbc/island_credentials.json -/var/lib/aitbc/ops-signer -/var/lib/aitbc/ops-signer-ledger -/etc/aitbc/blockchain.env -/etc/aitbc/node.env -/etc/aitbc/blockchain-secrets.env
 # AITBC security hardening (v0.5.0)
 # WatchdogSec=30 # Disabled - requires application-level sd_notify support
+# Resource-control policy (#4527): class S — observed fleet RSS max 80M; caps make
+# a leak time-boxed instead of host-fatal.
+MemoryHigh=192M
+MemoryMax=256M
+CPUQuota=100%
+# fd limits deliberately untouched: the systemd default soft=1024 is a
+# load-bearing leak canary (#4515/#4526 were time-boxed by it) — do not
+# raise without leak-rate monitoring in place.
+
 [Install]
 WantedBy=multi-user.target
