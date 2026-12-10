@@ -35,18 +35,33 @@ fi
 run_export() {
     local group="$1"
     local output="$2"
-    shift 2
+    local include_root="$3"
+    shift 3
     poetry export --only "$group" --without-hashes -o "$output" "$@"
     # Path dependencies (e.g. aitbc-shared) are exported as absolute
     # file://$REPO_ROOT/... URLs, which makes the file uninstallable on any
-    # checkout not at that path. Rewrite them to repo-relative paths.
-    { printf '%b' "$header"; grep -vE "$TOOLCHAIN_FILTER" "$output" \
-        | sed "s|-e file://$REPO_ROOT/|-e ./|g"; } > "${output}.tmp"
+    # checkout not at that path. Rewrite them to repo-relative paths. The
+    # main export also carries the repo root itself: aitbc-shared declares
+    # the real `aitbc` dependency, and pip can only satisfy the unpublished
+    # root when it is a direct candidate in the same resolver run (#4542).
+    # Once the root is present, its own metadata references the path deps as
+    # ordinary (non-editable) direct URLs — pip treats those as conflicting
+    # with editable direct requirements for the same package. The main export
+    # therefore emits the path deps non-editably; install-path-packages.sh
+    # later reinstalls them editable with --no-deps.
+    local path_sed='s|-e file://'"$REPO_ROOT"'/|-e ./|g'
+    if [ "$include_root" = "yes" ]; then
+        path_sed='s|-e file://'"$REPO_ROOT"'/|./|g'
+    fi
+    { printf '%b' "$header"
+      if [ "$include_root" = "yes" ]; then printf '%s\n' '-e .'; fi
+      grep -vE "$TOOLCHAIN_FILTER" "$output" \
+        | sed "$path_sed"; } > "${output}.tmp"
     mv "${output}.tmp" "$output"
 }
 # --extras fhe: tenseal is an optional main dependency; CI's FHE tests
 # (apps/coordinator-api/tests/test_routers_fhe.py) need the real TenSEAL
 # backend, not the mock fallback, so pull it into requirements.txt.
-run_export main requirements.txt --extras fhe
-run_export dev requirements-dev.txt
+run_export main requirements.txt yes --extras fhe
+run_export dev requirements-dev.txt no
 echo "Exported requirements.txt and requirements-dev.txt from poetry.lock"

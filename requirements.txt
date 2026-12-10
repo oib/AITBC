@@ -1,8 +1,9 @@
 # Generated from poetry.lock by scripts/ci/export-requirements.sh.
 # Do not edit manually; run this script to regenerate.
 
--e ./packages/aitbc-shared ; python_full_version == "3.13.5"
--e ./packages/py/aitbc-errors ; python_full_version == "3.13.5"
+-e .
+./packages/aitbc-shared ; python_full_version == "3.13.5"
+./packages/py/aitbc-errors ; python_full_version == "3.13.5"
 aiofiles==25.1.0 ; python_full_version == "3.13.5"
 aiohappyeyeballs==2.6.1 ; python_full_version == "3.13.5"
 aiohttp==3.14.4 ; python_full_version == "3.13.5"

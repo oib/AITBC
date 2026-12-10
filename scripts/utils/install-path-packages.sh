@@ -59,15 +59,25 @@ install_into() {
         return 1
     fi
 
-    echo "[INFO] Installing ${#pkg_dirs[@]} path packages into $venv"
+    echo "[INFO] Installing the root package plus ${#pkg_dirs[@]} path packages into $venv"
     local d
+    echo "         aitbc (repo root)"
     for d in "${pkg_dirs[@]}"; do echo "         $(basename "$d")"; done
 
-    local pip_args=()
+    # Include the root project in the editable refresh: requirements.txt and
+    # install-profiles.sh now install it as part of the dependency graph, and
+    # leaving it non-editable here would reintroduce the same stale-cache path
+    # problem this script exists to repair for the packages/py editables.
+    local pip_args=(-e "$REPO_ROOT")
     for d in "${pkg_dirs[@]}"; do pip_args+=(-e "$d"); done
 
-    # One invocation, output NOT swallowed, exit status honoured.
-    if ! "$py" -m pip install "${pip_args[@]}"; then
+    # One invocation, output NOT swallowed, exit status honoured. --no-deps is
+    # deliberate: root metadata references the local path deps as ordinary
+    # direct URLs, while this script installs those same projects editable;
+    # pip treats that as a direct-reference conflict in one resolver run. The
+    # external dependency tier is requirements.txt/install-profiles.sh's job —
+    # this script only rewrites the repo-local projects as editable.
+    if ! "$py" -m pip install --no-deps "${pip_args[@]}"; then
         echo "[ERROR] pip failed to install the path packages into $venv (see output above)." >&2
         return 1
     fi
