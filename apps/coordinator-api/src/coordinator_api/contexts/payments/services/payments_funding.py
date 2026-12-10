@@ -34,7 +34,12 @@ from .payments_helpers import (
     _validate_evm_receipt_target,
 )
 
-from .payments_core import _payment_order_key
+from sqlalchemy.exc import IntegrityError
+
+from .payments_core import (
+    _is_job_payment_job_id_unique_violation,
+    _payment_order_key,
+)
 from .payments_helpers import _evm_tx_hash, _rebuild_evm_quote, _rebuild_payment_data
 from .payments_escrow import PaymentEscrowMixin
 from ..provider_binding import same_address
@@ -464,6 +469,76 @@ class PaymentFundingMixin(PaymentEscrowMixin):
             job.duration_seconds = quote.duration_seconds
             job.energy_quote_snapshot = quote.to_dict(include_signature=False)
 
+    def _payment_row_for_new_attempt(
+        self,
+        job_id: str,
+        *,
+        amount: Any,
+        payment_data: JobPaymentCreate,
+        meta: dict[str, Any] | None,
+    ) -> JobPayment:
+        """Reuse the sole F2 row or construct a new ``JobPayment``."""
+        reusable = self.payment_row_for_job(job_id)
+        if reusable is not None:
+            self._reinit_payment_row_for_create(
+                reusable,
+                amount=amount,
+                payment_data=payment_data,
+                meta=meta,
+                escrow_timeout_seconds=payment_data.escrow_timeout_seconds,
+            )
+            return reusable
+        return JobPayment(
+            job_id=job_id,
+            amount=amount,
+            currency=payment_data.currency,
+            payment_method=payment_data.payment_method,
+            expires_at=datetime.now(UTC) + timedelta(seconds=payment_data.escrow_timeout_seconds),
+            meta_data=meta if meta else None,
+        )
+
+    def _commit_pending_payment_row(self, job_id: str) -> JobPayment | None:
+        """Commit the staged row; on F2 unique violation return the stored row."""
+        try:
+            self.session.commit()
+            return None
+        except IntegrityError as exc:
+            if not _is_job_payment_job_id_unique_violation(exc):
+                raise
+            self.session.rollback()
+            stored = self.payment_row_for_job(job_id)
+            if stored is None:
+                raise
+            logger.info(
+                "Job %s payment insert lost race to %s; returning stored row",
+                job_id,
+                stored.id,
+            )
+            return stored
+
+    async def _yield_to_earlier_live_payment(
+        self,
+        job: Job,
+        job_id: str,
+        payment: JobPayment,
+        payment_data: JobPaymentCreate,
+    ) -> JobPayment | None:
+        """Delete our pending row when a pre-F2 sibling sorts earlier (#2812)."""
+        payment_key = _payment_order_key(payment)
+        winner = await run_in_threadpool(self.earlier_live_payment, job_id, payment.id, payment_key)
+        if winner is None:
+            return None
+        if payment.id != winner.id:
+            await run_in_threadpool(self.session.delete, payment)
+            await run_in_threadpool(self.session.commit)
+        logger.info(
+            "Job %s payment %s yielded to concurrent payment %s",
+            job_id,
+            payment.id,
+            winner.id,
+        )
+        return await self._resume_pending_evm_payment(job, winner, payment_data)
+
     async def create_payment(self, client_id: str, job_id: str, payment_data: JobPaymentCreate) -> JobPayment:
         """Create a new payment for a job with ACID compliance"""
         job = await run_in_threadpool(self._require_owned_job, job_id, client_id)
@@ -492,13 +567,12 @@ class PaymentFundingMixin(PaymentEscrowMixin):
             meta = self._payment_meta(payment_data)
             amount, quote = await run_in_threadpool(self._resolve_payment_quote, job, job_id, payment_data, meta)
 
-            payment = JobPayment(
-                job_id=job_id,
+            payment = await run_in_threadpool(
+                self._payment_row_for_new_attempt,
+                job_id,
                 amount=amount,
-                currency=payment_data.currency,
-                payment_method=payment_data.payment_method,
-                expires_at=datetime.now(UTC) + timedelta(seconds=payment_data.escrow_timeout_seconds),
-                meta_data=meta if meta else None,
+                payment_data=payment_data,
+                meta=meta,
             )
             # #3014: stage the EVM receipt binding *before* the pending-row
             # commit. The commit below is the crash boundary — a row that
@@ -514,22 +588,14 @@ class PaymentFundingMixin(PaymentEscrowMixin):
             # starving every other writer past busy_timeout. Committing
             # here leaves only short write txns — same pattern as
             # _claim_release_attempt (#1824).
-            await run_in_threadpool(self.session.commit)
-            # #2812: a concurrent create_payment can commit its pending row in
-            # the same window. Only the (created_at, id) minimum proceeds to
-            # escrow; losers drop their pending row and return the winner.
-            payment_key = _payment_order_key(payment)
-            winner = await run_in_threadpool(self.earlier_live_payment, job_id, payment.id, payment_key)
-            if winner is not None:
-                await run_in_threadpool(self.session.delete, payment)
-                await run_in_threadpool(self.session.commit)
-                logger.info(
-                    "Job %s payment %s yielded to concurrent payment %s",
-                    job_id,
-                    payment.id,
-                    winner.id,
-                )
-                return winner
+            raced = await run_in_threadpool(self._commit_pending_payment_row, job_id)
+            if raced is not None:
+                if await run_in_threadpool(self.live_payment_for_job, job_id) is not None:
+                    return await self._resume_pending_evm_payment(job, raced, payment_data)
+                return raced
+            yielded = await self._yield_to_earlier_live_payment(job, job_id, payment, payment_data)
+            if yielded is not None:
+                return yielded
             await self._route_escrow(payment, payment_data, quote)
             self._sync_job_payment(job, payment, payment_data)
             self.session.add(job)

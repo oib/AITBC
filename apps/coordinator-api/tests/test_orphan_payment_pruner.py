@@ -17,6 +17,16 @@ from coordinator_api.contexts.payments.services.orphan_payment_pruner import (
 )
 
 
+@pytest.fixture(autouse=True)
+def _pre_f2_duplicate_job_payments_allowed():
+    """Pruner tests model pre-F2 hub rows (siblings per job_id). F2 enforces UNIQUE."""
+    col = JobPayment.__table__.c.job_id
+    was_unique = col.unique
+    col.unique = False
+    yield
+    col.unique = was_unique
+
+
 def _job(session: Session, job_id: str, payment_id: str) -> Job:
     job = Job(
         id=job_id,

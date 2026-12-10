@@ -40,6 +40,20 @@ _LIVE_PAYMENT_STATUSES = frozenset(
 )
 _PENDING_LIVE_WINDOW = timedelta(minutes=15)
 
+# Alembic + SQLModel both publish this name; IntegrityError text also names
+# ``job_payments.job_id`` on sqlite when the autoindex fires.
+_JOB_PAYMENT_JOB_ID_UNIQUE_INDEX = "uq_job_payments_job_id"
+
+
+def _is_job_payment_job_id_unique_violation(exc: BaseException) -> bool:
+    """True when *exc* is the B6 F2 one-row-per-job unique constraint."""
+    from sqlalchemy.exc import IntegrityError
+
+    if not isinstance(exc, IntegrityError):
+        return False
+    msg = str(exc).lower()
+    return "job_payments" in msg and "job_id" in msg
+
 
 def _payment_order_key(payment: JobPayment) -> tuple[datetime, str]:
     """(created_at, id) ordering key, tz-normalized for cross-backend compares."""
@@ -148,6 +162,36 @@ class PaymentCoreMixin:
             .scalars()
             .first()
         )
+
+    def payment_row_for_job(self, job_id: str) -> JobPayment | None:
+        """The sole ``job_payments`` row for *job_id* when F2 unique is present."""
+        return self.session.execute(select(JobPayment).where(JobPayment.job_id == job_id)).scalars().first()
+
+    def _reinit_payment_row_for_create(
+        self,
+        payment: JobPayment,
+        *,
+        amount: Any,
+        payment_data: Any,
+        meta: dict[str, Any] | None,
+        escrow_timeout_seconds: int,
+    ) -> None:
+        """Reuse the single F2 row for a new funding attempt after a terminal/stale state."""
+        now = datetime.now(UTC)
+        payment.amount = amount
+        payment.currency = payment_data.currency
+        payment.payment_method = payment_data.payment_method
+        payment.status = "pending"
+        payment.escrow_address = None
+        payment.refund_address = None
+        payment.transaction_hash = None
+        payment.refund_transaction_hash = None
+        payment.escrowed_at = None
+        payment.released_at = None
+        payment.refunded_at = None
+        payment.expires_at = now + timedelta(seconds=escrow_timeout_seconds)
+        payment.meta_data = meta if meta else None
+        payment.updated_at = now
 
     def live_payment_for_job(self, job_id: str) -> JobPayment | None:
         """The payment row that still holds this job's funds, if any.
