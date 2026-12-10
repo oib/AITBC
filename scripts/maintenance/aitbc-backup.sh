@@ -372,7 +372,9 @@ done
 # on a follower is not covered anywhere else and stays in scope.
 # Regenerable caches and vendored runtimes are excluded outright: model
 # weights re-download, ffmpeg cache rebuilds, hermes/node is a Node.js
-# install — backing them up daily would be pure weight (MON-BACKUP-MISC-CAP).
+# install, and hermes/tools/* holds Hermes-downloaded ffmpeg/node/python/
+# chromium bundles (node2 skip manifest, 10 Dec 2026) — backing them up
+# daily would be pure weight (MON-BACKUP-MISC-CAP).
 BACKUP_MISC_MAX_KB="${BACKUP_MISC_MAX_KB:-65536}"
 _MISC_LIST="$(mktemp)" || _MISC_LIST=""
 _misc_skip_list="$(mktemp)" || _misc_skip_list=""
@@ -384,6 +386,7 @@ if [ -d "$SVC_DB_DIR" ]; then
         -not -path "./backups/*" -not -path "./fork-export/*" \
         -not -path "./cache/*" -not -path "./whisper-cache/*" \
         -not -path "./ffmpeg-cache/*" -not -path "./hermes/node/*" \
+        -not -path "./hermes/tools/*" \
         -size -"${BACKUP_MISC_MAX_KB}"k -print0 ) > "$_MISC_LIST" 2>/dev/null || true
     ( cd "$SVC_DB_DIR" && find . -type f \
         -not -name "*.db" -not -name "*.db-*" -not -name "*.db.*" \
@@ -392,6 +395,7 @@ if [ -d "$SVC_DB_DIR" ]; then
         -not -path "./backups/*" -not -path "./fork-export/*" \
         -not -path "./cache/*" -not -path "./whisper-cache/*" \
         -not -path "./ffmpeg-cache/*" -not -path "./hermes/node/*" \
+        -not -path "./hermes/tools/*" \
         -size +"${BACKUP_MISC_MAX_KB}"k -print ) 2>/dev/null > "$_misc_skip_list" || true
 fi
 if [ -s "$_misc_skip_list" ]; then
