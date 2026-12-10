@@ -440,7 +440,11 @@ async def test_mesh_publish_dropped_event(caplog):
 
 @pytest.mark.asyncio
 async def test_mesh_forward_attributes_source_and_event_id(caplog):
-    """Receiver side: first delivery logs source link + same event id."""
+    """Receiver side: first delivery logs source link + same event id.
+
+    Capture DEBUG deliberately: since #4516 the routine forward line is DEBUG
+    at the production default (AITBC_GOSSIP_FORWARD_LEVEL=info flips it back
+    for reconstruction sessions); the Prometheus counter is level-independent."""
 
     class _Stub(GossipBackend):
         def __init__(self):
@@ -456,7 +460,7 @@ async def test_mesh_forward_attributes_source_and_event_id(caplog):
     local, peer = _Stub(), _Stub()
     mesh = MeshGossipBackend(local, {"peer-y:443": peer})
     mesh._running = True
-    with caplog.at_level(logging.INFO, logger=TELEMETRY_LOGGER):
+    with caplog.at_level(logging.DEBUG, logger=TELEMETRY_LOGGER):
         sub = await mesh.subscribe(TOPIC, max_queue_size=10)
         message = {"type": "block", "hash": "0xabc"}
         peer.queues[TOPIC].put_nowait(message)
