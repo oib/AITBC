@@ -617,7 +617,7 @@ async def prune_orphan_payments(
             if not ids:
                 return
             rpc_url = settings.blockchain_rpc_url.rstrip("/")
-            async with AsyncAITBCHTTPClient(timeout=15) as client:
+            async with AsyncAITBCHTTPClient(timeout=15, api_key=settings.blockchain_rpc_api_key) as client:
                 for jid in ids:
                     try:
                         escrows[jid] = await _lookup_escrow_record(rpc_url, client, jid)
