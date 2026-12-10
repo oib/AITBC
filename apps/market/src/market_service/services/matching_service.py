@@ -42,6 +42,37 @@ _OPS_ERRORS = (
 )
 
 
+def _coordinator_submit_url() -> str:
+    """The agent-coordinator task-submit endpoint for the configured base.
+
+    #4538: the coordinator mounts every router under ``/v1``
+    (``app.include_router(router, prefix="/v1")``), so posting to
+    ``{base}/tasks/submit`` always 404s — the match/hire leg never reached
+    execution. A base already ending in ``/v1`` (or ``/v1/``) is used
+    as-is so a deployment that carries the prefix in the configured URL
+    does not get it doubled.
+    """
+    base = settings.agent_coordinator_url.rstrip("/")
+    if not base.endswith("/v1"):
+        base = f"{base}/v1"
+    return f"{base}/tasks/submit"
+
+
+def _coordinator_headers() -> dict[str, str]:
+    """Service-to-service credential for the coordinator submit call (#4538).
+
+    The coordinator's default ``AGENT_MSG_SIGNATURE_MODE=enforce`` rejects
+    anonymous submissions with 401. The shared operator key resolves to the
+    hub-coordinator principal — the designed path for hub tooling that
+    pre-dates per-agent credentials. When no key is configured the call
+    goes out uncredentialed, which still passes on a coordinator running
+    the explicit ``disabled`` migration escape hatch.
+    """
+    if settings.agent_coordinator_api_key:
+        return {"X-Api-Key": settings.agent_coordinator_api_key}
+    return {}
+
+
 class MatchingService:
     """Service for matching GPU offers with consumer bids"""
 
@@ -301,8 +332,9 @@ class MatchingService:
                     task_payload["task_data"]["max_price"] = str(max_price)
                 client = self._ensure_client()
                 resp = await client.post(
-                    f"{settings.agent_coordinator_url}/tasks/submit",
+                    _coordinator_submit_url(),
                     json=task_payload,
+                    headers=_coordinator_headers(),
                 )
                 resp.raise_for_status()
                 task_data = resp.json()
