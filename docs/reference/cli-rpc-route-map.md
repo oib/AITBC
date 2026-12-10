@@ -13,6 +13,7 @@ association is keyword-based best-effort; `—` means unmatched.
 | *(unattributed — cli/aitbc_cli/commands/bounty.py)* | `/rpc/bounty` | — | —
 | *(unattributed — cli/aitbc_cli/commands/market/__init__.py)* | `/rpc/accounts/` | — | —
 | *(unattributed — cli/aitbc_cli/commands/market/__init__.py)* | `/rpc/accounts/{address}` | — | —
+| *(unattributed — cli/aitbc_cli/commands/market/escrow.py)* | `/rpc/transactions` | — | —
 | *(unattributed — cli/aitbc_cli/commands/node/bridge.py)* | `/rpc/islands/bridge` | — | —
 | *(unattributed — cli/aitbc_cli/commands/node/island.py)* | `/rpc/islands/` | — | —
 | *(unattributed — cli/aitbc_cli/commands/node/island.py)* | `/rpc/islands/join` | — | —
@@ -185,6 +186,8 @@ association is keyword-based best-effort; `—` means unmatched.
 | `aitbc market offer-cancel` | `/rpc/transactions/market` | `submit_market_transaction_route` (core.py) | —
 | `aitbc market payment` | `/rpc/escrow/` | — | —
 | `aitbc market payment` | `/rpc/escrow/{job_id}` | `get_escrow` (escrow_routes.py) | —
+| `aitbc market process` | `/rpc/escrow/` | — | —
+| `aitbc market process` | `/rpc/escrow/{escrow_key}/refund` | `refund_escrow` (escrow_routes.py) | `ESCROW_REFUND`
 | `aitbc market process` | `/rpc/transactions/market` | `submit_market_transaction_route` (core.py) | —
 | `aitbc market providers` | `/rpc/transactions/market/match` | `match_market_route` (core.py) | —
 | `aitbc market status` | `/rpc/escrow/` | — | —

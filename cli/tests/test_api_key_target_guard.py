@@ -325,6 +325,7 @@ def test_hired_hermes_offer_host_is_trusted_for_job_scoped_credentials(monkeypat
     monkeypatch.setattr(jobs_mod, "get_chain_id", lambda: "bc-2")
     monkeypatch.setattr(jobs_mod, "_register_paid_market_job", lambda *a, **kw: ("job-key", "job-secret"))
     monkeypatch.setattr(jobs_mod, "_escrow_create", lambda *a, **kw: "contract-1")
+    monkeypatch.setattr(jobs_mod, "_wait_for_escrow_lock_sealed", lambda *a, **kw: True)
     monkeypatch.setattr(jobs_mod, "refund_escrow", lambda *a, **kw: {"refunded": True})
 
     offer = {
