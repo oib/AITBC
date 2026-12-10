@@ -719,3 +719,15 @@ class Receipt(BaseModel):
     issuedAt: datetime
     status: str
     payload: dict[str, Any] | None = None
+
+
+class PruneOrphanPaymentsBody(BaseModel):
+    """Admin request to mark displaced ``job_payments`` siblings (B6)."""
+
+    job_ids: list[str] | None = None
+    scan_all: bool = False
+    limit: int = Field(default=100, ge=1, le=1000)
+    execute: bool = Field(
+        default=False,
+        description="When true, apply status/meta updates. Default is dry-run only.",
+    )

@@ -1601,6 +1601,78 @@
         }
       }
     },
+    "/v1/admin/payments/prune-orphans": {
+      "post": {
+        "tags": [
+          "admin"
+        ],
+        "summary": "Mark displaced job_payments siblings as terminal bookkeeping",
+        "description": "Terminal-mark ``job_payments`` rows that are not ``job.payment_id``.\n\nDry-run by default. Requires the canonical payment and on-chain escrow to\nalready be terminal (released/refunded, or void for settlement_failed).\nNever touches the canonical row or chain state.",
+        "operationId": "prune_orphan_payments_v1_admin_payments_prune_orphans_post",
+        "parameters": [
+          {
+            "name": "Authorization",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PruneOrphanPaymentsBody"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Prune Orphan Payments V1 Admin Payments Prune Orphans Post"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "pass job_ids or scan_all, not both / job_ids or scan_all required",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/v1/admin/payments/{job_id}/retry-release": {
       "post": {
         "tags": [
@@ -45794,6 +45866,45 @@
         ],
         "title": "ProviderSubscoresResponse",
         "description": "Measurable subscores for one provider (#3135 REP-DERIVE-1).\n\n``provider_key`` accepts a wallet address (``Job.provider_address`` /\nminer ``wallet_address`` capability) or a miner/agent id\n(``Job.assigned_miner_id``); ``resolved_*`` echo the identity cluster the\nkey expanded to. ``performance_score`` is a weighted mean of the ``ok``\nsubscores \u2014 deliberately separate from the legacy ``trust_score``\ncomposite, which this layer does not feed."
+      },
+      "PruneOrphanPaymentsBody": {
+        "properties": {
+          "job_ids": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Job Ids"
+          },
+          "scan_all": {
+            "type": "boolean",
+            "title": "Scan All",
+            "default": false
+          },
+          "limit": {
+            "type": "integer",
+            "maximum": 1000.0,
+            "minimum": 1.0,
+            "title": "Limit",
+            "default": 100
+          },
+          "execute": {
+            "type": "boolean",
+            "title": "Execute",
+            "description": "When true, apply status/meta updates. Default is dry-run only.",
+            "default": false
+          }
+        },
+        "type": "object",
+        "title": "PruneOrphanPaymentsBody",
+        "description": "Admin request to mark displaced ``job_payments`` siblings (B6)."
       },
       "ReceiptListResponse": {
         "properties": {

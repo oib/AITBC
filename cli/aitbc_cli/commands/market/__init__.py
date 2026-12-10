@@ -419,6 +419,7 @@ def get_market_wallet(ctx, require_private_key: bool = False) -> tuple[str, str 
 from ._group import market
 
 # Import submodules to register all commands
+from . import admin as market_admin_mod
 from . import escrow, exchange, jobs, offers, payments, ratings
 from .escrow import _escrow_create, _get_blockchain_rpc_url
 from . import gpu as gpu_module
@@ -429,6 +430,7 @@ from .host import (
     jobs as market_jobs_cmd,
 )
 
+market.add_command(market_admin_mod.market_admin)
 market.add_command(escrow.escrow)
 market.add_command(gpu_module.gpu)
 market.add_command(market_host_cmd)

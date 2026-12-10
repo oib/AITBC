@@ -20,7 +20,7 @@ from ...payments.acceptance import DISPUTED, META_RELEASE_ATTEMPTS, META_RELEASE
 from ...payments.services.payments import PaymentService
 
 # from ..deps import require_admin_key  # OLD: API key auth (deprecated)
-from ....schemas import DisputeResolution
+from ....schemas import DisputeResolution, PruneOrphanPaymentsBody
 from ....services import JobService, MinerService
 from ....storage import get_session
 from ....utils.cache import cached, get_cache_config
@@ -577,6 +577,76 @@ async def auto_adjudicate_disputes(
         "scanned": scanned,
         "truncated": scanned >= _DISPUTE_SCAN_LIMIT,
     }
+
+
+@router.post("/payments/prune-orphans", summary="Mark displaced job_payments siblings as terminal bookkeeping")
+@rate_limit(rate=10, per=60)
+async def prune_orphan_payments(
+    request: Request,
+    body: PruneOrphanPaymentsBody,
+    session: Annotated[Session, Depends(get_session)],
+    user: AdminDep,
+) -> dict[str, Any]:
+    """Terminal-mark ``job_payments`` rows that are not ``job.payment_id``.
+
+    Dry-run by default. Requires the canonical payment and on-chain escrow to
+    already be terminal (released/refunded, or void for settlement_failed).
+    Never touches the canonical row or chain state.
+    """
+    from aitbc.network import AsyncAITBCHTTPClient
+
+    from ....config import settings
+    from ...payments.services.orphan_payment_pruner import OrphanPaymentPruner
+    from ...payments.services.payments_helpers import _lookup_escrow_record
+
+    dry_run = not body.execute
+    if body.scan_all and body.job_ids:
+        raise HTTPException(status_code=400, detail="pass job_ids or scan_all, not both")
+    if not body.scan_all and not body.job_ids:
+        raise HTTPException(status_code=400, detail="job_ids or scan_all required")
+    try:
+        if body.scan_all:
+            probe = OrphanPaymentPruner(session)
+            job_ids = await run_in_threadpool(probe._job_ids_with_multiple_payments, body.limit)
+        else:
+            job_ids = list(dict.fromkeys(body.job_ids or []))
+
+        escrows: dict[str, dict[str, Any] | None] = {}
+
+        async def _load_escrows(ids: list[str]) -> None:
+            if not ids:
+                return
+            rpc_url = settings.blockchain_rpc_url.rstrip("/")
+            async with AsyncAITBCHTTPClient(timeout=15) as client:
+                for jid in ids:
+                    try:
+                        escrows[jid] = await _lookup_escrow_record(rpc_url, client, jid)
+                    except _OPS_ERRORS:
+                        escrows[jid] = None
+
+        await _load_escrows(job_ids)
+
+        def _lookup(job_id: str) -> dict[str, Any] | None:
+            return escrows.get(job_id)
+
+        pruner = OrphanPaymentPruner(session, escrow_lookup=_lookup)
+        result = await run_in_threadpool(
+            pruner.prune,
+            job_ids=job_ids,
+            scan_all=False,
+            limit=body.limit,
+            dry_run=dry_run,
+            marked_by=str(user.get("sub") or ""),
+        )
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e)) from e
+    logger.info(
+        "Admin %s prune-orphan-payments dry_run=%s actions=%s",
+        user.get("sub"),
+        dry_run,
+        len(result.actions),
+    )
+    return result.to_dict()
 
 
 @router.post("/payments/{job_id}/retry-release", summary="Reset and retry a terminally blocked escrow release")

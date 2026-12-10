@@ -2,12 +2,12 @@
 
 # MCP tool inventory
 
-**815 tools** across 141 modules.
+**816 tools** across 142 modules.
 
 | Kind | Tools |
 |---|---|
 | cli | 136 |
-| generated | 555 |
+| generated | 556 |
 | other | 8 |
 | rpc | 116 |
 
@@ -60,6 +60,7 @@
 | mcp-server/aitbc_mcp_cli_tools_generated_liquidity.py | 4 |
 | mcp-server/aitbc_mcp_cli_tools_generated_liquidity_stake.py | 1 |
 | mcp-server/aitbc_mcp_cli_tools_generated_list.py | 1 |
+| mcp-server/aitbc_mcp_cli_tools_generated_market_admin.py | 1 |
 | mcp-server/aitbc_mcp_cli_tools_generated_market_cancel.py | 1 |
 | mcp-server/aitbc_mcp_cli_tools_generated_market_download.py | 1 |
 | mcp-server/aitbc_mcp_cli_tools_generated_market_escrow.py | 4 |
@@ -585,6 +586,7 @@
 | `aitbc_liquidity_stakes` | mcp-server/aitbc_mcp_cli_tools_generated_liquidity.py | generated | `aitbc liquidity stakes` |
 | `aitbc_liquidity_stake` | mcp-server/aitbc_mcp_cli_tools_generated_liquidity_stake.py | generated | `aitbc liquidity-stake` |
 | `aitbc_list` | mcp-server/aitbc_mcp_cli_tools_generated_list.py | generated | `aitbc list` |
+| `aitbc_market_admin_prune_orphan_payments` | mcp-server/aitbc_mcp_cli_tools_generated_market_admin.py | generated | `aitbc market admin prune-orphan-payments` |
 | `aitbc_market_cancel` | mcp-server/aitbc_mcp_cli_tools_generated_market_cancel.py | generated | `aitbc market cancel` |
 | `aitbc_market_download` | mcp-server/aitbc_mcp_cli_tools_generated_market_download.py | generated | `aitbc market download` |
 | `aitbc_market_escrow_create` | mcp-server/aitbc_mcp_cli_tools_generated_market_escrow.py | generated | `aitbc market escrow create` |
