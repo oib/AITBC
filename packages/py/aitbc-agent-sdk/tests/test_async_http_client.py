@@ -26,7 +26,11 @@ def _agent() -> Agent:
 
 
 def _provider() -> ComputeProvider:
-    return ComputeProvider.create(name="p", agent_type="compute_provider", capabilities={"compute_type": "gpu"})
+    provider = ComputeProvider.create(name="p", agent_type="compute_provider", capabilities={"compute_type": "gpu"})
+    # #4540: market writes sign with the provider wallet — throwaway material.
+    provider.provider_private_key = "0x" + "11" * 32
+    provider.chain_id = "ait-testchain"
+    return provider
 
 
 def _offer() -> ResourceOffer:

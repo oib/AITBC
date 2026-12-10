@@ -5,6 +5,7 @@ Compute Provider Agent - for agents that provide computational resources
 import asyncio
 import os
 import re
+import time
 import uuid
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
@@ -17,7 +18,11 @@ from cryptography.hazmat.primitives.asymmetric import rsa
 
 from aitbc.aitbc_logging import get_logger
 from aitbc.constants import MARKET_PORT
+from aitbc.crypto.crypto import derive_ethereum_address, sign_transaction_data
+from aitbc.crypto.signature_recovery import canonical_address
 from aitbc.exceptions import AITBCError, NetworkError
+from aitbc.market.job_request_signature import jobs_request_message
+from aitbc.market.offer_registration import offer_body_hash
 from aitbc.network import AsyncAITBCHTTPClient
 
 from .agent import Agent, AgentCapabilities, AgentIdentity, generate_agent_address
@@ -101,6 +106,8 @@ class ComputeProvider(Agent):
         api_key: str | None = None,
         job_executor: Callable[[dict[str, Any]], Awaitable[dict[str, Any] | None]] | None = None,
         market_url: str | None = None,
+        provider_private_key: str | None = None,
+        chain_id: str | None = None,
     ) -> None:
         super().__init__(identity, capabilities, coordinator_url, api_key=api_key)
         market_key = api_key or os.getenv("MARKET_API_KEY") or os.getenv("AITBC_API_KEY")
@@ -108,6 +115,13 @@ class ComputeProvider(Agent):
             base_url=market_url or os.getenv("MARKET_SERVICE_URL") or f"http://127.0.0.1:{MARKET_PORT}",
             api_key=market_key,
         )
+        # #4540: the market's offer-create/cancel gates require a provider
+        # wallet signature (#2611/#1893) — the agent's RSA envelope key and
+        # uuid identity cannot satisfy them. The provider's secp256k1 wallet
+        # key signs every market write; without it offer submission fails
+        # loudly instead of posting a shape the gate can only 403.
+        self.provider_private_key = provider_private_key or os.getenv("AITBC_PROVIDER_PRIVATE_KEY")
+        self.chain_id = chain_id or os.getenv("AITBC_CHAIN_ID") or os.getenv("CHAIN_ID") or ""
         self.current_offers: list[ResourceOffer] = []
         self.active_jobs: list[JobExecution] = []
         self.job_history: list[JobExecution] = []
@@ -129,6 +143,8 @@ class ComputeProvider(Agent):
         pricing_model: dict[str, Any],
         job_executor: Callable[[dict[str, Any]], Awaitable[dict[str, Any] | None]] | None = None,
         market_url: str | None = None,
+        provider_private_key: str | None = None,
+        chain_id: str | None = None,
     ) -> "ComputeProvider":
         """Create and register a compute provider"""
         # Generate cryptographic keys
@@ -165,9 +181,43 @@ class ComputeProvider(Agent):
             specialization=capabilities.get("specialization"),
         )
 
-        provider = cls(identity, agent_capabilities, job_executor=job_executor, market_url=market_url)
+        provider = cls(
+            identity,
+            agent_capabilities,
+            job_executor=job_executor,
+            market_url=market_url,
+            provider_private_key=provider_private_key,
+            chain_id=chain_id,
+        )
         provider.pricing_model = pricing_model
         return provider
+
+    def _provider_wallet(self) -> tuple[str, str]:
+        """The canonical provider wallet address and its signing key.
+
+        #4540: the market's write gates recover a secp256k1 signer and
+        require it to equal the offer's provider — the agent uuid/RSA
+        identity cannot write offers at all. Raises NetworkError when no
+        key is configured so ``offer_resources`` fails loudly instead of
+        posting a shape that can only ever 403.
+        """
+        key = self.provider_private_key
+        if not key:
+            raise NetworkError(
+                "market offer writes require the provider wallet key — pass "
+                "provider_private_key= to ComputeProvider/create_provider (or set "
+                "AITBC_PROVIDER_PRIVATE_KEY); the market signs every create/cancel "
+                "with the provider wallet since #2611/#1893"
+            )
+        return canonical_address(derive_ethereum_address(key)), key
+
+    def _wallet_chain_id(self) -> str:
+        if not self.chain_id:
+            raise NetworkError(
+                "market offer writes require the chain id — pass chain_id= to "
+                "ComputeProvider/create_provider (or set AITBC_CHAIN_ID/CHAIN_ID)"
+            )
+        return self.chain_id
 
     async def offer_resources(
         self,
@@ -433,15 +483,18 @@ class ComputeProvider(Agent):
         return amount * _FREQUENCY_UNITS[unit]
 
     @staticmethod
-    def _offer_payload(offer: ResourceOffer) -> dict[str, Any]:
+    def _offer_payload(offer: ResourceOffer, provider: str) -> dict[str, Any]:
         """Map a ResourceOffer onto the market service's MarketOffer schema.
 
         The market model has no compute_type/gpu_memory columns — those ride
         in ``attributes``; ``provider``/``capacity``/``price`` are the fields
-        booking and payment actually read.
+        booking and payment actually read. ``provider`` is the provider's
+        wallet address — the create gate requires the recovered signer to
+        equal it, so the agent uuid that used to fill this field could never
+        pass (#4540); the uuid stays correlated in ``attributes.provider_id``.
         """
         return {
-            "provider": offer.provider_id,
+            "provider": provider,
             "capacity": offer.max_concurrent_jobs,
             "price": str(offer.price_per_hour),
             "price_per_hour": str(offer.price_per_hour),
@@ -456,10 +509,58 @@ class ComputeProvider(Agent):
             },
         }
 
+    def _signed_offer_body(self, offer: ResourceOffer) -> dict[str, Any]:
+        """The provider-signed create body the market gate verifies (#4540).
+
+        Mirrors ``_offer_create_gate``: ``signer_address``/``chain_id``/
+        ``issued_at``/``signature`` over the jobs-request message for route
+        ``/v1/market/offers`` with binding ``{offer_id, provider,
+        offer_hash}``. ``offer_body_hash`` covers the full request minus only
+        ``signature`` — including the signer fields — so those are fixed in
+        the body before hashing and the signature attaches last.
+        """
+        address, key = self._provider_wallet()
+        chain = self._wallet_chain_id()
+        payload = self._offer_payload(offer, address)
+        # No caller-chosen ``id``: the market assigns offer ids (the update
+        # path re-lists after cancel and must not collide with the cancelled
+        # row), so the binding's offer_id is the empty string the gate uses
+        # for id-less creates.
+        issued = int(time.time())
+        body = dict(payload)
+        body.update({"signer_address": address, "chain_id": chain, "issued_at": issued})
+        binding = {
+            "offer_id": "",
+            "provider": address,
+            "offer_hash": offer_body_hash(body),
+        }
+        body["signature"] = sign_transaction_data(
+            jobs_request_message(address, chain, issued, "/v1/market/offers", binding=binding), key
+        )
+        return body
+
+    def _signed_cancel_body(self, offer_id: str) -> dict[str, Any]:
+        """The provider-signed cancel body the party gate verifies (#4540).
+
+        ``POST /v1/market/offers/{id}/cancel`` runs the #1893 party gate:
+        signer fields over the jobs-request message for the concrete cancel
+        route, recovered signer must be the offer's provider. No binding.
+        """
+        address, key = self._provider_wallet()
+        chain = self._wallet_chain_id()
+        route = f"/v1/market/offers/{offer_id}/cancel"
+        issued = int(time.time())
+        return {
+            "signer_address": address,
+            "chain_id": chain,
+            "issued_at": issued,
+            "signature": sign_transaction_data(jobs_request_message(address, chain, issued, route), key),
+        }
+
     async def _submit_to_market(self, offer: ResourceOffer) -> str:
         """Submit resource offer to the market service; return its offer id."""
         try:
-            result = await self.market_client.post("/v1/market/offers", json=self._offer_payload(offer))
+            result = await self.market_client.post("/v1/market/offers", json=self._signed_offer_body(offer))
 
             offer_id = (result.get("id") or result.get("offer_id")) if result else None
             if offer_id:
@@ -478,8 +579,12 @@ class ComputeProvider(Agent):
         existing offer and re-lists it, keeping the new id on the offer."""
         try:
             if offer.offer_id:
+                cancel_body = self._signed_cancel_body(offer.offer_id)
                 try:
-                    await self.market_client.post(f"/v1/market/offers/{offer.offer_id}/cancel")
+                    await self.market_client.post(
+                        f"/v1/market/offers/{offer.offer_id}/cancel",
+                        json=cancel_body,
+                    )
                 except NetworkError as e:
                     # A booked/in-use offer refuses cancellation; do not list a
                     # duplicate alongside it.
