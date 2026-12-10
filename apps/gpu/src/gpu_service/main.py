@@ -252,6 +252,9 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     logger.info("Starting GPU Service")
     await init_db()
     yield
+    from .services.edge_gpu_service import close_redis_client
+
+    await close_redis_client()
     logger.info("Shutting down GPU Service")
 
 

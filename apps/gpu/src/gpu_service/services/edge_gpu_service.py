@@ -76,12 +76,26 @@ class JobStateError(ValueError):
     """Raised when a GPU job transition is requested from an invalid state."""
 
 
+_redis_client: Redis | None = None
+
+
 def _redis() -> Redis:
-    """Return an async Redis client for the GPU job queue."""
-    return Redis.from_url(
-        os.getenv("REDIS_URL", "redis://localhost:6379/0"),
-        decode_responses=True,
-    )
+    """Lazy module-level async Redis client for the GPU job queue mirror."""
+    global _redis_client
+    if _redis_client is None:
+        _redis_client = Redis.from_url(
+            os.getenv("REDIS_URL", "redis://localhost:6379/0"),
+            decode_responses=True,
+        )
+    return _redis_client
+
+
+async def close_redis_client() -> None:
+    """Release the shared Redis connection pool (GPU service shutdown)."""
+    global _redis_client
+    if _redis_client is not None:
+        await _redis_client.aclose()
+        _redis_client = None
 
 
 def _gpu_queue_key(gpu_id: str) -> str:
@@ -328,7 +342,6 @@ class EdgeGPUService:
                 _gpu_queue_key(gpu_id),
                 {_gpu_queue_member(job): -priority},
             )
-            await redis.aclose()
         except _OPS_ERRORS as e:
             logger.warning("Failed to mirror GPU job to Redis queue: %s", e)
         return job
@@ -407,10 +420,7 @@ class EdgeGPUService:
     async def _remove_queue_mirror(self, job: GPUJobQueue) -> None:
         try:
             redis = _redis()
-            try:
-                await redis.zrem(_gpu_queue_key(job.gpu_id), _gpu_queue_member(job))
-            finally:
-                await redis.aclose()
+            await redis.zrem(_gpu_queue_key(job.gpu_id), _gpu_queue_member(job))
         except _OPS_ERRORS as exc:
             logger.warning("Failed to remove claimed GPU job from Redis mirror: %s", exc)
 

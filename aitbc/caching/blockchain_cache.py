@@ -176,14 +176,10 @@ class BlockchainCache:
         else:
             pattern = f"{self.PREFIX_CHAIN_STATE}:{chain_id}:*"
             if self.redis_cache and self.redis_cache._client:
-                try:
-                    keys = self.redis_cache._client.keys(pattern)
-                    if keys:
-                        deleted = self.redis_cache._client.delete(*keys)
-                        self._notify_subscribers("chain_state", {"chain_id": chain_id, "all": True})
-                        return deleted  # type: ignore[no-any-return]
-                except self.redis_cache._client_errors as e:
-                    logger.error("Error invalidating chain state: %s", e)
+                deleted = self.redis_cache.delete_matching(pattern)
+                if deleted:
+                    self._notify_subscribers("chain_state", {"chain_id": chain_id, "all": True})
+                return int(deleted)
             return 0
 
     def subscribe_to_invalidation(self, callback) -> None:

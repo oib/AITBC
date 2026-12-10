@@ -69,7 +69,12 @@ class RedisCache:
             from redis.exceptions import RedisError
 
             self._client_errors += (RedisError,)
-            self._client = redis.from_url(url)
+            self._client = redis.from_url(
+                url,
+                max_connections=max_connections,
+                socket_timeout=timeout,
+                socket_connect_timeout=timeout,
+            )
             self._client.ping()
         except ImportError as e:
             if url not in _warned_urls:
@@ -142,6 +147,24 @@ class RedisCache:
         existed = key in self._data
         self._data.pop(key, None)
         return existed
+
+    def delete_matching(self, pattern: str, batch_size: int = 100) -> int:
+        """Delete all keys matching ``pattern`` using SCAN (never KEYS)."""
+        if not self._client:
+            return 0
+        deleted = 0
+        batch: list[Any] = []
+        try:
+            for key in self._client.scan_iter(match=pattern, count=batch_size):
+                batch.append(key)
+                if len(batch) >= batch_size:
+                    deleted += int(self._client.delete(*batch))
+                    batch.clear()
+            if batch:
+                deleted += int(self._client.delete(*batch))
+        except self._client_errors as e:
+            logger.error("Redis pattern delete failed for %s: %s", pattern, e)
+        return deleted
 
     def is_available(self) -> bool:
         """True only when the Redis backend is reachable.
