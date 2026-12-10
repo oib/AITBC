@@ -1538,6 +1538,29 @@ EOF
     done
     chmod 600 "$AGENT_COORD_ENV"
 
+    # #4538: the market service's match/hire leg posts task submissions to
+    # the agent-coordinator, whose default AGENT_MSG_SIGNATURE_MODE=enforce
+    # rejects anonymous callers with 401. The market unit loads only its own
+    # env file plus blockchain-secrets.env — neither carries the coordinator
+    # credential — so copy COORDINATOR_API_KEY from the agent-coordinator env
+    # (already consolidated above, so it is the same key the coordinator
+    # accepts) into the market env. AGENT_COORDINATOR_API_KEY wins when an
+    # operator has provisioned a dedicated credential instead.
+    local MARKET_ENV_FILE="${AITBC_ETC_DIR}/aitbc-market.env"
+    if [ -f "$MARKET_ENV_FILE" ]; then
+        if ! grep -q "^AGENT_COORDINATOR_API_KEY=" "$MARKET_ENV_FILE" && ! grep -q "^COORDINATOR_API_KEY=" "$MARKET_ENV_FILE"; then
+            local _market_coord_line
+            _market_coord_line=$(grep "^COORDINATOR_API_KEY=" "$AGENT_COORD_ENV" 2>/dev/null | tail -1) || true
+            if [ -n "$_market_coord_line" ]; then
+                printf '%s\n' "$_market_coord_line" >> "$MARKET_ENV_FILE"
+                chmod 600 "$MARKET_ENV_FILE"
+                log "Consolidated COORDINATOR_API_KEY into $MARKET_ENV_FILE (#4538 market→coordinator auth)"
+            else
+                warning "COORDINATOR_API_KEY not found in $AGENT_COORD_ENV — the market match/hire leg will fail coordinator auth until AGENT_COORDINATOR_API_KEY is set in $MARKET_ENV_FILE (#4538)"
+            fi
+        fi
+    fi
+
     # #3701: the bridge-monitor unit likewise loads ONLY its own env
     # file — the shared env files carry cluster credentials the monitor
     # never uses. Consolidate the non-secret variables it does read

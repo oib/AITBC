@@ -50,6 +50,18 @@ class Settings(ServiceSettings):
 
     # Agent coordinator integration (v0.6.6 matching → task queue)
     agent_coordinator_url: str = "http://localhost:8107"
+    # #4538: credential for the market → agent-coordinator service call.
+    # The coordinator's default AGENT_MSG_SIGNATURE_MODE=enforce rejects
+    # anonymous submits with 401, so the match/hire leg needs a principal.
+    # Reads AGENT_COORDINATOR_API_KEY first, then the fleet-shared
+    # COORDINATOR_API_KEY — the operator credential the coordinator accepts
+    # for hub tooling (resolves to the hub-coordinator principal). When
+    # unset the submit carries no credential and only passes on a
+    # coordinator deliberately running with auth disabled.
+    agent_coordinator_api_key: str | None = Field(
+        default=None,
+        validation_alias=AliasChoices("AGENT_COORDINATOR_API_KEY", "COORDINATOR_API_KEY"),
+    )
 
     # Compute hub RPC endpoint published in market offers.
     # Default uses https per V23-13; override via HUB_RPC_URL env var.
