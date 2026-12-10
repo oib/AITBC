@@ -49,6 +49,7 @@ import aitbc_mcp_cli_tools_generated_ipfs  # noqa: F401
 import aitbc_mcp_cli_tools_generated_liquidity  # noqa: F401
 import aitbc_mcp_cli_tools_generated_liquidity_stake  # noqa: F401
 import aitbc_mcp_cli_tools_generated_list  # noqa: F401
+import aitbc_mcp_cli_tools_generated_market_admin  # noqa: F401
 import aitbc_mcp_cli_tools_generated_market_cancel  # noqa: F401
 import aitbc_mcp_cli_tools_generated_market_download  # noqa: F401
 import aitbc_mcp_cli_tools_generated_market_escrow  # noqa: F401

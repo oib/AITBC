@@ -3571,6 +3571,13 @@
           ]
         },
         {
+          "public": "/api/v2/coordinator/v1/admin/payments/prune-orphans",
+          "upstream": "/v1/admin/payments/prune-orphans",
+          "methods": [
+            "POST"
+          ]
+        },
+        {
           "public": "/api/v2/coordinator/v1/admin/payments/{job_id}/retry-release",
           "upstream": "/v1/admin/payments/{job_id}/retry-release",
           "methods": [
