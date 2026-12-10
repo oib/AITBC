@@ -20,7 +20,9 @@ class JobPayment(SQLModel, table=True):
     __table_args__ = {"extend_existing": True}
 
     id: str = Field(default_factory=lambda: uuid4().hex, primary_key=True, index=True)
-    job_id: str = Field(index=True)
+    # B6 F2: one payment row per coordinator job — concurrent create_payment racers
+    # hit the DB unique index instead of leaving sibling rows (#2812 app guard).
+    job_id: str = Field(unique=True, index=True)
 
     # Payment details
     amount: Decimal = Field(sa_column=Column(Numeric(20, 8), nullable=False))

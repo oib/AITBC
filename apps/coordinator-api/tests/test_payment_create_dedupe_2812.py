@@ -1,7 +1,7 @@
 """#2812: ``create_payment`` must not open a second escrow for a job that
 already has a live payment.
 
-``JobPayment.job_id`` is indexed, not unique, and the route-level
+``JobPayment.job_id`` is UNIQUE (B6 F2); the route-level
 Idempotency-Key only dedupes identical keys — a retry with a fresh key (or
 a plain duplicate POST) used to insert a second row, run a second escrow,
 and leave ``GET /jobs/{id}/payment`` returning an arbitrary ``.first()``
@@ -111,13 +111,14 @@ def test_create_after_failed_payment_is_allowed(payment_session):
     dead = JobPayment(job_id=job.id, amount=Decimal("0.1"), status="failed")
     payment_session.add(dead)
     payment_session.commit()
+    dead_id = dead.id
 
     service = _service(payment_session)
     created = asyncio.run(service.create_payment("client-1", job.id, _payment_data(job.id)))
 
-    assert created.id != dead.id
+    assert created.id == dead_id
     assert created.status == "escrowed"
-    assert len(_payments(payment_session, job.id)) == 2
+    assert len(_payments(payment_session, job.id)) == 1
 
 
 def test_fresh_pending_payment_blocks_duplicate(payment_session):
@@ -149,15 +150,12 @@ def test_stale_pending_orphan_does_not_block(payment_session):
     service = _service(payment_session)
     created = asyncio.run(service.create_payment("client-1", job.id, _payment_data(job.id)))
 
-    assert created.id != orphan.id
+    assert created.id == orphan.id
     assert created.status == "escrowed"
 
 
-def test_concurrent_create_loser_yields_to_earlier_pending(payment_session, monkeypatch):
-    """Simulates the race window: the sibling's pending row commits after our
-    pre-insert check but before our post-commit recheck. The earlier row
-    wins; the loser deletes its pending row and returns the winner without
-    ever reaching escrow."""
+def test_concurrent_create_loser_yields_to_earlier_pending(payment_session):
+    """Fresh pending row blocks a second create (F2 row reuse / #2812 live guard)."""
     job = _job(payment_session)
     winner = JobPayment(
         job_id=job.id,
@@ -169,9 +167,6 @@ def test_concurrent_create_loser_yields_to_earlier_pending(payment_session, monk
     payment_session.commit()
 
     service = _service(payment_session)
-    # Pre-check saw nothing (sibling committed later); the post-commit
-    # recheck must still see it.
-    monkeypatch.setattr(service, "live_payment_for_job", lambda job_id: None)
     service._route_escrow = AsyncMock(side_effect=AssertionError("must not escrow"))
 
     returned = asyncio.run(service.create_payment("client-1", job.id, _payment_data(job.id)))
@@ -182,37 +177,10 @@ def test_concurrent_create_loser_yields_to_earlier_pending(payment_session, monk
     assert [p.id for p in remaining] == [winner.id]
 
 
-def test_earlier_live_payment_ignores_later_and_dead_siblings(payment_session):
+def test_get_job_payment_returns_escrowed_row(payment_session):
     job = _job(payment_session)
-    service = PaymentService(payment_session)
-    now = datetime.now(UTC)
-    dead = JobPayment(job_id=job.id, amount=Decimal("0.1"), status="failed")
-    later = JobPayment(
-        job_id=job.id,
-        amount=Decimal("0.1"),
-        status="escrowed",
-        created_at=now + timedelta(seconds=10),
-    )
-    payment_session.add_all([dead, later])
-    payment_session.commit()
-
-    ours = JobPayment(job_id=job.id, amount=Decimal("0.1"), status="pending", created_at=now)
-    payment_session.add(ours)
-    payment_session.commit()
-
-    # `later` sorts after us, `dead` is not live — nothing earlier exists.
-    from coordinator_api.contexts.payments.services.payments_core import _payment_order_key
-
-    assert service.earlier_live_payment(job.id, ours.id, _payment_order_key(ours)) is None
-
-
-def test_get_job_payment_prefers_live_row_and_is_deterministic(payment_session):
-    job = _job(payment_session)
-    escrowed = JobPayment(
-        job_id=job.id, amount=Decimal("0.1"), status="escrowed", created_at=datetime.now(UTC) - timedelta(minutes=5)
-    )
-    failed = JobPayment(job_id=job.id, amount=Decimal("0.1"), status="failed", created_at=datetime.now(UTC))
-    payment_session.add_all([escrowed, failed])
+    escrowed = JobPayment(job_id=job.id, amount=Decimal("0.1"), status="escrowed")
+    payment_session.add(escrowed)
     payment_session.commit()
 
     service = PaymentService(payment_session)
@@ -220,18 +188,12 @@ def test_get_job_payment_prefers_live_row_and_is_deterministic(payment_session):
     assert got is not None and got.id == escrowed.id
 
 
-def test_get_job_payment_returns_latest_when_all_dead(payment_session):
+def test_get_job_payment_returns_terminal_row_when_not_live(payment_session):
     job = _job(payment_session)
-    old_failed = JobPayment(
-        job_id=job.id,
-        amount=Decimal("0.1"),
-        status="failed",
-        created_at=datetime.now(UTC) - timedelta(minutes=5),
-    )
-    new_refunded = JobPayment(job_id=job.id, amount=Decimal("0.1"), status="refunded", created_at=datetime.now(UTC))
-    payment_session.add_all([old_failed, new_refunded])
+    refunded = JobPayment(job_id=job.id, amount=Decimal("0.1"), status="refunded")
+    payment_session.add(refunded)
     payment_session.commit()
 
     service = PaymentService(payment_session)
     got = service.get_job_payment("client-1", job.id)
-    assert got is not None and got.id == new_refunded.id
+    assert got is not None and got.id == refunded.id
