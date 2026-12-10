@@ -58,7 +58,7 @@ docs/
 ## Directory stats
 
 - **Top-level directories**: 36
-- **Markdown files under docs/**: 1494
+- **Markdown files under docs/**: 1495
 
 | Directory | Files | Description |
 |---|---|---|
@@ -91,7 +91,7 @@ docs/
 | [ops](ops/) | 25 | Operational runbooks and key handling |
 | [policy](policy/) | 1 | Operator-approved policies (content, terms) |
 | [reference](reference/) | 16 | Quick lookup: ports, glossary, FAQ |
-| [releases](releases/) | 289 | Release notes, changelogs, and status |
+| [releases](releases/) | 290 | Release notes, changelogs, and status |
 | [scenarios](scenarios/) | 88 | End-to-end usage scenarios |
 | [security](security/) | 19 | Security architecture and audits |
 | [testing](testing/) | 5 | Test suite and validation documentation |
@@ -117,8 +117,8 @@ Inbound markdown links per document (top referrers).
 | [CONTRIBUTING.md](CONTRIBUTING.md) | [ci-cd/README.md](ci-cd/README.md), [development/1_overview.md](development/1_overview.md), [reference/faq.md](reference/faq.md) |
 | [DESIGN_CYCLE.md](DESIGN_CYCLE.md) | [README.md](README.md), [architecture/1_system-flow.md](architecture/1_system-flow.md), [scenarios/17_governance_voting.md](scenarios/17_governance_voting.md), +7 more |
 | [FEATURES.md](FEATURES.md) | [README.md](README.md), [reference/feature-scenario-record-mesh.md](reference/feature-scenario-record-mesh.md) |
-| [MASTER_INDEX.md](MASTER_INDEX.md) | [FEATURES.md](FEATURES.md), [README.md](README.md), [apps/README.md](apps/README.md), +6 more |
-| [README.md](README.md) | [agent-sdk/README.md](agent-sdk/README.md), [apps/README.md](apps/README.md), [architecture/README.md](architecture/README.md), +86 more |
+| [MASTER_INDEX.md](MASTER_INDEX.md) | [FEATURES.md](FEATURES.md), [README.md](README.md), [apps/README.md](apps/README.md), +5 more |
+| [README.md](README.md) | [agent-sdk/README.md](agent-sdk/README.md), [apps/README.md](apps/README.md), [architecture/README.md](architecture/README.md), +85 more |
 | [account-abstraction/README.md](account-abstraction/README.md) | [README.md](README.md) |
 | [account-abstraction/api.md](account-abstraction/api.md) | [account-abstraction/README.md](account-abstraction/README.md), [account-abstraction/architecture.md](account-abstraction/architecture.md), [account-abstraction/database.md](account-abstraction/database.md) |
 | [account-abstraction/architecture.md](account-abstraction/architecture.md) | [account-abstraction/README.md](account-abstraction/README.md), [account-abstraction/security.md](account-abstraction/security.md) |
@@ -1196,6 +1196,7 @@ Inbound markdown links per document (top referrers).
 | [reference/packages.md](reference/packages.md) | [README.md](README.md), [reference/README.md](reference/README.md) |
 | [reference/record-types.md](reference/record-types.md) | [README.md](README.md), [reference/README.md](reference/README.md) |
 | [releases/2026/README.md](releases/2026/README.md) | [architecture/bridge-threat-model.md](architecture/bridge-threat-model.md), [features/1-blockchain-core.md](features/1-blockchain-core.md), [features/2-bridge-cross-chain.md](features/2-bridge-cross-chain.md), +59 more |
+| [releases/2026/RELEASE-2026.md](releases/2026/RELEASE-2026.md) | [releases/README.md](releases/README.md) |
 | [releases/2026/versions/v0.10/v0.10.10_AGENTS.md](releases/2026/versions/v0.10/v0.10.10_AGENTS.md) | — |
 | [releases/2026/versions/v0.10/v0.10.11_AGENTS.md](releases/2026/versions/v0.10/v0.10.11_AGENTS.md) | — |
 | [releases/2026/versions/v0.10/v0.10.11_BUG_HUNT_PHASE1_COMPLETED.md](releases/2026/versions/v0.10/v0.10.11_BUG_HUNT_PHASE1_COMPLETED.md) | — |
@@ -1287,7 +1288,7 @@ Inbound markdown links per document (top referrers).
 | [releases/2026/versions/v0.4/v0.4.16_REFACTORING_PLAN.md](releases/2026/versions/v0.4/v0.4.16_REFACTORING_PLAN.md) | — |
 | [releases/2026/versions/v0.4/v0.4.16_SECURITY_FIXES.md](releases/2026/versions/v0.4/v0.4.16_SECURITY_FIXES.md) | [releases/2026/versions/v0.4/v0.4.16_changelog.md](releases/2026/versions/v0.4/v0.4.16_changelog.md) |
 | [releases/2026/versions/v0.4/v0.4.16_SECURITY_FIXES_SUMMARY.md](releases/2026/versions/v0.4/v0.4.16_SECURITY_FIXES_SUMMARY.md) | — |
-| [releases/2026/versions/v0.4/v0.4.16_changelog.md](releases/2026/versions/v0.4/v0.4.16_changelog.md) | [releases/README.md](releases/README.md) |
+| [releases/2026/versions/v0.4/v0.4.16_changelog.md](releases/2026/versions/v0.4/v0.4.16_changelog.md) | — |
 | [releases/2026/versions/v0.4/v0.4.19_TYPE_CHECKING_GUIDE.md](releases/2026/versions/v0.4/v0.4.19_TYPE_CHECKING_GUIDE.md) | — |
 | [releases/2026/versions/v0.4/v0.4.22_BLOCKCHAIN_NODE_MYPY_FIXES.md](releases/2026/versions/v0.4/v0.4.22_BLOCKCHAIN_NODE_MYPY_FIXES.md) | [releases/2026/versions/v0.4/v0.4.22_changelog.md](releases/2026/versions/v0.4/v0.4.22_changelog.md) |
 | [releases/2026/versions/v0.4/v0.4.22_EXTENDED_MYPY_COMPLIANCE.md](releases/2026/versions/v0.4/v0.4.22_EXTENDED_MYPY_COMPLIANCE.md) | [releases/2026/versions/v0.4/v0.4.22_changelog.md](releases/2026/versions/v0.4/v0.4.22_changelog.md) |
@@ -1336,7 +1337,7 @@ Inbound markdown links per document (top referrers).
 | [releases/2026/versions/v0.4/v0.4.4_MICROSERVICES_CONSOLIDATION.md](releases/2026/versions/v0.4/v0.4.4_MICROSERVICES_CONSOLIDATION.md) | [releases/2026/versions/v0.4/v0.4.4_changelog.md](releases/2026/versions/v0.4/v0.4.4_changelog.md) |
 | [releases/2026/versions/v0.4/v0.4.4_PORT_ARCHITECTURE.md](releases/2026/versions/v0.4/v0.4.4_PORT_ARCHITECTURE.md) | [releases/2026/versions/v0.4/v0.4.4_changelog.md](releases/2026/versions/v0.4/v0.4.4_changelog.md) |
 | [releases/2026/versions/v0.4/v0.4.4_WALLET_DAEMON.md](releases/2026/versions/v0.4/v0.4.4_WALLET_DAEMON.md) | [releases/2026/versions/v0.4/v0.4.4_changelog.md](releases/2026/versions/v0.4/v0.4.4_changelog.md) |
-| [releases/2026/versions/v0.4/v0.4.4_changelog.md](releases/2026/versions/v0.4/v0.4.4_changelog.md) | [releases/README.md](releases/README.md) |
+| [releases/2026/versions/v0.4/v0.4.4_changelog.md](releases/2026/versions/v0.4/v0.4.4_changelog.md) | — |
 | [releases/2026/versions/v0.4/v0.4.6_ADVANCED_AGENT_COMMUNICATION.md](releases/2026/versions/v0.4/v0.4.6_ADVANCED_AGENT_COMMUNICATION.md) | [releases/2026/versions/v0.4/v0.4.6_changelog.md](releases/2026/versions/v0.4/v0.4.6_changelog.md) |
 | [releases/2026/versions/v0.4/v0.4.6_AGENT_COMMUNICATION_API.md](releases/2026/versions/v0.4/v0.4.6_AGENT_COMMUNICATION_API.md) | [releases/2026/versions/v0.4/v0.4.6_changelog.md](releases/2026/versions/v0.4/v0.4.6_changelog.md) |
 | [releases/2026/versions/v0.4/v0.4.6_BUG_FIXES.md](releases/2026/versions/v0.4/v0.4.6_BUG_FIXES.md) | [releases/2026/versions/v0.4/v0.4.6_changelog.md](releases/2026/versions/v0.4/v0.4.6_changelog.md) |
@@ -1344,7 +1345,7 @@ Inbound markdown links per document (top referrers).
 | [releases/2026/versions/v0.4/v0.4.6_DATA_PERSISTENCE.md](releases/2026/versions/v0.4/v0.4.6_DATA_PERSISTENCE.md) | [releases/2026/versions/v0.4/v0.4.6_changelog.md](releases/2026/versions/v0.4/v0.4.6_changelog.md) |
 | [releases/2026/versions/v0.4/v0.4.6_REPUTATION_BLOCKCHAIN_INTEGRATION.md](releases/2026/versions/v0.4/v0.4.6_REPUTATION_BLOCKCHAIN_INTEGRATION.md) | [releases/2026/versions/v0.4/v0.4.6_changelog.md](releases/2026/versions/v0.4/v0.4.6_changelog.md) |
 | [releases/2026/versions/v0.4/v0.4.6_SERVICE_REPUTATION_SYSTEM.md](releases/2026/versions/v0.4/v0.4.6_SERVICE_REPUTATION_SYSTEM.md) | [releases/2026/versions/v0.4/v0.4.6_changelog.md](releases/2026/versions/v0.4/v0.4.6_changelog.md) |
-| [releases/2026/versions/v0.4/v0.4.6_changelog.md](releases/2026/versions/v0.4/v0.4.6_changelog.md) | [releases/README.md](releases/README.md) |
+| [releases/2026/versions/v0.4/v0.4.6_changelog.md](releases/2026/versions/v0.4/v0.4.6_changelog.md) | — |
 | [releases/2026/versions/v0.4/v0.4.7_CROSS_NODE_MESSAGING.md](releases/2026/versions/v0.4/v0.4.7_CROSS_NODE_MESSAGING.md) | [releases/2026/versions/v0.4/v0.4.7_changelog.md](releases/2026/versions/v0.4/v0.4.7_changelog.md) |
 | [releases/2026/versions/v0.4/v0.4.7_CROSS_NODE_RATING_SYNC.md](releases/2026/versions/v0.4/v0.4.7_CROSS_NODE_RATING_SYNC.md) | [releases/2026/versions/v0.4/v0.4.7_changelog.md](releases/2026/versions/v0.4/v0.4.7_changelog.md) |
 | [releases/2026/versions/v0.4/v0.4.7_FFMPEG_SERVICE.md](releases/2026/versions/v0.4/v0.4.7_FFMPEG_SERVICE.md) | [releases/2026/versions/v0.4/v0.4.7_changelog.md](releases/2026/versions/v0.4/v0.4.7_changelog.md) |
@@ -1354,7 +1355,7 @@ Inbound markdown links per document (top referrers).
 | [releases/2026/versions/v0.4/v0.4.7_PLUGIN_SERVICE_MIGRATION.md](releases/2026/versions/v0.4/v0.4.7_PLUGIN_SERVICE_MIGRATION.md) | [releases/2026/versions/v0.4/v0.4.7_changelog.md](releases/2026/versions/v0.4/v0.4.7_changelog.md) |
 | [releases/2026/versions/v0.4/v0.4.7_SERVICE_REPUTATION.md](releases/2026/versions/v0.4/v0.4.7_SERVICE_REPUTATION.md) | [releases/2026/versions/v0.4/v0.4.7_changelog.md](releases/2026/versions/v0.4/v0.4.7_changelog.md) |
 | [releases/2026/versions/v0.4/v0.4.7_SERVICE_STABILITY_FIXES.md](releases/2026/versions/v0.4/v0.4.7_SERVICE_STABILITY_FIXES.md) | [releases/2026/versions/v0.4/v0.4.7_changelog.md](releases/2026/versions/v0.4/v0.4.7_changelog.md) |
-| [releases/2026/versions/v0.4/v0.4.7_changelog.md](releases/2026/versions/v0.4/v0.4.7_changelog.md) | [releases/README.md](releases/README.md) |
+| [releases/2026/versions/v0.4/v0.4.7_changelog.md](releases/2026/versions/v0.4/v0.4.7_changelog.md) | — |
 | [releases/2026/versions/v0.5/v0.5.0_systemd-hardening-report.md](releases/2026/versions/v0.5/v0.5.0_systemd-hardening-report.md) | — |
 | [releases/2026/versions/v0.5/v0.5.10_follower-instructions.md](releases/2026/versions/v0.5/v0.5.10_follower-instructions.md) | [releases/2026/versions/v0.5/v0.5.10_migrate-hub.md](releases/2026/versions/v0.5/v0.5.10_migrate-hub.md), [releases/2026/versions/v0.5/v0.5.10_migration-steps.md](releases/2026/versions/v0.5/v0.5.10_migration-steps.md), [releases/2026/versions/v0.5/v0.5.10_overview.md](releases/2026/versions/v0.5/v0.5.10_overview.md), +1 more |
 | [releases/2026/versions/v0.5/v0.5.10_migrate-hub.md](releases/2026/versions/v0.5/v0.5.10_migrate-hub.md) | — |
@@ -1480,10 +1481,10 @@ Inbound markdown links per document (top referrers).
 | [releases/2026/versions/v0.9/v0.9.0_overview.md](releases/2026/versions/v0.9/v0.9.0_overview.md) | [releases/2026/versions/v0.9/v0.9.0_AGENTS.md](releases/2026/versions/v0.9/v0.9.0_AGENTS.md), [releases/2026/versions/v0.9/v0.9.0_agent-a.md](releases/2026/versions/v0.9/v0.9.0_agent-a.md), [releases/2026/versions/v0.9/v0.9.0_agent-b.md](releases/2026/versions/v0.9/v0.9.0_agent-b.md) |
 | [releases/2026/versions/v0.9/v0.9.0_suggestions.md](releases/2026/versions/v0.9/v0.9.0_suggestions.md) | — |
 | [releases/2026/versions/v1.0/v1.0.0_suggestions.md](releases/2026/versions/v1.0/v1.0.0_suggestions.md) | — |
-| [releases/MAINTENANCE.md](releases/MAINTENANCE.md) | — |
+| [releases/MAINTENANCE.md](releases/MAINTENANCE.md) | [releases/README.md](releases/README.md) |
 | [releases/README.md](releases/README.md) | [development/TYPE_CHECKING.md](development/TYPE_CHECKING.md), [getting-started/free-ait.md](getting-started/free-ait.md), [governance/README.md](governance/README.md) |
-| [releases/RELEASE_PREP.md](releases/RELEASE_PREP.md) | — |
-| [releases/STATUS.md](releases/STATUS.md) | [README.md](README.md), [apps/README.md](apps/README.md), [architecture/bridge-threat-model.md](architecture/bridge-threat-model.md), +3 more |
+| [releases/RELEASE_PREP.md](releases/RELEASE_PREP.md) | [releases/2026/RELEASE-2026.md](releases/2026/RELEASE-2026.md), [releases/README.md](releases/README.md) |
+| [releases/STATUS.md](releases/STATUS.md) | [README.md](README.md), [apps/README.md](apps/README.md), [architecture/bridge-threat-model.md](architecture/bridge-threat-model.md), +4 more |
 | [scenarios/01_wallet_basics.md](scenarios/01_wallet_basics.md) | [cli/commands/agent-staking-add.md](cli/commands/agent-staking-add.md), [cli/commands/agent-staking-claim.md](cli/commands/agent-staking-claim.md), [cli/commands/agent-staking-complete.md](cli/commands/agent-staking-complete.md), +23 more |
 | [scenarios/02_transaction_sending.md](scenarios/02_transaction_sending.md) | [cli/commands/transactions-send.md](cli/commands/transactions-send.md), [reference/feature-scenario-record-mesh.md](reference/feature-scenario-record-mesh.md), [reference/record-types.md](reference/record-types.md), +4 more |
 | [scenarios/03_genesis_deployment.md](scenarios/03_genesis_deployment.md) | [scenarios/02_transaction_sending.md](scenarios/02_transaction_sending.md), [scenarios/04_messaging_basics.md](scenarios/04_messaging_basics.md), [scenarios/05_island_creation.md](scenarios/05_island_creation.md), +1 more |

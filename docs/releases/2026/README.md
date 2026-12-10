@@ -1,7 +1,13 @@
 # Release notes — 2026 topic-organized index
 
 **Level**: All Levels
-**Last Updated**: December 4, 2026
+**Last Updated**: December 10, 2026
+
+> **Annual-release note (2026-12-10):** this file is now a historical
+> engineering index, not a list of current supported releases. The `v0.x`
+> headings below are archival development-window labels. AITBC 2026 is the
+> single current release train and will be tagged `v2026.0.0`; legacy tags
+> are retired by the 2026 cutover.
 
 This directory is the post-#2974 layout of `docs/releases/`. Release notes
 are organized **by topic** (each subsystem's running history, versions as

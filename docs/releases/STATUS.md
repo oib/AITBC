@@ -1,6 +1,11 @@
 # AITBC Release Status Overview
 
-**Last updated:** 2026-12-04
+**Last updated:** 2026-12-10
+
+> **Annual-release status note (2026-12-10):** the table below is retained
+> as historical development-window accounting. It is not a list of current
+> supported release tags. The current release train is AITBC 2026
+> (`2026.0.0`, tag `v2026.0.0`); legacy tags are retired by the 2026 cutover.
 **Audit report:** [AUDIT.md](../archive/releases/AUDIT.md)
 
 ## Release Status Table
