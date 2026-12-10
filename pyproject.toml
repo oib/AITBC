@@ -87,7 +87,7 @@ python-dateutil = "2.9.0.post0"
 pytz = "2026.2"
 aiofiles = "25.1.0"
 pyyaml = "6.0.3"
-filelock = "4.2.1"
+filelock = "4.4.2"
 # Async Support
 websockets = "14.2"
 # Image Processing (for AI services)
