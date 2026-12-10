@@ -132,6 +132,25 @@ def _int_parseable(value: Any) -> bool:
         return False
 
 
+def _signed_lock_envelope(lock_tx: dict[str, Any]) -> bool:
+    """True when a pre-built lock_tx carries the full signed envelope shape.
+
+    The chain admission verifies the buyer signature over the canonical
+    envelope — type/chain_id/from/to/amount/fee/nonce/payload plus the
+    signature itself (``signature``, or the legacy ``sig`` alias the chain
+    normalizes). An unsigned ``{"type": "ESCROW_LOCK"}`` stub is therefore
+    guaranteed dead exactly like missing nonce material: mempool admission
+    rejects it, but only after the booking has consumed the offer. The
+    market does not verify the signature (the chain stays authoritative);
+    it refuses envelope shapes that cannot even reach verification.
+    """
+    if not (lock_tx.get("signature") or lock_tx.get("sig")):
+        return False
+    if not isinstance(lock_tx.get("payload"), dict):
+        return False
+    return all(lock_tx.get(k) is not None for k in ("from", "to", "amount", "fee", "nonce", "chain_id"))
+
+
 def lock_material_state(booking_data: dict[str, Any]) -> tuple[dict[str, Any], str]:
     """Classify a booking body's lock material as complete/incomplete/absent (#4539).
 
@@ -152,7 +171,7 @@ def lock_material_state(booking_data: dict[str, Any]) -> tuple[dict[str, Any], s
         return {}, "absent"
     lock_tx = material.get("lock_tx")
     if lock_tx is not None:
-        if isinstance(lock_tx, dict) and lock_tx.get("type") == "ESCROW_LOCK":
+        if isinstance(lock_tx, dict) and lock_tx.get("type") == "ESCROW_LOCK" and _signed_lock_envelope(lock_tx):
             return material, "complete"
         return material, "incomplete"
     if material.get("lock_signature"):
@@ -193,6 +212,43 @@ async def _create_escrow(
     except _OPS_ERRORS as e:
         logger.warning("Escrow creation for job %s failed: %s", job_id, e)
         return False, f"escrow create failed: {type(e).__name__}: {e}"
+
+
+async def _apply_escrow_outcome(
+    result: dict[str, Any],
+    buyer: Any,
+    provider: Any,
+    amount: Decimal,
+    lock_material: dict[str, Any],
+    lock_state: str,
+) -> None:
+    """Run the post-commit escrow create and stamp the honest outcome on the result (#4539).
+
+    The create runs synchronously so the response states what actually
+    happened — ``created`` with the chain's contract id, ``lock_failed``
+    with the chain error and no contract-id claim, or ``awaiting_buyer_lock``
+    when the buyer posted no material. A malformed amount/missing bid edge
+    (already belt-and-braces — svc.book_offer validates up front) silently
+    stamps nothing, matching the pre-#4539 shape for that case.
+    """
+    bid_id = result.get("bid_id")
+    if not (bid_id and buyer and provider and amount.is_finite() and amount > 0):
+        return
+    if lock_state != "complete":
+        # Without buyer-signed lock material the escrow create can only fail —
+        # the chain requires a lock_tx/lock_signature only the buyer can
+        # produce. Say so honestly; the buyer completes the escrow by
+        # re-posting the booking keys to the chain escrow create (or a
+        # future market lock endpoint) with lock material.
+        result["escrow_status"] = "awaiting_buyer_lock"
+        return
+    ok, detail = await _create_escrow(bid_id, buyer, provider, amount, lock_material)
+    if ok:
+        result["escrow_status"] = "created"
+        result["escrow_contract_id"] = detail or None
+    else:
+        result["escrow_status"] = "lock_failed"
+        result["escrow_error"] = detail
 
 
 @router.post("/v1/market/offers/{offer_id}/book", dependencies=[Depends(require_market_api_key)])
@@ -270,28 +326,7 @@ async def book_offer(
             amount = Decimal(str(result.get("price") or 0))
         except _OPS_ERRORS:
             amount = Decimal("0")
-        bid_id = result.get("bid_id")
-        if bid_id and buyer and provider and amount.is_finite() and amount > 0:
-            if lock_state == "complete":
-                # #4539: synchronous create — the response states the actual
-                # outcome (created with the contract id, or lock_failed with
-                # the chain's error) instead of the fire-and-forget shape
-                # that claimed a pending contract id whatever happened.
-                ok, detail = await _create_escrow(bid_id, buyer, provider, amount, lock_material)
-                if ok:
-                    result["escrow_status"] = "created"
-                    result["escrow_contract_id"] = detail or None
-                else:
-                    result["escrow_status"] = "lock_failed"
-                    result["escrow_error"] = detail
-            else:
-                # #4539: without buyer-signed lock material the escrow create
-                # can only fail — the chain requires a lock_tx/lock_signature
-                # only the buyer can produce. Say so honestly instead of the
-                # false "pending" claim; the buyer completes the escrow by
-                # re-posting the booking keys to the chain escrow create (or
-                # a future market lock endpoint) with lock material.
-                result["escrow_status"] = "awaiting_buyer_lock"
+        await _apply_escrow_outcome(result, buyer, provider, amount, lock_material, lock_state)
         if key:
             await _get_operations_ledger().complete_async(key, attempt, result)
         return result
