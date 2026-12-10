@@ -5,10 +5,14 @@ Before the fix the fire-and-forget escrow create carried only
 create could only fail with "escrow lock is required" on every booking,
 while the response falsely claimed ``escrow_contract_id: pending``. Now:
 
-- a booking carrying buyer-signed lock material forwards exactly the lock
-  keys to the chain escrow create;
-- a booking without lock material reports ``awaiting_buyer_lock`` instead
-  of the false pending claim.
+- lock material is classified at the boundary BEFORE the booking consumes
+  the offer: partial material (signature without nonce, nonce/fee-only, a
+  non-ESCROW_LOCK lock_tx) is a guaranteed-dead chain input and rejected
+  with a 400 while the offer stays available;
+- complete lock material is created synchronously after the commit and the
+  response states the actual outcome — ``created`` with the contract id, or
+  ``lock_failed`` with the chain error — never a false pending claim;
+- a booking without lock material reports ``awaiting_buyer_lock``.
 """
 
 from __future__ import annotations
@@ -95,7 +99,7 @@ def test_lock_material_extracts_only_lock_keys():
 # --- forwarding ------------------------------------------------------------
 
 
-async def test_create_escrow_bg_forwards_lock_material(monkeypatch):
+async def test_create_escrow_forwards_lock_material(monkeypatch):
     posts = []
 
     class _Client:
@@ -117,12 +121,40 @@ async def test_create_escrow_bg_forwards_lock_material(monkeypatch):
 
     monkeypatch.setattr(offers_router.httpx, "AsyncClient", _Client)
     lock = {"lock_tx": {"type": "ESCROW_LOCK", "amount": 1}, "lock_nonce": 3}
-    await offers_router._create_escrow_bg("bid-1", BUYER, "0xProv", Decimal("0.05"), lock)
+    ok, detail = await offers_router._create_escrow("bid-1", BUYER, "0xProv", Decimal("0.05"), lock)
+    assert ok is True
+    assert detail == "c1"
     assert len(posts) == 1
     payload = posts[0]["json"]
     assert payload["job_id"] == "bid-1"
     assert payload["lock_tx"] == {"type": "ESCROW_LOCK", "amount": 1}
     assert payload["lock_nonce"] == 3
+
+
+async def test_create_escrow_reports_chain_failure(monkeypatch):
+    """A chain rejection reaches the caller as (False, error) — the honest
+    failure the fire-and-forget shape swallowed into the journal."""
+
+    class _Client:
+        def __init__(self, **kw):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *a):
+            return False
+
+        async def post(self, url, json=None, headers=None):
+            resp = Mock()
+            resp.status_code = 400
+            resp.text = "lock_tx type must be ESCROW_LOCK"
+            return resp
+
+    monkeypatch.setattr(offers_router.httpx, "AsyncClient", _Client)
+    ok, detail = await offers_router._create_escrow("bid-1", BUYER, "0xProv", Decimal("0.05"), {"lock_nonce": 1})
+    assert ok is False
+    assert "400" in detail
 
 
 # --- response semantics at the route --------------------------------------
@@ -143,13 +175,12 @@ async def test_booking_without_lock_material_reports_awaiting_buyer_lock(tiered_
     assert body.get("escrow_contract_id") is None
 
 
-async def test_booking_with_lock_material_reports_pending(tiered_keys, monkeypatch):
+async def test_booking_with_complete_lock_material_reports_created(tiered_keys, monkeypatch):
     from fastapi.testclient import TestClient
 
     from market_service.main import app
 
-    # keep the background task from reaching any real chain node
-    monkeypatch.setattr(offers_router, "_create_escrow_bg", AsyncMock())
+    monkeypatch.setattr(offers_router, "_create_escrow", AsyncMock(return_value=(True, "c1")))
 
     offer_id = await _seed_offer()
     with TestClient(app) as client:
@@ -160,8 +191,74 @@ async def test_booking_with_lock_material_reports_pending(tiered_keys, monkeypat
         )
     assert r.status_code == 200, r.text
     body = r.json()
-    assert body["escrow_status"] == "lock_submitted"
-    assert body["escrow_contract_id"] == "(pending — created in background)"
+    assert body["escrow_status"] == "created"
+    assert body["escrow_contract_id"] == "c1"
     # the forwarder received the extracted material
-    args = offers_router._create_escrow_bg.await_args
+    args = offers_router._create_escrow.await_args
     assert args.args[4] == {"lock_tx": {"type": "ESCROW_LOCK"}, "lock_nonce": 1}
+
+
+async def test_booking_reports_lock_failed_when_chain_rejects(tiered_keys, monkeypatch):
+    from fastapi.testclient import TestClient
+
+    from market_service.main import app
+
+    monkeypatch.setattr(
+        offers_router, "_create_escrow", AsyncMock(return_value=(False, "chain escrow create returned 400: bad lock"))
+    )
+
+    offer_id = await _seed_offer()
+    with TestClient(app) as client:
+        r = _book(
+            client,
+            offer_id,
+            {"wallet": BUYER, "duration_hours": 1, "lock_tx": {"type": "ESCROW_LOCK"}, "lock_nonce": 1},
+        )
+    assert r.status_code == 200, r.text
+    body = r.json()
+    # the booking itself committed — but the escrow state is honest: failed,
+    # with the chain's error surfaced, and no contract-id claim at all
+    assert body["escrow_status"] == "lock_failed"
+    assert "400" in body["escrow_error"]
+    assert body.get("escrow_contract_id") is None
+
+
+# --- boundary classification (#4539 respin) -------------------------------
+
+
+@pytest.mark.parametrize(
+    "extra",
+    [
+        {"lock_signature": "sig"},  # signature without the nonce the chain cannot reconstruct
+        {"lock_nonce": 1},  # nonce alone signs nothing
+        {"lock_fee": 360000},  # fee alone signs nothing
+        {"lock_nonce": 1, "lock_fee": 360000},  # nonce+fee without signature
+        {"lock_tx": {"type": "WRONG_TYPE"}},  # guaranteed chain rejection
+        {"lock_tx": "not-an-object"},
+        {"lock_signature": "sig", "lock_nonce": "not-an-int"},
+    ],
+)
+async def test_incomplete_lock_material_rejected_before_booking(tiered_keys, extra):
+    from fastapi.testclient import TestClient
+
+    from market_service.main import app
+
+    offer_id = await _seed_offer()
+    with TestClient(app) as client:
+        r = _book(client, offer_id, {"wallet": BUYER, "duration_hours": 1, **extra})
+        assert r.status_code == 400, (extra, r.text)
+        assert "incomplete escrow lock material" in r.json()["error"]
+        # decisive: the offer was NOT consumed — the caller can correct and retry
+        check = client.get(f"/v1/market/offers/{offer_id}", headers={"X-Api-Key": OP_KEY})
+        assert check.status_code == 200
+        assert check.json()["status"] == "available"
+
+
+def test_lock_material_state_classification():
+    assert offers_router.lock_material_state({"wallet": BUYER})[1] == "absent"
+    assert offers_router.lock_material_state({"lock_tx": {"type": "ESCROW_LOCK"}})[1] == "complete"
+    assert offers_router.lock_material_state({"lock_signature": "sig", "lock_nonce": 7})[1] == "complete"
+    assert offers_router.lock_material_state({"lock_signature": "sig", "lock_nonce": "7", "lock_fee": 5})[1] == "complete"
+    assert offers_router.lock_material_state({"lock_signature": "sig"})[1] == "incomplete"
+    assert offers_router.lock_material_state({"lock_nonce": 1})[1] == "incomplete"
+    assert offers_router.lock_material_state({"lock_signature": "sig", "lock_nonce": "x"})[1] == "incomplete"
