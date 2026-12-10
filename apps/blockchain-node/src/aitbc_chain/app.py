@@ -11,6 +11,13 @@ from pathlib import Path
 from typing import Any
 
 from anyio import to_thread
+from aitbc.network.httpcore_tls_cancel_patch import apply as _apply_tls_cancel_patch
+
+# httpcore#1128: external task cancellation during a TLS handshake leaks
+# the socket without this workaround — the chain node has cancellable
+# handlers/tasks that probe peers over https (#4526). Must run before the
+# first httpx dial in the process.
+_apply_tls_cancel_patch()
 from fastapi import APIRouter, FastAPI, HTTPException, Request, Response
 from aitbc.middleware import (
     LegacyPathRewriteMiddleware,
