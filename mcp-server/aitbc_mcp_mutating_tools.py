@@ -67,7 +67,6 @@ def _submit_ai_job_cli_options(
     acceptance_window: int | None,
     zk_proof_required: bool,
     confidential: bool,
-    auto_reinvest_pct: float | None,
     bond_required: bool,
     min_bond_amount: Decimal | None,
     wait: bool,
@@ -95,7 +94,6 @@ def _submit_ai_job_cli_options(
         {
             "min-reputation": min_reputation,
             "acceptance-window": acceptance_window,
-            "auto-reinvest-pct": auto_reinvest_pct,
             "min-bond-amount": min_bond_amount,
             "timeout": timeout,
         },
@@ -178,10 +176,6 @@ def submit_ai_job(
         bool,
         Field(description="Mark this job as confidential."),
     ] = False,
-    auto_reinvest_pct: Annotated[
-        float | None,
-        Field(description="Percentage of released payment to auto-stake as reinvestment.", ge=0, le=100),
-    ] = None,
     bond_required: Annotated[
         bool,
         Field(description="Require the provider to have an active performance bond."),
@@ -241,7 +235,6 @@ def submit_ai_job(
         acceptance_window=acceptance_window,
         zk_proof_required=zk_proof_required,
         confidential=confidential,
-        auto_reinvest_pct=auto_reinvest_pct,
         bond_required=bond_required,
         min_bond_amount=min_bond_amount,
         wait=wait,

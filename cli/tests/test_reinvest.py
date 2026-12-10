@@ -1,4 +1,4 @@
-"""Unit tests for the aitbc ai submit --auto-reinvest-pct wiring."""
+"""#4534: --auto-reinvest-pct is rejected loudly at submit time."""
 
 from __future__ import annotations
 
@@ -34,7 +34,10 @@ def mock_client():
             yield client
 
 
-def test_ai_submit_with_auto_reinvest_pct(runner, mock_client):
+def test_ai_submit_auto_reinvest_pct_is_rejected(runner, mock_client):
+    """#4534: chain-side AUTO_STAKE emission was retired (v9) and the type is
+    consensus-unsealable — the flag must abort loudly instead of reporting a
+    reinvestment that never happens, and nothing may be submitted."""
     from aitbc_cli.commands.ai import submit
 
     result = runner.invoke(
@@ -55,7 +58,6 @@ def test_ai_submit_with_auto_reinvest_pct(runner, mock_client):
         ],
         obj={"output_format": "table", "api_key": "test-key"},
     )
-    assert result.exit_code == 0, result.output
-    call = mock_client.post.call_args
-    assert call[0][0] == "/v1/jobs"
-    assert call.kwargs["json"]["constraints"]["auto_reinvest_pct"] == 50.0
+    assert result.exit_code != 0, result.output
+    assert "auto-reinvest-pct is not supported" in result.output
+    mock_client.post.assert_not_called()
