@@ -9,6 +9,9 @@ while the response falsely claimed ``escrow_contract_id: pending``. Now:
   the offer: partial material (signature without nonce, nonce/fee-only, a
   non-ESCROW_LOCK lock_tx) is a guaranteed-dead chain input and rejected
   with a 400 while the offer stays available;
+- a pre-built lock_tx is complete only as a FULLY SIGNED envelope
+  (signature/sig + chain_id/from/to/amount/fee/nonce/payload) — an unsigned
+  ``{"type": "ESCROW_LOCK"}`` stub is incomplete like any other partial shape;
 - complete lock material is created synchronously after the commit and the
   response states the actual outcome — ``created`` with the contract id, or
   ``lock_failed`` with the chain error — never a false pending claim;
@@ -75,6 +78,22 @@ async def _seed_offer() -> str:
 
 def _book(client, offer_id: str, body: dict):
     return client.post(f"/v1/market/offers/{offer_id}/book", json=body, headers={"X-Api-Key": OP_KEY})
+
+
+def _signed_envelope(**overrides):
+    env = {
+        "type": "ESCROW_LOCK",
+        "chain_id": "ait-testchain",
+        "from": BUYER,
+        "to": "0x4901B2D95C0dDCbA0A761F95d35dC452844cC296",
+        "amount": 100,
+        "fee": 1,
+        "nonce": 7,
+        "payload": {"action": "escrow_lock", "job_id": "j1"},
+        "signature": "0xdeadbeef",
+    }
+    env.update(overrides)
+    return env
 
 
 # --- extraction -----------------------------------------------------------
@@ -187,7 +206,7 @@ async def test_booking_with_complete_lock_material_reports_created(tiered_keys, 
         r = _book(
             client,
             offer_id,
-            {"wallet": BUYER, "duration_hours": 1, "lock_tx": {"type": "ESCROW_LOCK"}, "lock_nonce": 1},
+            {"wallet": BUYER, "duration_hours": 1, "lock_tx": _signed_envelope(), "lock_nonce": 1},
         )
     assert r.status_code == 200, r.text
     body = r.json()
@@ -195,7 +214,7 @@ async def test_booking_with_complete_lock_material_reports_created(tiered_keys, 
     assert body["escrow_contract_id"] == "c1"
     # the forwarder received the extracted material
     args = offers_router._create_escrow.await_args
-    assert args.args[4] == {"lock_tx": {"type": "ESCROW_LOCK"}, "lock_nonce": 1}
+    assert args.args[4] == {"lock_tx": _signed_envelope(), "lock_nonce": 1}
 
 
 async def test_booking_reports_lock_failed_when_chain_rejects(tiered_keys, monkeypatch):
@@ -212,7 +231,7 @@ async def test_booking_reports_lock_failed_when_chain_rejects(tiered_keys, monke
         r = _book(
             client,
             offer_id,
-            {"wallet": BUYER, "duration_hours": 1, "lock_tx": {"type": "ESCROW_LOCK"}, "lock_nonce": 1},
+            {"wallet": BUYER, "duration_hours": 1, "lock_tx": _signed_envelope(), "lock_nonce": 1},
         )
     assert r.status_code == 200, r.text
     body = r.json()
@@ -235,7 +254,17 @@ async def test_booking_reports_lock_failed_when_chain_rejects(tiered_keys, monke
         {"lock_nonce": 1, "lock_fee": 360000},  # nonce+fee without signature
         {"lock_tx": {"type": "WRONG_TYPE"}},  # guaranteed chain rejection
         {"lock_tx": "not-an-object"},
+        {"lock_tx": {"type": "ESCROW_LOCK"}},  # unsigned stub — guaranteed dead at admission
         {"lock_signature": "sig", "lock_nonce": "not-an-int"},
+    ]
+    + [
+        # each missing canonical envelope key is guaranteed dead at admission
+        {"lock_tx": _signed_envelope(**{k: None})}
+        for k in ("from", "to", "amount", "fee", "nonce", "chain_id", "payload", "signature")
+    ]
+    + [
+        {"lock_tx": _signed_envelope(signature="", sig="")},  # empty signature counts as unsigned
+        {"lock_tx": _signed_envelope(payload="not-a-dict")},
     ],
 )
 async def test_incomplete_lock_material_rejected_before_booking(tiered_keys, extra):
@@ -256,9 +285,17 @@ async def test_incomplete_lock_material_rejected_before_booking(tiered_keys, ext
 
 def test_lock_material_state_classification():
     assert offers_router.lock_material_state({"wallet": BUYER})[1] == "absent"
-    assert offers_router.lock_material_state({"lock_tx": {"type": "ESCROW_LOCK"}})[1] == "complete"
+    assert offers_router.lock_material_state({"lock_tx": _signed_envelope()})[1] == "complete"
+    # the legacy sig alias the chain normalizes counts as signed
+    env = _signed_envelope()
+    env["sig"] = env.pop("signature")
+    assert offers_router.lock_material_state({"lock_tx": env})[1] == "complete"
     assert offers_router.lock_material_state({"lock_signature": "sig", "lock_nonce": 7})[1] == "complete"
     assert offers_router.lock_material_state({"lock_signature": "sig", "lock_nonce": "7", "lock_fee": 5})[1] == "complete"
     assert offers_router.lock_material_state({"lock_signature": "sig"})[1] == "incomplete"
     assert offers_router.lock_material_state({"lock_nonce": 1})[1] == "incomplete"
     assert offers_router.lock_material_state({"lock_signature": "sig", "lock_nonce": "x"})[1] == "incomplete"
+    # the Validator's bounce case: unsigned/partial envelopes are incomplete
+    assert offers_router.lock_material_state({"lock_tx": {"type": "ESCROW_LOCK"}})[1] == "incomplete"
+    assert offers_router.lock_material_state({"lock_tx": _signed_envelope(signature=None, sig=None)})[1] == "incomplete"
+    assert offers_router.lock_material_state({"lock_tx": _signed_envelope(nonce=None)})[1] == "incomplete"
