@@ -12,6 +12,10 @@ from typing import Any
 import httpx
 
 from aitbc.aitbc_logging import get_logger
+from aitbc.network.httpcore_tls_cancel_patch import apply as _apply_tls_cancel_patch
+
+# httpcore#1128 workaround: must precede the first TLS dial in the process.
+_apply_tls_cancel_patch()
 
 logger = get_logger(__name__)
 
