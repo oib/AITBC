@@ -64,5 +64,10 @@ RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
 SystemCallFilter=@system-service
 ProtectSystem=strict
 ReadWritePaths=/var/lib/aitbc /var/log/aitbc /run/aitbc
+# CPU runaway backstop (#4527): single-worker asyncio service, never needs
+# 2 full cores in practice — a busy-loop is contained instead of saturating
+# the multi-tenant VPS. Memory caps stay as incident-tuned.
+CPUQuota=200%
+
 [Install]
 WantedBy=multi-user.target

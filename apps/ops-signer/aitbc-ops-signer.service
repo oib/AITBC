@@ -74,5 +74,14 @@ InaccessiblePaths=/var/lib/aitbc/data
 # not a choice; the rest of this set still applies there. See the
 # runbook's Host notes.
 
+# Resource-control policy (#4527): class S — observed fleet RSS max 11M; caps make
+# a leak time-boxed instead of host-fatal.
+MemoryHigh=192M
+MemoryMax=256M
+CPUQuota=50%
+# fd limits deliberately untouched: the systemd default soft=1024 is a
+# load-bearing leak canary (#4515/#4526 were time-boxed by it) — do not
+# raise without leak-rate monitoring in place.
+
 [Install]
 WantedBy=multi-user.target

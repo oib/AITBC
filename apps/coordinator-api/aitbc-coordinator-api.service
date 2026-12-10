@@ -75,5 +75,10 @@ ReadWritePaths=/var/lib/aitbc /var/log/aitbc /run/aitbc
 # Note: WatchdogSec disabled - requires application-level sd_notify support
 # Re-enable after adding watchdog notification to FastAPI lifespan
 
+# CPU runaway backstop (#4527): single-worker asyncio service, never needs
+# 2 full cores in practice — a busy-loop is contained instead of saturating
+# the multi-tenant VPS. Memory caps stay as incident-tuned.
+CPUQuota=200%
+
 [Install]
 WantedBy=multi-user.target
