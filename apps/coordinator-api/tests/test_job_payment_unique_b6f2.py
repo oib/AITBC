@@ -7,6 +7,7 @@ from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 
 import pytest
+from sqlalchemy import text
 from sqlalchemy.exc import IntegrityError
 from sqlmodel import Session, select
 
@@ -24,6 +25,8 @@ NODE_WALLET = "0x02B8cC0D4f4d84e5D0a4a4c9a9D04A9C7Dd3Ef01"
 @pytest.fixture
 def payment_session(db_engine, monkeypatch) -> Session:
     monkeypatch.setenv("NODE_WALLET_ADDRESS", NODE_WALLET)
+    with db_engine.begin() as conn:
+        conn.execute(text("CREATE UNIQUE INDEX IF NOT EXISTS uq_job_payments_job_id ON job_payments (job_id)"))
     with Session(db_engine) as session:
         yield session
 
