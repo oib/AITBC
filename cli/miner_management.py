@@ -552,13 +552,63 @@ def create_market_offer(
     capacity: int = 1,
     region: str | None = None,
 ) -> dict | None:
-    """Create market offer"""
+    """Create market offer.
+
+    #4540: this used to POST ``{miner_id, price, capacity, region}`` to the
+    coordinator-api's ``/v1/market/offers`` — a route that does not exist
+    there (405), and even posted direct to the market the unsigned shape
+    can only 403: the create gate (#2611) requires a provider wallet
+    signature. The write belongs at the market service
+    (``MARKET_SERVICE_URL``) and signs with the provider's secp256k1 wallet
+    key from ``AITBC_PROVIDER_PRIVATE_KEY``; the chain comes from
+    ``AITBC_CHAIN_ID``/``CHAIN_ID``. ``miner_id`` rides in attributes for
+    correlation — the offer's provider is the key's wallet.
+    """
+    provider_key = os.getenv("AITBC_PROVIDER_PRIVATE_KEY", "")
+    if not provider_key:
+        return {
+            "action": "market_create",
+            "status": "❌ Offer creation refused",
+            "error": "the market signs every offer create with the provider wallet (#2611) — set "
+            "AITBC_PROVIDER_PRIVATE_KEY to the provider wallet key (and AITBC_CHAIN_ID/CHAIN_ID); "
+            "posting unsigned or to the coordinator-api can never work (#4540)",
+        }
+    chain_id = os.getenv("AITBC_CHAIN_ID") or os.getenv("CHAIN_ID") or ""
+    if not chain_id:
+        return {
+            "action": "market_create",
+            "status": "❌ Offer creation refused",
+            "error": "AITBC_CHAIN_ID/CHAIN_ID is required — the market verifies the signature's chain field",
+        }
     try:
-        admin_headers = {"X-Api-Key": _admin_api_key(api_key)}
+        from aitbc.crypto.crypto import derive_ethereum_address, sign_transaction_data
+        from aitbc.crypto.signature_recovery import canonical_address
+        from aitbc.market.job_request_signature import jobs_request_message
+        from aitbc.market.offer_registration import offer_body_hash
 
-        payload = {"miner_id": miner_id, "price": str(price), "capacity": capacity, "region": region}
+        market_url = os.getenv("MARKET_SERVICE_URL", "http://127.0.0.1:8102")
+        provider = canonical_address(derive_ethereum_address(provider_key))
+        payload: dict[str, Any] = {
+            "provider": provider,
+            "capacity": capacity,
+            "price": str(price),
+            "price_per_hour": str(price),
+            "region": region,
+            "attributes": {"miner_id": miner_id},
+        }
+        issued = int(time.time())
+        body = dict(payload)
+        body.update({"signer_address": provider, "chain_id": chain_id, "issued_at": issued})
+        binding = {"offer_id": "", "provider": provider, "offer_hash": offer_body_hash(body)}
+        body["signature"] = sign_transaction_data(
+            jobs_request_message(provider, chain_id, issued, "/v1/market/offers", binding=binding), provider_key
+        )
 
-        response = requests.post(f"{coordinator_url}/v1/market/offers", headers=admin_headers, json=payload, timeout=30)
+        # The market authenticates with its own service key, not the
+        # coordinator-api miner/admin credential.
+        market_headers = {"X-Api-Key": os.getenv("MARKET_API_KEY") or api_key}
+
+        response = requests.post(f"{market_url}/v1/market/offers", headers=market_headers, json=body, timeout=30)
 
         if response.status_code == 200:
             return {

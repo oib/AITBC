@@ -20,7 +20,16 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 from aitbc_agent.compute_provider import ComputeProvider, ResourceOffer  # noqa: E402
 
 
+# #4540: market writes sign with the provider wallet — the suite's default
+# provider carries throwaway key material so the plumbing tests exercise the
+# signed shape rather than the loud refusal.
+_TEST_WALLET_KEY = "0x" + "11" * 32
+_TEST_CHAIN_ID = "ait-testchain"
+
+
 def _provider(**kwargs) -> ComputeProvider:
+    kwargs.setdefault("provider_private_key", _TEST_WALLET_KEY)
+    kwargs.setdefault("chain_id", _TEST_CHAIN_ID)
     return ComputeProvider.create_provider(
         name="prov",
         capabilities={"compute_type": "gpu", "gpu_memory": 80, "max_concurrent_jobs": 2},
@@ -75,15 +84,27 @@ class TestOfferSubmission:
         assert args[0] == "/v1/market/offers"
         # Payload speaks the MarketOffer schema, not the old invented keys.
         body = kwargs["json"]
-        assert body["provider"] == offer.provider_id
+        # #4540: provider is the signing wallet, the agent uuid rides in attributes.
+        assert body["provider"] == body["signer_address"]
+        assert body["attributes"]["provider_id"] == offer.provider_id
         assert body["capacity"] == 3
         assert body["price"] == "2.5"
         assert body["attributes"]["compute_type"] == "gpu"
-        assert set(body) == {"provider", "capacity", "price", "price_per_hour", "attributes"}
+        assert set(body) == {
+            "provider",
+            "capacity",
+            "price",
+            "price_per_hour",
+            "attributes",
+            "signer_address",
+            "chain_id",
+            "issued_at",
+            "signature",
+        }
 
     def test_offer_payload_has_no_invented_top_level_keys(self):
         provider = _provider()
-        body = provider._offer_payload(_offer())
+        body = provider._offer_payload(_offer(), "0x0000000000000000000000000000000000000001")
         for invented in ("compute_type", "gpu_memory", "supported_models", "availability_schedule", "quality_guarantee"):
             assert invented not in body
 
