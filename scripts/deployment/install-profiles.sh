@@ -114,7 +114,18 @@ fi
 # very toolchain doing the installing -- update.sh upgrades pip, then this
 # would pin it straight back. The toolchain floats; the lockfile pins libs.
 TOOLCHAIN_FILTER='^(pip|setuptools|wheel)[[:space:]]*(==|[<>=!~])'
-grep -vE "$TOOLCHAIN_FILTER" "$REQ_FILE" > "$REQ_FILE.filtered"
+# aitbc-shared declares the real repo-root `aitbc` dependency. Poetry export
+# never emits the root project itself, so add it as an editable candidate in
+# the same pip resolver run; without this a fresh venv has no candidate for
+# `aitbc>=0.30.0` and resolution fails atomically (#4542). Use the absolute
+# repo path here: this generated file lives under .requirements/, while `-e .`
+# would depend on pip's caller-cwd relative-path behaviour. The root's own
+# metadata references path deps as ordinary direct URLs, so strip pip's
+# editable marker from those lines too — editable and non-editable direct
+# requirements for the same package conflict in one resolver run.
+{ printf '%s\n' "-e $REPO_ROOT"
+  grep -vE "$TOOLCHAIN_FILTER" "$REQ_FILE" \
+    | sed "s|-e file://$REPO_ROOT/|$REPO_ROOT/|g"; } > "$REQ_FILE.filtered"
 pip install -r "$REQ_FILE.filtered" || {
     error "pip install -r '$REQ_FILE' failed"
 }

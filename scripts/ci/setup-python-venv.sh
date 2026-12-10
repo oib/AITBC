@@ -392,6 +392,14 @@ source "$VENV_DIR/bin/activate"
 # interpreter stays pinned to $VENV_DIR even if a shebang slipped through the
 # repair above (a bare `pip` could still execute a foreign interpreter).
 failed=()
+# requirements.txt now installs the repo root editable too. Like the
+# packages/py editables below, that cached install points at the original
+# workspace until it is rewritten for this checkout.
+if [ -f "$REPO_DIR/pyproject.toml" ]; then
+    if ! "$VENV_DIR/bin/python" -m pip install -q --force-reinstall --no-deps -e "$REPO_DIR" >/dev/null 2>&1; then
+        failed+=("$REPO_DIR")
+    fi
+fi
 for pkg_dir in "$REPO_DIR/packages/aitbc-shared" "$REPO_DIR"/packages/py/*; do
     if [ -d "$pkg_dir" ] && [ -f "$pkg_dir/pyproject.toml" ]; then
         if ! "$VENV_DIR/bin/python" -m pip install -q --force-reinstall --no-deps -e "$pkg_dir" >/dev/null 2>&1; then

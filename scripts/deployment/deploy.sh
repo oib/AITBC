@@ -205,16 +205,15 @@ install_python_dependencies() {
         fi
     fi
 
-    # Install repo-local packages and CLI so imports resolve
-    for pkg_dir in "$REPO_ROOT/packages/aitbc-shared" "$REPO_ROOT/packages/py/"*; do
-        if [[ -d "$pkg_dir" ]] && [[ -f "$pkg_dir/pyproject.toml" ]]; then
-            if pip install -q -e "$pkg_dir" >/dev/null 2>&1; then
-                log "Installed $(basename "$pkg_dir")"
-            else
-                warning "Failed to install $(basename "$pkg_dir")"
-            fi
-        fi
-    done
+    # Reinstall the root and repo-local packages editable in one dependency-free
+    # invocation. The requirements/profile install above owns external deps; a
+    # resolving editable reinstall conflicts with the root's non-editable
+    # direct references to the same local path packages (#4542).
+    if [[ -x "$REPO_ROOT/scripts/utils/install-path-packages.sh" ]]; then
+        "$REPO_ROOT/scripts/utils/install-path-packages.sh" "$VENV_DIR" || warning "Failed to install repo-local path packages"
+    else
+        warning "install-path-packages.sh not found; repo-local packages not refreshed"
+    fi
 
     if [[ -d "$REPO_ROOT/cli" ]]; then
         cd "$REPO_ROOT/cli"
