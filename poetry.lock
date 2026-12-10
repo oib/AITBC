@@ -3516,7 +3516,6 @@ files = [
     {file = "jinja2-3.1.6-py3-none-any.whl", hash = "sha256:85ece4451f492d0c13c5dd7c13a64681a86afae63a5f347908daf103ce6d2f67"},
     {file = "jinja2-3.1.6.tar.gz", hash = "sha256:0137fb05990d35f1275a587e9aee6d56da821fc83491a0fb838183be43f66d6d"},
 ]
-markers = {main = "extra == \"ml\""}
 
 [package.dependencies]
 MarkupSafe = ">=2.0"
@@ -9203,4 +9202,4 @@ whisper = ["av", "ctranslate2", "faster-whisper", "huggingface-hub", "onnxruntim
 [metadata]
 lock-version = "2.1"
 python-versions = "==3.13.5"
-content-hash = "cbb280737970e4b88acc301214b4e7236131cd6a6eed44ff26d54cb4df811257"
+content-hash = "0531bc04a4170382ba86d37e802c93e4b5ac4d9ed3842b5b16413f10cd4a3ba1"
