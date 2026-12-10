@@ -216,6 +216,7 @@ class _MemoryRateLimiter:
     @staticmethod
     def make(**role_limits: dict[str, int]) -> RateLimiter:
         rl = RateLimiter(redis_url="redis://127.0.0.1:1/0")
+        rl._redis_connect_attempted = True
         rl.redis_client = None
         if role_limits:
             rl.limits.update(role_limits)

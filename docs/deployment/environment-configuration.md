@@ -180,7 +180,7 @@ GOSSIP_BACKEND=websocket
 
 | Variable | Required | Default | Description |
 |----------|----------|---------|-------------|
-| `REDIS_URL` | Yes | - | Redis connection URL |
+| `REDIS_URL` | Yes | - | Redis connection URL (see [Redis fleet layout](redis-fleet.md) for default DB indexes and key prefixes) |
 | `gossip_backend` | No | `memory` (code default in `config.py:346`) | Gossip backend type |
 | `gossip_broadcast_url` | Yes | - | Redis URL for gossip broadcast |
 
@@ -486,7 +486,7 @@ Cluster-wide backend secrets also live in this file:
 
 | Variable | Required | Default | Description |
 |----------|----------|---------|-------------|
-| `REDIS_URL` | If using Redis | - | Full `redis://` or `rediss://` URL including credentials. |
+| `REDIS_URL` | If using Redis | - | Full `redis://` or `rediss://` URL including credentials. Per-service DB indexes: [Redis fleet layout](redis-fleet.md). |
 | `GOSSIP_BROADCAST_URL` | If using Redis gossip | - | `redis://` URL used by the hub's gossip broker. |
 
 ### Example blockchain-secrets.env

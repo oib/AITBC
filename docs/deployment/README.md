@@ -10,6 +10,7 @@ This directory contains production deployment guides and procedures for the AITB
 - [Multi Server](multi-server.md) - Multi-server deployment
 - [Staging Environment](../archive/deployment/STAGING.md) - Staging environment setup and management
 - [Configuration](configuration.md) - Environment configuration
+- [Redis fleet layout](redis-fleet.md) - logical DB indexes, key prefixes, and gossip channels
 - [Script environment variables](script-environment.md) - the `AITBC_*` variables the operational scripts read
 - [SSL/TLS Configuration](../security/ssl-tls-configuration.md) - SSL/TLS configuration
 - [Health Checks](health-checks.md) - Service health monitoring
