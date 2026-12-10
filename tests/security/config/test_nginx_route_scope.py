@@ -240,6 +240,29 @@ def test_key_injected_locations_precede_catchalls(nginx_conf: str) -> None:
     assert injected_ex < generic_ex, "key-injected /exchange/ bridge location must precede the generic exchange block"
 
 
+# ── #4537: public coordinator market surface is exactly gpu/list ───────
+
+
+def test_market_coordinator_family_regex_not_reintroduced(nginx_conf: str) -> None:
+    """#1184 removed the broad coordinator market regex from the public
+    perimeter; #2155 needed only ``/v1/market/gpu/list``. Restoring the
+    whole family again re-exposes per-booking ``/v1/market/orders`` rows
+    and the other coordinator duplicate surfaces (#4537)."""
+    assert not re.search(
+        r"location\s+~\s+\^/v1/market/\(gpu\|providers\|bonds\|miner-offers\|native-energy\|orders\|pricing\|sync-offers\)",
+        nginx_conf,
+    ), "broad coordinator market family regex reintroduced (#4537)"
+
+
+def test_market_gpu_list_is_the_only_coordinator_exact(nginx_conf: str) -> None:
+    body = _location_body_at(nginx_conf, r"location = /v1/market/gpu/list")
+    assert "proxy_pass http://coordinator_api;" in body
+    for path in ("offers", "plugins", "orders"):
+        assert not re.search(rf"location\s+=\s+/v1/market/{path}\s*\{{", nginx_conf), (
+            f"coordinator exact /v1/market/{path} location present — the public marketplace split is widened again (#4537)"
+        )
+
+
 # ── #1875 F5/F6: public mutating surfaces get edge rate limits; the
 # agent-coordinator /v1/metrics* family leaves the public regex ─────────
 
@@ -284,9 +307,7 @@ def test_public_rate_limit_zones_declared(nginx_conf: str) -> None:
         r"location /v1/reputation/",
         r"location /v1/exchange/",
         r"location /v1/exchange/history",
-        r"location ~ \^/v1/market/\(gpu\|providers\|bonds\|miner-offers\|native-energy\|orders\|pricing\|sync-offers\)\(/\|\$\)",
-        r"location = /v1/market/offers",
-        r"location = /v1/market/plugins",
+        r"location = /v1/market/gpu/list",
         r"location /v1/market/",
         r"location ~ \^/v1/bridge/\(settlements\|float\|sell/\(config-status\|quote\|list\)\)/\?\$",
         r"location ~ \^/v1/bridge/ ",
