@@ -214,6 +214,7 @@ def test_run_ollama_never_releases_buyer_side(monkeypatch):
     monkeypatch.setattr(esc_mod, "_get_blockchain_rpc_url", lambda config: "http://127.0.0.1:8202")
     monkeypatch.setattr(esc_mod, "_escrow_create", lambda *a, **kw: "contract-1")
     monkeypatch.setattr(jobs_mod, "_escrow_create", lambda *a, **kw: "contract-1")
+    monkeypatch.setattr(jobs_mod, "_wait_for_escrow_lock_sealed", lambda *a, **kw: True)
     monkeypatch.setattr(jobs_mod, "get_chain_id", lambda: "bc-2")
     monkeypatch.setattr(jobs_mod, "get_config", _config)
     monkeypatch.setattr(urllib.request, "urlopen", lambda req, timeout=0: _FakeResp())

@@ -72,6 +72,9 @@ def escrow_spy(monkeypatch: pytest.MonkeyPatch) -> tuple[list[Any], list[tuple[s
         return "contract-1"
 
     monkeypatch.setattr(jobs_mod, "_escrow_create", _create)
+    monkeypatch.setattr(jobs_mod, "_wait_for_escrow_lock_sealed", lambda *a, **kw: True)
+    monkeypatch.setattr(jobs_mod, "_refund_registered_market_job", lambda *a, **kw: False)
+    monkeypatch.setattr(jobs_mod, "_paid_shop_headers", lambda *a, **kw: {})
 
     def _refund(ctx: Any, job_id: str, reason: str) -> dict[str, Any]:
         refunds.append((job_id, reason, "ok"))

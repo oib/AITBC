@@ -2,6 +2,7 @@
 Escrow subgroup and escrow-related helpers
 """
 
+import json
 import re
 import time
 from decimal import Decimal, InvalidOperation
@@ -248,6 +249,60 @@ def _resolve_release_amount(config, job_id: str, amount: Any) -> tuple[str | Non
 _SEAL_WAIT_DEFAULT = 5.0
 _SEAL_WAIT_CAP = 10.0
 _SEAL_WAIT_TOTAL = 24.0
+
+
+# Paid shop calls authorize against the market service's chain view. That
+# view learns an ESCROW_LOCK only once the transaction seals and replays;
+# the create response merely means the signed lock was accepted locally or
+# relayed. Live hub seals have taken minutes, while the fresh-mesh replay
+# still needed one or two 10s blocks, so the pre-upload wait budget must
+# cover the slow fleet case rather than the refund retry's ~30s budget.
+_ESCROW_LOCK_SEAL_POLL = 5.0
+_ESCROW_LOCK_SEAL_WAIT_TOTAL = 240.0
+
+
+def _sealed_escrow_lock_visible(config, job_id: str) -> bool:
+    """True when a sealed ESCROW_LOCK naming ``job_id`` is visible.
+
+    Query the hub first because the market service verifies shop tokens in
+    its own chain context; the local node is the fallback for deployments
+    where the hub query cannot be made. ``/rpc/transactions`` is the sealed
+    transaction index — mempool admission deliberately does not count.
+    """
+    params = {"transaction_type": "ESCROW_LOCK", "job_id": job_id, "limit": 5}
+    for base in dict.fromkeys(b for b in (_hub_base_url(config), _get_blockchain_rpc_url(config)) if b):
+        try:
+            rows = _get_rpc_client(config, base, timeout=10).get_json("/rpc/transactions", params=params)
+        except _ESCROW_CLI_ERRORS:
+            logger.debug("sealed ESCROW_LOCK probe failed on %s", base, exc_info=True)
+            continue
+        if not isinstance(rows, list):
+            continue
+        for tx in rows:
+            if not isinstance(tx, dict):
+                continue
+            payload = tx.get("payload") or {}
+            if isinstance(payload, str):
+                try:
+                    payload = json.loads(payload)
+                except ValueError:
+                    payload = {}
+            if isinstance(payload, dict) and payload.get("job_id") == job_id:
+                return True
+    return False
+
+
+def _wait_for_escrow_lock_sealed(config, job_id: str) -> bool:
+    """Wait until the sealed-lock index can prove this escrow to the shop gate."""
+    deadline = time.monotonic() + _ESCROW_LOCK_SEAL_WAIT_TOTAL
+    while True:
+        if _sealed_escrow_lock_visible(config, job_id):
+            info(f"Escrow lock sealed for job {job_id}")
+            return True
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            return False
+        time.sleep(min(_ESCROW_LOCK_SEAL_POLL, remaining))
 
 
 def _http_response_header(exc: BaseException, name: str) -> str | None:

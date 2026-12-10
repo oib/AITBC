@@ -7,6 +7,7 @@ import json
 import os
 import secrets
 import subprocess
+import time
 import urllib.request
 from datetime import datetime
 from decimal import Decimal, InvalidOperation
@@ -19,11 +20,12 @@ from aitbc.config.hub import normalize_hub_base
 from aitbc.exceptions import AITBCError
 from aitbc.crypto.crypto import sign_transaction_data
 from aitbc.crypto.signature_recovery import canonical_address
+from aitbc.market.job_request_signature import jobs_request_message
 from aitbc.network.client import add_trusted_api_key_host
 from aitbc.utils.units import DEFAULT_TX_FEE_UNITS
 
 from ...config import _resolve_market_api_key, get_config
-from ...utils import OUTPUT_FORMAT_OPTION, error, info, output, resolve_output_format, warning
+from ...utils import OUTPUT_FORMAT_OPTION, error, info, output, resolve_output_format, success, warning
 from ...utils.http_client import AITBCHTTPClient, auth_client_kwargs, get_logger, http_error_detail, http_response_status
 
 # Initialize logger
@@ -77,7 +79,7 @@ _REFUND_ERRORS = _JOBS_ERRORS + (click.Abort, click.ClickException)
 from ...utils.error_handling import CLIError, abort
 from ._group import market
 from . import get_chain_id, get_market_wallet, get_next_nonce
-from .escrow import _escrow_create, refund_escrow
+from .escrow import _escrow_create, _post_escrow_rpc, _wait_for_escrow_lock_sealed, refund_escrow
 
 
 def _refund_orphaned_escrow(ctx: click.Context, job_id: str, contract_id: str | None) -> None:
@@ -85,9 +87,10 @@ def _refund_orphaned_escrow(ctx: click.Context, job_id: str, contract_id: str | 
 
     HERMES-ESCROW-SIGKILL-1 (#1767): a SIGKILL'd provider child (or a killed
     service/CLI) fails the request after ``_escrow_create`` already locked
-    funds on-chain. These ``sw_job_*`` escrows have no market/coordinator job
-    row, so no sweeper ever sees them — without an inline refund the escrow
-    stays locked until the 30-day contract expiry (which nothing invokes).
+    funds on-chain. The paid-shop runners register a market job for their
+    gate token before locking, so the market-cancel path is the authoritative
+    pre-execution recovery; without it the escrow can sit behind the
+    coordinator relay's live-hire window.
 
     ``refund_escrow`` raises ``click.Abort`` on failure; swallow it here — the
     caller re-raises the original error and this only adds a warning with the
@@ -96,12 +99,78 @@ def _refund_orphaned_escrow(ctx: click.Context, job_id: str, contract_id: str | 
     if not contract_id:
         return
     try:
+        if _refund_registered_market_job(ctx, job_id, reason="job_failed"):
+            return
         refund_escrow(ctx, job_id, reason="job_failed")
     except _REFUND_ERRORS:
         warning(
             f"Escrow refund failed for job {job_id} — the escrow stays locked; "
-            f"retry manually with `aitbc market escrow refund --job-id {job_id} --reason job_failed`"
+            f"recover a pre-execution job with `aitbc market cancel --job-id {job_id}`"
         )
+
+
+def _refund_registered_market_job(ctx: click.Context, job_id: str, reason: str) -> bool:
+    """Cancel a registered pre-execution market job and refund its escrow.
+
+    ``market escrow refund`` goes through the coordinator relay, whose live
+    hire window correctly refuses ``job_failed`` refunds for these freshly
+    locked jobs. The market-cancel path is the intended pre-execution
+    recovery: it records the cancellation first and then refunds the lock
+    through the chain RPC. Returns False only when the market job itself
+    cannot be cancelled/found, so the caller can keep its legacy fallback.
+    """
+    from ..ipfs import _hub_market_client
+    from ._signing import signed_job_request_fields
+
+    payload: dict[str, Any] = {"reason": reason}
+    try:
+        wallet_address, private_key, _ = get_market_wallet(ctx, require_private_key=False)
+        chain_id = get_chain_id()
+        if private_key and wallet_address and chain_id:
+            issued_at = int(time.time())
+            route = f"/v1/market/jobs/{job_id}/cancel"
+            payload.update(
+                {
+                    "signer_address": wallet_address,
+                    "chain_id": chain_id,
+                    "issued_at": issued_at,
+                    "signature": sign_transaction_data(
+                        jobs_request_message(wallet_address, chain_id, issued_at, route), private_key
+                    ),
+                }
+            )
+    except _JOBS_ERRORS as e:
+        warning(f"Could not sign market cancel request for orphan refund: {e}")
+
+    client = _hub_market_client(api_key=_market_api_key(ctx))
+    result = cast(Any, client.post(f"/v1/market/jobs/{job_id}/cancel", json=payload))
+    if not isinstance(result, dict):
+        return False
+    if result.get("error"):
+        return False
+
+    payload_obj = result.get("payload")
+    cancel_payload = payload_obj if isinstance(payload_obj, dict) else {}
+    escrow_key = str(cancel_payload.get("escrow_job_id") or job_id)
+    refund_result, failures = _post_escrow_rpc(
+        get_config(), f"/rpc/escrow/{escrow_key}/refund", {"reason": reason}, timeout=20, retry_seal=True
+    )
+    if refund_result is None:
+        raise CLIError(f"market job cancelled but escrow refund failed: {'; '.join(failures)}")
+    tx_hash = refund_result.get("tx_hash") or refund_result.get("refund_tx_hash")
+    if tx_hash:
+        refund_payload: dict[str, Any] = {
+            "tx_hash": tx_hash,
+            "refunded_amount": refund_result.get("refunded_amount"),
+            "reason": reason,
+        }
+        refund_payload.update(signed_job_request_fields(ctx, f"/v1/market/jobs/{job_id}/refund"))
+        try:
+            client.post(f"/v1/market/jobs/{job_id}/refund", json=refund_payload)
+        except _JOBS_ERRORS as e:
+            warning(f"Could not sync market refund state for job {job_id}: {e}")
+    success(f"Cancelled pre-execution market job {job_id} and refunded its escrow")
+    return True
 
 
 def _provider_billing_decimal(ctx: click.Context, job_id: str, contract_id: str | None, value: Any, field: str) -> Decimal:
@@ -640,6 +709,15 @@ def _track_coordinator_job(
         return None
 
 
+def _require_sealed_escrow_lock(ctx: click.Context, config: Any, job_id: str, contract_id: str | None) -> None:
+    """Refuse to call a paid shop before its ESCROW_LOCK is visible as sealed."""
+    if _wait_for_escrow_lock_sealed(config, job_id):
+        return
+    _refund_orphaned_escrow(ctx, job_id, contract_id)
+    error(f"Escrow lock for job {job_id} did not seal in time; the paid shop call was not attempted")
+    raise click.Abort()
+
+
 def _run_ollama(
     ctx: click.Context,
     offer: dict[str, Any],
@@ -699,6 +777,7 @@ def _run_ollama(
         buyer_agent_id=buyer_agent_id,
         provider_agent_id=provider_agent_id,
     )
+    _require_sealed_escrow_lock(ctx, config, job_id, contract_id)
 
     # Run inference via Ollama
     payload = json.dumps({"model": model, "prompt": prompt, "stream": False, "options": {"num_predict": max_tokens}}).encode()
@@ -989,6 +1068,7 @@ def _run_whisper(
         buyer_agent_id=buyer_agent_id,
         provider_agent_id=provider_agent_id,
     )
+    _require_sealed_escrow_lock(ctx, config, job_id, contract_id)
 
     # Submit audio to Whisper service
     info("Sending audio to Whisper service...")
@@ -1116,6 +1196,7 @@ def _run_ffmpeg(
         buyer_agent_id=buyer_agent_id,
         provider_agent_id=provider_agent_id,
     )
+    _require_sealed_escrow_lock(ctx, config, job_id, contract_id)
 
     # Submit video to FFmpeg service
     info("Sending video to FFmpeg service...")
@@ -1339,6 +1420,7 @@ def _run_hermes(
         buyer_agent_id=buyer_agent_id,
         provider_agent_id=provider_agent_id,
     )
+    _require_sealed_escrow_lock(ctx, config, job_id, contract_id)
 
     _trust_hired_offer_host(hermes_base)
 

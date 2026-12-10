@@ -84,6 +84,8 @@ def _run_hermes_full(monkeypatch, reported: float) -> None:
     monkeypatch.setattr(jobs_mod, "get_config", _config)
     monkeypatch.setattr(jobs_mod, "get_chain_id", lambda: "bc-2")
     monkeypatch.setattr(jobs_mod, "_escrow_create", lambda *a, **kw: "contract-1")
+    monkeypatch.setattr(jobs_mod, "_wait_for_escrow_lock_sealed", lambda *a, **kw: True)
+    monkeypatch.setattr(jobs_mod, "_paid_shop_headers", lambda *a, **kw: {})
     monkeypatch.setattr(jobs_mod, "AITBCHTTPClient", _Client)
     monkeypatch.setattr(jobs_mod, "_record_job_on_chain", lambda *a, **kw: None)
     monkeypatch.setattr(jobs_mod, "_track_coordinator_job", lambda *a, **kw: None)
