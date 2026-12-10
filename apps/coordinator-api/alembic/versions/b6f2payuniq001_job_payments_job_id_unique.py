@@ -6,7 +6,7 @@ Create Date: 2026-12-10
 
 Nov 2025 duplicate pairs were displaced-sibling bookkeeping (F1 pruned
 metadata); this migration deletes extra rows per job, keeping
-``jobs.payment_id`` when set (same keeper rule as ``OrphanPaymentPruner``),
+``job.payment_id`` when set (same keeper rule as ``OrphanPaymentPruner``),
 then enforces ``UNIQUE(job_id)`` so concurrent ``create_payment`` racers fail
 at the DB instead of leaving siblings.
 """
@@ -67,7 +67,7 @@ def upgrade() -> None:
                                            jp.id ASC
                                    ) AS rn
                             FROM job_payments jp
-                            LEFT JOIN jobs j ON j.id = jp.job_id
+                            LEFT JOIN job j ON j.id = jp.job_id
                         ) AS ranked
                         WHERE rn = 1
                     )
@@ -81,13 +81,13 @@ def upgrade() -> None:
                 """
                 DELETE FROM job_payments AS victim
                 USING job_payments AS keeper
-                LEFT JOIN jobs AS j ON j.id = keeper.job_id
+                LEFT JOIN job AS j ON j.id = keeper.job_id
                 WHERE victim.job_id = keeper.job_id
                   AND victim.id <> keeper.id
                   AND keeper.id = (
                     SELECT jp.id
                     FROM job_payments jp
-                    LEFT JOIN jobs j2 ON j2.id = jp.job_id
+                    LEFT JOIN job j2 ON j2.id = jp.job_id
                     WHERE jp.job_id = victim.job_id
                     ORDER BY
                       CASE WHEN j2.payment_id IS NOT NULL AND j2.payment_id = jp.id THEN 0 ELSE 1 END,
