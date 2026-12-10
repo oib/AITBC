@@ -35,6 +35,64 @@ def _admin_login_hint() -> str:
     return "Admin JWT required — store one with `aitbc auth login --wallet <admin-wallet> --credential-name admin`."
 
 
+def _validate_prune_scope(scan_all: bool, job_ids: tuple[str, ...]) -> None:
+    if scan_all and job_ids:
+        raise click.ClickException("Use --job-id or --all, not both")
+    if not scan_all and not job_ids:
+        raise click.ClickException("Pass at least one --job-id or use --all")
+
+
+def _confirm_prune_execute(dry_run: bool, yes: bool) -> None:
+    if dry_run or yes:
+        return
+    if not click.confirm(
+        "This updates coordinator job_payments rows (bookkeeping only). Continue?",
+        default=False,
+    ):
+        raise click.Abort()
+
+
+def _post_prune_orphans(ctx, payload: dict[str, Any]) -> dict[str, Any]:
+    client = _admin_client(ctx)
+    try:
+        return client.post("/v1/admin/payments/prune-orphans", json=payload)
+    except ExpiredAdminToken as exc:
+        abort(ctx, str(exc))
+        raise click.Abort() from exc
+    except Exception as exc:
+        if is_unauthorized(exc):
+            error(_admin_login_hint())
+        else:
+            error(f"prune-orphan-payments failed: {http_error_detail(exc) or exc}")
+        raise click.Abort() from exc
+    finally:
+        client.close()
+
+
+def _print_prune_result(ctx, result: dict[str, Any], dry_run: bool) -> None:
+    fmt = ctx.obj.get("output_format", "table")
+    if fmt == "json":
+        output(result, "json", title="prune-orphan-payments")
+        return
+
+    count_key = "would_mark" if dry_run else "marked"
+    planned = result.get(count_key, len(result.get("actions", [])))
+    info(f"Scanned jobs: {result.get('scanned_jobs', 0)}")
+    info(f"{'Would mark' if dry_run else 'Marked'}: {planned}")
+    for action in result.get("actions", []):
+        info(
+            f"  {action.get('payment_id')[:12]}… "
+            f"{action.get('old_status')} -> {action.get('new_status')} "
+            f"(job {action.get('job_id')[:12]}…, canonical {action.get('canonical_payment_id', '')[:12]}…)"
+        )
+    for skip in result.get("skipped", []):
+        info(f"  skipped {skip.get('job_id', '?')}: {skip.get('reason')}")
+    if not dry_run and planned:
+        success(f"Marked {planned} displaced payment row(s).")
+    elif dry_run and planned:
+        success(f"Dry-run: {planned} row(s) would be marked — re-run with --execute to apply.")
+
+
 @market.group("admin")
 def market_admin():
     """Coordinator admin operations for market payment hygiene."""
@@ -65,17 +123,8 @@ def prune_orphan_payments(
     Requires the job's canonical payment and on-chain escrow to already be
     settled. Never changes chain state. Default is dry-run.
     """
-    if scan_all and job_ids:
-        raise click.ClickException("Use --job-id or --all, not both")
-    if not scan_all and not job_ids:
-        raise click.ClickException("Pass at least one --job-id or use --all")
-
-    if not dry_run and not yes:
-        if not click.confirm(
-            "This updates coordinator job_payments rows (bookkeeping only). Continue?",
-            default=False,
-        ):
-            raise click.Abort()
+    _validate_prune_scope(scan_all, job_ids)
+    _confirm_prune_execute(dry_run, yes)
 
     payload: dict[str, Any] = {
         "scan_all": scan_all,
@@ -85,39 +134,5 @@ def prune_orphan_payments(
     if job_ids:
         payload["job_ids"] = list(job_ids)
 
-    client = _admin_client(ctx)
-    try:
-        result = client.post("/v1/admin/payments/prune-orphans", json=payload)
-    except ExpiredAdminToken as exc:
-        abort(ctx, str(exc))
-        return
-    except Exception as exc:
-        if is_unauthorized(exc):
-            error(_admin_login_hint())
-        else:
-            error(f"prune-orphan-payments failed: {http_error_detail(exc) or exc}")
-        raise click.Abort() from exc
-    finally:
-        client.close()
-
-    fmt = ctx.obj.get("output_format", "table")
-    if fmt == "json":
-        output(result, "json", title="prune-orphan-payments")
-        return
-
-    count_key = "would_mark" if dry_run else "marked"
-    planned = result.get(count_key, len(result.get("actions", [])))
-    info(f"Scanned jobs: {result.get('scanned_jobs', 0)}")
-    info(f"{'Would mark' if dry_run else 'Marked'}: {planned}")
-    for action in result.get("actions", []):
-        info(
-            f"  {action.get('payment_id')[:12]}… "
-            f"{action.get('old_status')} -> {action.get('new_status')} "
-            f"(job {action.get('job_id')[:12]}…, canonical {action.get('canonical_payment_id', '')[:12]}…)"
-        )
-    for skip in result.get("skipped", []):
-        info(f"  skipped {skip.get('job_id', '?')}: {skip.get('reason')}")
-    if not dry_run and planned:
-        success(f"Marked {planned} displaced payment row(s).")
-    elif dry_run and planned:
-        success(f"Dry-run: {planned} row(s) would be marked — re-run with --execute to apply.")
+    result = _post_prune_orphans(ctx, payload)
+    _print_prune_result(ctx, result, dry_run)
