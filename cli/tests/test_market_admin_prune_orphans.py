@@ -40,7 +40,7 @@ def test_prune_orphan_payments_dry_run_posts_admin_route(monkeypatch):
     )
     result = CliRunner().invoke(
         cli,
-        ["market", "admin", "prune-orphan-payments", "--job-id", "job-a", "--output", "json"],
+        ["--output", "json", "market", "admin", "prune-orphan-payments", "--job-id", "job-a"],
     )
     assert result.exit_code == 0, result.output
     assert calls[0][0] == "/v1/admin/payments/prune-orphans"
