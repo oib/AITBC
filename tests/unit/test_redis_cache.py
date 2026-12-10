@@ -33,7 +33,12 @@ def test_env_redis_url_used_when_caller_passes_none(monkeypatch: pytest.MonkeyPa
     monkeypatch.setenv("REDIS_URL", "redis://:secret@127.0.0.1:6379/5")
     with patch("redis.from_url", return_value=_fake_redis_client()) as from_url:
         cache = RedisCache()
-    from_url.assert_called_once_with("redis://:secret@127.0.0.1:6379/5")
+    from_url.assert_called_once_with(
+        "redis://:secret@127.0.0.1:6379/5",
+        max_connections=10,
+        socket_timeout=5,
+        socket_connect_timeout=5,
+    )
     assert cache.is_available()
 
 
@@ -41,13 +46,23 @@ def test_explicit_url_beats_env(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("REDIS_URL", "redis://:secret@127.0.0.1:6379/5")
     with patch("redis.from_url", return_value=_fake_redis_client()) as from_url:
         RedisCache(redis_url="redis://example:6380/2")
-    from_url.assert_called_once_with("redis://example:6380/2")
+    from_url.assert_called_once_with(
+        "redis://example:6380/2",
+        max_connections=10,
+        socket_timeout=5,
+        socket_connect_timeout=5,
+    )
 
 
 def test_localhost_default_when_nothing_configured() -> None:
     with patch("redis.from_url", return_value=_fake_redis_client()) as from_url:
         RedisCache()
-    from_url.assert_called_once_with("redis://localhost:6379/0")
+    from_url.assert_called_once_with(
+        "redis://localhost:6379/0",
+        max_connections=10,
+        socket_timeout=5,
+        socket_connect_timeout=5,
+    )
 
 
 def test_fallback_warning_fires_once_per_url() -> None:

@@ -108,13 +108,8 @@ class CacheInvalidator:
 
     def _invalidate_all_account_balances(self, chain_id: int) -> int:
         """Invalidate all account balances for a chain (conservative approach)"""
-        if self.blockchain_cache.redis_cache and self.blockchain_cache.redis_cache._client:
-            try:
-                pattern = f"{BlockchainCache.PREFIX_ACCOUNT_BALANCE}:{chain_id}:*"
-                keys = self.blockchain_cache.redis_cache._client.keys(pattern)
-                if keys:
-                    deleted = self.blockchain_cache.redis_cache._client.delete(*keys)
-                    return deleted  # type: ignore[no-any-return]
-            except self.blockchain_cache.redis_cache._client_errors as e:
-                logger.error("Error invalidating all account balances: %s", e)
+        redis_cache = self.blockchain_cache.redis_cache
+        if redis_cache and redis_cache._client:
+            pattern = f"{BlockchainCache.PREFIX_ACCOUNT_BALANCE}:{chain_id}:*"
+            return int(redis_cache.delete_matching(pattern))
         return 0
