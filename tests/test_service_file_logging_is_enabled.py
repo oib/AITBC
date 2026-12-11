@@ -17,9 +17,11 @@ require secrets); importing ten of them to read one keyword argument would make 
 test heavier and less reliable than the thing it guards.
 
 `service_name` doubles as the log directory name, so two entrypoints sharing a tree
-must not share a name -- `aitbc_chain.app` (the RPC unit) and `aitbc_chain.main`
+must not share a name -- `aitbc_chain.app` (the RPC units) and `aitbc_chain.main`
 (the block producer) run as separate processes and would otherwise rotate the same
-file out from under each other.
+file out from under each other. The RPC app is shared by the main and island units,
+so it resolves `service_name` through `_rpc_log_service_name()`; the unit regression
+pin in `test_rpc_log_service_name_4560.py` keeps the island override distinct.
 
 Two entries are not service `main.py` modules and are here deliberately.
 `cli/aitbc_cli/commands/prometheus.py` is a CLI command module, but its `--watch`
@@ -105,9 +107,15 @@ def test_entrypoint_enables_file_logging(relpath: str, expected_name: str) -> No
         kwargs = {kw.arg: kw.value for kw in call.keywords}
 
         service_name = kwargs.get("service_name")
-        assert isinstance(service_name, ast.Constant) and service_name.value == expected_name, (
-            f"{relpath} must pass service_name={expected_name!r}; without it configure_logging() creates no file handler"
-        )
+        if relpath == "apps/blockchain-node/src/aitbc_chain/app.py":
+            assert isinstance(service_name, ast.Call) and isinstance(service_name.func, ast.Name), (
+                f"{relpath} must resolve service_name through _rpc_log_service_name()"
+            )
+            assert service_name.func.id == "_rpc_log_service_name"
+        else:
+            assert isinstance(service_name, ast.Constant) and service_name.value == expected_name, (
+                f"{relpath} must pass service_name={expected_name!r}; without it configure_logging() creates no file handler"
+            )
 
         to_file = kwargs.get("to_file")
         assert isinstance(to_file, ast.Constant) and to_file.value is True, (
