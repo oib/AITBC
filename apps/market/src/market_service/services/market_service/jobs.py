@@ -18,11 +18,13 @@ from aitbc.market import OfferFSM, OfferStatus
 from aitbc.market.job_request_signature import verify_jobs_request_signature
 from aitbc.network.url_safety import validate_fleet_outbound_url
 from aitbc.utils.chain_id import resolve_chain_id
+from aitbc.utils.tx_status import tx_sealed_for_money
 from aitbc.utils.units import ait_to_units
 
 from ...config import settings
 from ...domain.market import Bid, IpfsRentalToken, MarketJob, MarketJobPayment, MarketOffer, SoftwareService
 from ...domain.offer_status import to_offer_status
+from ..escrow_lifecycle import BID_ESCROW_RELEASED, escrow_release_billed_units
 
 
 logger = get_logger(__name__)
@@ -130,42 +132,27 @@ class _JobsMixin(_CoreMixin):
                     "message": "Bid already completed",
                 }
 
-            # #1554: a pending bid past its TTL can no longer be paid — expire
-            # it here so a late tx_hash cannot complete a stale booking (the
-            # sweeper also expires these on its interval).
-            if bid.status == "pending" and bid.expires_at is not None:
-                expires_at = bid.expires_at
-                if expires_at.tzinfo is not None:
-                    expires_at = expires_at.replace(tzinfo=None)
-                if expires_at < datetime.now(UTC).replace(tzinfo=None):
-                    bid.status = "expired"
-                    self.session.add(bid)
-                    await self.session.commit()
-                    raise ValueError(f"Bid {bid_id} has expired")
-
             # Spent-hash check (#817): the tx must not already settle another
             # bid — verification proves payment, not that it was paid for THIS
             # bid, so the hash is recorded on completion and reuse refused.
-            stmt = select(Bid).where(Bid.tx_hash == tx_hash)
-            spent = (await self.session.execute(stmt)).scalars().first()
-            if spent is not None and spent.id != bid_id:
-                raise ValueError(f"Transaction {tx_hash} already settled bid {spent.id}")
+            await self._ensure_bid_tx_hash_unspent(bid_id, tx_hash)
 
             resolved_chain_id = chain_id or settings.default_chain_id or resolve_chain_id()
             tx = await self._rpc_client.get_transaction(tx_hash, chain_id=resolved_chain_id)
             self._verify_bid_payment_tx(bid, offer, tx, tx_hash, resolved_chain_id)
+            is_escrow_release = bool(tx and tx.get("type") == "ESCROW_RELEASE")
+
+            if not is_escrow_release:
+                await self._enforce_direct_payment_window(bid)
 
             bid.status = "completed"
             bid.tx_hash = tx_hash
+            if is_escrow_release:
+                bid.escrow_status = BID_ESCROW_RELEASED
             self.session.add(bid)
 
-            # Transition offer reserved -> in_use -> delisted (closed/sold)
-            current = to_offer_status(offer.status)
-            fsm1 = OfferFSM(current)
-            fsm1.transition(OfferStatus.IN_USE)
-            offer.status = "in_use"
-            self.session.add(offer)
-            await self._commit_bid_completion(offer, bid_id, tx_hash)
+            transition_offer = self._prepare_offer_for_bid_completion(offer, is_escrow_release)
+            await self._commit_bid_completion(offer, bid_id, tx_hash, transition_offer=transition_offer)
 
             logger.info("Bid %s completed; offer %s delisted", bid_id, offer_id)
             return {
@@ -181,8 +168,48 @@ class _JobsMixin(_CoreMixin):
             logger.error("Error in complete_bid: %s: %s", type(e).__name__, str(e))
             raise
 
-    async def _commit_bid_completion(self, offer: Any, bid_id: str, tx_hash: str) -> None:
-        """Commit the in_use → delisted offer transitions for a completed bid.
+    async def _enforce_direct_payment_window(self, bid: Any) -> None:
+        """Expire/refuse a stale direct-payment completion.
+
+        A sealed ESCROW_RELEASE is exempted by the caller because it proves
+        money already moved on the escrow rail; direct buyer→provider payment
+        after the unpaid reservation lapsed must not re-open it.
+        """
+        expires_at = bid.expires_at
+        if expires_at is not None and expires_at.tzinfo is not None:
+            expires_at = expires_at.replace(tzinfo=None)
+        expired = bid.status == "expired" or (
+            bid.status == "pending" and expires_at is not None and expires_at < datetime.now(UTC).replace(tzinfo=None)
+        )
+        if not expired:
+            return
+        if bid.status == "pending":
+            bid.status = "expired"
+            self.session.add(bid)
+            await self.session.commit()
+        raise ValueError(f"Bid {bid.id} has expired")
+
+    def _prepare_offer_for_bid_completion(self, offer: Any, is_escrow_release: bool) -> bool:
+        """Move a still-held offer toward completion; false when chain truth is adopted late.
+
+        Late escrow releases can arrive after expiry already returned the
+        offer to available/expired. The bid completion is still valid chain
+        bookkeeping, but the offer must not be stolen from its new lifecycle
+        merely to satisfy the old FSM.
+        """
+        current = to_offer_status(offer.status)
+        if current == OfferStatus.IN_USE:
+            return True
+        if current != OfferStatus.RESERVED and is_escrow_release:
+            return False
+        fsm1 = OfferFSM(current)
+        fsm1.transition(OfferStatus.IN_USE)
+        offer.status = "in_use"
+        self.session.add(offer)
+        return True
+
+    async def _commit_bid_completion(self, offer: Any, bid_id: str, tx_hash: str, *, transition_offer: bool = True) -> None:
+        """Commit a completed bid and, when still applicable, delist its offer.
 
         #2848: the spent-hash SELECT in complete_bid is select-then-write —
         a concurrent complete can commit the same tx_hash between our check
@@ -193,11 +220,12 @@ class _JobsMixin(_CoreMixin):
         try:
             await self.session.commit()
 
-            fsm2 = OfferFSM(OfferStatus.IN_USE)
-            fsm2.transition(OfferStatus.DELISTED)
-            offer.status = "delisted"
-            self.session.add(offer)
-            await self.session.commit()
+            if transition_offer:
+                fsm2 = OfferFSM(OfferStatus.IN_USE)
+                fsm2.transition(OfferStatus.DELISTED)
+                offer.status = "delisted"
+                self.session.add(offer)
+                await self.session.commit()
         except IntegrityError:
             await self.session.rollback()
             winner = (
@@ -206,6 +234,13 @@ class _JobsMixin(_CoreMixin):
             if winner is not None:
                 raise ValueError(f"Transaction {tx_hash} already settled bid {winner.id}") from None
             raise
+
+    async def _ensure_bid_tx_hash_unspent(self, bid_id: str, tx_hash: str) -> None:
+        """Refuse a payment hash already recorded as settling another bid."""
+        stmt = select(Bid).where(Bid.tx_hash == tx_hash)
+        spent = (await self.session.execute(stmt)).scalars().first()
+        if spent is not None and spent.id != bid_id:
+            raise ValueError(f"Transaction {tx_hash} already settled bid {spent.id}")
 
     def _verify_bid_payment_tx(
         self,
@@ -225,22 +260,60 @@ class _JobsMixin(_CoreMixin):
         tx_recipient = self._canonical_address(str(tx.get("recipient", "")))
         expected_sender = self._canonical_address(bid.buyer)
         expected_recipient = self._canonical_address(offer.provider or "")
+        is_escrow_release = tx.get("type") == "ESCROW_RELEASE"
+        if is_escrow_release and not tx_sealed_for_money(tx):
+            raise ValueError(f"ESCROW_RELEASE transaction {tx_hash} is not sealed for money")
 
-        if expected_sender and tx_sender != expected_sender:
+        # #4553: a post-fix booking is escrow-intended from the same commit
+        # that creates the bid. A direct buyer→provider transfer must not
+        # complete it while the escrow is missing/failed — that bypasses the
+        # recovery path and can strand or duplicate locked funds. Legacy rows
+        # with no escrow marker keep the old direct-payment rail; new rows can
+        # complete on the settlement-signed ESCROW_RELEASE leg instead.
+        if not is_escrow_release and bid.escrow_status is not None:
+            raise ValueError(f"Bid {bid.id} is escrow-backed; direct payment cannot complete it")
+        if not is_escrow_release and expected_sender and tx_sender != expected_sender:
             raise ValueError(f"Transaction sender {tx_sender} does not match buyer {expected_sender}")
         if expected_recipient and tx_recipient != expected_recipient:
             raise ValueError(f"Transaction recipient {tx_recipient} does not match provider {expected_recipient}")
 
-        # price is stored in AIT; on-chain value is in compute-units (1 AIT = 36_000_000)
+        self._verify_bid_payment_amount(bid, tx)
+        self._verify_bid_payment_binding(bid, offer, tx, tx_hash)
+
+    @staticmethod
+    def _verify_bid_payment_amount(bid: Any, tx: dict[str, Any]) -> None:
+        """Require payment evidence to cover the persisted fixed bid price."""
+        # price is stored in AIT; on-chain value/billed evidence is in
+        # compute-units (1 AIT = 36_000_000)
         required_value = ait_to_units(bid.price)
-        tx_value = int(tx.get("value", 0) or 0)
         # #1914: fail closed on non-positive bid prices — _create_bid now
         # rejects them, but a legacy/corrupt row must not skip the minimum.
         if required_value <= 0:
             raise ValueError(f"Bid {bid.id} has no positive price to verify against")
+        try:
+            tx_value = int(tx.get("value", 0) or 0)
+        except (TypeError, ValueError):
+            raise ValueError(f"Transaction value {tx.get('value')!r} is not integer compute-units") from None
+        if tx_value <= 0:
+            raise ValueError(f"Transaction value {tx_value} compute-units is not positive")
+        if tx.get("type") == "ESCROW_RELEASE":
+            billed = escrow_release_billed_units(tx)
+            # A fixed-price booking locks exactly its bid price. The release
+            # leg's value is net of the chain escrow fee, so the signed gross
+            # billing is the only amount comparable with the price. Fixed-price
+            # completion requires the whole lock to be billed; partial/metered
+            # releases stay pending for the rest of the lifecycle to resolve.
+            if billed != required_value:
+                raise ValueError(
+                    f"ESCROW_RELEASE billed gross {billed} compute-units does not equal required {required_value}"
+                )
+            return
         if tx_value < required_value:
             raise ValueError(f"Transaction value {tx_value} compute-units is less than required {required_value}")
 
+    @staticmethod
+    def _verify_bid_payment_binding(bid: Any, offer: Any, tx: dict[str, Any], tx_hash: str) -> None:
+        """Require the payment transaction payload to name this bid or offer."""
         # #1914: sender/recipient/value alone do not bind the tx to THIS bid —
         # any confirmed buyer→provider payment of sufficient size used to
         # complete it. The sealed tx must reference the bid or its offer in

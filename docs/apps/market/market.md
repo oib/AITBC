@@ -30,7 +30,7 @@ The service is `aitbc-market` (port 8102), implemented in
 | POST | `/v1/market/offers` | Create an offer (free-form body; `provider` defaults from `wallet`/`metadata`) |
 | GET | `/v1/market/offers/{offer_id}` | Get one offer (404 when absent) |
 | GET | `/v1/market/offers/{offer_id}/history` | Offer history |
-| POST | `/v1/market/offers/{offer_id}/book` | Book/purchase an offer; kicks off background escrow creation when the booking carries `wallet`/`buyer`, `provider`, and `amount`/`price` |
+| POST | `/v1/market/offers/{offer_id}/book` | Book/purchase an offer; attempts escrow creation synchronously when buyer-signed lock material is supplied |
 | POST | `/v1/market/offers/{offer_id}/cancel` | Cancel an offer (optional `?reason=`) |
 
 ## Matching and bids
@@ -38,7 +38,10 @@ The service is `aitbc-market` (port 8102), implemented in
 | Method | Path | Description |
 |---|---|---|
 | POST | `/v1/market/match` | Match a compute request to the best available GPU offer. Body: `{"requirements": {...}, "max_price": ..., "preferred_region": ..., "chain_id": ...}` |
-| POST | `/v1/market/bids/{bid_id}/complete` | Complete a bid after on-chain payment confirms. Body must include `tx_hash` (or `transaction_hash`) |
+| POST | `/v1/market/bids/{bid_id}/escrow/retry` | Retry escrow creation for a booked bid using buyer-signed lock material; safe recovery after omitted/failed/timed-out creates |
+| POST | `/v1/market/bids/{bid_id}/complete` | Complete a bid after the bound settlement transaction confirms. Body must include `tx_hash` (or `transaction_hash`); escrow-backed bookings settle by `ESCROW_RELEASE` |
+
+Expired bid/offer holds are chain-truth aware: unfunded or refunded escrows expire, while sealed/in-flight locks and inconclusive probes do not. The sweeper adopts a confirmed full-price `ESCROW_RELEASE` as completion even when it lands after the bid TTL. Because the release `value` is net of the chain escrow fee, the fixed-price proof is the signed `payload.billed` gross matching the bid price.
 
 ## Analytics and pricing
 

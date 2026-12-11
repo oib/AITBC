@@ -74,9 +74,10 @@ List registered GPUs. Optional query filters: `available` (bool), `price_max`, `
 | POST | `/v1/market/offers` | Create an offer (`provider` defaults from `wallet`/`metadata`) |
 | GET | `/v1/market/offers/{offer_id}` | Get one offer |
 | GET | `/v1/market/offers/{offer_id}/history` | Offer history |
-| POST | `/v1/market/offers/{offer_id}/book` | Book an available offer; creates escrow in background when the booking carries `wallet`/`buyer`, `provider`, and `amount`/`price` |
+| POST | `/v1/market/offers/{offer_id}/book` | Book an available offer; attempts escrow creation synchronously when buyer-signed lock material is supplied |
 | POST | `/v1/market/offers/{offer_id}/cancel` | Cancel an offer (`?reason=` optional) |
-| POST | `/v1/market/bids/{bid_id}/complete` | Complete a bid once on-chain payment confirms (body needs `tx_hash`) |
+| POST | `/v1/market/bids/{bid_id}/escrow/retry` | Retry escrow creation for a booked bid using persisted bid terms and buyer-signed lock material |
+| POST | `/v1/market/bids/{bid_id}/complete` | Complete a bid once the bound settlement transaction confirms (body needs `tx_hash`; escrow-backed bookings settle by `ESCROW_RELEASE`) |
 
 ### Transaction Execution ~~(DEPRECATED)~~
 
@@ -400,7 +401,9 @@ SDK surface.
 
 ## Escrow Integration
 
-When `POST /v1/market/offers/{offer_id}/book` is called, the market-service automatically creates a blockchain escrow to lock buyer funds. The escrow lifecycle is managed via the blockchain node RPC.
+When `POST /v1/market/offers/{offer_id}/book` is called with complete buyer-signed lock material, the market-service attempts blockchain escrow creation synchronously and records the outcome on the bid (`awaiting_buyer_lock`, `created`, or `lock_failed`). A booking that lacks material or whose chain create fails can be recovered through `POST /v1/market/bids/{bid_id}/escrow/retry`; the retry uses the persisted bid/offer terms, never caller-supplied provider or amount fields. The chain-side escrow create is idempotent when the original lock already landed, so this is also the timeout/crash recovery path.
+
+Bookings created under this lifecycle are escrow-backed: a direct buyer-to-provider transfer cannot complete them. Completion uses the confirmed settlement-signed `ESCROW_RELEASE` transaction bound to the bid through `payload.job_id` (or the other accepted bid/offer references). The release leg's `value` is net of the chain escrow fee, so fixed-price completion instead requires the signed `payload.billed` gross to equal the persisted bid price. The pending-bid sweeper re-probes sealed and mempool escrow evidence before expiry; sealed/in-flight locks and inconclusive chain probes hold the reservation rather than treating unknown evidence as absence. A confirmed full-price `ESCROW_RELEASE` is adopted as the bid completion even when the release sealed after the bid TTL; a confirmed refund lets the expired reservation release normally.
 
 ### Booking Response (with escrow)
 

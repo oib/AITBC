@@ -231,6 +231,11 @@ async def _ensure_bid_tx_hash_unique(conn) -> None:
         await conn.execute(
             text("CREATE UNIQUE INDEX IF NOT EXISTS ux_bids_tx_hash ON bids (tx_hash) WHERE tx_hash IS NOT NULL")
         )
+        # #4553: create_all does not add model indexes to pre-existing tables.
+        # The sweeper's expired-escrow scan uses this nullable lifecycle marker.
+        await conn.execute(
+            text("CREATE INDEX IF NOT EXISTS ix_bids_escrow_status ON bids (escrow_status) WHERE escrow_status IS NOT NULL")
+        )
     except _OPS_ERRORS as e:
         logger.critical(
             "bids.tx_hash unique index unavailable (%s) — concurrent complete_bid calls can settle one payment twice (#2848)",

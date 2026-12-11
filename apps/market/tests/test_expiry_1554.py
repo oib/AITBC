@@ -12,11 +12,13 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
+from unittest.mock import AsyncMock
 from sqlalchemy.ext.asyncio import AsyncSession
 
 sys.path.insert(0, str(Path(__file__).parent.parent / "src"))
 
 from market_service.domain.market import Bid, MarketOffer
+from market_service.services import market_job_sweeper as sweeper_module
 from market_service.services.market_job_sweeper import MarketJobSweeper
 from market_service.services.market_service import MarketService
 from market_service.storage import get_session_context
@@ -53,7 +55,7 @@ class TestBidExpiry:
 
 class TestReservationExpiry:
     @pytest.mark.asyncio
-    async def test_sweeper_expires_pending_bid_and_releases_offer(self, session):
+    async def test_sweeper_expires_pending_bid_and_releases_offer(self, session, monkeypatch):
         svc = MarketService(session)
         offer = await _bookable_offer(svc)
         result = await svc.book_offer(offer.id, {"wallet": "0xBuyer"})
@@ -70,6 +72,7 @@ class TestReservationExpiry:
         session.add(offer)
         await session.commit()
 
+        monkeypatch.setattr(sweeper_module, "bid_escrow_chain_state", AsyncMock(return_value="unfunded"))
         sweeper = MarketJobSweeper()
         await sweeper._expire_stale_reservations(session, datetime.now(UTC).replace(tzinfo=None))
         await session.commit()
