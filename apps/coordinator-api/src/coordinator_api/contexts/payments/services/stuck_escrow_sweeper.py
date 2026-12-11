@@ -522,11 +522,26 @@ class StuckEscrowSweeper:
         ):
             raise RuntimeError(f"unusable mempool answer for job {job_id}")
         txs = pending["transactions"]
-        if len(txs) >= _MEMPOOL_PROBE_LIMIT:
-            raise RuntimeError(f"mempool page full ({len(txs)} txs); cannot rule the lock out")
-        # Any pending transaction naming the job keeps it held, not only the lock.
+        # Any pending transaction naming the job keeps it held, not only the
+        # lock. Presence is positive evidence and needs no window
+        # completeness: a visible live entry proves itself wherever it sits.
         if any(isinstance(tx, dict) and (tx.get("payload") or {}).get("job_id") == job_id for tx in txs):
             return LOCK_IN_MEMPOOL, None
+        # #4562: absence is different — it is only as strong as the window's
+        # completeness, and post-eviction page length cannot prove that. The
+        # node evicts sealed entries AFTER its limit slice, so a raw window
+        # truncated at the cap can shrink below it post-eviction and read as
+        # a complete short page — hiding a live lock exactly where a full
+        # page once raised. The only completeness proof is the pre-eviction
+        # metadata the node exports since #4553: raw_window_truncated=False
+        # means the raw sender window fit the page. True means truncated;
+        # missing/unusable means the node predates the metadata — both are
+        # unknown, never absent.
+        if pending.get("raw_window_truncated") is not False:
+            raise RuntimeError(
+                f"mempool window not proven complete for job {job_id} "
+                f"(raw_window_truncated={pending.get('raw_window_truncated')!r}); cannot rule the lock out"
+            )
         # The node's escrow row only names the hash for the log; it is not evidence.
         lock_hash = None
         try:

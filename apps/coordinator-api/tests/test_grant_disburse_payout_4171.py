@@ -493,7 +493,7 @@ async def test_reconcile_pending_hit_wins_over_sealed_miss(monkeypatch: pytest.M
 @pytest.mark.asyncio
 async def test_reconcile_sealed_hit_returns_sealed(monkeypatch: pytest.MonkeyPatch) -> None:
     svc = _reconcile_payout_service()
-    _patch_chain_client(monkeypatch, sealed=[_sealed_row()], mempool={"transactions": []})
+    _patch_chain_client(monkeypatch, sealed=[_sealed_row()], mempool={"transactions": [], "raw_window_truncated": False})
     state, tx_hash = await svc.reconcile_ambiguous_submit(
         to_address=RECIPIENT, amount_ait=RECONCILE_AMOUNT, milestone_id=RECONCILE_MILESTONE
     )
@@ -505,7 +505,7 @@ async def test_reconcile_both_probes_clean_empty_is_absent(monkeypatch: pytest.M
     """Only a clean empty answer from BOTH probes proves the submit never
     landed — the one state allowed to release the reservation."""
     svc = _reconcile_payout_service()
-    _patch_chain_client(monkeypatch, sealed=[], mempool={"transactions": []})
+    _patch_chain_client(monkeypatch, sealed=[], mempool={"transactions": [], "raw_window_truncated": False})
     state, tx_hash = await svc.reconcile_ambiguous_submit(
         to_address=RECIPIENT, amount_ait=RECONCILE_AMOUNT, milestone_id=RECONCILE_MILESTONE
     )
@@ -561,7 +561,7 @@ def _paged_chain_client(
             return pages[min(idx, len(pages) - 1)]
 
         def get(self, url: str, params: dict | None = None) -> Any:
-            return {"transactions": []}
+            return {"transactions": [], "raw_window_truncated": False}
 
     monkeypatch.setattr(
         "coordinator_api.contexts.governance.services.grant_payout.AITBCHTTPClient",

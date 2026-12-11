@@ -38,7 +38,7 @@ _PROBE_FILES = [
 class _RecordingClient:
     """Stands in for AITBCHTTPClient — records (endpoint, params) per GET."""
 
-    payload: Any = {"transactions": []}
+    payload: Any = {"transactions": [], "raw_window_size": 0, "raw_window_truncated": False}
     get_error: Exception | None = None
     post_result: Any = {"transaction_hash": "0xabc"}
     calls: list[tuple[str, dict | None]] = []
@@ -63,7 +63,7 @@ class _RecordingClient:
 
 @pytest.fixture(autouse=True)
 def _reset_client_state():
-    _RecordingClient.payload = {"transactions": []}
+    _RecordingClient.payload = {"transactions": [], "raw_window_size": 0, "raw_window_truncated": False}
     _RecordingClient.get_error = None
     _RecordingClient.post_result = {"transaction_hash": "0xabc"}
     _RecordingClient.calls = []
@@ -101,8 +101,17 @@ def _patch_bond_client(monkeypatch: pytest.MonkeyPatch) -> None:
     )
 
 
-def _mempool(txs: list[dict]) -> dict:
-    return {"success": True, "transactions": txs, "count": len(txs)}
+def _mempool(txs: list[dict], *, raw_window_truncated: bool = False) -> dict:
+    """A node mempool answer. Default is the modern complete-window shape:
+    raw_window_truncated=False is the only post-#4553 completeness proof
+    (#4562) — answers lacking the metadata read as unclassifiable."""
+    return {
+        "success": True,
+        "transactions": txs,
+        "count": len(txs),
+        "raw_window_size": len(txs),
+        "raw_window_truncated": raw_window_truncated,
+    }
 
 
 # --- grant probes -----------------------------------------------------------------
@@ -128,7 +137,35 @@ def test_grant_pending_transfer_probe_full_window_is_unknown(
     """A page that fills the limit cannot prove absence — 'absent' would
     release the reservation and a re-disburse would pay twice."""
     _patch_grant_client(monkeypatch)
-    _RecordingClient.payload = _mempool([{"type": "OTHER"}] * 100)
+    _RecordingClient.payload = _mempool([{"type": "OTHER"}] * 100, raw_window_truncated=True)
+    svc = _grant_service()
+    state, _ = svc._pending_transfer_probe(recipient="0xr", units=1, milestone_id="m")
+    assert state == "unknown"
+
+
+def test_grant_pending_transfer_probe_shrunk_truncated_window_is_unknown(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """#4562 validator regression shape: the node slices before evicting
+    sealed entries, so a raw window truncated at the cap can answer a SHORT
+    post-eviction page. The old len>=cap check read that as complete and
+    'absent' would release the reservation into a double payment."""
+    _patch_grant_client(monkeypatch)
+    payload = _mempool([{"type": "OTHER"}] * 3, raw_window_truncated=True)
+    payload["raw_window_size"] = 100
+    _RecordingClient.payload = payload
+    svc = _grant_service()
+    state, _ = svc._pending_transfer_probe(recipient="0xr", units=1, milestone_id="m")
+    assert state == "unknown"
+
+
+def test_grant_pending_transfer_probe_missing_metadata_is_unknown(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """#4562: a node predating the completeness metadata can never prove
+    mempool absence for money purposes."""
+    _patch_grant_client(monkeypatch)
+    _RecordingClient.payload = {"success": True, "transactions": [], "count": 0}
     svc = _grant_service()
     state, _ = svc._pending_transfer_probe(recipient="0xr", units=1, milestone_id="m")
     assert state == "unknown"
@@ -150,7 +187,7 @@ def test_grant_pending_mempool_nonce_full_window_degrades(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     _patch_grant_client(monkeypatch)
-    _RecordingClient.payload = _mempool([{"from": TREASURY, "nonce": n} for n in range(100)])
+    _RecordingClient.payload = _mempool([{"from": TREASURY, "nonce": n} for n in range(100)], raw_window_truncated=True)
     svc = _grant_service()
     assert svc._pending_mempool_nonce(TREASURY) is None
 
@@ -187,7 +224,7 @@ def test_bond_nonce_probe_full_window_degrades(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     _patch_bond_client(monkeypatch)
-    _RecordingClient.payload = _mempool([{"from": SIGNER, "nonce": 1}] * 100)
+    _RecordingClient.payload = _mempool([{"from": SIGNER, "nonce": 1}] * 100, raw_window_truncated=True)
     svc = _bond_service()
     assert svc._pending_mempool_nonce(SIGNER) is None
 
@@ -216,7 +253,7 @@ def test_bond_pending_slash_probe_full_window_is_unknown_true(
     """Fail-closed: a full window cannot rule this row's tx out — stay
     executing rather than resubmit."""
     _patch_bond_client(monkeypatch)
-    _RecordingClient.payload = _mempool([{"type": "OTHER"}] * 100)
+    _RecordingClient.payload = _mempool([{"type": "OTHER"}] * 100, raw_window_truncated=True)
     svc = _bond_service()
     assert svc._mempool_shows_pending_slash(_slash_row()) is True
 

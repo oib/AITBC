@@ -604,7 +604,7 @@ async def test_two_workers_sign_distinct_nonces_via_mempool(db_session, slash_en
         if "/rpc/account/" in url:
             return {"nonce": 5}
         if "/mempool" in url:
-            return {"transactions": [{"from": signer, "nonce": n} for n in submitted]}
+            return {"transactions": [{"from": signer, "nonce": n} for n in submitted], "raw_window_truncated": False}
         return {}
 
     def _post(url, json=None, **_kw):
@@ -648,7 +648,7 @@ async def test_nonce_refusal_resubmits_once_then_succeeds(db_session, slash_env,
             return {"nonce": 5}
         if "/mempool" in url:
             pending = [{"from": signer, "nonce": 5}] if occupier_in_mempool else []
-            return {"transactions": pending}
+            return {"transactions": pending, "raw_window_truncated": False}
         return {}
 
     posts: list[int] = []
@@ -691,7 +691,7 @@ async def test_nonce_refusal_twice_returns_unslashed(db_session, slash_env, monk
         if "/rpc/account/" in url:
             return {"nonce": 5}
         if "/mempool" in url:
-            return {"transactions": []}
+            return {"transactions": [], "raw_window_truncated": False}
         return {}
 
     posts: list[int] = []
@@ -759,7 +759,7 @@ async def test_nonce_account_fail_uses_mempool_pending(db_session, slash_env, mo
         if "/rpc/account/" in url:
             raise NetworkError("GET request failed: read timed out")
         if "/mempool" in url:
-            return {"transactions": [{"from": signer, "nonce": 7}]}
+            return {"transactions": [{"from": signer, "nonce": 7}], "raw_window_truncated": False}
         return {}
 
     posts: list[int] = []
@@ -836,7 +836,7 @@ async def test_nonce_account_missing_nonce_defers_no_sign(db_session, slash_env,
         if "/rpc/account/" in url:
             return {"address": "0xabc", "balance": 0}  # 200, but no nonce
         if "/mempool" in url:
-            return {"transactions": []}
+            return {"transactions": [], "raw_window_truncated": False}
         return {}
 
     with patch("coordinator_api.contexts.market.services.bond_slashing.AITBCHTTPClient") as mock_client:
@@ -867,7 +867,7 @@ async def test_nonce_account_explicit_zero_proceeds(db_session, slash_env, monke
         if "/rpc/account/" in url:
             return {"nonce": 0}
         if "/mempool" in url:
-            return {"transactions": []}
+            return {"transactions": [], "raw_window_truncated": False}
         return {}
 
     posts: list[int] = []
@@ -906,7 +906,7 @@ async def test_nonce_account_malformed_uses_mempool_pending(db_session, slash_en
         if "/rpc/account/" in url:
             return {"nonce": "seven"}  # 200 but not an integer nonce
         if "/mempool" in url:
-            return {"transactions": [{"from": signer, "nonce": 7}]}
+            return {"transactions": [{"from": signer, "nonce": 7}], "raw_window_truncated": False}
         return {}
 
     posts: list[int] = []
@@ -944,7 +944,7 @@ async def test_nonce_account_malformed_nonce_variants_defer(db_session, slash_en
         if "/rpc/account/" in url:
             return {"nonce": bad_nonce}
         if "/mempool" in url:
-            return {"transactions": []}
+            return {"transactions": [], "raw_window_truncated": False}
         return {}
 
     with patch("coordinator_api.contexts.market.services.bond_slashing.AITBCHTTPClient") as mock_client:

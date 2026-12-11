@@ -304,11 +304,6 @@ class GrantPayoutService:
         transactions = row.get("transactions") if isinstance(row, dict) else None
         if not isinstance(transactions, list):
             return "unknown", None
-        if len(transactions) >= _MEMPOOL_PROBE_LIMIT:
-            # A full sender-scoped window cannot prove absence — a matching
-            # tx could sit past the page. 'absent' here would release the
-            # reservation and a re-disburse would pay twice (#4425).
-            return "unknown", None
         for tx in transactions:
             if not isinstance(tx, dict) or tx.get("type") != "TRANSFER":
                 continue
@@ -322,6 +317,16 @@ class GrantPayoutService:
                 continue
             tx_hash = tx.get("tx_hash") or tx.get("transaction_hash") or tx.get("hash")
             return "found", str(tx_hash) if tx_hash else None
+        # #4562: presence needed no completeness — a visible matching entry
+        # proves itself wherever the window cut off. Absence does: the node
+        # evicts sealed entries AFTER its limit slice, so a truncated raw
+        # window can shrink below the cap post-eviction and read as a
+        # complete short page. Only the pre-eviction metadata (#4553) proves
+        # completeness: raw_window_truncated=False. True or missing (older
+        # node) is unknown — 'absent' here would release the reservation
+        # and a re-disburse would pay twice (#4425).
+        if row.get("raw_window_truncated") is not False:
+            return "unknown", None
         return "absent", None
 
     async def wait_for_seal(self, tx_hash: str) -> bool:
@@ -456,10 +461,13 @@ class GrantPayoutService:
             logger.warning("Grant payout mempool nonce probe failed for %s: %s", sender, exc)
             return None
         transactions = row.get("transactions") if isinstance(row, dict) else None
-        if not isinstance(transactions, list) or len(transactions) >= _MEMPOOL_PROBE_LIMIT:
-            # Full or malformed window: the highest pending nonce could sit
-            # past the page — degrade to the sealed floor like a probe
-            # failure rather than sign into an occupied slot.
+        # #4562: completeness comes from the pre-eviction metadata, not the
+        # post-eviction page length — a raw window truncated at the cap can
+        # shrink below it after sealed-entry eviction. raw_window_truncated
+        # other than exactly False (truncated, or missing on older nodes)
+        # degrades to the sealed floor like a probe failure rather than
+        # signing into an occupied slot.
+        if not isinstance(transactions, list) or row.get("raw_window_truncated") is not False:
             return None
         pending = [
             tx["nonce"]
