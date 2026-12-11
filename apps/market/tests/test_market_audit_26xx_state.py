@@ -261,11 +261,33 @@ class TestPaymentBoundToOfferPrice:
         result = await service.create_market_job(await _job_fields(offer_id, payment={"amount": "10"}))
         assert result["job_id"]
 
-    async def test_per_day_floor_follows_job_lifetime_not_payload_days(self, service):
-        """#4386: ``payload.days`` and ``expires_at`` are independent buyer
-        inputs — days=1 with a +365d expiry used to floor at one day of
-        price while the pin lived a year. The floor now derives billed days
-        from ``expires_at - requested_at`` rounded up."""
+    async def test_per_day_floor_follows_job_lifetime_without_declared_days(self, service):
+        """#4386/#4571: with no declared ``payload.days`` the #4524 clamp does
+        not apply and the floor derives billed days from the full job lifetime
+        ``expires_at - requested_at`` rounded up — a year-long pin must be
+        paid for as a year. This is the surviving shape of the original
+        underpayment protection: the clamped-days variant is pinned in
+        ``test_clamped_lifetime_floor_is_coherent``."""
+        offer_id = f"offer-{_uid()}"
+        await _priced_offer(service, offer_id, "10")
+        now = datetime.now(UTC).replace(tzinfo=None)
+        fields = await _job_fields(
+            offer_id,
+            payload={"cid": f"Qm{_uid()}", "size": 10},
+            expires_at=now + timedelta(days=365),
+        )
+        with pytest.raises(ValueError, match="listed minimum"):
+            await service.create_market_job({**fields, "payment": {"amount": "3649"}})
+        result = await service.create_market_job({**fields, "payment": {"amount": "3650"}})
+        assert result["job_id"]
+
+    async def test_clamped_lifetime_floor_is_coherent(self, service):
+        """#4524/#4571: days=1 with expires_at=+365d is the incoherent input
+        the hire-duration clamp resolves — expiry clamps to
+        ``requested_at + days + max(24h, 2*days)`` = 3 days, and because the
+        job genuinely dies then, the #4386 floor coherently bills the clamped
+        lifetime: 3 days of price, never a year of it. The pin lives exactly
+        as long as it is paid for — neither direction exploits the other."""
         offer_id = f"offer-{_uid()}"
         await _priced_offer(service, offer_id, "10")
         now = datetime.now(UTC).replace(tzinfo=None)
@@ -275,10 +297,8 @@ class TestPaymentBoundToOfferPrice:
             expires_at=now + timedelta(days=365),
         )
         with pytest.raises(ValueError, match="listed minimum"):
-            await service.create_market_job({**fields, "payment": {"amount": "10"}})
-        with pytest.raises(ValueError, match="listed minimum"):
-            await service.create_market_job({**fields, "payment": {"amount": "3649"}})
-        result = await service.create_market_job({**fields, "payment": {"amount": "3650"}})
+            await service.create_market_job({**fields, "payment": {"amount": "29.99"}})
+        result = await service.create_market_job({**fields, "payment": {"amount": "30"}})
         assert result["job_id"]
 
     async def test_per_day_floor_rounds_partial_day_up(self, service):
@@ -461,16 +481,24 @@ class TestBookEscrowTerms:
 
         captured = []
 
-        async def fake_escrow(job_id, buyer, provider, amount):
-            captured.append((job_id, buyer, provider, amount))
+        async def fake_escrow(bid_id, buyer, provider, amount, lock_material):
+            captured.append((bid_id, buyer, provider, amount))
+            return True, "contract-steering-pin"
 
-        monkeypatch.setattr("market_service.routers.offers._create_escrow_bg", fake_escrow)
+        # #4571: the escrow lifecycle refactor (#4553) replaced the
+        # fire-and-forget ``_create_escrow_bg`` with the synchronous
+        # ``_create_escrow``, which only fires when the booking carries
+        # complete buyer lock material — the body includes it below so the
+        # steering assertions reach the create.
+        monkeypatch.setattr("market_service.routers.offers._create_escrow", fake_escrow)
 
         body = {
             "wallet": _addr(BUYER_KEY),
             "provider": _addr(STRANGER_KEY),
             "amount": "0.00000001",
             "price": "5",
+            "lock_signature": "sig",
+            "lock_nonce": 7,
             **_proof("0x" + "33" * 32, f"/v1/market/offers/{offer_id}/book"),
         }
         with tiered() as client:
@@ -478,8 +506,8 @@ class TestBookEscrowTerms:
         assert r.status_code == 200, r.text
         result = r.json()
         assert result["provider"] == _addr(PROVIDER_KEY)
-        assert captured, "escrow background task was not scheduled"
-        _job_id, _buyer, provider, amount = captured[0]
+        assert captured, "escrow create was not invoked"
+        _bid_id, _buyer, provider, amount = captured[0]
         assert provider == _addr(PROVIDER_KEY)
         assert Decimal(str(amount)) == Decimal("5")
 
