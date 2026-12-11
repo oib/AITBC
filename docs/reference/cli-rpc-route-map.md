@@ -11,38 +11,16 @@ association is keyword-based best-effort; `—` means unmatched.
 |---|---|---|---|
 | *(unattributed — cli/aitbc_cli/commands/agent_staking.py)* | `/rpc/agent-staking` | — | —
 | *(unattributed — cli/aitbc_cli/commands/bounty.py)* | `/rpc/bounty` | — | —
-| *(unattributed — cli/aitbc_cli/commands/market/__init__.py)* | `/rpc/accounts/` | — | —
-| *(unattributed — cli/aitbc_cli/commands/market/__init__.py)* | `/rpc/accounts/{address}` | — | —
-| *(unattributed — cli/aitbc_cli/commands/market/escrow.py)* | `/rpc/transactions` | — | —
-| *(unattributed — cli/aitbc_cli/commands/node/bridge.py)* | `/rpc/islands/bridge` | — | —
-| *(unattributed — cli/aitbc_cli/commands/node/island.py)* | `/rpc/islands/` | — | —
-| *(unattributed — cli/aitbc_cli/commands/node/island.py)* | `/rpc/islands/join` | — | —
-| *(unattributed — cli/aitbc_cli/commands/node/island.py)* | `/rpc/islands/leave.` | — | —
-| *(unattributed — cli/aitbc_cli/commands/node/island.py)* | `/rpc/islands/leave` | — | —
-| *(unattributed — cli/aitbc_cli/commands/node/island.py)* | `/rpc/islands/{island_id}` | — | —
-| *(unattributed — cli/aitbc_cli/commands/node/island.py)* | `/rpc/islands` | — | —
 | *(unattributed — cli/aitbc_cli/core/analytics.py)* | `/rpc/info` | — | —
-| *(unattributed — cli/aitbc_cli/core/node_client.py)* | `/rpc/info` | — | —
-| *(unattributed — cli/aitbc_cli/utils/agent_signing.py)* | `/rpc/account/` | — | —
-| *(unattributed — cli/aitbc_cli/utils/chain_id.py)* | `/rpc/proposer` | — | —
 | *(unattributed — cli/aitbc_cli/utils/dual_mode_wallet_adapter.py)* | `/rpc/account/` | — | —
 | *(unattributed — cli/aitbc_cli/utils/dual_mode_wallet_adapter.py)* | `/rpc/sendTx` | — | —
-| *(unattributed — cli/aitbc_cli/utils/escrow.py)* | `/rpc/account/` | — | —
-| *(unattributed — cli/aitbc_cli/utils/escrow.py)* | `/rpc/account/{buyer}` | — | —
-| *(unattributed — cli/aitbc_cli/utils/gpu_onchain.py)* | `/rpc/transaction/` | — | —
-| *(unattributed — cli/aitbc_cli/utils/gpu_onchain.py)* | `/rpc/transaction/{tx_hash}` | — | —
-| *(unattributed — cli/aitbc_cli/utils/gpu_onchain.py)* | `/rpc/transaction` | — | —
-| *(unattributed — cli/aitbc_cli/utils/nonce.py)* | `/rpc/account/` | — | —
-| *(unattributed — cli/aitbc_cli/utils/nonce.py)* | `/rpc/account/{sender_address}{query}` | — | —
-| *(unattributed — cli/aitbc_cli/utils/tx_history.py)* | `/rpc/pending` | — | —
-| *(unattributed — cli/aitbc_cli/utils/tx_history.py)* | `/rpc/transactions` | — | —
-| *(unattributed — cli/aitbc_cli/utils/tx_submit.py)* | `/rpc/transaction` | — | —
 | `aitbc account get` | `/rpc/account/` | — | —
 | `aitbc account get` | `/rpc/account/{canonical}` | `get_account_route` (core.py) | —
 | `aitbc account list` | `/rpc/accounts` | `list_accounts_route` (core.py) | —
 | `aitbc agent get-identity` | `/rpc/identity/` | — | —
 | `aitbc agent get-identity` | `/rpc/identity/{agent_id}{query}` | `get_agent_identity_route` (staking.py) | —
 | `aitbc agent register-identity` | `/rpc/identity/register` | `register_agent_identity_route` (staking.py) | —
+| `aitbc agent verify-identity` | `/rpc/account/` | — | —
 | `aitbc agent verify-identity` | `/rpc/identity/verify` | `verify_agent_identity_route` (staking.py) | —
 | `aitbc agent-staking add` | `/rpc/agent-staking/stake/` | `create_agent_stake_route` (agent_economy.py) | —
 | `aitbc agent-staking add` | `/rpc/agent-staking/stake/{stake_id}/add` | `add_to_agent_stake_route` (agent_economy.py) | —
@@ -53,9 +31,12 @@ association is keyword-based best-effort; `—` means unmatched.
 | `aitbc agent-staking distribute` | `/rpc/agent-staking/agents/{agent_wallet}/distribute` | `record_distribute_route` (agent_economy.py) | —
 | `aitbc agent-staking performance` | `/rpc/agent-staking/performance` | `record_performance_route` (agent_economy.py) | —
 | `aitbc agent-staking stake` | `/rpc/agent-staking/stake` | `create_agent_stake_route` (agent_economy.py) | —
+| `aitbc agent-staking status` | `/rpc/pending` | `get_pending_transactions_route` (router.py) | —
 | `aitbc agent-staking status` | `/rpc/transactions` | `query_transactions_route` (core.py) | —
 | `aitbc agent-staking unbond` | `/rpc/agent-staking/stake/` | `create_agent_stake_route` (agent_economy.py) | —
 | `aitbc agent-staking unbond` | `/rpc/agent-staking/stake/{stake_id}/unbond` | `unbond_agent_stake_route` (agent_economy.py) | `STAKE_UNBOND`
+| `aitbc agent-task hire` | `/rpc/account/` | — | —
+| `aitbc agent-task hire` | `/rpc/account/{buyer}` | `get_account_route` (core.py) | —
 | `aitbc blockchain block` | `/rpc/blocks/` | — | —
 | `aitbc blockchain block` | `/rpc/blocks/{block_height}` | `get_block_route` (core.py) | —
 | `aitbc blockchain consensus slashing-history` | `/rpc/consensus/slashing-history` | `consensus_slashing_history_route` (consensus.py) | —
@@ -144,6 +125,7 @@ association is keyword-based best-effort; `—` means unmatched.
 | `aitbc governance proposal show` | `/rpc/governance/sealed-proposal/` | — | —
 | `aitbc governance proposal show` | `/rpc/governance/sealed-proposal/{proposal_id}` | `get_sealed_governance_proposal_route` (core.py) | —
 | `aitbc governance vote` | `/rpc/account/` | — | —
+| `aitbc gpu-onchain allocate` | `/rpc/transaction` | `submit_transaction_route` (core.py) | —
 | `aitbc gpu-onchain allocations` | `/rpc/gpu/allocations/` | — | —
 | `aitbc gpu-onchain allocations` | `/rpc/gpu/allocations/{gpu_id}` | `get_gpu_allocations` (gpu_resources.py) | —
 | `aitbc gpu-onchain deregister` | `/rpc/gpu/info/` | — | —
@@ -151,6 +133,9 @@ association is keyword-based best-effort; `—` means unmatched.
 | `aitbc gpu-onchain list` | `/rpc/gpus` | `list_gpus` (gpu_resources.py) | —
 | `aitbc gpu-onchain query` | `/rpc/gpu/info/` | — | —
 | `aitbc gpu-onchain query` | `/rpc/gpu/info/{gpu_id}` | `get_gpu` (gpu_resources.py) | —
+| `aitbc gpu-onchain release` | `/rpc/transaction/` | `submit_transaction_route` (core.py) | —
+| `aitbc gpu-onchain release` | `/rpc/transaction/{tx_hash}` | `get_transaction_route` (core.py) | —
+| `aitbc ipfs island swarm-key` | `/rpc/proposer` | `get_proposer_route` (core.py) | —
 | `aitbc liquidity build-claim` | `/rpc/liquidity/build-claim` | `build_claim` (liquidity.py) | `LIQUIDITY_CLAIM`
 | `aitbc liquidity build-deposit` | `/rpc/liquidity/build-deposit` | `build_deposit` (liquidity.py) | `LIQUIDITY_DEPOSIT`
 | `aitbc liquidity build-withdraw` | `/rpc/liquidity/build-withdraw` | `build_withdraw` (liquidity.py) | `LIQUIDITY_WITHDRAW`
@@ -178,6 +163,8 @@ association is keyword-based best-effort; `—` means unmatched.
 | `aitbc market list` | `/rpc/mempool` | `get_mempool_api_route` (core.py) | —
 | `aitbc market list` | `/rpc/transactions` | `query_transactions_route` (core.py) | —
 | `aitbc market match` | `/rpc/transactions/market/match` | `match_market_route` (core.py) | —
+| `aitbc market offer` | `/rpc/accounts/` | `list_accounts_route` (core.py) | —
+| `aitbc market offer` | `/rpc/accounts/{address}` | `get_account_alias_route` (core.py) | —
 | `aitbc market offer` | `/rpc/market/listings` | `market_listings` (market.py) | —
 | `aitbc market offer` | `/rpc/transaction/` | `submit_transaction_route` (core.py) | —
 | `aitbc market offer` | `/rpc/transaction/{tx_hash}` | `get_transaction_route` (core.py) | —
@@ -189,6 +176,7 @@ association is keyword-based best-effort; `—` means unmatched.
 | `aitbc market process` | `/rpc/escrow/` | — | —
 | `aitbc market process` | `/rpc/escrow/{escrow_key}/refund` | `refund_escrow` (escrow_routes.py) | `ESCROW_REFUND`
 | `aitbc market process` | `/rpc/transactions/market` | `submit_market_transaction_route` (core.py) | —
+| `aitbc market process` | `/rpc/transactions` | `query_transactions_route` (core.py) | —
 | `aitbc market providers` | `/rpc/transactions/market/match` | `match_market_route` (core.py) | —
 | `aitbc market status` | `/rpc/escrow/` | — | —
 | `aitbc market status` | `/rpc/escrow/{order_id}` | `get_escrow` (escrow_routes.py) | —
@@ -237,6 +225,17 @@ association is keyword-based best-effort; `—` means unmatched.
 | `aitbc network status` | `/rpc/network-info` | `get_network_info_route` (core.py) | —
 | `aitbc network subscribe` | `/rpc/subscribe` | `register_subscription_route` (subscription.py) | —
 | `aitbc network subscribers` | `/rpc/subscribers` | `subscribers_route` (subscription.py) | —
+| `aitbc node bridge approve` | `/rpc/islands/bridge` | `request_bridge_route` (islands.py) | —
+| `aitbc node bridge reject` | `/rpc/islands/bridge` | `request_bridge_route` (islands.py) | —
+| `aitbc node bridge request` | `/rpc/islands/bridge` | `request_bridge_route` (islands.py) | —
+| `aitbc node island create` | `/rpc/islands/join` | `join_island_route` (islands.py) | —
+| `aitbc node island health` | `/rpc/islands` | `list_islands_route` (islands.py) | —
+| `aitbc node island island-info` | `/rpc/islands/` | `list_islands_route` (islands.py) | —
+| `aitbc node island island-info` | `/rpc/islands/{island_id}` | `get_island_route` (islands.py) | —
+| `aitbc node island leave` | `/rpc/islands/leave.` | — | —
+| `aitbc node island leave` | `/rpc/islands/leave` | `leave_island_route` (islands.py) | —
+| `aitbc node island list-islands` | `/rpc/islands` | `list_islands_route` (islands.py) | —
+| `aitbc node list` | `/rpc/info` | `get_info_route` (core.py) | —
 | `aitbc node list` | `/rpc/network-info` | `get_network_info_route` (core.py) | —
 | `aitbc operations agent message` | `/rpc/account/` | — | —
 | `aitbc operations agent message` | `/rpc/account/{sender_address}` | `get_account_route` (core.py) | —
@@ -280,6 +279,8 @@ association is keyword-based best-effort; `—` means unmatched.
 | `aitbc wallet multisig-propose` | `/rpc/account/` | — | —
 | `aitbc wallet multisig-propose` | `/rpc/account/{address}` | `get_account_route` (core.py) | —
 | `aitbc wallet rewards` | `/rpc/liquidity/stakes/` | — | —
+| `aitbc wallet send` | `/rpc/account/` | — | —
+| `aitbc wallet send` | `/rpc/account/{sender_address}{query}` | `get_account_route` (core.py) | —
 | `aitbc wallet send` | `/rpc/transaction` | `submit_transaction_route` (core.py) | —
 | `aitbc wallet stake` | `/rpc/account/` | — | —
 | `aitbc wallet stake` | `/rpc/staking/stake` | `stake_tokens_route` (staking.py) | —
