@@ -491,10 +491,122 @@
         }
       }
     },
+    "/v1/market/bids/{bid_id}/escrow/retry": {
+      "post": {
+        "summary": "Retry Bid Escrow",
+        "description": "Retry escrow creation for a booking with buyer-signed lock material (#4553).\n\nThe retry uses the persisted bid/offer terms, never caller-supplied\nprovider/amount fields. It is the recovery path for both a booking made\nwithout lock material and a synchronous create that failed or timed out;\nthe chain create itself is idempotent when the first lock already landed.",
+        "operationId": "retry_bid_escrow_v1_market_bids__bid_id__escrow_retry_post",
+        "parameters": [
+          {
+            "name": "bid_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Bid Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": true,
+                "title": "Request Data"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "title": "Response Retry Bid Escrow V1 Market Bids  Bid Id  Escrow Retry Post"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "completed bids cannot retry escrow creation / bid is not retryable in status {bid.status} / bid offer is missing / incomplete escrow lock material: the chain accepts either a lock_tx object of type ESCROW_LOCK, or lock_signature together with integer lock_nonce (and optional integer lock_fee) / \u2026",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "error": {
+                      "title": "Error"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "{action} requires a party signature or the operator credential / signer is not the bid buyer",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "error": {
+                      "title": "Error"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Bid not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "error": {
+                      "title": "Error"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Conflict",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "error": {
+                      "title": "Error"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/v1/market/bids/{bid_id}/complete": {
       "post": {
         "summary": "Complete Bid",
-        "description": "Complete a market bid after on-chain payment confirms.\n\nThe confirmed payment tx must carry a payload reference binding it to\nthis bid or its offer \u2014 ``bid_id``, ``offer_id``, ``order_id``, or\n``job_id`` (the escrow convention keys ``payload.job_id`` to the bid\nid). A plain unbound transfer is refused (#1914).",
+        "description": "Complete a market bid after on-chain payment confirms.\n\nThe confirmed payment tx must carry a payload reference binding it to\nthis bid or its offer \u2014 ``bid_id``, ``offer_id``, ``order_id``, or\n``job_id`` (the escrow convention keys ``payload.job_id`` to the bid\nid). A plain unbound transfer is refused (#1914). For an escrow-backed\nfixed-price booking the proof is a sealed settlement-signed\n``ESCROW_RELEASE`` whose signed ``payload.billed`` gross equals the\npersisted bid price; the release leg's ``value`` is net of the chain\nescrow fee and is not the comparable amount (#4553).",
         "operationId": "complete_bid_v1_market_bids__bid_id__complete_post",
         "parameters": [
           {

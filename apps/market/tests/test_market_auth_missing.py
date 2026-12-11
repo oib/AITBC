@@ -46,6 +46,7 @@ MUTATING_ROUTES = [
     ("POST", "/v1/market/offers/offer-x/cancel", {}),
     ("POST", "/v1/market/offers", {"provider": "0xabc", "price": "1"}),
     ("POST", "/v1/market/bids/bid-x/complete", {"tx_hash": "0xdead"}),
+    ("POST", "/v1/market/bids/bid-x/escrow/retry", {}),
     ("POST", "/v1/market/match", {}),
     ("POST", "/v1/market/jobs", {"state": "FAILED"}),
     ("POST", "/v1/market/jobs/job-x/pin-confirm", {"size": 1}),

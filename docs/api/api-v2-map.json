@@ -7066,6 +7066,13 @@
           ]
         },
         {
+          "public": "/api/v2/market/v1/market/bids/{bid_id}/escrow/retry",
+          "upstream": "/v1/market/bids/{bid_id}/escrow/retry",
+          "methods": [
+            "POST"
+          ]
+        },
+        {
           "public": "/api/v2/market/v1/market/dynamic-pricing",
           "upstream": "/v1/market/dynamic-pricing",
           "methods": [

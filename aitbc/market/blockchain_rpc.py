@@ -25,9 +25,33 @@ from typing import Any, cast
 
 import httpx
 
+from aitbc.crypto.signature_recovery import canonical_address
 from aitbc.utils import quote_path_segment
 
 logger = logging.getLogger(__name__)
+
+
+class ChainProbeInconclusiveError(RuntimeError):
+    """A chain probe window was truncated or malformed, so absence is unproven."""
+
+
+def _escrow_lock_tx_matches(tx: Any, job_id: str, expected_sender: str) -> bool:
+    """True when one mempool entry is a sender-matched ESCROW_LOCK for job_id."""
+    if not isinstance(tx, dict) or tx.get("type") != "ESCROW_LOCK":
+        return False
+    try:
+        tx_sender = canonical_address(str(tx.get("sender") or tx.get("from") or ""))
+    except (TypeError, ValueError):
+        return False
+    if not expected_sender or tx_sender != expected_sender:
+        return False
+    payload = tx.get("payload") or {}
+    if isinstance(payload, str):
+        try:
+            payload = json.loads(payload)
+        except ValueError:
+            payload = {}
+    return bool(isinstance(payload, dict) and payload.get("job_id") == job_id)
 
 
 class BlockchainRPCClient:
@@ -111,6 +135,7 @@ class BlockchainRPCClient:
         limit: int = 500,
         chain_id: str | None = None,
         job_id: str | None = None,
+        strict: bool = False,
     ) -> list[dict[str, Any]]:
         """Query sealed transactions.
 
@@ -133,7 +158,13 @@ class BlockchainRPCClient:
             resp = await client.get(f"{self._rpc_url}/rpc/transactions", params=params)
             resp.raise_for_status()
             data = resp.json()
-        return cast(list[dict[str, Any]], data if isinstance(data, list) else [])
+        if isinstance(data, list):
+            if strict and limit and len(data) >= limit:
+                raise ChainProbeInconclusiveError(f"sealed transaction probe window is full at {limit} entries")
+            return cast(list[dict[str, Any]], data)
+        if strict:
+            raise ChainProbeInconclusiveError("sealed transaction probe returned a non-list response")
+        return []
 
     async def get_offer(self, gpu_id: str, chain_id: str | None = None) -> dict[str, Any] | None:
         """Get a single GPU offer by ID.
@@ -305,6 +336,46 @@ class BlockchainRPCClient:
             if isinstance(payload, dict) and payload.get("job_id") == job_id:
                 return cast(dict[str, Any], tx)
         return None
+
+    async def find_pending_escrow_locks(
+        self, job_id: str, buyer: str, *, limit: int = 500, chain_id: str | None = None
+    ) -> list[dict[str, Any]]:
+        """Return mempool-held ESCROW_LOCKs for ``job_id`` from ``buyer``.
+
+        Mempool admission is the crash boundary of escrow create: a lock can be
+        live even though no sealed transaction exists yet. The sender-scoped
+        mempool window must be complete for "absent" to mean anything; a full
+        window raises :class:`ChainProbeInconclusiveError` rather than failing
+        open and letting a reservation expire while a lock is still in flight.
+        Older nodes may ignore the server-side sender filter, so the sender is
+        verified again client-side.
+        """
+        # The node clamps mempool pages to 500; mirror that cap locally so a
+        # caller asking for more cannot make a truncated 500-row window look
+        # complete merely because len(transactions) < the requested limit.
+        limit = max(1, min(limit, 500))
+        data = await self.get_mempool(sender=buyer, limit=limit, chain_id=chain_id)
+        txs = data.get("transactions")
+        if data.get("success") is False or not isinstance(txs, list):
+            raise ChainProbeInconclusiveError("mempool probe returned no transaction list")
+        matches: list[dict[str, Any]] = []
+        try:
+            expected_sender = canonical_address(buyer)
+        except (TypeError, ValueError):
+            expected_sender = ""
+        for tx in txs:
+            if _escrow_lock_tx_matches(tx, job_id, expected_sender):
+                matches.append(cast(dict[str, Any], tx))
+        if len(txs) >= limit:
+            raise ChainProbeInconclusiveError(f"mempool sender window is full at {limit} entries")
+        return matches
+
+    async def find_pending_escrow_lock(
+        self, job_id: str, buyer: str, *, limit: int = 500, chain_id: str | None = None
+    ) -> dict[str, Any] | None:
+        """Return the first mempool-held ESCROW_LOCK for ``job_id`` from ``buyer``, if any."""
+        matches = await self.find_pending_escrow_locks(job_id, buyer, limit=limit, chain_id=chain_id)
+        return matches[0] if matches else None
 
     async def release_escrow(self, job_id: str, body: dict[str, Any] | None = None) -> dict[str, Any] | None:
         """Release escrow funds to the provider.

@@ -115,6 +115,13 @@ class Bid(MarketBase, table=True):
     price: Decimal = Field(default=Decimal("0"), sa_column=Column(Numeric(20, 8)))
     status: str = Field(default="pending", index=True)  # pending, completed, active, cancelled, expired
     tx_hash: str | None = Field(default=None)
+    # #4553: the escrow outcome is local bookkeeping only; chain truth remains
+    # authoritative. It is stamped with the bid so a crash after the booking
+    # commit cannot turn an escrow-intended booking back into a direct-payment one.
+    escrow_status: str | None = Field(default=None, index=True)
+    escrow_contract_id: str | None = Field(default=None)
+    escrow_error: str | None = Field(default=None)
+    escrow_updated_at: datetime | None = Field(default=None)
     # #1554: a pending bid holds the offer in "booked" — without an expiry a
     # buyer who never pays locks the offer forever. Naive-UTC like created_at.
     expires_at: datetime | None = Field(default=None)

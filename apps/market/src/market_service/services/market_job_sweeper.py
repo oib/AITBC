@@ -21,13 +21,24 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlmodel import col, select
 
 from aitbc.aitbc_logging import get_logger
-from aitbc.market import BlockchainRPCClient, OfferStatus
+from aitbc.crypto.signature_recovery import canonical_address
+from aitbc.market import BlockchainRPCClient, OfferFSM, OfferStatus
 from aitbc.utils.tx_status import tx_sealed_for_money
+from aitbc.utils.units import ait_to_units
 
 from ..config import settings
 from ..domain.market import Bid, MarketJob, MarketJobPayment, MarketOffer
-from ..domain.offer_status import spellings_of
+from ..domain.offer_status import spellings_of, to_offer_status
 from ..storage import get_session_context
+from .escrow_lifecycle import (
+    BID_ESCROW_RELEASED,
+    ESCROW_CHAIN_FUNDED,
+    ESCROW_CHAIN_RELEASED,
+    ESCROW_CHAIN_UNKNOWN,
+    bid_escrow_chain_state,
+    escrow_release_billed_units,
+    sealed_escrow_txs_for_job,
+)
 from .market_service.shared import (
     active_rental_token_covers,
     alias_lock_binds_market_job,
@@ -755,6 +766,138 @@ class MarketJobSweeper:
         )
         return True
 
+    @staticmethod
+    def _release_leg_payment_shape(tx: dict[str, Any]) -> tuple[str, int] | None:
+        """Canonical ``(recipient, positive value)`` for one release leg, or None."""
+        try:
+            recipient = canonical_address(str(tx.get("recipient") or tx.get("to") or ""))
+            tx_value = int(tx.get("value", 0) or 0)
+        except (TypeError, ValueError):
+            return None
+        if tx_value <= 0:
+            return None
+        return recipient, tx_value
+
+    @staticmethod
+    def _release_completion_leg(
+        release_txs: list[dict[str, Any]], bid: Bid, offer: MarketOffer | None
+    ) -> dict[str, Any] | None:
+        """Return a release leg that bills the full fixed bid price.
+
+        ESCROW_RELEASE ``value`` is the provider's net leg after the chain
+        escrow fee, so it must not be compared directly with the booking
+        price. The settlement authority signs the gross billing into
+        ``payload.billed``. A fixed-price booking completes only when one
+        provider-bound leg bills the whole lock; partial legs do not sum,
+        because the chain's own release proof treats repeated release legs
+        for one job as an ambiguous recovery shape rather than independent
+        incremental billing evidence.
+        """
+        try:
+            required = ait_to_units(bid.price)
+        except (InvalidOperation, TypeError, ValueError):
+            return None
+        if required <= 0 or offer is None or not offer.provider:
+            return None
+        try:
+            expected_provider = canonical_address(str(offer.provider))
+        except (TypeError, ValueError):
+            return None
+        for tx in release_txs:
+            if tx.get("type") != "ESCROW_RELEASE":
+                continue
+            shape = MarketJobSweeper._release_leg_payment_shape(tx)
+            if shape is None:
+                return None
+            recipient, _tx_value = shape
+            if recipient != expected_provider:
+                continue
+            billed = escrow_release_billed_units(tx)
+            if billed is None:
+                return None
+            if billed == required:
+                return tx
+        return None
+
+    async def _adopt_bid_chain_release(self, session: AsyncSession, bid: Bid, release_tx: dict[str, Any]) -> bool:
+        """Adopt a sealed ESCROW_RELEASE as the fixed-price bid's completion.
+
+        The chain leg is settlement-signed money-moving proof, so this is
+        bookkeeping adoption rather than a fresh payment decision. It closes
+        the terminal state for the crash/late-settlement path: TTL expiry may
+        already have fired while the release was still in flight.
+        """
+        tx_hash = release_tx.get("tx_hash") or release_tx.get("hash")
+        if not isinstance(tx_hash, str) or not tx_hash:
+            logger.warning("Released bid %s has no release tx hash in chain evidence", bid.id)
+            return False
+        spent = (await session.execute(select(Bid).where(Bid.tx_hash == tx_hash))).scalars().first()
+        if spent is not None and spent.id != bid.id:
+            logger.warning("Released bid %s cannot adopt %s: hash already settles bid %s", bid.id, tx_hash, spent.id)
+            return False
+        bid.status = "completed"
+        bid.tx_hash = tx_hash
+        bid.escrow_status = BID_ESCROW_RELEASED
+        session.add(bid)
+
+        offer = await session.get(MarketOffer, bid.offer_id)
+        if offer is None:
+            logger.warning("Released bid %s completed but offer %s is missing", bid.id, bid.offer_id)
+            return True
+        try:
+            current = to_offer_status(offer.status)
+            if current == OfferStatus.RESERVED:
+                fsm = OfferFSM(current)
+                fsm.transition(OfferStatus.IN_USE)
+                current = OfferStatus.IN_USE
+            if current == OfferStatus.IN_USE:
+                fsm = OfferFSM(current)
+                fsm.transition(OfferStatus.DELISTED)
+                offer.status = "delisted"
+                session.add(offer)
+        except ValueError as e:
+            # The payment terminal is still valid when a legacy offer row has
+            # already left the reserved/in-use path; do not let bookkeeping
+            # order deny money-moving chain truth.
+            logger.warning("Released bid %s completed; offer %s not delisted: %s", bid.id, offer.id, e)
+        logger.info("Bid %s completion adopted from sealed ESCROW_RELEASE %s", bid.id, tx_hash)
+        return True
+
+    async def _bid_reservation_hold_state(self, session: AsyncSession, bid: Bid) -> str | None:
+        """Expire one stale pending bid, or return the chain state holding it."""
+        # #4553: expiry is the recovery path only for a booking whose lock
+        # never reached the chain. A sealed/mempool ESCROW_LOCK means money
+        # is locked or in flight; an inconclusive probe is unknown, never
+        # absent. A sealed release is adopted as completion instead.
+        offer = await session.get(MarketOffer, bid.offer_id)
+        chain_id = offer.chain_id if offer is not None else None
+        chain_state = await bid_escrow_chain_state(
+            self._rpc_client, bid, chain_id=chain_id, provider=offer.provider if offer is not None else None
+        )
+        if chain_state == ESCROW_CHAIN_RELEASED:
+            try:
+                release_txs = await sealed_escrow_txs_for_job(self._rpc_client, "ESCROW_RELEASE", bid.id, chain_id=chain_id)
+            except Exception as e:  # noqa: BLE001
+                # A state probe that just proved released must not turn a
+                # follow-up transport failure into an expiry or a dead sweep.
+                logger.warning("Release evidence re-probe failed for bid %s: %s", bid.id, e)
+                release_txs = []
+            release_tx = self._release_completion_leg(release_txs, bid, offer)
+            if release_tx is not None and await self._adopt_bid_chain_release(session, bid, release_tx):
+                return None
+        if chain_state in {ESCROW_CHAIN_FUNDED, ESCROW_CHAIN_RELEASED, ESCROW_CHAIN_UNKNOWN}:
+            logger.info(
+                "Pending bid %s expiry deferred (expires_at=%s, escrow_chain_state=%s)",
+                bid.id,
+                bid.expires_at,
+                chain_state,
+            )
+            return chain_state
+        bid.status = "expired"
+        session.add(bid)
+        logger.info("Pending bid %s expired (expires_at=%s)", bid.id, bid.expires_at)
+        return None
+
     async def _expire_stale_reservations(self, session: AsyncSession, now_naive: datetime) -> None:
         """Expire pending bids and release stale offer reservations (#1554).
 
@@ -768,18 +911,32 @@ class MarketJobSweeper:
         """
         bid_stmt = (
             select(Bid)
-            .where(col(Bid.status) == "pending")
             .where(col(Bid.expires_at).is_not(None))
             .where(col(Bid.expires_at) < now_naive)
+            .where(
+                or_(
+                    col(Bid.status) == "pending",
+                    and_(
+                        col(Bid.status) == "expired",
+                        col(Bid.escrow_status).is_not(None),
+                        col(Bid.tx_hash).is_(None),
+                    ),
+                )
+            )
+            .order_by(col(Bid.expires_at).desc())
             .limit(self.batch_size)
         )
+        escrow_held_offers: set[str] = set()
         for bid in (await session.execute(bid_stmt)).scalars().all():
-            bid.status = "expired"
-            session.add(bid)
-            logger.info("Pending bid %s expired (expires_at=%s)", bid.id, bid.expires_at)
+            was_pending = bid.status == "pending"
+            hold_state = await self._bid_reservation_hold_state(session, bid)
+            if was_pending and hold_state is not None:
+                escrow_held_offers.add(str(bid.offer_id))
 
         offer_stmt = select(MarketOffer).where(col(MarketOffer.status).in_({"reserved", "booked"})).limit(self.batch_size * 4)
         for offer in (await session.execute(offer_stmt)).scalars().all():
+            if str(offer.id) in escrow_held_offers:
+                continue
             attrs = offer.attributes or {}
             raw_until = attrs.get("_reserved_until")
             if not raw_until:

@@ -13,7 +13,7 @@ from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from typing import Any
 
-from sqlalchemy import update
+from sqlalchemy import or_, update
 from sqlalchemy.exc import IntegrityError
 from sqlmodel import col, select
 
@@ -23,6 +23,13 @@ from aitbc.market import OfferFSM, OfferStatus
 from ...domain.market import Bid, MarketOffer
 from ...domain.offer_status import spellings_of, to_offer_status
 from .offers_software import _OffersSoftwareMixin
+from ..escrow_lifecycle import (
+    BID_ESCROW_CREATED,
+    BID_ESCROW_LOCK_FAILED,
+    BID_ESCROW_RELEASED,
+    bid_escrow_chain_state,
+    initial_bid_escrow_status,
+)
 from .shared import (
     _get_by_caller_id,
     _money_decimal,
@@ -649,6 +656,74 @@ class _OffersMixin(_OffersSoftwareMixin):
             logger.error("Error in query_graph: %s: %s", type(e).__name__, str(e))
             raise
 
+    async def get_bid(self, bid_id: str) -> Bid | None:
+        """Return one bid row by primary key."""
+        return await self.session.get(Bid, bid_id)
+
+    async def probe_bid_escrow_state(self, bid: Bid) -> str:
+        """Chain-truth escrow state for one bid on its offer's chain."""
+        offer = await self.get_offer(bid.offer_id)
+        chain_id = offer.chain_id if offer is not None else None
+        return await bid_escrow_chain_state(
+            self._rpc_client, bid, chain_id=chain_id, provider=offer.provider if offer else None
+        )
+
+    async def record_bid_escrow_outcome(
+        self,
+        bid_id: str,
+        status: str,
+        *,
+        contract_id: str | None = None,
+        error: str | None = None,
+    ) -> Bid | None:
+        """Persist the market-side escrow outcome for a booking.
+
+        This is deliberately written after the chain call and separately from
+        the booking commit: it is observability/gating state, not proof that
+        money moved. Expiry and recovery re-probe chain truth before treating
+        an escrow as absent.
+        """
+        bid = await self.get_bid(bid_id)
+        if bid is None:
+            return None
+        # Retry races must not erase better evidence: a successful create
+        # stays created when a concurrent probe/create attempt fails, and a
+        # released settlement is terminal. A lock_failed row can still advance
+        # to created on a later successful retry.
+        if bid.escrow_status == BID_ESCROW_RELEASED:
+            return bid
+        if bid.escrow_status == BID_ESCROW_CREATED and status == BID_ESCROW_LOCK_FAILED:
+            return bid
+        values = {
+            "escrow_status": status,
+            "escrow_contract_id": contract_id,
+            "escrow_error": str(error)[:500] if error else None,
+            "escrow_updated_at": datetime.now(UTC).replace(tzinfo=None),
+        }
+        # The in-memory ordering check above is not enough across two
+        # requests: both can read the same pre-retry state before either
+        # chain call returns. Make the write conditional in the database so
+        # a late failure cannot erase a concurrent success and nothing
+        # overwrites a released terminal row. A successful retry may still
+        # replace lock_failed/awaiting/create_in_progress.
+        protected = {BID_ESCROW_RELEASED}
+        if status != BID_ESCROW_CREATED:
+            protected.add(BID_ESCROW_CREATED)
+        claim = await self.session.execute(
+            update(Bid)
+            .where(
+                col(Bid.id) == bid_id,
+                or_(col(Bid.escrow_status).is_(None), col(Bid.escrow_status).notin_(protected)),
+            )
+            .values(**values)
+            .execution_options(synchronize_session=False)
+        )
+        await self.session.commit()
+        if getattr(claim, "rowcount", 0) != 1:
+            logger.info("Escrow outcome %s for bid %s lost to a better concurrent outcome", status, bid_id)
+        await self.session.refresh(bid)
+        return bid
+
     async def _create_bid(self, offer_id: str, booking_data: dict[str, Any], offer: MarketOffer) -> Bid:
         """Create and persist a bid record for a market offer booking."""
         from sqlmodel import col
@@ -692,6 +767,7 @@ class _OffersMixin(_OffersSoftwareMixin):
                 # #1554: pending bids expire — the sweeper flips them and the
                 # offer reservation TTL releases the hold.
                 expires_at=datetime.now(UTC).replace(tzinfo=None) + timedelta(seconds=bid_ttl_seconds()),
+                escrow_status=initial_bid_escrow_status(booking_data),
             )
             self.session.add(bid)
             await self.session.commit()

@@ -5,6 +5,7 @@ and handler bodies are unchanged; only the registration target moved from
 ``app`` to an ``APIRouter`` included by ``main``.
 """
 
+from datetime import UTC, datetime
 from decimal import Decimal, InvalidOperation
 from typing import Annotated, Any
 
@@ -37,6 +38,13 @@ from ..operations import (
     _fail_operation,
     _get_operations_ledger,
     _reject_operation,
+)
+from ..services.escrow_lifecycle import (
+    BID_ESCROW_AWAITING_LOCK,
+    BID_ESCROW_CREATED,
+    BID_ESCROW_LOCK_FAILED,
+    ESCROW_CHAIN_FUNDED,
+    ESCROW_CHAIN_UNKNOWN,
 )
 from ..services.market_service import (
     MAX_PAYMENT_AMOUNT,
@@ -215,6 +223,7 @@ async def _create_escrow(
 
 
 async def _apply_escrow_outcome(
+    svc: MarketService,
     result: dict[str, Any],
     buyer: Any,
     provider: Any,
@@ -222,33 +231,37 @@ async def _apply_escrow_outcome(
     lock_material: dict[str, Any],
     lock_state: str,
 ) -> None:
-    """Run the post-commit escrow create and stamp the honest outcome on the result (#4539).
+    """Run the post-commit escrow create and persist the honest outcome (#4539/#4553).
 
-    The create runs synchronously so the response states what actually
-    happened — ``created`` with the chain's contract id, ``lock_failed``
-    with the chain error and no contract-id claim, or ``awaiting_buyer_lock``
-    when the buyer posted no material. A malformed amount/missing bid edge
-    (already belt-and-braces — svc.book_offer validates up front) silently
-    stamps nothing, matching the pre-#4539 shape for that case.
+    The chain call cannot share the market database transaction, so the
+    booking commit first stamps the bid escrow-intended and this post-commit
+    step records the outcome for gating and recovery. Chain truth remains
+    authoritative; expiry re-probes it before treating the escrow as absent.
     """
     bid_id = result.get("bid_id")
     if not (bid_id and buyer and provider and amount.is_finite() and amount > 0):
         return
+    contract_id: str | None = None
+    error: str | None = None
     if lock_state != "complete":
         # Without buyer-signed lock material the escrow create can only fail —
         # the chain requires a lock_tx/lock_signature only the buyer can
-        # produce. Say so honestly; the buyer completes the escrow by
-        # re-posting the booking keys to the chain escrow create (or a
-        # future market lock endpoint) with lock material.
-        result["escrow_status"] = "awaiting_buyer_lock"
-        return
-    ok, detail = await _create_escrow(bid_id, buyer, provider, amount, lock_material)
-    if ok:
-        result["escrow_status"] = "created"
-        result["escrow_contract_id"] = detail or None
+        # produce. The retry endpoint is the authenticated recovery path.
+        status = BID_ESCROW_AWAITING_LOCK
+        result["escrow_status"] = status
     else:
-        result["escrow_status"] = "lock_failed"
-        result["escrow_error"] = detail
+        ok, detail = await _create_escrow(bid_id, buyer, provider, amount, lock_material)
+        if ok:
+            status = BID_ESCROW_CREATED
+            contract_id = detail or None
+            result["escrow_status"] = status
+            result["escrow_contract_id"] = contract_id
+        else:
+            status = BID_ESCROW_LOCK_FAILED
+            error = detail
+            result["escrow_status"] = status
+            result["escrow_error"] = detail
+    await svc.record_bid_escrow_outcome(str(bid_id), status, contract_id=contract_id, error=error)
 
 
 @router.post("/v1/market/offers/{offer_id}/book", dependencies=[Depends(require_market_api_key)])
@@ -326,7 +339,7 @@ async def book_offer(
             amount = Decimal(str(result.get("price") or 0))
         except _OPS_ERRORS:
             amount = Decimal("0")
-        await _apply_escrow_outcome(result, buyer, provider, amount, lock_material, lock_state)
+        await _apply_escrow_outcome(svc, result, buyer, provider, amount, lock_material, lock_state)
         if key:
             await _get_operations_ledger().complete_async(key, attempt, result)
         return result
@@ -349,6 +362,179 @@ async def book_offer(
         raise
 
 
+def _bid_expired(bid: Any) -> bool:
+    """True for a bid already marked expired or past its naive-UTC TTL."""
+    if bid.status == "expired":
+        return True
+    expires_at = bid.expires_at
+    if expires_at is None:
+        return False
+    if expires_at.tzinfo is not None:
+        expires_at = expires_at.replace(tzinfo=None)
+    return bool(expires_at < datetime.now(UTC).replace(tzinfo=None))
+
+
+async def _expired_bid_recovery_refusal(svc: MarketService, bid: Any) -> JSONResponse | None:
+    """Allow an expired-bid create only as recovery of an already-live lock.
+
+    Once the unpaid reservation lapsed, supplying fresh lock material must not
+    re-arm the booking and move buyer funds. The one legitimate retry is the
+    crash/timeout case where an ESCROW_LOCK is already sealed or mempool-live:
+    the chain create is idempotent there and rebuilds/returns the escrow row
+    without moving additional funds.
+    """
+    chain_state = await svc.probe_bid_escrow_state(bid)
+    if chain_state == ESCROW_CHAIN_UNKNOWN:
+        return JSONResponse(status_code=503, content={"error": "chain escrow state is unavailable; retry later"})
+    if chain_state != ESCROW_CHAIN_FUNDED:
+        return JSONResponse(
+            status_code=400,
+            content={"error": f"bid {bid.id} expired without a live escrow lock; not locking new funds"},
+        )
+    return None
+
+
+async def _retry_bid_actor_error(
+    svc: MarketService,
+    bid_id: str,
+    *,
+    is_operator: bool,
+    signer: str | None,
+) -> tuple[Any | None, JSONResponse | None]:
+    """Load the bid and enforce buyer/operator authorization for its retry."""
+    bid = await svc.get_bid(bid_id)
+    if bid is None:
+        return None, JSONResponse(status_code=404, content={"error": "Bid not found"})
+    if is_operator:
+        return bid, None
+    buyer = _canonical_or_none(bid.buyer)
+    if buyer is None or signer != buyer:
+        return None, JSONResponse(status_code=403, content={"error": "signer is not the bid buyer"})
+    return bid, None
+
+
+async def _retry_bid_state_error(svc: MarketService, bid: Any) -> JSONResponse | None:
+    """Validate that this bid may attempt escrow creation now."""
+    if bid.status == "completed":
+        return JSONResponse(status_code=400, content={"error": "completed bids cannot retry escrow creation"})
+    if bid.status not in {"pending", "expired"}:
+        return JSONResponse(status_code=400, content={"error": f"bid is not retryable in status {bid.status}"})
+    if not _bid_expired(bid):
+        return None
+    return await _expired_bid_recovery_refusal(svc, bid)
+
+
+def _retry_bid_terms(
+    offer: Any, bid: Any, request_data: dict[str, Any]
+) -> tuple[Decimal, str, dict[str, Any], JSONResponse | None]:
+    """Build chain-create terms from persisted bid/offer state, never client terms."""
+    lock_material, lock_state = lock_material_state(request_data)
+    if lock_state == "incomplete":
+        return (
+            Decimal(0),
+            "",
+            {},
+            JSONResponse(
+                status_code=400,
+                content={
+                    "error": "incomplete escrow lock material: the chain accepts either a lock_tx object of type "
+                    "ESCROW_LOCK, or lock_signature together with integer lock_nonce (and optional integer lock_fee)"
+                },
+            ),
+        )
+    if lock_state != "complete":
+        return (
+            Decimal(0),
+            "",
+            {},
+            JSONResponse(
+                status_code=400,
+                content={
+                    "error": "escrow lock material is required: provide lock_tx or lock_signature with integer lock_nonce"
+                },
+            ),
+        )
+    amount = bid.price if isinstance(bid.price, Decimal) else Decimal(str(bid.price or 0))
+    if not amount.is_finite() or amount <= 0:
+        return Decimal(0), "", {}, JSONResponse(status_code=400, content={"error": "bid has no positive escrow amount"})
+    return amount, offer.provider or bid.provider, lock_material, None
+
+
+async def _create_bid_escrow_retry_result(
+    svc: MarketService,
+    bid: Any,
+    provider: str,
+    amount: Decimal,
+    lock_material: dict[str, Any],
+) -> dict[str, Any]:
+    """Attempt the chain create and persist/return its retry outcome."""
+    ok, detail = await _create_escrow(bid.id, bid.buyer, provider, amount, lock_material)
+    status = BID_ESCROW_CREATED if ok else BID_ESCROW_LOCK_FAILED
+    await svc.record_bid_escrow_outcome(
+        bid.id,
+        status,
+        contract_id=detail if ok else None,
+        error=None if ok else detail,
+    )
+    result: dict[str, Any] = {
+        "bid_id": bid.id,
+        "bid_status": bid.status,
+        "escrow_status": status,
+        "escrow_contract_id": detail if ok else None,
+    }
+    if not ok:
+        result["escrow_error"] = detail
+    return result
+
+
+@router.post("/v1/market/bids/{bid_id}/escrow/retry", dependencies=[Depends(require_market_api_key)])
+async def retry_bid_escrow(
+    bid_id: str,
+    request_data: dict[str, Any],
+    request: Request,
+    svc: Annotated[MarketService, Depends(get_market_service)],
+) -> Any:
+    """Retry escrow creation for a booking with buyer-signed lock material (#4553).
+
+    The retry uses the persisted bid/offer terms, never caller-supplied
+    provider/amount fields. It is the recovery path for both a booking made
+    without lock material and a synchronous create that failed or timed out;
+    the chain create itself is idempotent when the first lock already landed.
+    """
+    key, attempt, early = await _begin_operation(request, "retry_bid_escrow", {"bid_id": bid_id, "body": request_data})
+    if early is not None:
+        return early
+    try:
+        route = f"/v1/market/bids/{bid_id}/escrow/retry"
+        is_operator, signer, gate_error = await _party_signature_precheck(request, request_data, route, action="escrow retry")
+        if gate_error is not None:
+            return await _reject_operation(key, attempt, gate_error)
+        bid, actor_error = await _retry_bid_actor_error(svc, bid_id, is_operator=is_operator, signer=signer)
+        if actor_error is not None:
+            return await _reject_operation(key, attempt, actor_error)
+        if bid is None:
+            raise RuntimeError("bid missing after retry actor validation")
+        state_error = await _retry_bid_state_error(svc, bid)
+        if state_error is not None:
+            return await _reject_operation(key, attempt, state_error)
+        offer = await svc.get_offer(bid.offer_id)
+        if offer is None:
+            return await _reject_operation(
+                key, attempt, JSONResponse(status_code=400, content={"error": "bid offer is missing"})
+            )
+        amount, provider, lock_material, terms_error = _retry_bid_terms(offer, bid, request_data)
+        if terms_error is not None:
+            return await _reject_operation(key, attempt, terms_error)
+        result = await _create_bid_escrow_retry_result(svc, bid, provider, amount, lock_material)
+        if key:
+            await _get_operations_ledger().complete_async(key, attempt, jsonable_encoder(result))
+        return result
+    except Exception as e:
+        logger.error("Error in POST /v1/market/bids/%s/escrow/retry: %s: %s", bid_id, type(e).__name__, str(e))
+        await _fail_operation(key, attempt, type(e).__name__)
+        raise
+
+
 @router.post("/v1/market/bids/{bid_id}/complete", dependencies=[Depends(require_market_api_key)])
 async def complete_bid(
     bid_id: str,
@@ -361,7 +547,11 @@ async def complete_bid(
     The confirmed payment tx must carry a payload reference binding it to
     this bid or its offer — ``bid_id``, ``offer_id``, ``order_id``, or
     ``job_id`` (the escrow convention keys ``payload.job_id`` to the bid
-    id). A plain unbound transfer is refused (#1914)."""
+    id). A plain unbound transfer is refused (#1914). For an escrow-backed
+    fixed-price booking the proof is a sealed settlement-signed
+    ``ESCROW_RELEASE`` whose signed ``payload.billed`` gross equals the
+    persisted bid price; the release leg's ``value`` is net of the chain
+    escrow fee and is not the comparable amount (#4553)."""
     tx_hash = request_data.get("tx_hash") or request_data.get("transaction_hash", "")
     if not tx_hash:
         return JSONResponse(status_code=400, content={"error": "tx_hash is required"})
