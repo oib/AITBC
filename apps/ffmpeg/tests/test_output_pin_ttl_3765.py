@@ -13,6 +13,9 @@ from __future__ import annotations
 import asyncio
 import importlib.util
 import json
+import os
+import subprocess
+import sys
 import time
 from pathlib import Path
 
@@ -119,3 +122,48 @@ def test_state_survives_reload(pin_state: Path):
     asyncio.run(ffmpeg_main._record_output_pin("bafyPERSIST"))
     reloaded = ffmpeg_main._load_pin_state()
     assert "bafyPERSIST" in reloaded
+
+
+def _imported_pin_state_path(env: dict[str, str]) -> str:
+    script = """
+import importlib.util
+import sys
+
+spec = importlib.util.spec_from_file_location("ff_pin_state_probe", sys.argv[1])
+module = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(module)
+print(module._PIN_STATE_PATH)
+"""
+    proc = subprocess.run(
+        [sys.executable, "-c", script, str(Path(__file__).resolve().parents[1] / "main.py")],
+        env=env,
+        check=True,
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    return proc.stdout.strip().splitlines()[-1]
+
+
+def test_pin_state_default_follows_data_dir_env(tmp_path: Path):
+    env = os.environ.copy()
+    env.pop("FFMPEG_PIN_STATE_FILE", None)
+    env["AITBC_DATA_DIR"] = str(tmp_path)
+
+    imported = _imported_pin_state_path(env)
+
+    assert imported == str(tmp_path / "ffmpeg-output-pins.json")
+    assert not os.path.realpath(imported).startswith("/var/lib/aitbc/")
+
+
+def test_explicit_pin_state_file_still_wins(tmp_path: Path):
+    override = tmp_path / "explicit-pins.json"
+    env = os.environ.copy()
+    env["AITBC_DATA_DIR"] = str(tmp_path / "data")
+    env["FFMPEG_PIN_STATE_FILE"] = str(override)
+
+    assert _imported_pin_state_path(env) == str(override)
+
+
+def test_this_suite_imported_pin_state_is_not_the_live_default():
+    assert os.path.realpath(ffmpeg_main._PIN_STATE_PATH) != "/var/lib/aitbc/ffmpeg-output-pins.json"

@@ -67,7 +67,13 @@ _ISLAND_IPFS_API = os.getenv("ISLAND_IPFS_API", "http://127.0.0.1:5002")
 # deadline passes. The file (not memory) is the source of truth so a service
 # restart does not strand already-delivered outputs as permanent pins.
 _OUTPUT_PIN_TTL_S = float(os.getenv("FFMPEG_OUTPUT_PIN_TTL_HOURS", "72")) * 3600
-_PIN_STATE_PATH = os.getenv("FFMPEG_PIN_STATE_FILE", "/var/lib/aitbc/ffmpeg-output-pins.json")
+
+
+def _default_pin_state_path() -> str:
+    return os.path.join(os.getenv("AITBC_DATA_DIR", "/var/lib/aitbc"), "ffmpeg-output-pins.json")
+
+
+_PIN_STATE_PATH = os.getenv("FFMPEG_PIN_STATE_FILE", _default_pin_state_path())
 _PIN_SWEEP_INTERVAL_S = float(os.getenv("FFMPEG_PIN_SWEEP_SECONDS", "300"))
 _pin_state_lock = asyncio.Lock()
 
