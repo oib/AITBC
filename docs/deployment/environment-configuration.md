@@ -265,6 +265,7 @@ The `default_peer_rpc_url` must be a base URL with no `/rpc` suffix.
 |----------|----------|---------|-------------|
 | `rpc_bind_host` | No | `127.0.0.1` | RPC service bind host |
 | `rpc_bind_port` | No | `8202` | RPC service port |
+| `AITBC_RPC_LOG_SERVICE_NAME` | No | `blockchain-rpc` | Per-process RPC service log name; must be lowercase alphanumerics/hyphens. The island RPC unit sets `blockchain-rpc-island` so the two RPC processes do not share one rotating file |
 | `default_peer_rpc_url` | No | - | Default peer RPC URL for sync |
 | `BLOCKCHAIN_RPC_SETTLEMENT_API_KEY` | Settlement endpoints | unset (refuse) | Dedicated `X-Settlement-Key` credential for escrow release/refund routes (#1917); unset means those endpoints refuse all requests (fail-closed) |
 | `CHAIN_RESTORE_MAX_DECOMPRESSED_BYTES` | No | `8589934592` (8 GiB) | Cap on decompressed size accepted by chain-restore RPC |

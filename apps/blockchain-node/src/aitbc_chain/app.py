@@ -5,6 +5,7 @@ import json
 import os
 import re
 import time
+import warnings
 from collections.abc import AsyncIterator, Callable, MutableMapping
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -62,6 +63,22 @@ try:
 except ImportError:
     market_router = None
 _app_logger = get_logger("aitbc_chain.app")
+
+_RPC_LOG_SERVICE_NAME_ENV = "AITBC_RPC_LOG_SERVICE_NAME"
+_RPC_LOG_SERVICE_NAME_DEFAULT = "blockchain-rpc"
+_RPC_LOG_SERVICE_NAME_RE = re.compile(r"[a-z0-9][a-z0-9-]{0,62}")
+
+
+def _rpc_log_service_name() -> str:
+    configured = os.getenv(_RPC_LOG_SERVICE_NAME_ENV, _RPC_LOG_SERVICE_NAME_DEFAULT).strip()
+    if _RPC_LOG_SERVICE_NAME_RE.fullmatch(configured):
+        return configured
+    warnings.warn(
+        f"invalid {_RPC_LOG_SERVICE_NAME_ENV}={configured!r}; using {_RPC_LOG_SERVICE_NAME_DEFAULT!r}",
+        RuntimeWarning,
+        stacklevel=2,
+    )
+    return _RPC_LOG_SERVICE_NAME_DEFAULT
 
 
 def _effective_block_production_enabled() -> bool:
@@ -996,7 +1013,7 @@ def _foreign_chain_db_error(request: Request, exc: Exception) -> JSONResponse:
 
 
 def create_app() -> FastAPI:
-    configure_logging(level="INFO", service_name="blockchain-rpc", to_file=True)
+    configure_logging(level="INFO", service_name=_rpc_log_service_name(), to_file=True)
     app = FastAPI(title="AITBC Blockchain Node", version="v0.2.2", lifespan=lifespan)
     # #4303: literal NaN/Infinity in a JSON body must 422, not 500 — the
     # public RPC has ~85 write routes and previously had no safe handler.
