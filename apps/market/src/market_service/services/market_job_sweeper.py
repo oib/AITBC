@@ -1682,11 +1682,20 @@ class MarketJobSweeper:
     async def _phantom_lock_check(self, job: MarketJob, escrow_key: str) -> bool | None:
         """Chain-truth check for a locked-looking escrow past the bound.
 
-        Returns True when no sealed ESCROW_LOCK exists for the job (the
-        escrow row is phantom — the lock tx never landed, so no funds
-        moved), False when a sealed lock is found, and None when the
-        lookup itself failed (unknown, not absent — keep deferring).
-        ``escrow_key`` is the resolved on-chain key (#2851 alias-aware).
+        Returns True only when phantom is PROVEN: no sealed ESCROW_LOCK in
+        chain history AND no live matching lock in the buyer-scoped mempool
+        with the pre-eviction completeness metadata vouching for the window.
+        False when a sealed or in-flight lock is found; None when either
+        probe failed or the mempool window is inconclusive (truncated, or
+        the node predates the metadata) — unknown is never absence, the row
+        stays escrowed. ``escrow_key`` is the resolved on-chain key (#2851
+        alias-aware).
+
+        #4558 respin: the original check read the sealed table only. But
+        escrow create explicitly funds against a mempool-held lock, so a
+        payment could flip terminal-expired while its ESCROW_LOCK was still
+        live in mempool — and when that lock later sealed, the mirror had
+        left the scan set and the funds were orphaned.
         """
         try:
             lock_tx = await self._rpc_client.find_escrow_lock(escrow_key)
@@ -1698,7 +1707,31 @@ class MarketJobSweeper:
                 e,
             )
             return None
-        return lock_tx is None
+        if lock_tx is not None:
+            return False
+        # Mempool leg: find_pending_escrow_locks carries the #4553
+        # fail-closed semantics — it raises ChainProbeInconclusiveError when
+        # the pre-eviction window is truncated or the node cannot prove
+        # completeness, which we treat as unknown like any probe failure.
+        buyer = job.buyer_address
+        if not buyer:
+            logger.warning(
+                "Escrowed job %s carries no buyer_address; cannot scope the mempool probe — phantom unprovable",
+                job.id,
+            )
+            return None
+        try:
+            pending_locks = await self._rpc_client.find_pending_escrow_locks(escrow_key, buyer)
+        except Exception as e:  # noqa: BLE001
+            logger.info(
+                "Mempool lock probe for job %s inconclusive (%s); phantom unproven, row stays escrowed",
+                job.id,
+                e,
+            )
+            return None
+        if pending_locks:
+            return False
+        return True
 
     async def _mark_settlement_failed(
         self,

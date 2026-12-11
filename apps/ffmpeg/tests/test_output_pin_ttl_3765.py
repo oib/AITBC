@@ -188,6 +188,9 @@ def test_sweeper_drops_cid_after_bounded_answered_refusals(pin_state: Path, monk
         raise requests.HTTPError(response=_MockResp(status=500))
 
     monkeypatch.setattr(ffmpeg_main, "_ipfs_unpin_cid", refusing_unpin)
+    # #4558 respin: the refusal alone proves nothing — the count only moves
+    # because the pin-state probe positively reports absence.
+    monkeypatch.setattr(ffmpeg_main, "_ipfs_pin_absent_proven", lambda cid: True)
     _seed_expired(pin_state, "bafyFAKE")
 
     for _ in range(2):
@@ -229,3 +232,67 @@ def test_sweeper_successful_unpin_clears_refusal_count(pin_state: Path, monkeypa
     asyncio.run(ffmpeg_main._unpin_due_outputs())
     assert "bafyCID" not in _state(pin_state)
     assert ffmpeg_main._pin_refusal_counts.get("bafyCID") is None
+
+
+def test_sweeper_answered_refusal_without_absence_proof_never_drops(pin_state: Path, monkeypatch: pytest.MonkeyPatch):
+    """#4558 respin — the validator probe: HTTP 500 'internal daemon error'
+    on the unpin with an inconclusive pin-state probe must NEVER count.
+    The original diff treated any answered HTTP error as deterministic and
+    dropped a real pin's record after 3 sweeps, stranding the pin forever."""
+    monkeypatch.setattr(ffmpeg_main, "_OUTPUT_PIN_MAX_REFUSALS", 3)
+    ffmpeg_main._pin_refusal_counts.clear()
+
+    def refusing_unpin(cid: str) -> None:
+        raise requests.HTTPError(
+            response=_MockResp(status=500, json_data={"Message": "internal daemon error while reading pin state"})
+        )
+
+    monkeypatch.setattr(ffmpeg_main, "_ipfs_unpin_cid", refusing_unpin)
+    monkeypatch.setattr(ffmpeg_main, "_ipfs_pin_absent_proven", lambda cid: False)
+    _seed_expired(pin_state, "bafyREALPIN")
+
+    for _ in range(8):
+        asyncio.run(ffmpeg_main._unpin_due_outputs())
+        assert "bafyREALPIN" in _state(pin_state)
+    assert not ffmpeg_main._pin_refusal_counts
+
+
+def test_pin_absent_proven_only_on_deterministic_daemon_message(monkeypatch: pytest.MonkeyPatch):
+    """#4558 respin: the probe itself — 200 means pinned, a daemon
+    not-pinned/invalid-cid message proves absence, and transport failure,
+    internal errors or malformed answers are all unknown (never absence)."""
+    import requests as real_requests
+
+    monkeypatch.setattr(ffmpeg_main, "_ISLAND_IPFS_API", "http://ipfs.test")
+    real_get = real_requests.get
+
+    def fake_get(url, params=None, timeout=None):
+        answer = fake_get.answer
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+
+    monkeypatch.setattr(real_requests, "get", fake_get)
+    try:
+        fake_get.answer = _MockResp(status=200, json_data={"Keys": {"bafyX": {}}})
+        assert ffmpeg_main._ipfs_pin_absent_proven("bafyX") is False
+
+        fake_get.answer = _MockResp(status=500, json_data={"Message": "path 'bafyX' is not pinned"})
+        assert ffmpeg_main._ipfs_pin_absent_proven("bafyX") is True
+
+        fake_get.answer = _MockResp(status=500, json_data={"Message": "pin rm: not pinned or pinned indirectly"})
+        assert ffmpeg_main._ipfs_pin_absent_proven("bafyX") is True
+
+        fake_get.answer = _MockResp(status=500, json_data={"Message": "invalid cid 'xyz'"})
+        assert ffmpeg_main._ipfs_pin_absent_proven("bafyX") is True
+
+        fake_get.answer = _MockResp(status=500, json_data={"Message": "internal daemon error while reading pin state"})
+        assert ffmpeg_main._ipfs_pin_absent_proven("bafyX") is False
+
+        fake_get.answer = _MockResp(status=503, json_data={"Message": "upstream timeout"})
+        assert ffmpeg_main._ipfs_pin_absent_proven("bafyX") is False
+
+        fake_get.answer = requests.ConnectionError("daemon down")
+        assert ffmpeg_main._ipfs_pin_absent_proven("bafyX") is False
+    finally:
+        monkeypatch.setattr(real_requests, "get", real_get)
