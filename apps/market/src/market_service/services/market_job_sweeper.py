@@ -31,10 +31,15 @@ from ..domain.market import Bid, MarketJob, MarketJobPayment, MarketOffer
 from ..domain.offer_status import spellings_of, to_offer_status
 from ..storage import get_session_context
 from .escrow_lifecycle import (
+    BID_ESCROW_EXPIRY_TERMINAL_STATES,
+    BID_ESCROW_REFUNDED,
     BID_ESCROW_RELEASED,
+    BID_ESCROW_UNFUNDED_EXPIRED,
     ESCROW_CHAIN_FUNDED,
+    ESCROW_CHAIN_REFUNDED,
     ESCROW_CHAIN_RELEASED,
     ESCROW_CHAIN_UNKNOWN,
+    ESCROW_CHAIN_UNFUNDED,
     bid_escrow_chain_state,
     escrow_release_billed_units,
     sealed_escrow_txs_for_job,
@@ -144,6 +149,11 @@ class MarketJobSweeper:
             settlement_api_key=settings.blockchain_rpc_settlement_api_key,
         )
         self._session_factory = session_factory or _default_session_factory
+        # In-memory keyset cursor for the stale-bid scan. Correctness never
+        # depends on it (offer protection is batch-independent), but rotating
+        # the cursor prevents permanent funded/unknown rows at the head of the
+        # queue from starving every later expiry probe.
+        self._expiry_scan_cursor: tuple[datetime, str] | None = None
         self._task: asyncio.Task[Any] | None = None
         self._stop_event = asyncio.Event()
 
@@ -887,16 +897,90 @@ class MarketJobSweeper:
                 return None
         if chain_state in {ESCROW_CHAIN_FUNDED, ESCROW_CHAIN_RELEASED, ESCROW_CHAIN_UNKNOWN}:
             logger.info(
-                "Pending bid %s expiry deferred (expires_at=%s, escrow_chain_state=%s)",
+                "Bid %s expiry deferred (expires_at=%s, escrow_chain_state=%s)",
                 bid.id,
                 bid.expires_at,
                 chain_state,
             )
             return chain_state
+        if chain_state == ESCROW_CHAIN_UNFUNDED:
+            bid.escrow_status = BID_ESCROW_UNFUNDED_EXPIRED
+        elif chain_state == ESCROW_CHAIN_REFUNDED:
+            bid.escrow_status = BID_ESCROW_REFUNDED
+        else:
+            # The five-state probe contract covers every value above. An
+            # unrecognized state is evidence-shape failure, not absence.
+            logger.warning("Bid %s expiry deferred on unrecognized escrow chain state %r", bid.id, chain_state)
+            return ESCROW_CHAIN_UNKNOWN
         bid.status = "expired"
         session.add(bid)
-        logger.info("Pending bid %s expired (expires_at=%s)", bid.id, bid.expires_at)
+        logger.info("Bid %s expired terminally (expires_at=%s, escrow_chain_state=%s)", bid.id, bid.expires_at, chain_state)
         return None
+
+    async def _stale_bids_for_expiry_scan(self, session: AsyncSession, now_naive: datetime) -> list[Bid]:
+        """Return the bounded stale-bid scan batch under a rotating keyset cursor.
+
+        Offer protection no longer depends on this batch being complete, so the
+        scan can rotate safely: even a permanent funded/unknown row is probed
+        and then stepped over instead of occupying the head of every later
+        sweep. Rows are oldest-first inside one page, with ``id`` as the
+        deterministic keyset tie-breaker. Provably terminal unfunded/refunded
+        expired rows are excluded so ordinary no-lock expiries do not re-probe
+        forever and crowd the batch.
+        """
+        stmt = (
+            select(Bid)
+            .where(col(Bid.expires_at).is_not(None))
+            .where(col(Bid.expires_at) < now_naive)
+            .where(
+                or_(
+                    col(Bid.status) == "pending",
+                    and_(
+                        col(Bid.status) == "expired",
+                        col(Bid.escrow_status).is_not(None),
+                        col(Bid.escrow_status).notin_(BID_ESCROW_EXPIRY_TERMINAL_STATES),
+                        col(Bid.tx_hash).is_(None),
+                    ),
+                )
+            )
+        )
+        if self._expiry_scan_cursor is not None:
+            cursor_expires_at, cursor_bid_id = self._expiry_scan_cursor
+            stmt = stmt.where(
+                or_(
+                    col(Bid.expires_at) > cursor_expires_at,
+                    and_(col(Bid.expires_at) == cursor_expires_at, col(Bid.id) > cursor_bid_id),
+                )
+            )
+        stmt = stmt.order_by(col(Bid.expires_at).asc(), col(Bid.id).asc()).limit(self.batch_size + 1)
+        rows = list((await session.execute(stmt)).scalars().all())
+        page = rows[: self.batch_size]
+        if len(rows) > self.batch_size and page:
+            last = page[-1]
+            if last.expires_at is None:
+                self._expiry_scan_cursor = None
+            else:
+                self._expiry_scan_cursor = (last.expires_at, last.id)
+        else:
+            self._expiry_scan_cursor = None
+        return page
+
+    async def _offer_ids_with_live_pending_bids(self, session: AsyncSession) -> set[str]:
+        """Offers with any modern pending bid, regardless of scan-batch position.
+
+        Batch overflow must never make an unscanned pending bid invisible to
+        offer release. Legacy pre-expiry rows with both markers NULL keep the
+        historical release behavior; every row that can expire through this
+        lifecycle (an expires_at or an escrow marker) holds its offer until
+        the bid scan resolves it.
+        """
+        stmt = (
+            select(Bid.offer_id)
+            .where(col(Bid.status) == "pending")
+            .where(or_(col(Bid.escrow_status).is_not(None), col(Bid.expires_at).is_not(None)))
+            .distinct()
+        )
+        return {str(offer_id) for offer_id in (await session.execute(stmt)).scalars().all() if offer_id is not None}
 
     async def _expire_stale_reservations(self, session: AsyncSession, now_naive: datetime) -> None:
         """Expire pending bids and release stale offer reservations (#1554).
@@ -909,33 +993,22 @@ class MarketJobSweeper:
         in ``in_use`` run paid work and are never touched; legacy held rows
         without the marker are left alone rather than guessed at.
         """
-        bid_stmt = (
-            select(Bid)
-            .where(col(Bid.expires_at).is_not(None))
-            .where(col(Bid.expires_at) < now_naive)
-            .where(
-                or_(
-                    col(Bid.status) == "pending",
-                    and_(
-                        col(Bid.status) == "expired",
-                        col(Bid.escrow_status).is_not(None),
-                        col(Bid.tx_hash).is_(None),
-                    ),
-                )
-            )
-            .order_by(col(Bid.expires_at).desc())
-            .limit(self.batch_size)
-        )
-        escrow_held_offers: set[str] = set()
-        for bid in (await session.execute(bid_stmt)).scalars().all():
-            was_pending = bid.status == "pending"
-            hold_state = await self._bid_reservation_hold_state(session, bid)
-            if was_pending and hold_state is not None:
-                escrow_held_offers.add(str(bid.offer_id))
+        stale_bids = await self._stale_bids_for_expiry_scan(session, now_naive)
+        for bid in stale_bids:
+            await self._bid_reservation_hold_state(session, bid)
+        if stale_bids:
+            # Make just-written terminal expiries visible to the pending-offer
+            # protection query without committing the caller's transaction.
+            await session.flush()
+        pending_bid_offers = await self._offer_ids_with_live_pending_bids(session)
 
-        offer_stmt = select(MarketOffer).where(col(MarketOffer.status).in_({"reserved", "booked"})).limit(self.batch_size * 4)
+        # Offer release itself is local metadata work. Unlike the bid scan it
+        # performs no per-row chain probe, so it must scan the complete held
+        # set: a bounded unordered window full of legitimately protected rows
+        # would starve every release candidate behind it.
+        offer_stmt = select(MarketOffer).where(col(MarketOffer.status).in_({"reserved", "booked"}))
         for offer in (await session.execute(offer_stmt)).scalars().all():
-            if str(offer.id) in escrow_held_offers:
+            if str(offer.id) in pending_bid_offers:
                 continue
             attrs = offer.attributes or {}
             raw_until = attrs.get("_reserved_until")

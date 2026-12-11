@@ -54,6 +54,23 @@ def _escrow_lock_tx_matches(tx: Any, job_id: str, expected_sender: str) -> bool:
     return bool(isinstance(payload, dict) and payload.get("job_id") == job_id)
 
 
+def _require_pre_eviction_mempool_window_complete(data: dict[str, Any], limit: int) -> None:
+    """Fail closed unless the node proves the pre-eviction window complete.
+
+    Sealed entries are evicted after the node's limit slice. Post-eviction
+    ``len(transactions)`` therefore cannot distinguish "short because the
+    window was complete" from "full before eviction, then shrunk" — the
+    latter can hide a live lock. Nodes older than the completeness metadata
+    are unknown for money-proof purposes, never proven-empty.
+    """
+    truncated = data.get("raw_window_truncated")
+    if truncated is False:
+        return
+    if truncated is True:
+        raise ChainProbeInconclusiveError(f"mempool sender window is truncated at {limit} raw entries")
+    raise ChainProbeInconclusiveError("mempool response lacks pre-eviction completeness metadata")
+
+
 class BlockchainRPCClient:
     """Chain-aware blockchain RPC client for market operations.
 
@@ -212,9 +229,10 @@ class BlockchainRPCClient:
         directly. Used for nonce-floor probes before signing (#3058).
 
         ``sender`` scopes the listing server-side (#4216) so a low-fee
-        entry cannot hide behind the global fee-desc top-N; older nodes
-        ignore the param, so callers must still treat a full window
-        (``len(transactions) >= limit``) as "cannot tell".
+        entry cannot hide behind the global fee-desc top-N. Nodes carry
+        ``raw_window_truncated``/``raw_window_size`` completeness metadata
+        because sealed-entry eviction happens after the limit slice; money
+        probes must treat older nodes without that metadata as unknown.
         """
         params: dict[str, Any] = {"limit": limit}
         if chain_id:
@@ -366,8 +384,7 @@ class BlockchainRPCClient:
         for tx in txs:
             if _escrow_lock_tx_matches(tx, job_id, expected_sender):
                 matches.append(cast(dict[str, Any], tx))
-        if len(txs) >= limit:
-            raise ChainProbeInconclusiveError(f"mempool sender window is full at {limit} entries")
+        _require_pre_eviction_mempool_window_complete(data, limit)
         return matches
 
     async def find_pending_escrow_lock(

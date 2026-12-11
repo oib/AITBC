@@ -24,6 +24,14 @@ BID_ESCROW_CREATE_IN_PROGRESS = "create_in_progress"
 BID_ESCROW_CREATED = "created"
 BID_ESCROW_LOCK_FAILED = "lock_failed"
 BID_ESCROW_RELEASED = "released"
+BID_ESCROW_REFUNDED = "refunded"
+BID_ESCROW_UNFUNDED_EXPIRED = "unfunded_expired"
+
+# Expired rows in these probe-proven terminal states no longer need late-release
+# scans: a proven-unfunded expiry cannot legitimately re-arm, and a refunded
+# escrow cannot later release on the same lock. `released` is deliberately not
+# terminal here — a released row with no adopted tx_hash still needs recovery.
+BID_ESCROW_EXPIRY_TERMINAL_STATES = frozenset({BID_ESCROW_REFUNDED, BID_ESCROW_UNFUNDED_EXPIRED})
 
 ESCROW_CHAIN_FUNDED = "funded"
 ESCROW_CHAIN_UNFUNDED = "unfunded"

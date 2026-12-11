@@ -908,8 +908,12 @@ def get_mempool(
     limit slice inside the mempool. ``nonce_view`` honours it too (#4446):
     completeness is then judged over the SENDER's pending set, so a
     chain-wide backlog above the page cap cannot make every per-sender
-    nonce read "incomplete". Older nodes ignore the query param, so
-    callers must still treat a full-window no-match as "cannot tell".
+    nonce read "incomplete".
+
+    The default listing fetches one row of lookahead and reports
+    ``raw_window_truncated``/``raw_window_size`` for the pre-eviction
+    window. Sealed entries are evicted after the limit slice, so the
+    post-eviction transaction count alone cannot prove completeness.
     """
     from ..mempool import get_mempool
 
@@ -950,20 +954,36 @@ def get_mempool(
         # read the authoritative hash instead of re-serializing each body.
         # Mempool doubles without get_pending_entries keep the old path —
         # _drop_sealed_pending hashes each body once either way.
+        #
+        # Completeness must be judged BEFORE sealed-entry eviction. Fetch one
+        # row of lookahead and keep the pre-eviction truncation bit: a full
+        # raw page can lose rows to eviction and would otherwise read as a
+        # complete short page, which is exactly the fail-open money-proof
+        # shape mempool scans must never trust.
         get_entries = getattr(mempool, "get_pending_entries", None)
         if get_entries is not None:
-            pending_entries = get_entries(chain_id=chain_id or None, limit=limit, sender=sender_key)
+            raw_entries = list(get_entries(chain_id=chain_id or None, limit=limit + 1, sender=sender_key))
+            raw_source_len = len(raw_entries)
         else:
-            pending_entries = mempool.get_pending_transactions(chain_id=chain_id or None, limit=limit)
+            raw_entries = list(mempool.get_pending_transactions(chain_id=chain_id or None, limit=limit + 1))
+            raw_source_len = len(raw_entries)
             if sender_key is not None:
                 # Mempool doubles without the sender kwarg: post-filter is
-                # the best a top-N-only backend can do.
-                pending_entries = [
-                    tx for tx in pending_entries if str(tx.get("from") or tx.get("sender") or "").lower() == sender_key
-                ]
+                # the best a top-N-only backend can do. The lookahead length
+                # still bounds the unfiltered source window; a truncated
+                # source window is never advertised complete.
+                raw_entries = [tx for tx in raw_entries if str(tx.get("from") or tx.get("sender") or "").lower() == sender_key]
+        raw_window_truncated = raw_source_len > limit
+        pending_entries = raw_entries[:limit]
         pending_txs = _drop_sealed_pending(chain_id or None, mempool, pending_entries)
 
-        return {"success": True, "transactions": pending_txs, "count": len(pending_txs)}
+        return {
+            "success": True,
+            "transactions": pending_txs,
+            "count": len(pending_txs),
+            "raw_window_size": len(pending_entries),
+            "raw_window_truncated": raw_window_truncated,
+        }
     except Exception as e:
         if nonce_view:
             # An unreadable opt-in view must read as "cannot classify", never
