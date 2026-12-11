@@ -26,7 +26,7 @@ from aitbc.utils.time_utils import ExponentialBackoff
 import agent_task_executor
 import ipfs_pinning_sweeper
 from aitbc.market import is_market_ipfs_escrow_rail
-from aitbc.config.hub import normalize_hub_base
+from aitbc.config.hub import hub_coordinator_url, normalize_hub_base
 from aitbc.market.offer_spec import (
     compute_plugin_id,
     ipfs_public_multiaddr,
@@ -135,6 +135,46 @@ def _claim_job_slot(job_id: str) -> bool:
         return False
     ACTIVE_JOB_IDS.add(job_id)
     return True
+
+
+def _service_root_url(url: str | None) -> str:
+    """Root form for callers whose endpoints already start with ``/v1``."""
+    base = (url or "").rstrip("/")
+    if base.endswith("/v1"):
+        base = base[:-3].rstrip("/")
+    return base
+
+
+def _url_host_key(value: str | None) -> str:
+    raw = (value or "").strip()
+    if not raw:
+        return ""
+    parsed = urllib.parse.urlparse(raw if "://" in raw else f"https://{raw}")
+    return (parsed.netloc or parsed.path.split("/", 1)[0]).lower()
+
+
+def market_gpu_coordinator_base_url() -> str:
+    """Coordinator root for the market-GPU registry write.
+
+    The public hub perimeter exposes coordinator-api under ``/c`` while the
+    bare ``/v1/market/`` prefix belongs to marketplace-service. A bare public
+    hub ``COORDINATOR_URL`` therefore resolves through the hub coordinator
+    mount; direct coordinator URLs and explicitly mounted paths stay as
+    configured. ``MINER_MARKET_COORDINATOR_URL`` is the explicit override.
+    """
+    explicit = (
+        os.getenv("MINER_MARKET_COORDINATOR_URL") or os.getenv("HUB_COORDINATOR_URL") or os.getenv("COORDINATOR_API_URL")
+    )
+    if explicit:
+        return _service_root_url(explicit)
+    raw = COORDINATOR_URL.strip()
+    parsed = urllib.parse.urlparse(raw if "://" in raw else f"https://{raw}")
+    if parsed.path.rstrip("/"):
+        return _service_root_url(raw)
+    hub_base = hub_coordinator_url()
+    if hub_base and _url_host_key(hub_base) == _url_host_key(raw):
+        return _service_root_url(hub_base)
+    return _service_root_url(raw)
 
 
 coordinator_client = AITBCHTTPClient(
@@ -790,7 +830,7 @@ def register_market_gpu() -> str | None:
         specs["resource_id"] = resource_id
     headers = {"X-Api-Key": AUTH_TOKEN, "X-Miner-ID": MINER_ID, "Content-Type": "application/json"}
     try:
-        client = AITBCHTTPClient(base_url=COORDINATOR_URL, headers=headers, timeout=10)
+        client = AITBCHTTPClient(base_url=market_gpu_coordinator_base_url(), headers=headers, timeout=10)
         response = client.post("/v1/market/gpu/register", json={"gpu": specs})
     except NetworkError as e:
         logger.warning("Market GPU registration failed: %s", e)

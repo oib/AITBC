@@ -100,7 +100,8 @@ The keys `apps/miner/production_miner.py` actually reads:
 | `MINER_ID` | — (required) | Public miner identifier |
 | `MINER_AUTH_TOKEN` / `MINER_API_KEY` | — (required) | Coordinator credential |
 | `MINER_WALLET_ADDRESS` | — | Payout address; without it the coordinator will not assign escrowed (paid) jobs |
-| `COORDINATOR_URL` | `http://127.0.0.1:8107` | Coordinator API base URL |
+| `COORDINATOR_URL` | `http://127.0.0.1:8107` | Coordinator API base URL for miner registration, heartbeats, polling, and results |
+| `MINER_MARKET_COORDINATOR_URL` | derived | Optional explicit coordinator-api root for market GPU registration; accepts either a service root or a versioned `/v1` base |
 | `MINER_REGION` | `localhost` | Region the miner registers under (coordinator registration, capabilities, pool hub) |
 | `MINER_REGISTER_GPU` | off | Set to `1` to self-register this miner's GPU in the coordinator market registry |
 | `MINER_GPU_RESOURCE_ID` | — | Stable resource id for the market GPU row (keeps re-registers idempotent) |
@@ -110,6 +111,14 @@ The keys `apps/miner/production_miner.py` actually reads:
 | `MINER_MAX_CONCURRENT_JOBS` | `1` | Concurrent-job ceiling advertised to the coordinator |
 | `MINER_ENDPOINT` | `http://localhost:8101` | Public miner endpoint reported to the pool hub |
 | `POOL_HUB_URL` | `http://127.0.0.1:8210` | Pool hub base URL (`HUB_POOL_HUB_URL` also accepted) <!-- check-ports: ignore --> |
+
+Market GPU registration routing: when `COORDINATOR_URL` is the public hub
+origin, the miner registers GPUs through the hub's authenticated `/c`
+coordinator-api mount because the public bare `/v1/market/` prefix is the
+marketplace-service surface. Direct coordinator URLs (for example
+`http://coordinator.internal`) are used unchanged, and
+`MINER_MARKET_COORDINATOR_URL` overrides the derivation when a deployment
+uses a different mount.
 
 Protected `gpu_compute` dispatch note (#2305): job payloads carry
 `constraints.region` copied from the market GPU row, and dispatch silently
