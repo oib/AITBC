@@ -59,11 +59,42 @@ def test_inventory_is_nonempty() -> None:
 SCRIPT = REPO_ROOT / "scripts" / "utils" / "link-systemd.sh"
 
 
+def _strip_shell_comments(text: str) -> str:
+    """Remove shell comment text quote-aware, before any array extraction.
+
+    In shell, '#' starts a comment when it begins a word (first character of
+    the line or preceded by whitespace) outside quotes. Extraction must happen
+    AFTER stripping, not before: a comment inside an array can contain ')'
+    (e.g. the shop_services matrix's explanatory notes reference issue numbers
+    as (#4563)), and matching the array on raw text with a first-')' regex
+    then truncates the array inside the comment — elements after the comment
+    block become invisible to every pin built on the parser (#4563 respin).
+    """
+    out_lines: list[str] = []
+    for line in text.splitlines():
+        out: list[str] = []
+        in_squote = in_dquote = False
+        for i, ch in enumerate(line):
+            if ch == "'" and not in_dquote:
+                in_squote = not in_squote
+            elif ch == '"' and not in_squote:
+                in_dquote = not in_dquote
+            elif ch == "#" and not in_squote and not in_dquote and (i == 0 or line[i - 1] in " \t"):
+                break
+            out.append(ch)
+        out_lines.append("".join(out))
+    return "\n".join(out_lines)
+
+
+def _extract_array(text: str, name: str) -> list[str]:
+    stripped = _strip_shell_comments(text)
+    match = re.search(rf"local {re.escape(name)}=\(([^)]*)\)", stripped)
+    assert match, f"role matrix array {name} not found in script text"
+    return re.findall(r"(aitbc-[a-z0-9-]+)", match.group(1))
+
+
 def _script_array(name: str) -> list[str]:
-    match = re.search(rf"local {re.escape(name)}=\(([^)]*)\)", SCRIPT.read_text())
-    assert match, f"role matrix array {name} not found in link-systemd.sh"
-    body = "\n".join(line.split("#", 1)[0] for line in match.group(1).splitlines())
-    return re.findall(r"(aitbc-[a-z0-9-]+)", body)
+    return _extract_array(SCRIPT.read_text(), name)
 
 
 def _deployed_set(mode: str, market: str, hw: str, matrix: dict) -> set[str]:
@@ -189,3 +220,55 @@ def test_role_matrix_parse_is_nonempty() -> None:
     # changes — a vacuous matrix would pass every violation.
     for key in ("base_services", "hub_services", "shop_services", "gpu_services"):
         assert len(_script_array(key)) >= 2, f"{key} parsed empty — matrix parse broken"
+
+
+def test_script_array_parser_spans_parens_in_comments() -> None:
+    """#4563 respin pin: comments inside arrays can carry ')' — the parser
+    must strip them BEFORE extraction, or everything after the comment
+    block is invisible (the original first-')' regex truncated the
+    shop_services array inside its explanatory comment)."""
+    text = """
+    local demo_services=(
+        aitbc-alpha
+        # explanatory note with parens (#1234): why beta is excluded
+        # and a second comment line (more parens)
+        aitbc-beta
+    )
+    """
+    assert _extract_array(text, "demo_services") == ["aitbc-alpha", "aitbc-beta"]
+
+
+def test_script_array_parser_handles_inline_comments_and_quotes() -> None:
+    """#4563 respin pin: trailing comments strip correctly; a '#' inside
+    quotes is not a comment starter (shell word rule)."""
+    text = """
+    local demo_services=(
+        aitbc-alpha  # trailing comment with ) paren
+        "aitbc-not#really"  # the hash is inside quotes — but only aitbc-* bare words parse anyway
+        aitbc-beta
+    )
+    """
+    result = _extract_array(text, "demo_services")
+    assert "aitbc-alpha" in result
+    assert "aitbc-beta" in result
+
+
+def test_shop_services_extraction_covers_whole_array() -> None:
+    """#4563 respin pin against the real script: the shop_services array's
+    comment block sits BEFORE the closing paren. Prove the parser reaches
+    the real end by checking the extraction against comment-stripped text
+    directly — an element appended after the comment block must parse."""
+    raw = SCRIPT.read_text()
+    mutated = raw.replace(
+        "        aitbc-hermes-agent\n",
+        "        aitbc-hermes-agent\n",
+        1,
+    )
+    # inject a sentinel after the comment block, just before the array close
+    sentinel = "        aitbc-sentinel-after-comment\n    )"
+    closing = "    )\n\n    # GPU services"
+    assert closing in mutated, "test premise: shop_services array close shape changed"
+    mutated = mutated.replace(closing, sentinel + "\n\n    # GPU services", 1)
+    assert "aitbc-sentinel-after-comment" in _extract_array(mutated, "shop_services"), (
+        "parser does not reach array elements placed after the comment block — the regression gate is blind there"
+    )
