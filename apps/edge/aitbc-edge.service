@@ -1,7 +1,11 @@
 [Unit]
 Description=AITBC Edge API Service
 After=network.target postgresql.service aitbc-blockchain-rpc.service
-Wants=postgresql.service aitbc-blockchain-rpc.service aitbc-market.service
+# No aitbc-market edge (#4563): market is hub-side, never a shop-local copy —
+# edge reaches the island market through MARKET_URL, so a local-unit ordering
+# dependency is meaningless and the reference ghost-pinned a not-found
+# skeleton on every market-less shop node.
+Wants=postgresql.service aitbc-blockchain-rpc.service
 
 [Service]
 Type=simple

@@ -159,10 +159,15 @@ get_allowed_services() {
     local shop_services=(
         aitbc-coordinator-api
         aitbc-edge
-        aitbc-market
         aitbc-hermes-agent
         # aitbc-pool-hub is not a shop-side service — add it via
         # EXTRA_SERVICES on hosts that should run one.
+        # aitbc-market is hub-side, never a shop-local copy (#4563): a local
+        # market runs a divergent database (island listings live on the hub)
+        # and edge reaches the island market through MARKET_URL. Drift
+        # incident 2026-12-09: the node2 shop redeploy linked+enabled it and
+        # it ran an empty divergent market for two days. Opt-in via
+        # EXTRA_SERVICES only for deliberate standalone topology.
     )
 
     # GPU services — a shop node offers these only when it declares GPU

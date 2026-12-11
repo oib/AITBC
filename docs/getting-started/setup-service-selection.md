@@ -73,7 +73,16 @@ In addition to the blockchain mode services, shop nodes get:
 | `aitbc-coordinator-api` | 8203 | Coordinator API (for local job coordination) † |
 | `aitbc-edge` | 8111 | Edge compute API (GPU job dispatch, health reporting) |
 | `aitbc-pool-hub` | 8210 | Mining pool hub (pool join/leave, miner registration) † |
-| `aitbc-market` | 8102 | Market service (hardware/software bundle listings — needed by edge) |
+
+`aitbc-market` is **not** a shop service (#4563): market is hub-side, never a
+shop-local copy — a local market would run a divergent database (island
+listings live on the hub) and edge reaches the island market through
+`MARKET_URL` like every other cross-service endpoint. It was removed from
+`setup.sh`'s shop enable list after the 2026-12-09 drift incident, where the
+shop redeploy enabled `aitbc-market` on node2 and it ran a divergent empty
+market for two days. A `hub+shop` node still gets market through the hub
+service list. (The stale "needed by edge" justification came from the
+fallback default in edge's config, which pointed at a localhost market port.)
 
 † **Fleet divergence (verified 2026-10-04, placement rechecked B4 2026-12-10):** both †-marked units are still in
 `setup.sh`'s shop enable list — a fresh `setup.sh` shop install still enables
