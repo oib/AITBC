@@ -506,7 +506,12 @@ class TestLockPresenceProbe:
         assert self._probe(_probe_client(pending))[0] == LOCK_IN_MEMPOOL
 
     def test_absent_lock_names_the_recorded_hash(self):
-        pending = {"transactions": [{"type": "TRANSFER", "payload": {"job_id": "other"}}], "count": 1}
+        pending = {
+            "transactions": [{"type": "TRANSFER", "payload": {"job_id": "other"}}],
+            "count": 1,
+            "raw_window_size": 1,
+            "raw_window_truncated": False,
+        }
         assert self._probe(_probe_client(pending, {"lock_tx_hash": "0xlock"})) == (LOCK_ABSENT, "0xlock")
 
     def test_absent_lock_without_an_escrow_record(self):
@@ -515,7 +520,7 @@ class TestLockPresenceProbe:
         async def _get_json(url: str) -> object:
             if "/rpc/escrow/" in url:
                 raise NetworkError("HTTP 404")
-            return {"transactions": [], "count": 0}
+            return {"transactions": [], "count": 0, "raw_window_size": 0, "raw_window_truncated": False}
 
         client.get_json = AsyncMock(side_effect=_get_json)
         assert self._probe(client) == (LOCK_ABSENT, None)
@@ -549,7 +554,7 @@ class TestLockPresenceProbeWindow4445:
         async def _get_json(url: str) -> object:
             urls.append(url)
             if "/rpc/mempool" in url:
-                return {"transactions": [], "count": 0}
+                return {"transactions": [], "count": 0, "raw_window_size": 0, "raw_window_truncated": False}
             if "/rpc/escrow/" in url:
                 return {"lock_tx_hash": "0xlock"}
             raise AssertionError(f"unexpected GET {url}")
@@ -571,12 +576,51 @@ class TestLockPresenceProbeWindow4445:
         mempool_urls = [u for u in self._probe_urls(sender="0xBuyer") if "/rpc/mempool" in u]
         assert mempool_urls == [f"{settings.blockchain_rpc_url.rstrip('/')}/rpc/mempool?limit=500&sender=0xBuyer"]
 
-    def test_full_page_at_the_node_cap_raises(self):
-        """500 returned entries now MEANS the page is full — cannot rule
-        the lock out. Under limit=1000 this could never fire."""
+    def test_full_page_without_completeness_metadata_raises(self):
+        """#4562: page length is no longer the completeness signal — a full
+        page without pre-eviction metadata is simply unclassifiable (the
+        node may predate #4553), so absence is unknown either way."""
         pending = {"transactions": [{"payload": {"job_id": "other"}}] * 500, "count": 500}
-        with pytest.raises(RuntimeError, match="page full"):
+        with pytest.raises(RuntimeError, match="not proven complete"):
             self._probe_with(_probe_client(pending))
+
+    def test_truncated_raw_window_raises_even_when_post_eviction_page_shrinks(self):
+        """#4562 validator regression pin: the node slices to the cap BEFORE
+        evicting sealed entries, so a raw window truncated at 500 can answer
+        only 499 post-eviction rows — the old len>=cap check never fired and
+        a hidden live lock read as absent, feeding demotion with no refund.
+        raw_window_truncated=True must mean unknown regardless of page size."""
+        pending = {
+            "transactions": [{"payload": {"job_id": "other"}}] * 499,
+            "count": 499,
+            "raw_window_size": 500,
+            "raw_window_truncated": True,
+        }
+        with pytest.raises(RuntimeError, match="not proven complete"):
+            self._probe_with(_probe_client(pending))
+
+    def test_full_page_proven_complete_allows_absence(self):
+        """#4562: a page AT the cap with raw_window_truncated=False is a
+        complete window — the raw source fit the slice. Absence is proven;
+        the old length check would have raised wrongly here."""
+        pending = {
+            "transactions": [{"payload": {"job_id": "other"}}] * 500,
+            "count": 500,
+            "raw_window_size": 500,
+            "raw_window_truncated": False,
+        }
+        assert self._probe_with(_probe_client(pending, {"lock_tx_hash": "0xlock"})) == (LOCK_ABSENT, "0xlock")
+
+    def test_lock_visible_in_a_truncated_window_is_still_positive_evidence(self):
+        """#4562: presence needs no completeness — a live entry visible in
+        the page proves itself wherever the window cut off."""
+        pending = {
+            "transactions": [{"type": "ESCROW_LOCK", "payload": {"job_id": "job-p"}}],
+            "count": 1,
+            "raw_window_size": 500,
+            "raw_window_truncated": True,
+        }
+        assert self._probe_with(_probe_client(pending))[0] == LOCK_IN_MEMPOOL
 
     def _probe_with(self, client: MagicMock):
         with (

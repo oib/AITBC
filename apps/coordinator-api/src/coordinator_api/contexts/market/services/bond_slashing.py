@@ -849,9 +849,12 @@ class BondSlashingService:
             logger.warning("Mempool nonce probe failed for %s: %s", sender, e)
             return None
         transactions = r.get("transactions") if isinstance(r, dict) else None
-        if not isinstance(transactions, list) or len(transactions) >= _MEMPOOL_PROBE_LIMIT:
-            # Full or malformed window: the highest pending nonce could sit
-            # past the page — degrade like a probe failure.
+        # #4562: completeness comes from the pre-eviction metadata, not the
+        # post-eviction page length — a raw window truncated at the cap can
+        # shrink below it after sealed-entry eviction. raw_window_truncated
+        # other than exactly False (truncated, or missing on older nodes)
+        # degrades like a probe failure.
+        if not isinstance(transactions, list) or r.get("raw_window_truncated") is not False:
             return None
         pending = [
             tx["nonce"]
@@ -1417,9 +1420,12 @@ class BondSlashingService:
             logger.warning("Mempool probe failed reconciling pending slash %s: %s", row.id, e)
             return True
         txs = r.get("transactions") if isinstance(r, dict) else None
-        if not isinstance(txs, list) or len(txs) >= _MEMPOOL_PROBE_LIMIT:
-            # 'cannot tell' must not resubmit — a full window could hide
-            # this row's tx past the page.
+        # #4562: completeness comes from the pre-eviction metadata, not the
+        # post-eviction page length — a raw window truncated at the cap can
+        # shrink below it after sealed-entry eviction and hide this row's tx.
+        # raw_window_truncated other than exactly False (truncated, or
+        # missing on older nodes) means 'cannot tell' — must not resubmit.
+        if not isinstance(txs, list) or r.get("raw_window_truncated") is not False:
             return True
         expected_amount = ait_to_units(row.slash_amount_units) if row.slash_amount_units else None
         for tx in txs or []:
