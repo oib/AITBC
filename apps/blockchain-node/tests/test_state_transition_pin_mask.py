@@ -71,3 +71,47 @@ def test_unpinned_rungs_do_not_warn(caplog) -> None:
     with caplog.at_level(logging.WARNING):
         _settings(state_transition_v29_height=34868)
     assert _masked_warnings(caplog) == []
+
+
+def test_same_height_agreement_does_not_warn(caplog) -> None:
+    """#4569: pins at the SAME height as their covering rung agree with it —
+    genesis-era declarations like V3=1/V11=1/V12=1 all mean 'live from the
+    start'. Nothing is mis-gated, so nothing should warn."""
+    with caplog.at_level(logging.WARNING):
+        _settings(state_transition_v3_height=1, state_transition_v11_height=1, state_transition_v12_height=1)
+    assert _masked_warnings(caplog) == []
+
+
+def test_strictly_later_pin_still_warns(caplog) -> None:
+    """#4569: the genuine conflict shape survives — a pin whose own height is
+    strictly later than a higher rung's contradicts cumulative semantics."""
+    with caplog.at_level(logging.WARNING):
+        _settings(state_transition_v28_height=46125, state_transition_v33_height=46110)
+    hits = _masked_warnings(caplog)
+    assert len(hits) == 1
+    assert "V28_HEIGHT=46125" in hits[0]
+
+
+def test_warning_does_not_advise_blanket_removal(caplog) -> None:
+    """#4569: rpc gates read some pins directly (escrow era logic, tx
+    admission) and baked defaults differ sharply — 'remove it' is unsafe
+    advice. The warning must say so."""
+    with caplog.at_level(logging.WARNING):
+        _settings(state_transition_v28_height=46125, state_transition_v29_height=34868)
+    hits = _masked_warnings(caplog)
+    assert len(hits) == 1
+    assert "Do NOT remove it blindly" in hits[0]
+    assert "remove it or re-pin" not in hits[0]
+
+
+def test_equal_height_with_strict_coverer_still_warns(caplog) -> None:
+    """#4569: a pin covered both by an equal-height rung AND a strictly
+    lower one is still a real conflict — the strict coverer dominates."""
+    with caplog.at_level(logging.WARNING):
+        _settings(
+            state_transition_v28_height=46125,
+            state_transition_v29_height=34868,
+            state_transition_v33_height=46125,
+        )
+    hits = _masked_warnings(caplog)
+    assert any("V28_HEIGHT=46125" in h for h in hits)
