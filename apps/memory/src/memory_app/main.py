@@ -1,11 +1,11 @@
 """Entry point for the memory service."""
 
 import asyncio
-import importlib.metadata
 from datetime import UTC, datetime
 
 from fastapi import FastAPI
 
+from aitbc._version import __version__ as APP_VERSION
 from aitbc.middleware import RequestValidationMiddleware, register_request_validation_error_handler
 from aitbc.aitbc_logging import configure_logging, get_logger
 
@@ -14,13 +14,6 @@ from .config import settings
 
 configure_logging(level=settings.log_level, service_name="memory", to_file=True)
 logger = get_logger(__name__)
-
-try:
-    APP_VERSION = importlib.metadata.version("aitbc")
-except importlib.metadata.PackageNotFoundError:
-    # src-layout checkout without an installed dist — pinned to the root
-    # pyproject version by tests/test_leftovers_4088.py.
-    APP_VERSION = "0.30.0"
 
 app = FastAPI(title=settings.service_name, version=APP_VERSION)
 # #4303: literal NaN/Infinity in a JSON body must 422, not 500.
