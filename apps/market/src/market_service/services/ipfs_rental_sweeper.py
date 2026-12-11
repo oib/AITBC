@@ -287,18 +287,18 @@ class IpfsRentalSweeper:
                 job_id,
             )
             return
-        # The chain writes the Escrow row when the lock is admitted, so a
-        # job_id with no row at all can never release or refund: the only
-        # absent-row case that could heal is a raw lock still in mempool,
-        # and that lands inside one sweep interval. From the second deferred
-        # pass on, a still-absent row is a phantom (e.g. a rental recorded
-        # on a chain that was later reset) -- fail it now instead of burning
-        # the full settle_max_seconds bound on retries.
-        if await self._escrow_absent(job_id):
+        # #4561 respin: terminalization requires PROVEN phantom evidence on
+        # all three legs — no escrow row, no sealed ESCROW_LOCK in chain
+        # history, no live matching lock in the buyer-scoped mempool. The
+        # original fast-fail read the node's local escrow row alone: a
+        # sealed lock can exist with the row absent (raw submission, node
+        # DB rebuild), and a live lock in flight is invisible to it too —
+        # either way 'impossible' was declared over real locked funds.
+        if await self._phantom_proven(job_id, token.buyer_address):
             token.status = "settlement_failed"
             token.settle_deferral_first_at = None
             logger.error(
-                "Escrow %s for rental %s impossible: chain has no escrow row for job_id=%s; marking settlement_failed",
+                "Escrow %s for rental %s impossible: no escrow row, no sealed or in-flight ESCROW_LOCK for job_id=%s; marking settlement_failed",
                 direction,
                 job_id,
                 job_id,
@@ -313,24 +313,67 @@ class IpfsRentalSweeper:
                 elapsed,
             )
             return
+        # #4561 respin: even past the bound, terminalizing is only honest
+        # when the escrow provably never existed. A sealed lock, a live
+        # mempool lock, or an inconclusive probe means funds may be locked
+        # and a retry may still heal — the token stays non-terminal and
+        # keeps scanning rather than hiding locked funds from every pass.
+        if not await self._phantom_proven(job_id, token.buyer_address):
+            logger.error(
+                "Escrow %s for rental %s deferred %.0fs past the %ss bound but the escrow is not a "
+                "proven phantom (locked funds may exist) — staying non-terminal",
+                direction,
+                job_id,
+                elapsed,
+                self.settle_max_seconds,
+            )
+            return
         token.status = "settlement_failed"
         token.settle_deferral_first_at = None
         logger.error(
-            "Escrow %s for rental %s deferred %.0fs past the %ss bound -- marking settlement_failed",
+            "Escrow %s for rental %s deferred %.0fs past the %ss bound and no escrow row, sealed or "
+            "in-flight lock exists -- marking settlement_failed",
             direction,
             job_id,
             elapsed,
             self.settle_max_seconds,
         )
 
-    async def _escrow_absent(self, job_id: str) -> bool:
-        """True when the chain reports no escrow record at all for job_id."""
+    async def _phantom_proven(self, job_id: str, buyer: str | None) -> bool:
+        """True only when the escrow provably never existed — all three legs.
+
+        #4561 respin: the node's local escrow row is API state, not chain
+        truth — a sealed ESCROW_LOCK can exist with the row absent, and a
+        lock live in mempool is invisible to both. Terminalizing on either
+        declares funded escrow impossible, so every leg must positively
+        answer empty: (1) no escrow row, (2) no sealed matching ESCROW_LOCK
+        in chain history, (3) no live matching lock in the buyer-scoped
+        mempool. find_pending_escrow_locks carries the #4553 fail-closed
+        semantics — a truncated or metadata-less window raises, and any
+        probe failure is unknown, never absence.
+        """
         try:
-            return await self._rpc_client.verify_escrow(job_id) is None
-        # probe containment — an unreadable escrow is transient, never absent
+            if await self._rpc_client.verify_escrow(job_id) is not None:
+                return False
         except Exception as e:  # noqa: BLE001
-            logger.warning("Escrow presence probe for %s failed: %s; treating as transient", job_id, e)
+            logger.warning("Escrow presence probe for %s failed: %s; phantom unproven", job_id, e)
             return False
+        try:
+            if await self._rpc_client.find_escrow_lock(job_id) is not None:
+                return False
+        except Exception as e:  # noqa: BLE001
+            logger.warning("Sealed lock lookup for %s failed: %s; phantom unproven", job_id, e)
+            return False
+        if not buyer:
+            logger.warning("Rental escrow key %s carries no buyer scope; mempool probe impossible, phantom unproven", job_id)
+            return False
+        try:
+            if await self._rpc_client.find_pending_escrow_locks(job_id, buyer):
+                return False
+        except Exception as e:  # noqa: BLE001
+            logger.info("Mempool lock probe for %s inconclusive: %s; phantom unproven", job_id, e)
+            return False
+        return True
 
     async def _release_escrow(self, job_id: str) -> tuple[str, str] | None:
         """Release escrow to the provider; returns ``(tx_hash, escrow state)``."""
