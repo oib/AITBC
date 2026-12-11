@@ -30,9 +30,71 @@ if _SRC not in sys.path:
     sys.path.insert(0, _SRC)
 
 
+# TEST-GUARD-DEFENSE-1 (#4559): per-suite hard-fail when the resolved database
+# path sits under a deployed root. The repo-root conftest's AITBC_DATA_DIR
+# redirect is a single point of failure: the verify-node2.sh archive fallback
+# stripped it silently (git archive exits 128 when any pathspec is absent, and
+# the fallback recipe dropped conftest.py/pyproject.toml), and the Dec-3 test
+# batch wrote 409 rows into node2's live marketplace_service.db. Duplicating
+# the deployed-path logic here — rather than importing it from the root
+# conftest — is the point: the check must survive the root conftest's absence.
+def _deployed_roots() -> tuple[str, ...]:
+    """Same semantics as the root conftest's ``_deployed_paths`` — keep in sync."""
+    roots = ["/var/lib/aitbc", "/etc/aitbc", "/var/log/aitbc"]
+    home = os.environ.get("AITBC_HOME")
+    if home:
+        roots += [os.path.join(home, sub) for sub in ("data", "config", "logs")]
+    roots += [p for p in os.environ.get("AITBC_TEST_DEPLOYED_DIRS", "").split(os.pathsep) if p]
+    return tuple(os.path.realpath(p) for p in roots)
+
+
+class DeployedStoragePathError(RuntimeError):
+    """The suite's resolved database is a deployed machine's database."""
+
+
+def raise_if_deployed_db_path(url: str) -> None:
+    """Hard-fail when a sqlite database url resolves under a deployed root.
+
+    Non-sqlite urls cannot be path-checked and pass — the incident class is
+    the sqlite default derived from DATA_DIR. Ambient DATABASE_URL/DB_TYPE
+    are already popped above, so the remaining vectors are DATA_DIR-derived
+    defaults and a sqlite MARKET_DATABASE_URL.
+    """
+    if not url.startswith("sqlite"):
+        return
+    db_path = url.split("///", 1)[-1]
+    if not db_path or db_path == ":memory:":
+        return
+    real = os.path.realpath(db_path)
+    for root in _deployed_roots():
+        if real == root or real.startswith(root + os.sep):
+            raise DeployedStoragePathError(
+                f"market test suite resolved its database to deployed path {real!r} (url {url!r}). "
+                "The repo-root conftest's AITBC_DATA_DIR redirect is absent or bypassed — "
+                "refusing to run a single test rather than write into a live database (#4559)."
+            )
+
+
 @pytest.fixture(scope="session", autouse=True)
-def _test_database():
-    """Create this service's tables before the first test."""
+def _storage_never_deployed():
+    """Gate the schema build on the deployed-path hard-fail (#4559).
+
+    Runs before ``init_db`` — the first use that connects — so the suite
+    dies on test one with a loud error instead of writing into production.
+    """
+    from market_service import storage
+
+    raise_if_deployed_db_path(storage.DATABASE_URL)
+    yield
+
+
+@pytest.fixture(scope="session", autouse=True)
+def _test_database(_storage_never_deployed):
+    """Create this service's tables before the first test.
+
+    Depends on the #4559 deployed-path gate explicitly — autouse ordering
+    alone does not guarantee the check runs before the first connect.
+    """
     import asyncio
 
     from market_service import storage
