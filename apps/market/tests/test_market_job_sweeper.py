@@ -22,6 +22,7 @@ class StubRPC:
         self.refunded: list[str] = []
         self.escrow_rows: dict[str, dict] = {}
         self.lock_txs: dict[str, str] = {}
+        self.pending_locks: dict[str, list] = {}
         self.txs: dict[str, dict] = {}
         self.omit_tx_hash = False
 
@@ -30,6 +31,9 @@ class StubRPC:
 
     async def find_escrow_lock(self, job_id: str):
         return self.lock_txs.get(job_id)
+
+    async def find_pending_escrow_locks(self, job_id: str, buyer: str, *, limit: int = 500, chain_id=None):
+        return list(self.pending_locks.get(job_id, []))
 
     async def get_transaction(self, tx_hash: str, chain_id: int | None = None):
         return self.txs.get(tx_hash)
@@ -274,6 +278,37 @@ async def test_refund_unsettled_is_not_terminal_yet(sweeper, monkeypatch) -> Non
 
 
 @pytest.mark.unit
+def _mempool_complete_empty_answer(request: httpx.Request) -> httpx.Response:
+    """#4558 respin: the phantom check now probes the mempool. Default is the
+    modern-node complete empty window — raw_window_truncated=False is the
+    only completeness proof the fail-closed client accepts."""
+    return httpx.Response(
+        200,
+        json={
+            "success": True,
+            "transactions": [],
+            "count": 0,
+            "raw_window_size": 0,
+            "raw_window_truncated": False,
+        },
+        request=request,
+    )
+
+
+def _settle_probe_get_answer(request: httpx.Request, *, locks, tx, verify) -> httpx.Response:
+    if request.url.path.startswith("/rpc/mempool"):
+        return _mempool_complete_empty_answer(request)
+    if request.url.path.startswith("/rpc/transactions"):
+        answer = locks
+    elif request.url.path.startswith("/rpc/transaction/"):
+        answer = tx
+    else:
+        answer = verify
+    if isinstance(answer, Exception):
+        raise answer
+    return answer(request)
+
+
 class TestSettleDeferralBound:
     """The deferral bound and the confirming read at its end.
 
@@ -314,15 +349,7 @@ class TestSettleDeferralBound:
         def handler(request: httpx.Request) -> httpx.Response:
             if request.method == "GET":
                 state["gets"] += 1
-                if request.url.path.startswith("/rpc/transactions"):
-                    answer = locks
-                elif request.url.path.startswith("/rpc/transaction/"):
-                    answer = tx
-                else:
-                    answer = verify
-                if isinstance(answer, Exception):
-                    raise answer
-                return answer(request)
+                return _settle_probe_get_answer(request, locks=locks, tx=tx, verify=verify)
             item = settle_items[min(state["posts"], len(settle_items) - 1)]
             state["posts"] += 1
             if isinstance(item, Exception):

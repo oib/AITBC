@@ -170,3 +170,57 @@ async def test_expired_payment_leaves_the_scan_set(sweeper) -> None:
     rpc.verify_escrow = counting_verify
     await sw.sweep_once()
     assert alias not in probed
+
+
+@pytest.mark.asyncio
+async def test_live_mempool_lock_keeps_escrowed_past_the_bound(sweeper) -> None:
+    """#4558 respin — the validator probe: no escrow row, no sealed lock,
+    but a live matching ESCROW_LOCK still in the buyer-scoped mempool.
+    Terminal expiry now would orphan the funds when the lock later seals:
+    the row must stay escrowed. The original diff read the sealed table
+    only and expired exactly this shape."""
+    service, sw, rpc = sweeper
+    job_id, alias = await _make_alias_job(service)
+    rpc.pending_locks[alias] = [{"tx_type": "ESCROW_LOCK", "payload": {"job_id": alias}}]
+    await sw.sweep_once()
+    await _backdate_deferral_stamp(job_id, seconds=7200)
+    await sw.sweep_once()
+    _, payment = await _readback(job_id)
+    assert payment.status == "escrowed"
+
+
+@pytest.mark.asyncio
+async def test_inconclusive_mempool_probe_keeps_escrowed_past_the_bound(sweeper) -> None:
+    """#4558 respin: a mempool probe that cannot prove its pre-eviction
+    window complete (truncated, or a node predating the metadata) raises
+    inside the fail-closed client — inconclusive is never absence."""
+    service, sw, rpc = sweeper
+    job_id, alias = await _make_alias_job(service)
+
+    async def inconclusive_probe(key, buyer, **kw):
+        raise RuntimeError("mempool sender window is truncated at 500 raw entries")
+
+    rpc.find_pending_escrow_locks = inconclusive_probe
+    await sw.sweep_once()
+    await _backdate_deferral_stamp(job_id, seconds=7200)
+    await sw.sweep_once()
+    _, payment = await _readback(job_id)
+    assert payment.status == "escrowed"
+
+
+@pytest.mark.asyncio
+async def test_missing_buyer_address_keeps_escrowed_past_the_bound(sweeper) -> None:
+    """#4558 respin: the mempool probe scopes to the buyer — a job without
+    buyer_address cannot be probed, and an unprobeable row is never a
+    proven phantom."""
+    service, sw, rpc = sweeper
+    job_id, alias = await _make_alias_job(service)
+    async with get_session_context() as session:
+        job = await session.get(MarketJob, job_id)
+        job.buyer_address = None
+        await session.commit()
+    await sw.sweep_once()
+    await _backdate_deferral_stamp(job_id, seconds=7200)
+    await sw.sweep_once()
+    _, payment = await _readback(job_id)
+    assert payment.status == "escrowed"

@@ -394,6 +394,40 @@ def _ipfs_unpin_cid(cid: str) -> None:
     resp.raise_for_status()
 
 
+def _ipfs_pin_absent_proven(cid: str) -> bool:
+    """True only when the daemon POSITIVELY reports the cid as not pinned.
+
+    #4558 respin: an HTTP error status alone never proves absence — 500 can
+    be an internal daemon fault, and 401/403/429/502/503/504 are auth,
+    rate-limit or gateway noise. The only admissible evidence is the
+    pin-state lookup's own deterministic answer: the daemon's not-pinned /
+    invalid-cid message. A 200 means the pin exists; transport failure,
+    internal errors and malformed answers are unknown, never absence.
+    """
+    import requests
+
+    try:
+        resp = requests.get(
+            f"{_ISLAND_IPFS_API.rstrip('/')}/api/v0/pin/ls",
+            params={"arg": cid},
+            timeout=30,
+        )
+    except requests.RequestException:
+        return False
+    if resp.status_code == 200:
+        return False
+    try:
+        data = resp.json()
+    except ValueError:
+        data = None
+    if isinstance(data, dict):
+        body = str(data.get("Message") or "")
+    else:
+        body = resp.text or ""
+    lowered = body.lower()
+    return any(sig in lowered for sig in ("not pinned", "invalid cid", "unknown cid"))
+
+
 def _load_pin_state() -> dict[str, float]:
     """Read the cid -> unpin-deadline map; missing/corrupt state is empty."""
     try:
@@ -451,9 +485,18 @@ async def _unpin_due_outputs() -> None:
             # covers them; a daemon outage must not kill the sweeper or
             # drop the cid — it retries next sweep.
             if isinstance(e, requests.HTTPError) and e.response is not None:
-                # #4558: the daemon answered — the refusal is deterministic
-                # (not pinned / invalid cid), so count it towards the drop
-                # bound. Transport-shaped failures leave the count untouched.
+                # #4558 respin: the daemon answered, but the refusal itself
+                # is not evidence — an internal/auth/rate-limit error says
+                # nothing about pin existence. Only the pin-state probe's
+                # positive absence answer may count towards the drop bound.
+                if not await asyncio.to_thread(_ipfs_pin_absent_proven, cid):
+                    logger.warning(
+                        "IPFS unpin of expired output %s refused but pin-state probe cannot "
+                        "prove absence (%s); retrying next sweep without counting",
+                        cid,
+                        e,
+                    )
+                    continue
                 count = _pin_refusal_counts.get(cid, 0) + 1
                 _pin_refusal_counts[cid] = count
                 if count < _OUTPUT_PIN_MAX_REFUSALS:
