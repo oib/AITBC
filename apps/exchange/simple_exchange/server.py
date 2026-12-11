@@ -30,7 +30,9 @@ def main():
     # endpoint's loopback gate. Nothing else consumes request.client: the
     # rate limiter prefers nginx's X-Real-IP under its own
     # EXCHANGE_TRUSTED_PROXIES check, so the rewrite bought nothing.
-    uvicorn.run(app, host=args.host, port=args.port, log_level="critical", access_log=False, proxy_headers=False)
+    uvicorn.run(
+        app, host=args.host, port=args.port, log_level="critical", access_log=False, proxy_headers=False, log_config=None
+    )
 
 
 if __name__ == "__main__":

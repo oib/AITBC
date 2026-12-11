@@ -110,6 +110,7 @@ def main(*, bind_host: str | None = None, allow_non_loopback: bool = False) -> N
         reload=reload_enabled,
         log_level="warning",
         access_log=False,
+        log_config=None,
         # MEM-WS-BOUNDS-1 (#3903): cap websocket message size — uvicorn's
         # 16MiB default lets one peer buffer huge frames per connection.
         ws_max_size=1024 * 1024,

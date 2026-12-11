@@ -22,6 +22,35 @@ REPO = Path(__file__).resolve().parents[1]
 UVICORN_ENTRYPOINTS = (
     "apps/blockchain-explorer/main.py",
     "apps/hermes_agent/main.py",
+    # #4572: the same dictConfig close applies to every service that installs
+    # canonical logging before uvicorn.run — the pin list is the complete
+    # production entrypoint inventory (examples and dev scripts excluded).
+    # ``python -m uvicorn module:app`` units are a different shape — uvicorn
+    # applies its config before importing the service module, so the canonical
+    # handler does not exist yet to be closed; they need no conversion (#4573
+    # analysis, adopted here).
+    "apps/agent-coordinator/src/agent_app/main.py",
+    "apps/api-gateway/src/api_gateway/main.py",
+    "apps/ollama_gate/main.py",
+    "apps/edge/src/aitbc_edge/main.py",
+    "apps/trading/src/trading_service/main.py",
+    "apps/ffmpeg/main.py",
+    "apps/governance/src/governance_service/main.py",
+    "apps/whisper/main.py",
+    "apps/market/src/market_service/main.py",
+    "apps/exchange/simple_exchange/server.py",
+    "apps/gpu/src/gpu_service/main.py",
+    "apps/memory/src/memory_app/main.py",
+    "apps/monitoring-service/src/monitoring_service/main.py",
+    "apps/wallet/src/wallet_app/main.py",
+    "apps/blockchain-node/src/aitbc_chain/gossip/relay.py",
+)
+
+# In-process programmatic startup — uvicorn.Config() constructed after
+# canonical logging is installed hits the same close (#4573 shape, adopted).
+UVICORN_CONFIG_PATHS = (
+    "apps/blockchain-node/src/aitbc_chain/combined_main.py",
+    "apps/blockchain-node/src/aitbc_chain/sync_manager_http.py",
 )
 
 
@@ -48,6 +77,40 @@ def test_uvicorn_run_does_not_reconfigure_over_canonical_logging() -> None:
             assert isinstance(log_config, ast.Constant) and log_config.value is None, (
                 f"{relpath} must pass log_config=None; uvicorn's default dictConfig closes "
                 "the configure_logging() file handler before startup"
+            )
+
+
+def _uvicorn_config_calls(path: Path) -> list[ast.Call]:
+    calls = []
+    for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"), filename=str(path))):
+        if not isinstance(node, ast.Call):
+            continue
+        func = node.func
+        direct_import = isinstance(func, ast.Name) and func.id == "Config"
+        uvicorn_attr = (
+            isinstance(func, ast.Attribute)
+            and func.attr == "Config"
+            and isinstance(func.value, ast.Name)
+            and func.value.id == "uvicorn"
+        )
+        if direct_import or uvicorn_attr:
+            calls.append(node)
+    return calls
+
+
+def test_inprocess_uvicorn_config_does_not_close_canonical_logging() -> None:
+    """#4573 shape adopted into #4572: in-process uvicorn.Config() construction
+    is the same vulnerability as uvicorn.run — the default dictConfig closes
+    the canonical handlers installed before it."""
+    for relpath in UVICORN_CONFIG_PATHS:
+        calls = _uvicorn_config_calls(REPO / relpath)
+        assert calls, f"{relpath} no longer constructs uvicorn.Config()"
+        for call in calls:
+            kwargs = {kw.arg: kw.value for kw in call.keywords}
+            log_config = kwargs.get("log_config")
+            assert isinstance(log_config, ast.Constant) and log_config.value is None, (
+                f"{relpath} must pass log_config=None to uvicorn.Config; the default dictConfig "
+                "closes the configure_logging() file handler before startup"
             )
 
 

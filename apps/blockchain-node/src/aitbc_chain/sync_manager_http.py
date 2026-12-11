@@ -48,7 +48,7 @@ class SyncManagerStatusServer:
 
     async def start(self) -> None:
         app = self._create_app()
-        config = Config(app, host=self._host, port=self._port, log_level="critical")
+        config = Config(app, host=self._host, port=self._port, log_level="critical", log_config=None)
         self._server = Server(config)
         await self._server.serve()
 

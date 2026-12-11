@@ -246,4 +246,4 @@ if __name__ == "__main__":
     host = market_getenv("MARKET_BIND_HOST", "0.0.0.0")
     port = int(market_getenv("MARKET_BIND_PORT", "8102"))
 
-    uvicorn.run(app, host=host, port=port, log_level="critical", access_log=False)
+    uvicorn.run(app, host=host, port=port, log_level="critical", access_log=False, log_config=None)

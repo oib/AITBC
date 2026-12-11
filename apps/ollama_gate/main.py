@@ -912,4 +912,4 @@ async def _unhandled(request: Request, exc: Exception) -> JSONResponse:
 
 
 if __name__ == "__main__":
-    uvicorn.run(app, host=OLLAMA_GATE_BIND, port=OLLAMA_GATE_PORT, log_level="info")
+    uvicorn.run(app, host=OLLAMA_GATE_BIND, port=OLLAMA_GATE_PORT, log_level="info", log_config=None)

@@ -869,4 +869,4 @@ if __name__ == "__main__":
     # failures left no journal trace at all (#2319). "info" surfaces
     # uvicorn.error tracebacks without per-request noise; access_log stays
     # off because /health and /transcribe polling would flood the journal.
-    uvicorn.run(app, host=host, port=port, log_level="info", access_log=False)
+    uvicorn.run(app, host=host, port=port, log_level="info", access_log=False, log_config=None)
