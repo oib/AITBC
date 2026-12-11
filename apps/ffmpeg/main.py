@@ -75,7 +75,21 @@ def _default_pin_state_path() -> str:
 
 _PIN_STATE_PATH = os.getenv("FFMPEG_PIN_STATE_FILE", _default_pin_state_path())
 _PIN_SWEEP_INTERVAL_S = float(os.getenv("FFMPEG_PIN_SWEEP_SECONDS", "300"))
+# SWEEP-TRAP-AUDIT-1 (#4558): an unpin refusal the daemon *answered* (HTTP
+# error — not-pinned or invalid cid) is deterministic: the pin is absent and
+# no amount of retrying will ever succeed, yet the sweeper used to re-try it
+# every interval forever (the live case: test-era fake cids in the state
+# file warning 4x every 5 minutes for weeks). Consecutive answered refusals
+# are now counted per cid and the entry is dropped past this bound — the
+# recorded pin either never existed or is already gone, so the drop loses no
+# unpin. Transport failures (daemon unreachable, no answer) never count:
+# the pin state is genuinely unknown and the entry must be retried.
+_OUTPUT_PIN_MAX_REFUSALS = int(os.getenv("FFMPEG_OUTPUT_PIN_MAX_REFUSALS", "3"))
 _pin_state_lock = asyncio.Lock()
+# In-memory consecutive answered-refusal counts per cid. Process restart
+# resets them — acceptable: the bound re-accrues within a few sweeps, and
+# the alternative (persisting counts in the state file) buys nothing real.
+_pin_refusal_counts: dict[str, int] = {}
 
 # Request limit. Per-request cost tracks upload size -- the transcode child and
 # the output read-back for hashing both scale with it -- so this bounds what a
@@ -427,6 +441,8 @@ async def _unpin_due_outputs() -> None:
     state = _load_pin_state()
     now = time.time()
     due = [cid for cid, deadline in state.items() if deadline <= now]
+    import requests
+
     for cid in due:
         try:
             await asyncio.to_thread(_ipfs_unpin_cid, cid)
@@ -434,8 +450,36 @@ async def _unpin_due_outputs() -> None:
             # requests exceptions are OSError subclasses, so _OPS_ERRORS
             # covers them; a daemon outage must not kill the sweeper or
             # drop the cid — it retries next sweep.
-            logger.warning("IPFS unpin of expired output %s failed: %s", cid, e)
-            continue
+            if isinstance(e, requests.HTTPError) and e.response is not None:
+                # #4558: the daemon answered — the refusal is deterministic
+                # (not pinned / invalid cid), so count it towards the drop
+                # bound. Transport-shaped failures leave the count untouched.
+                count = _pin_refusal_counts.get(cid, 0) + 1
+                _pin_refusal_counts[cid] = count
+                if count < _OUTPUT_PIN_MAX_REFUSALS:
+                    logger.warning(
+                        "IPFS unpin of expired output %s refused by daemon (%s/%s): %s",
+                        cid,
+                        count,
+                        _OUTPUT_PIN_MAX_REFUSALS,
+                        e,
+                    )
+                    continue
+                logger.error(
+                    "IPFS unpin of expired output %s refused %sx consecutively; dropping the record — "
+                    "the pin never existed or is already gone (last refusal: %s)",
+                    cid,
+                    count,
+                    e,
+                )
+                _pin_refusal_counts.pop(cid, None)
+            else:
+                # No answer from the daemon — pin state unknown, retry
+                # without counting (#4558: only answered refusals are
+                # deterministic).
+                logger.warning("IPFS unpin of expired output %s failed: %s", cid, e)
+                continue
+        _pin_refusal_counts.pop(cid, None)
         async with _pin_state_lock:
             state = _load_pin_state()
             state.pop(cid, None)

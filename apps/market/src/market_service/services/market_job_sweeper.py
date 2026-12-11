@@ -556,7 +556,16 @@ class MarketJobSweeper:
             logger.debug("Verdict-adoption escrow check failed for job %s: %s", job.id, e)
             return False
         if not escrow:
-            return False
+            return await self._expire_never_existent_escrowed_payment(session, job, payment, now_naive, escrow_key)
+        # A present escrow resolves the continuous-absence observation the
+        # never-existent bound below relies on — clear its stamp so a later
+        # absence window starts fresh.
+        if (payment.meta_data or {}).get(META_SETTLE_DEFERRAL_FIRST_AT):
+            meta = dict(payment.meta_data or {})
+            meta.pop(META_SETTLE_DEFERRAL_FIRST_AT, None)
+            payment.meta_data = meta
+            payment.updated_at = now_naive
+            session.add(payment)
         state = str(escrow.get("state") or "").lower()
         if state not in {"released", "refunded"}:
             return False
@@ -590,6 +599,84 @@ class MarketJobSweeper:
             payment.id,
             job.id,
             escrow_key,
+        )
+        return True
+
+    async def _expire_never_existent_escrowed_payment(
+        self,
+        session: AsyncSession,
+        job: MarketJob,
+        payment: MarketJobPayment,
+        now_naive: datetime,
+        escrow_key: str,
+    ) -> bool:
+        """#4558: expire an escrowed payment whose escrow stays confirmed-absent
+        past the settle bound — the verdict-adoption scan's dead-end trap.
+
+        QUEUED/RUNNING jobs enter neither settle pass, so an escrowed payment
+        backing a never-existent escrow (test residue, garbage writes — the
+        live case: the Dec-3 test batch on node2 polling 404s for 8 days) used
+        to scan forever: absence was skipped as ambiguous with no bound. The
+        shape mirrors #2442's ``_dead_end_pending_payment``: the first absent
+        answer stamps the shared deferral marker, and past
+        ``settle_max_seconds`` one chain-level lock lookup decides. Only a
+        proven phantom — no sealed ESCROW_LOCK anywhere — expires the payment
+        (no funds ever moved, so expiry rewrites no money). A sealed lock or
+        a failed lookup keeps it escrowed: the prune/never-existed ambiguity
+        resolves in favour of the funds.
+        """
+        now = datetime.now(UTC)
+        meta = dict(payment.meta_data or {})
+        first_at = self._deferral_first_at(meta)
+        if first_at is None:
+            meta[META_SETTLE_DEFERRAL_FIRST_AT] = now.isoformat()
+            payment.meta_data = meta
+            payment.updated_at = now_naive
+            session.add(payment)
+            logger.warning(
+                "Escrowed payment %s on job %s (%s) has no escrow row at key %s; will expire if still absent after %ss",
+                payment.id,
+                job.id,
+                job.state,
+                escrow_key,
+                self.settle_max_seconds,
+            )
+            return False
+        elapsed = (now - first_at).total_seconds()
+        if elapsed <= self.settle_max_seconds:
+            return False
+        phantom = await self._phantom_lock_check(job, escrow_key)
+        if phantom is not True:
+            logger.error(
+                "Escrowed payment %s on job %s deferred %.0fs past the %ss bound; "
+                "escrow row absent but lock lookup %s -- still escrowed",
+                payment.id,
+                job.id,
+                elapsed,
+                self.settle_max_seconds,
+                "found a sealed ESCROW_LOCK" if phantom is False else "failed (unknown, not absent)",
+            )
+            return False
+        meta.pop(META_SETTLE_DEFERRAL_FIRST_AT, None)
+        meta["expired_never_existent_escrow"] = escrow_key
+        async with session.begin_nested():
+            flipped = await self._cas_payment_status(
+                session,
+                payment.id,
+                "escrowed",
+                {"status": "expired", "updated_at": now_naive, "meta_data": meta},
+            )
+            if not flipped:
+                return False
+            await session.execute(
+                update(MarketJob).where(col(MarketJob.id) == job.id).values(payment_status="expired", updated_at=now_naive)
+            )
+        logger.warning(
+            "Escrowed payment %s on job %s expired after %.0fs: no escrow row and no sealed ESCROW_LOCK — "
+            "the escrow never existed, no funds moved",
+            payment.id,
+            job.id,
+            elapsed,
         )
         return True
 

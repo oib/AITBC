@@ -167,3 +167,65 @@ def test_explicit_pin_state_file_still_wins(tmp_path: Path):
 
 def test_this_suite_imported_pin_state_is_not_the_live_default():
     assert os.path.realpath(ffmpeg_main._PIN_STATE_PATH) != "/var/lib/aitbc/ffmpeg-output-pins.json"
+
+
+def _seed_expired(pin_state: Path, cid: str) -> None:
+    """Record a pin and age it past its deadline directly in the state file."""
+    asyncio.run(ffmpeg_main._record_output_pin(cid))
+    data = json.loads(pin_state.read_text())
+    data["cids"][cid] = time.time() - 1
+    pin_state.write_text(json.dumps(data))
+
+
+def test_sweeper_drops_cid_after_bounded_answered_refusals(pin_state: Path, monkeypatch: pytest.MonkeyPatch):
+    """#4558: a daemon-answered refusal (HTTP error — not pinned / invalid
+    cid) is deterministic; past the refusal bound the entry drops instead of
+    retrying forever."""
+    monkeypatch.setattr(ffmpeg_main, "_OUTPUT_PIN_MAX_REFUSALS", 3)
+    ffmpeg_main._pin_refusal_counts.clear()
+
+    def refusing_unpin(cid: str) -> None:
+        raise requests.HTTPError(response=_MockResp(status=500))
+
+    monkeypatch.setattr(ffmpeg_main, "_ipfs_unpin_cid", refusing_unpin)
+    _seed_expired(pin_state, "bafyFAKE")
+
+    for _ in range(2):
+        asyncio.run(ffmpeg_main._unpin_due_outputs())
+        assert "bafyFAKE" in _state(pin_state)
+    asyncio.run(ffmpeg_main._unpin_due_outputs())
+    assert "bafyFAKE" not in _state(pin_state)
+    assert ffmpeg_main._pin_refusal_counts.get("bafyFAKE") is None
+
+
+def test_sweeper_transport_failures_never_count_towards_refusal_bound(pin_state: Path, monkeypatch: pytest.MonkeyPatch):
+    """#4558: a daemon that never answers (connection error) leaves the pin
+    state genuinely unknown — retries continue without counting, forever."""
+    monkeypatch.setattr(ffmpeg_main, "_OUTPUT_PIN_MAX_REFUSALS", 3)
+    ffmpeg_main._pin_refusal_counts.clear()
+
+    def unreachable_unpin(cid: str) -> None:
+        raise requests.ConnectionError("daemon down")
+
+    monkeypatch.setattr(ffmpeg_main, "_ipfs_unpin_cid", unreachable_unpin)
+    _seed_expired(pin_state, "bafyREAL")
+
+    for _ in range(6):
+        asyncio.run(ffmpeg_main._unpin_due_outputs())
+        assert "bafyREAL" in _state(pin_state)
+    assert ffmpeg_main._pin_refusal_counts.get("bafyREAL") is None
+
+
+def test_sweeper_successful_unpin_clears_refusal_count(pin_state: Path, monkeypatch: pytest.MonkeyPatch):
+    """#4558: refusal counts are per-cid consecutive — a success drops both
+    the entry and any stale count."""
+    monkeypatch.setattr(ffmpeg_main, "_OUTPUT_PIN_MAX_REFUSALS", 3)
+    ffmpeg_main._pin_refusal_counts.clear()
+    ffmpeg_main._pin_refusal_counts["bafyCID"] = 2
+
+    monkeypatch.setattr(ffmpeg_main, "_ipfs_unpin_cid", lambda cid: None)
+    _seed_expired(pin_state, "bafyCID")
+
+    asyncio.run(ffmpeg_main._unpin_due_outputs())
+    assert "bafyCID" not in _state(pin_state)
+    assert ffmpeg_main._pin_refusal_counts.get("bafyCID") is None
