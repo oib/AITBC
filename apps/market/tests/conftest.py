@@ -52,20 +52,80 @@ class DeployedStoragePathError(RuntimeError):
     """The suite's resolved database is a deployed machine's database."""
 
 
+def _sqlite_filesystem_path(db_path: str, *, uri_mode: bool) -> str | None:
+    """The filesystem path sqlite will actually open, or None when the form
+    cannot be classified conclusively (#4559 respin).
+
+    sqlite accepts URI filenames when SQLAlchemy's ``uri`` connect argument is
+    true: ``file:/abs/path``, ``file:///abs/path``, ``file:relative/path`` are
+    NOT literal filenames named ``file:...`` — the raw string the guard used
+    to realpath. Percent-encoding is decoded; a non-local authority
+    (``file://host/path``) is unclassifiable — sqlite rejects it at open
+    time, but a defense-in-depth guard fails closed rather than guessing.
+    ``:memory:`` (plain or ``file:``-prefixed) is returned verbatim so the
+    caller can pass it through.
+    """
+    import urllib.parse
+
+    if not (uri_mode and db_path.lower().startswith("file:")):
+        return db_path
+    rest = urllib.parse.unquote(db_path[5:])
+    if rest.startswith(":memory:"):
+        return ":memory:"
+    if rest.startswith("//"):
+        authority, _, tail = rest[2:].partition("/")
+        if authority not in ("", "localhost"):
+            return None
+        return "/" + tail
+    return rest
+
+
 def raise_if_deployed_db_path(url: str) -> None:
     """Hard-fail when a sqlite database url resolves under a deployed root.
 
     Non-sqlite urls cannot be path-checked and pass — the incident class is
     the sqlite default derived from DATA_DIR. Ambient DATABASE_URL/DB_TYPE
     are already popped above, so the remaining vectors are DATA_DIR-derived
-    defaults and a sqlite MARKET_DATABASE_URL.
+    defaults and a sqlite MARKET_DATABASE_URL. sqlite URI filenames are
+    decoded to the path they will really open (#4559 respin) and any
+    unclassifiable form fails closed.
     """
     if not url.startswith("sqlite"):
         return
-    db_path = url.split("///", 1)[-1]
+
+    from sqlalchemy.engine import make_url
+    from sqlalchemy.exc import SQLAlchemyError
+    from sqlalchemy.util import asbool
+
+    try:
+        parsed = make_url(url)
+    except SQLAlchemyError as exc:
+        raise DeployedStoragePathError(
+            f"market test suite database url {url!r} is not parseable as a SQLAlchemy URL — "
+            "failing closed rather than risking a deployed write (#4559)."
+        ) from exc
+
+    db_path = parsed.database
     if not db_path or db_path == ":memory:":
         return
-    real = os.path.realpath(db_path)
+    raw_uri = parsed.query.get("uri")
+    try:
+        uri_mode = asbool(raw_uri) if raw_uri is not None else False
+    except (TypeError, ValueError) as exc:
+        raise DeployedStoragePathError(
+            f"market test suite database url {url!r} has an unclassifiable sqlite uri={raw_uri!r} "
+            "parameter — failing closed rather than risking a deployed write (#4559)."
+        ) from exc
+
+    resolved = _sqlite_filesystem_path(db_path, uri_mode=uri_mode)
+    if resolved is None:
+        raise DeployedStoragePathError(
+            f"market test suite database url {url!r} is a sqlite file: URI the guard cannot "
+            "classify conclusively — failing closed rather than risking a deployed write (#4559)."
+        )
+    if resolved == ":memory:" or not resolved:
+        return
+    real = os.path.realpath(resolved)
     for root in _deployed_roots():
         if real == root or real.startswith(root + os.sep):
             raise DeployedStoragePathError(
