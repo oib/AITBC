@@ -731,3 +731,81 @@ async def test_hashless_success_unsealed_hash_still_defers() -> None:
         assert token.status == "expired"
         assert token.tx_hash is None
         assert token.settle_deferral_first_at is not None
+
+
+@pytest.mark.asyncio
+async def test_mismatched_escrow_ids_go_terminal_immediately() -> None:
+    """#4561: a token whose rental_id disagrees with its escrow_contract_id
+    is deterministic corruption (or a steering row) — no pass can ever
+    settle it. The refusal must be terminal and loud, not a scan-set row
+    warning every interval forever (and, pre-fix, pinned at the head of
+    the least-recently-processed queue since the early return never even
+    bumped updated_at)."""
+    async with _session_factory() as session:
+        session.add(_expired_token("ak_mismatch", "r_rental_x", escrow_contract_id="escrow_FOREIGN"))
+        await session.commit()
+
+    rpc = FakeBlockchainRPCClient()
+    sweeper = IpfsRentalSweeper(batch_size=10, refund_grace_seconds=0, rpc_client=rpc, session_factory=_session_factory)
+    await sweeper.sweep_once()
+
+    async with _session_factory() as session:
+        token = await session.get(IpfsRentalToken, "ak_mismatch")
+        assert token is not None
+        assert token.status == "settlement_failed"
+        assert token.tx_hash is None
+    # Nothing was settled for the mismatched keys — the refusal stands, no
+    # money moved either way. (The suite shares one throwaway database, so
+    # residue rows from sibling tests may legitimately settle in the same
+    # sweep — assert on this row's keys, not the global lists.)
+    assert "r_rental_x" not in rpc.released
+    assert "escrow_FOREIGN" not in rpc.released
+    assert "r_rental_x" not in rpc.refunded
+    assert "escrow_FOREIGN" not in rpc.refunded
+
+
+@pytest.mark.asyncio
+async def test_mismatched_token_leaves_the_scan_set() -> None:
+    """#4561: once terminal, the steering row is never processed again —
+    the second sweep finds no eligible rows at all."""
+    async with _session_factory() as session:
+        session.add(_expired_token("ak_mismatch2", "r_rental_y", escrow_contract_id="escrow_FOREIGN2"))
+        await session.commit()
+
+    rpc = FakeBlockchainRPCClient()
+    sweeper = IpfsRentalSweeper(batch_size=10, refund_grace_seconds=0, rpc_client=rpc, session_factory=_session_factory)
+    await sweeper.sweep_once()
+    async with _session_factory() as session:
+        token = await session.get(IpfsRentalToken, "ak_mismatch2")
+        assert token is not None
+        assert token.status == "settlement_failed"
+        processed_at = token.updated_at
+    # A second sweep must not reprocess the terminal row — updated_at is
+    # bumped on every processing pass, so an unchanged timestamp is proof
+    # the scan no longer sees it. (Residue rows from sibling tests make the
+    # global sweep counts meaningless in this shared-database suite.)
+    await sweeper.sweep_once()
+    async with _session_factory() as session:
+        token = await session.get(IpfsRentalToken, "ak_mismatch2")
+        assert token is not None
+        assert token.updated_at == processed_at
+
+
+@pytest.mark.asyncio
+async def test_matching_ids_still_settle_normally() -> None:
+    """#4561 guard against overreach: rental_id == escrow_contract_id is
+    the normal shape and must keep settling."""
+    async with _session_factory() as session:
+        session.add(_expired_token("ak_match", "r_match"))
+        session.add(_confirmed_job("r_match"))
+        await session.commit()
+
+    rpc = FakeBlockchainRPCClient()
+    sweeper = IpfsRentalSweeper(batch_size=10, refund_grace_seconds=0, rpc_client=rpc, session_factory=_session_factory)
+    await sweeper.sweep_once()
+
+    async with _session_factory() as session:
+        token = await session.get(IpfsRentalToken, "ak_match")
+        assert token is not None
+        assert token.status == "released"
+    assert rpc.released == ["r_match"]

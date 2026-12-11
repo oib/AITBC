@@ -204,8 +204,19 @@ class IpfsRentalSweeper:
         # foreign escrow is a steering row, not a rental).
         job_id = token.escrow_contract_id or token.rental_id
         if token.rental_id and token.escrow_contract_id and token.rental_id != token.escrow_contract_id:
-            logger.warning(
-                "Skipping token %s: rental_id %r disagrees with escrow_contract_id %r — refusing to settle a mismatched escrow",
+            # #4561: the refusal is correct but the row must not stay scannable.
+            # A mismatch is deterministic corruption (or a steering row) — no
+            # pass can ever settle it, nothing heals it, and because this
+            # return happened before the updated_at bump the row also pinned
+            # the head of the least-recently-processed queue, warning every
+            # interval forever. Terminal + loud instead: settlement_failed
+            # moves no money (the refusal already guaranteed that) and the
+            # error log is the operator signal to repair or write off the row.
+            token.status = "settlement_failed"
+            token.updated_at = datetime.now(UTC)
+            logger.error(
+                "Token %s terminal: rental_id %r disagrees with escrow_contract_id %r — "
+                "a mismatched escrow can never settle; refusing automation, operator repair required",
                 token.access_key,
                 token.rental_id,
                 token.escrow_contract_id,
