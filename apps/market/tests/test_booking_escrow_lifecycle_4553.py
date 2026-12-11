@@ -21,7 +21,9 @@ from market_service.routers import offers as offers_router
 from market_service.services.escrow_lifecycle import (
     BID_ESCROW_AWAITING_LOCK,
     BID_ESCROW_CREATED,
+    BID_ESCROW_REFUNDED,
     BID_ESCROW_RELEASED,
+    BID_ESCROW_UNFUNDED_EXPIRED,
     ESCROW_CHAIN_FUNDED,
     ESCROW_CHAIN_UNKNOWN,
     ESCROW_CHAIN_UNFUNDED,
@@ -123,6 +125,28 @@ class _Probe:
         return (await self.find_pending_escrow_locks(job_id, buyer, limit=limit, **kw) or [None])[0]
 
 
+class _BidStateProbe(_Probe):
+    """Per-bid chain-state probe with call recording for scan-selection pins."""
+
+    def __init__(self, states: dict[str, str]):
+        super().__init__({})
+        self.states = states
+        self.lock_calls: list[str] = []
+        self.tx_queries: list[tuple[str, str | None]] = []
+
+    async def query_transactions(self, transaction_type, job_id=None, limit=5, **kw):
+        self.tx_queries.append((transaction_type, job_id))
+        if transaction_type == "ESCROW_REFUND" and self.states.get(job_id) == "refunded":
+            return [_money_tx("ESCROW_REFUND", job_id, "refundproof")]
+        return []
+
+    async def find_pending_escrow_locks(self, job_id, buyer, *, limit=1000, **kw):
+        self.lock_calls.append(job_id)
+        if self.states.get(job_id) == "funded":
+            return [_money_tx("ESCROW_LOCK", job_id, "pendingproof")]
+        return []
+
+
 async def _booked_bid(session: AsyncSession) -> tuple[MarketService, MarketOffer, Bid]:
     svc = MarketService(session)
     offer = await _offer(session)
@@ -135,11 +159,21 @@ async def _booked_bid(session: AsyncSession) -> tuple[MarketService, MarketOffer
 async def test_pending_lock_probe_refuses_truncated_or_malformed_windows():
     client = BlockchainRPCClient()
 
-    async def full_window(**_kwargs):
-        return {"success": True, "transactions": [{"type": "TRANSFER"}, {"type": "TRANSFER"}]}
+    async def evicted_full_window(**_kwargs):
+        # Validator reproduction shape: the raw sender window filled the
+        # server-side slice but sealed-entry eviction shrank the response.
+        # Post-eviction count is short, yet absence is still unproven.
+        return {"success": True, "transactions": [], "raw_window_size": 2, "raw_window_truncated": True}
 
-    client.get_mempool = full_window
-    with pytest.raises(ChainProbeInconclusiveError, match="full"):
+    client.get_mempool = evicted_full_window
+    with pytest.raises(ChainProbeInconclusiveError, match="truncated"):
+        await client.find_pending_escrow_lock("job-x", BUYER, limit=2)
+
+    async def missing_completeness_metadata(**_kwargs):
+        return {"success": True, "transactions": []}
+
+    client.get_mempool = missing_completeness_metadata
+    with pytest.raises(ChainProbeInconclusiveError, match="completeness metadata"):
         await client.find_pending_escrow_lock("job-x", BUYER, limit=2)
 
     async def malformed(**_kwargs):
@@ -148,6 +182,24 @@ async def test_pending_lock_probe_refuses_truncated_or_malformed_windows():
     client.get_mempool = malformed
     with pytest.raises(ChainProbeInconclusiveError):
         await client.find_pending_escrow_lock("job-x", BUYER, limit=2)
+
+
+async def test_pending_lock_probe_accepts_exactly_full_but_proven_complete_window():
+    client = BlockchainRPCClient()
+    lock = _money_tx("ESCROW_LOCK", "job-x", "complete-window-lock")
+
+    async def complete_window(**_kwargs):
+        return {
+            "success": True,
+            "transactions": [{"type": "TRANSFER", "sender": BUYER}, lock],
+            "raw_window_size": 2,
+            "raw_window_truncated": False,
+        }
+
+    client.get_mempool = complete_window
+    found = await client.find_pending_escrow_lock("job-x", BUYER, limit=2)
+    assert found is not None
+    assert found["tx_hash"] == lock["tx_hash"]
 
 
 async def test_chain_state_treats_wrong_terms_lock_as_unknown_not_funded_or_absent():
@@ -489,6 +541,142 @@ async def test_sweeper_defers_expiry_when_chain_probe_is_inconclusive():
         await session.refresh(offer)
         assert bid.status == "pending"
         assert offer.status == "booked"
+
+
+async def test_two_funded_stale_bids_scan_oldest_first_and_batch_overflow_holds_both_offers():
+    """Exact blocker-1 shape: batch_size=1, two funded stale bookings."""
+    async with get_session_context() as session:
+        _svc, old_offer, old_bid = await _booked_bid(session)
+        _svc, new_offer, new_bid = await _booked_bid(session)
+        now_naive = datetime.now(UTC).replace(tzinfo=None)
+        old_bid.expires_at = now_naive - timedelta(days=2)
+        new_bid.expires_at = now_naive - timedelta(seconds=1)
+        for offer in (old_offer, new_offer):
+            attrs = dict(offer.attributes or {})
+            attrs["_reserved_until"] = (now_naive - timedelta(seconds=1)).isoformat()
+            offer.attributes = attrs
+        session.add_all([old_bid, new_bid, old_offer, new_offer])
+        await session.commit()
+
+        probe = _BidStateProbe({old_bid.id: "funded", new_bid.id: "funded"})
+        sweeper = MarketJobSweeper(batch_size=1, rpc_client=probe)
+        await sweeper._expire_stale_reservations(session, now_naive)
+        await session.commit()
+
+        # Oldest-first ordering is load-bearing, and even the funded bid left
+        # outside the one-row scan keeps its offer reserved through the
+        # batch-independent pending-bid protection query.
+        assert probe.lock_calls == [old_bid.id]
+
+        # A permanent funded hold must not occupy the head of every later
+        # sweep: the rotating keyset cursor steps past it and reaches the
+        # newer row before wrapping. This test file reuses one database, so
+        # a bounded drain allows scan artifacts left by earlier pins; each
+        # unknown artifact is terminalized by this probe and leaves the scan.
+        for step in range(20):
+            if new_bid.id in probe.lock_calls:
+                break
+            await sweeper._expire_stale_reservations(session, now_naive + timedelta(seconds=step + 1))
+            await session.commit()
+        assert probe.lock_calls[0] == old_bid.id
+        assert new_bid.id in probe.lock_calls[1:]
+
+        await session.refresh(old_bid)
+        await session.refresh(new_bid)
+        await session.refresh(old_offer)
+        await session.refresh(new_offer)
+        assert old_bid.status == "pending"
+        assert new_bid.status == "pending"
+        assert old_offer.status == "booked"
+        assert new_offer.status == "booked"
+
+        # These intentionally ancient funded holds are scan bait for later
+        # tests in the shared test database; retire the rows after pinning
+        # the invariant so the next test still selects its own fixture row.
+        for bid in (old_bid, new_bid):
+            bid.status = "cancelled"
+            session.add(bid)
+        await session.commit()
+
+
+async def test_batch_overflow_cannot_release_offer_with_unscanned_pending_bid():
+    """batch_size=1 must not make a live pending bid outside the scan batch invisible."""
+    async with get_session_context() as session:
+        _svc, old_offer, old_bid = await _booked_bid(session)
+        _svc, new_offer, new_bid = await _booked_bid(session)
+        now_naive = datetime.now(UTC).replace(tzinfo=None)
+        old_bid.expires_at = now_naive - timedelta(days=1)
+        new_bid.expires_at = now_naive - timedelta(seconds=1)
+        for offer in (old_offer, new_offer):
+            attrs = dict(offer.attributes or {})
+            attrs["_reserved_until"] = (now_naive - timedelta(seconds=1)).isoformat()
+            offer.attributes = attrs
+        session.add_all([old_bid, new_bid, old_offer, new_offer])
+        await session.commit()
+
+        # The oldest row is provably unfunded and expires in the one-row batch.
+        # The newer row is funded but is not scanned at all; its pending row
+        # itself must still reserve the offer. This is the Validator's batch-
+        # overflow release shape with the fixed oldest-first scan order.
+        probe = _BidStateProbe({old_bid.id: "unfunded", new_bid.id: "funded"})
+        sweeper = MarketJobSweeper(batch_size=1, rpc_client=probe)
+        await sweeper._expire_stale_reservations(session, now_naive)
+        await session.commit()
+
+        assert probe.lock_calls == [old_bid.id]
+        await session.refresh(old_bid)
+        await session.refresh(new_bid)
+        await session.refresh(old_offer)
+        await session.refresh(new_offer)
+        assert old_bid.status == "expired"
+        assert old_bid.escrow_status == BID_ESCROW_UNFUNDED_EXPIRED
+        assert old_offer.status == "available"
+        assert new_bid.status == "pending"
+        assert new_offer.status == "booked"
+
+        # Retire the deliberately stale fixture rows after the assertion so
+        # they cannot crowd the terminal-scan pin in this shared test database.
+        for bid in (old_bid, new_bid):
+            bid.status = "cancelled"
+            session.add(bid)
+        await session.commit()
+
+
+async def test_terminal_unfunded_and_refunded_rows_leave_the_expired_scan():
+    async with get_session_context() as session:
+        _svc, unfunded_offer, unfunded_bid = await _booked_bid(session)
+        _svc, refunded_offer, refunded_bid = await _booked_bid(session)
+        now_naive = datetime.now(UTC).replace(tzinfo=None)
+        for bid in (unfunded_bid, refunded_bid):
+            bid.expires_at = now_naive - timedelta(seconds=1)
+        for offer in (unfunded_offer, refunded_offer):
+            attrs = dict(offer.attributes or {})
+            attrs["_reserved_until"] = (now_naive - timedelta(seconds=1)).isoformat()
+            offer.attributes = attrs
+        session.add_all([unfunded_bid, refunded_bid, unfunded_offer, refunded_offer])
+        await session.commit()
+
+        probe = _BidStateProbe({unfunded_bid.id: "unfunded", refunded_bid.id: "refunded"})
+        sweeper = MarketJobSweeper(batch_size=10, rpc_client=probe)
+        await sweeper._expire_stale_reservations(session, now_naive)
+        await session.commit()
+        await session.refresh(unfunded_bid)
+        await session.refresh(refunded_bid)
+        assert unfunded_bid.status == "expired"
+        assert refunded_bid.status == "expired"
+        assert unfunded_bid.escrow_status == BID_ESCROW_UNFUNDED_EXPIRED
+        assert refunded_bid.escrow_status == BID_ESCROW_REFUNDED
+        assert probe.lock_calls.count(unfunded_bid.id) == 1
+        assert refunded_bid.id not in probe.lock_calls
+        assert sum(1 for _tx_type, job_id in probe.tx_queries if job_id == unfunded_bid.id) == 3
+        assert sum(1 for _tx_type, job_id in probe.tx_queries if job_id == refunded_bid.id) == 2
+
+        probe.lock_calls.clear()
+        probe.tx_queries.clear()
+        await sweeper._expire_stale_reservations(session, now_naive + timedelta(seconds=1))
+        await session.commit()
+        assert probe.lock_calls == []
+        assert probe.tx_queries == []
 
 
 async def test_sweeper_adopts_sealed_escrow_release_as_bid_completion():
