@@ -286,6 +286,8 @@ class ScriptedRPC:
         self.fail_release = fail_release or set()
         self.fail_refund = fail_refund or set()
         self.missing = missing or set()
+        self.sealed_locks: dict[str, dict] = {}
+        self.pending_locks: dict[str, list] = {}
 
     async def release_escrow(self, job_id: str) -> dict[str, Any] | None:
         self.released.append(job_id)
@@ -303,6 +305,12 @@ class ScriptedRPC:
         if job_id in self.missing:
             return None
         return {"job_id": job_id, "status": "locked"}
+
+    async def find_escrow_lock(self, job_id: str) -> dict[str, Any] | None:
+        return self.sealed_locks.get(job_id)
+
+    async def find_pending_escrow_locks(self, job_id: str, buyer: str, **kw: Any) -> list:
+        return list(self.pending_locks.get(job_id, []))
 
 
 def _expired_token(access_key: str, rental_id: str, **overrides) -> IpfsRentalToken:
@@ -348,9 +356,13 @@ async def test_failed_settle_stamps_the_deferral_marker() -> None:
 
 
 @pytest.mark.asyncio
-async def test_deferral_past_bound_goes_terminal() -> None:
-    """A token whose deferral exceeds the bound leaves the sweep set as
-    settlement_failed instead of looping every interval forever."""
+async def test_deferral_past_bound_with_real_escrow_stays_non_terminal() -> None:
+    """#4561 respin: the pre-respin premise — any deferral exceeding the
+    bound goes terminal — was itself the fail-open shape. This token's
+    escrow row EXISTS (and a real escrow implies a sealed lock): funds are
+    tracked, a retry may still heal, and terminalizing would hide locked
+    money from every future scan. Past the bound it stays non-terminal;
+    only a proven phantom terminalizes."""
     first_at = datetime.now(UTC).replace(tzinfo=None) - timedelta(hours=7)
     async with _session_factory() as session:
         session.add(_expired_token("ak_terminal", "r_terminal", settle_deferral_first_at=first_at))
@@ -364,8 +376,8 @@ async def test_deferral_past_bound_goes_terminal() -> None:
     async with _session_factory() as session:
         token = await session.get(IpfsRentalToken, "ak_terminal")
         assert token is not None
-        assert token.status == "settlement_failed"
-        assert token.settle_deferral_first_at is None
+        assert token.status == "expired"
+        assert token.settle_deferral_first_at is not None
 
 
 @pytest.mark.asyncio
@@ -809,3 +821,109 @@ async def test_matching_ids_still_settle_normally() -> None:
         assert token is not None
         assert token.status == "released"
     assert rpc.released == ["r_match"]
+
+
+@pytest.mark.asyncio
+async def test_sealed_lock_under_absent_row_stays_non_terminal() -> None:
+    """#4561 respin — the validator probe: settle release fails, the local
+    escrow row is absent, but a SEALED ESCROW_LOCK exists in chain history
+    (raw submission, node DB rebuild). Funds ARE locked — terminalizing as
+    settlement_failed hides them from every future scan. The token must
+    stay expired/held for operator recovery, before AND past the bound."""
+    first_at = datetime.now(UTC).replace(tzinfo=None) - timedelta(minutes=10)
+    async with _session_factory() as session:
+        session.add(_expired_token("ak_sealed", "r_sealed", settle_deferral_first_at=first_at))
+        session.add(_confirmed_job("r_sealed"))
+        await session.commit()
+
+    rpc = ScriptedRPC(fail_release={"r_sealed"}, missing={"r_sealed"})
+    rpc.sealed_locks["r_sealed"] = {"tx_type": "ESCROW_LOCK", "job_id": "r_sealed"}
+    sweeper = IpfsRentalSweeper(batch_size=10, refund_grace_seconds=0, rpc_client=rpc, session_factory=_session_factory)
+    await sweeper.sweep_once()
+
+    async with _session_factory() as session:
+        token = await session.get(IpfsRentalToken, "ak_sealed")
+        assert token is not None
+        assert token.status == "expired"
+
+    # and past the time bound the sealed lock still blocks terminalization
+    bound_at = datetime.now(UTC).replace(tzinfo=None) - timedelta(hours=8)
+    async with _session_factory() as session:
+        token = await session.get(IpfsRentalToken, "ak_sealed")
+        token.settle_deferral_first_at = bound_at
+        await session.commit()
+    sweeper2 = IpfsRentalSweeper(
+        batch_size=10, refund_grace_seconds=0, settle_max_seconds=3600, rpc_client=rpc, session_factory=_session_factory
+    )
+    await sweeper2.sweep_once()
+    async with _session_factory() as session:
+        token = await session.get(IpfsRentalToken, "ak_sealed")
+        assert token is not None
+        assert token.status == "expired"
+
+
+@pytest.mark.asyncio
+async def test_live_mempool_lock_stays_non_terminal() -> None:
+    """#4561 respin: no row, no sealed lock — but a live matching lock in
+    the buyer-scoped mempool. It can still seal; terminalizing strands it."""
+    first_at = datetime.now(UTC).replace(tzinfo=None) - timedelta(minutes=10)
+    async with _session_factory() as session:
+        session.add(_expired_token("ak_memp", "r_memp", settle_deferral_first_at=first_at))
+        session.add(_confirmed_job("r_memp"))
+        await session.commit()
+
+    rpc = ScriptedRPC(fail_release={"r_memp"}, missing={"r_memp"})
+    rpc.pending_locks["r_memp"] = [{"tx_type": "ESCROW_LOCK", "payload": {"job_id": "r_memp"}}]
+    sweeper = IpfsRentalSweeper(batch_size=10, refund_grace_seconds=0, rpc_client=rpc, session_factory=_session_factory)
+    await sweeper.sweep_once()
+
+    async with _session_factory() as session:
+        token = await session.get(IpfsRentalToken, "ak_memp")
+        assert token is not None
+        assert token.status == "expired"
+
+
+@pytest.mark.asyncio
+async def test_inconclusive_mempool_probe_stays_non_terminal() -> None:
+    """#4561 respin: truncated/missing pre-eviction mempool metadata is
+    inconclusive, never absent — the fail-closed client raises and the
+    token stays non-terminal."""
+    first_at = datetime.now(UTC).replace(tzinfo=None) - timedelta(minutes=10)
+    async with _session_factory() as session:
+        session.add(_expired_token("ak_incon", "r_incon", settle_deferral_first_at=first_at))
+        session.add(_confirmed_job("r_incon"))
+        await session.commit()
+
+    rpc = ScriptedRPC(fail_release={"r_incon"}, missing={"r_incon"})
+
+    async def inconclusive(job_id, buyer, **kw):
+        raise RuntimeError("mempool response lacks pre-eviction completeness metadata")
+
+    rpc.find_pending_escrow_locks = inconclusive
+    sweeper = IpfsRentalSweeper(batch_size=10, refund_grace_seconds=0, rpc_client=rpc, session_factory=_session_factory)
+    await sweeper.sweep_once()
+
+    async with _session_factory() as session:
+        token = await session.get(IpfsRentalToken, "ak_incon")
+        assert token is not None
+        assert token.status == "expired"
+
+
+@pytest.mark.asyncio
+async def test_proven_phantom_still_terminalizes() -> None:
+    """#4561 respin: the genuine never-existent case — all three legs
+    positively empty — must still escape the scan set terminally."""
+    first_at = datetime.now(UTC).replace(tzinfo=None) - timedelta(minutes=10)
+    async with _session_factory() as session:
+        session.add(_expired_token("ak_true", "r_true", settle_deferral_first_at=first_at))
+        session.add(_confirmed_job("r_true"))
+        await session.commit()
+
+    rpc = ScriptedRPC(fail_release={"r_true"}, missing={"r_true"})
+    sweeper = IpfsRentalSweeper(batch_size=10, refund_grace_seconds=0, rpc_client=rpc, session_factory=_session_factory)
+    await sweeper.sweep_once()
+
+    async with _session_factory() as session:
+        token = await session.get(IpfsRentalToken, "ak_true")
+        assert token is not None
+        assert token.status == "settlement_failed"
