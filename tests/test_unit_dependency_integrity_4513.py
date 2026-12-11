@@ -132,6 +132,25 @@ def test_pool_hub_not_in_default_shop_matrix() -> None:
     )
 
 
+def test_market_not_in_default_shop_matrix() -> None:
+    """Explicit pin: market is hub-side, never a shop-local copy (#4563).
+
+    `aitbc-market` must NOT parse as a default `shop_services` member. A
+    shop-local market runs a divergent database — island listings live on
+    the hub, and edge reaches the island market through MARKET_URL like
+    every other cross-service endpoint. Drift incident 2026-12-09: the
+    node2 shop redeploy linked+enabled aitbc-market and it ran an empty
+    divergent market for two days before anyone noticed. Same deliberate-
+    decision gate as the pool-hub pin: flip this consciously, not by
+    parse accident. A hub+shop node still gets market through hub_services;
+    a deliberate standalone topology opts in via EXTRA_SERVICES.
+    """
+    assert "aitbc-market" not in _script_array("shop_services"), (
+        "aitbc-market parsed into default shop_services — either the comment stripping "
+        "regressed or the matrix intentionally changed (update this pin deliberately)"
+    )
+
+
 def test_extra_services_semantics_documented() -> None:
     """EXTRA_SERVICES semantics for the role-aware invariant (validator req 3).
 

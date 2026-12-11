@@ -255,14 +255,21 @@ get_services_for_role() {
     # coordinator-api is required by the miner (COORDINATOR_URL=http://localhost:8203)
     # edge provides the edge compute API for GPU job dispatch
     # pool-hub manages mining pools (join/leave, miner registration)
-    # market is needed by edge (MARKET_URL=http://localhost:8102)
+    # market is deliberately absent (#4563): market is hub-side, never a
+    # shop-local copy — a local market would run a divergent database
+    # (island listings live on the hub) and edge reaches the island market
+    # through MARKET_URL like every other cross-service endpoint. The stale
+    # "needed by edge" comment came from the fallback default in edge's
+    # config, which pointed at a localhost market port; a hub+shop node
+    # still gets market through hub_services. (Drift incident 2026-12-09:
+    # the shop redeploy enabled aitbc-market on node2, where it ran a
+    # divergent empty market for two days.)
     local shop_services=(
         aitbc-gpu
         aitbc-miner
         aitbc-coordinator-api
         aitbc-edge
         aitbc-pool-hub
-        aitbc-market
     )
 
     # Customer nodes: base only (interacts with hub via CLI)
