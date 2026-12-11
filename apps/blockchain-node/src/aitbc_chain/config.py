@@ -564,7 +564,12 @@ class ChainSettings(ConsensusConfig, InfraConfig, BridgeConfig, SyncConfig, Node
         for v, height in pinned.items():
             if f"state_transition_v{v}_height" not in self.model_fields_set:
                 continue
-            covering = [(u, pinned[u]) for u in pinned if u > v and pinned[u] <= height]
+            # #4569: strict inequality — a covering rung at the SAME height is
+            # agreement, not conflict (genesis-era declarations like V3=1,
+            # V11=1, V12=1 all mean "live from the start"). Version resolution
+            # is identical with or without the pinned rung and nothing is
+            # mis-gated, so there is nothing to warn about.
+            covering = [(u, pinned[u]) for u in pinned if u > v and pinned[u] < height]
             if covering:
                 u, cover_height = max(covering)
                 masked.append((v, height, u, cover_height))
@@ -575,8 +580,11 @@ class ChainSettings(ConsensusConfig, InfraConfig, BridgeConfig, SyncConfig, Node
             logger.warning(
                 "STATE_TRANSITION_V%d_HEIGHT=%s is masked by "
                 "STATE_TRANSITION_V%d_HEIGHT=%s: pins are cumulative and the "
-                "highest reached rung wins, so this pin can never take "
-                "effect — remove it or re-pin only the intended rung",
+                "highest reached rung wins, so this pin is dead for version "
+                "resolution. Do NOT remove it blindly (#4569): rpc gates may "
+                "read the pin directly (escrow era logic, tx admission), and "
+                "the baked default underneath can differ sharply — re-pin the "
+                "true activation height or prove the pin consumer-free first",
                 v,
                 height,
                 u,
