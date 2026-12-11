@@ -72,7 +72,7 @@ async def _offer(session: AsyncSession) -> MarketOffer:
         provider=PROVIDER,
         capacity=1,
         price=Decimal("1"),
-        price_per_hour=Decimal("1"),
+        price_per_hour=None,
         status="available",
         chain_id="ait-testchain",
     )
@@ -154,6 +154,13 @@ async def _booked_bid(session: AsyncSession) -> tuple[MarketService, MarketOffer
     bid = await session.get(Bid, result["bid_id"])
     assert bid is not None
     return svc, offer, bid
+
+
+async def _delist_after_pin(session: AsyncSession, *offers: MarketOffer) -> None:
+    for offer in offers:
+        offer.status = "delisted"
+        session.add(offer)
+    await session.commit()
 
 
 async def test_pending_lock_probe_refuses_truncated_or_malformed_windows():
@@ -497,6 +504,7 @@ async def test_sweeper_expires_only_provably_unfunded_bid():
         await session.refresh(offer)
         assert bid.status == "expired"
         assert offer.status == "available"
+        await _delist_after_pin(session, offer)
 
 
 async def test_sweeper_holds_reservation_while_lock_is_sealed_or_in_flight():
@@ -597,6 +605,7 @@ async def test_two_funded_stale_bids_scan_oldest_first_and_batch_overflow_holds_
             bid.status = "cancelled"
             session.add(bid)
         await session.commit()
+        await _delist_after_pin(session, old_offer, new_offer)
 
 
 async def test_batch_overflow_cannot_release_offer_with_unscanned_pending_bid():
@@ -640,6 +649,7 @@ async def test_batch_overflow_cannot_release_offer_with_unscanned_pending_bid():
             bid.status = "cancelled"
             session.add(bid)
         await session.commit()
+        await _delist_after_pin(session, old_offer, new_offer)
 
 
 async def test_terminal_unfunded_and_refunded_rows_leave_the_expired_scan():
@@ -677,6 +687,7 @@ async def test_terminal_unfunded_and_refunded_rows_leave_the_expired_scan():
         await session.commit()
         assert probe.lock_calls == []
         assert probe.tx_queries == []
+        await _delist_after_pin(session, unfunded_offer, refunded_offer)
 
 
 async def test_sweeper_adopts_sealed_escrow_release_as_bid_completion():
@@ -718,6 +729,7 @@ async def test_sweeper_adopts_release_even_after_local_expiry_without_stealing_r
         assert bid.tx_hash == "0xlaterelease"
         assert bid.escrow_status == BID_ESCROW_RELEASED
         assert offer.status == "available"
+        await _delist_after_pin(session, offer)
 
 
 async def test_expired_escrow_backed_bid_still_accepts_sealed_release_completion():
@@ -737,6 +749,7 @@ async def test_expired_escrow_backed_bid_still_accepts_sealed_release_completion
         assert bid.status == "completed"
         assert bid.escrow_status == BID_ESCROW_RELEASED
         assert offer.status == "available"
+        await _delist_after_pin(session, offer)
 
 
 async def test_expired_legacy_bid_refuses_late_direct_payment_completion():
