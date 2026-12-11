@@ -67,7 +67,7 @@ async def _seed_offer() -> str:
                 provider="0x4901B2D95C0dDCbA0A761F95d35dC452844cC296",
                 capacity=1,
                 price=Decimal("0.05"),
-                price_per_hour=Decimal("0.05"),
+                price_per_hour=None,
                 status="available",
                 chain_id="ait-testchain",
             )
