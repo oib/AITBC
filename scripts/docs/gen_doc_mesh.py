@@ -267,20 +267,61 @@ def _called_names(node: ast.AST) -> set[str]:
     return names
 
 
-def _scan_cli_file(py: Path) -> tuple[dict[str, set[str]], dict[str, set[str]]]:
-    """Return (func -> route literals, caller -> callee names) for one file."""
+def _cli_module(py: Path) -> str:
+    module = py.relative_to(REPO / "cli").with_suffix("").as_posix().replace("/", ".")
+    return module.removesuffix(".__init__")
+
+
+def _cli_package(py: Path, module: str) -> str:
+    """Package name for resolving relative imports in ``py``."""
+    return module if py.name == "__init__.py" else module.rsplit(".", 1)[0]
+
+
+def _absolute_import_module(package: str, node: ast.ImportFrom) -> str:
+    """Resolve ``from ...foo import bar`` to a fully-qualified module name."""
+    if node.level == 0:
+        return node.module or ""
+    parts = package.split(".")
+    end = max(0, len(parts) - node.level + 1)
+    parent = ".".join(parts[:end])
+    if node.module:
+        return f"{parent}.{node.module}" if parent else node.module
+    return parent
+
+
+def _import_bindings(tree: ast.Module, package: str) -> dict[str, tuple[str, str]]:
+    """Map local symbol -> (defining module, exported name)."""
+    bindings: dict[str, tuple[str, str]] = {}
+    for node in ast.walk(tree):
+        if isinstance(node, ast.ImportFrom):
+            mod = _absolute_import_module(package, node)
+            for alias in node.names:
+                if alias.name == "*":
+                    continue
+                local = alias.asname or alias.name
+                bindings[local] = (mod, alias.name)
+        elif isinstance(node, ast.Import):
+            for alias in node.names:
+                local = alias.asname or alias.name.split(".")[0]
+                bindings[local] = (alias.name, local)
+    return bindings
+
+
+def _scan_cli_file(py: Path) -> tuple[dict[str, set[str]], dict[str, set[str]], ast.AST | None, str]:
+    """Return (func -> route literals, caller -> callee names, tree, module)."""
     src = py.read_text()
+    module = _cli_module(py)
     try:
         tree = ast.parse(src)
     except SyntaxError:
-        return {}, {}
+        return {}, {}, None, module
     routes: dict[str, set[str]] = {}
     calls: dict[str, set[str]] = {}
     for node in ast.walk(tree):
         if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
             routes.setdefault(node.name, set()).update(_route_literals(node, src))
             calls.setdefault(node.name, set()).update(_called_names(node))
-    return routes, calls
+    return routes, calls, tree, module
 
 
 def _callback_map() -> dict[tuple[str, str], tuple[str, ...]]:
@@ -294,26 +335,64 @@ def _callback_map() -> dict[tuple[str, str], tuple[str, ...]]:
     return out
 
 
-def parse_cli_calls() -> tuple[dict[tuple[str, ...], set[str]], dict[str, set[str]]]:
-    """{command path: {/rpc literals}} plus {file: {literals}} unattributed."""
-    cb_map = _callback_map()
+CliFileScan = tuple[Path, str, dict[str, set[str]], dict[str, set[str]], ast.AST | None, str]
+
+
+def _scan_cli_sources() -> list[CliFileScan]:
+    """Scan every CLI module once for route literals, calls, and import context."""
+    scanned: list[CliFileScan] = []
+    for py in sorted((REPO / "cli" / "aitbc_cli").rglob("*.py")):
+        func_routes, calls, tree, module = _scan_cli_file(py)
+        rel = py.relative_to(REPO).as_posix()
+        scanned.append((py, rel, func_routes, calls, tree, module))
+    return scanned
+
+
+def _cross_file_callers(scanned: list[CliFileScan]) -> dict[tuple[str, str], set[tuple[str, str]]]:
+    """Build the global callee -> callers map, including imported symbols."""
+    global_callers: dict[tuple[str, str], set[tuple[str, str]]] = {}
+    for py, _rel, _func_routes, calls, tree, module in scanned:
+        for caller, callees in calls.items():
+            for callee in callees:
+                global_callers.setdefault((module, callee), set()).add((module, caller))
+        if tree is None:
+            continue
+        bindings = _import_bindings(tree, _cli_package(py, module))
+        for caller, callees in calls.items():
+            for callee in callees:
+                target = bindings.get(callee)
+                if target is not None:
+                    global_callers.setdefault(target, set()).add((module, caller))
+    return global_callers
+
+
+def _attribute_cli_routes(
+    scanned: list[CliFileScan],
+    global_callers: dict[tuple[str, str], set[tuple[str, str]]],
+    cb_map: dict[tuple[str, str], tuple[str, ...]],
+) -> tuple[dict[tuple[str, ...], set[str]], dict[str, set[str]]]:
+    """Attach scanned route literals to Click commands, or report them as loose."""
     by_cmd: dict[tuple[str, ...], set[str]] = {}
     loose: dict[str, set[str]] = {}
-    for py in sorted((REPO / "cli" / "aitbc_cli").rglob("*.py")):
-        module = py.relative_to(REPO / "cli").with_suffix("").as_posix().replace("/", ".")
-        module = module.removesuffix(".__init__")
-        func_routes, calls = _scan_cli_file(py)
+    for _py, rel, func_routes, calls, _tree, module in scanned:
         callers = _reverse_callers(calls)
-        rel = py.relative_to(REPO).as_posix()
         for func, literals in func_routes.items():
             if not literals:
                 continue
             cmd_path = _resolve_cmd(module, func, callers, cb_map)
+            if cmd_path is None:
+                cmd_path = _resolve_cmd_global(module, func, global_callers, cb_map)
             if cmd_path:
                 by_cmd.setdefault(cmd_path, set()).update(literals)
             else:
                 loose.setdefault(rel, set()).update(literals)
     return by_cmd, loose
+
+
+def parse_cli_calls() -> tuple[dict[tuple[str, ...], set[str]], dict[str, set[str]]]:
+    """{command path: {/rpc literals}} plus {file: {literals}} unattributed."""
+    scanned = _scan_cli_sources()
+    return _attribute_cli_routes(scanned, _cross_file_callers(scanned), _callback_map())
 
 
 def _reverse_callers(calls: dict[str, set[str]]) -> dict[str, set[str]]:
@@ -339,6 +418,27 @@ def _resolve_cmd(
         if hit is not None:
             return hit
         queue.extend(sorted(callers.get(name, ())))
+    return None
+
+
+def _resolve_cmd_global(
+    module: str,
+    func: str,
+    global_callers: dict[tuple[str, str], set[tuple[str, str]]],
+    cb_map: dict[tuple[str, str], tuple[str, ...]],
+) -> tuple[str, ...] | None:
+    """Walk imported cross-file call edges until a Click callback is reached."""
+    seen: set[tuple[str, str]] = set()
+    queue = [(module, func)]
+    while queue:
+        key = queue.pop(0)
+        if key in seen:
+            continue
+        seen.add(key)
+        hit = cb_map.get(key)
+        if hit is not None:
+            return hit
+        queue.extend(sorted(global_callers.get(key, ())))
     return None
 
 
