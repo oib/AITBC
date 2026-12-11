@@ -463,4 +463,4 @@ def calculate_overall_metrics(health_data: dict[str, Any]) -> dict[str, Any]:
 if __name__ == "__main__":
     import uvicorn
 
-    uvicorn.run(app, host=os.getenv("BIND_HOST", "127.0.0.1"), port=DEFAULT_PORT)
+    uvicorn.run(app, host=os.getenv("BIND_HOST", "127.0.0.1"), port=DEFAULT_PORT, log_config=None)

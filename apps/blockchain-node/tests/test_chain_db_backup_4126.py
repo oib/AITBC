@@ -253,6 +253,7 @@ class TestRestore:
             restore_chain_db(ChainRestoreRequest(backup_file=str(legacy), chain_id="cb-legacy-dst-4200"))
         assert exc.value.status_code == 400
         assert "no chain_id column" in exc.value.detail
+
     def test_restore_refuses_when_manager_missing(self, data_dir: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
         """#4199: no MultiChainManager -> 503 like the sibling routes, unless force."""
         _make_chain_db(data_dir, "cb-nomgr-4199")

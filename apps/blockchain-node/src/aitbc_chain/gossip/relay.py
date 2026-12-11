@@ -327,7 +327,7 @@ def main() -> None:
     args = parser.parse_args()
     logger.info("Starting gossip relay on %s:%s", args.host, args.port)
     app = create_app()
-    uvicorn.run(app, host=args.host, port=args.port, log_level=args.log_level, access_log=args.access_log)
+    uvicorn.run(app, host=args.host, port=args.port, log_level=args.log_level, access_log=args.access_log, log_config=None)
 
 
 if __name__ == "__main__":

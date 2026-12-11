@@ -204,4 +204,5 @@ if __name__ == "__main__":
         reload=os.getenv("UVICORN_RELOAD", "false").lower() in ("true", "1", "yes"),
         log_level="critical",
         access_log=False,
+        log_config=None,
     )

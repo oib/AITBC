@@ -28,7 +28,9 @@ class CombinedService:
         node_task = create_task_with_logging(run_node(), name="blockchain_node")
         self._tasks.append(node_task)
         app = create_app()
-        config = uvicorn.Config(app, host=settings.rpc_bind_host, port=settings.rpc_bind_port, log_level="info")
+        config = uvicorn.Config(
+            app, host=settings.rpc_bind_host, port=settings.rpc_bind_port, log_level="info", log_config=None
+        )
         self._http_server = uvicorn.Server(config)
         http_task = create_task_with_logging(self._http_server.serve(), name="http_rpc_server")
         self._tasks.append(http_task)
