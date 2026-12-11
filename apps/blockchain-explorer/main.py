@@ -102,4 +102,4 @@ if __name__ == "__main__":
     # interface address -- loopback would break the proxy.
     host = os.getenv("EXPLORER_BIND_HOST", "127.0.0.1")
     port = int(os.getenv("EXPLORER_BIND_PORT", "8100"))
-    uvicorn.run(app, host=host, port=port, log_level="critical", access_log=False)
+    uvicorn.run(app, host=host, port=port, log_level="critical", access_log=False, log_config=None)

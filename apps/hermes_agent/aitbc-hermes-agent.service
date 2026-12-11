@@ -51,7 +51,7 @@ RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
 SystemCallFilter=@system-service
 # Security hardening (v0.5.0)
 ProtectSystem=strict
-ReadWritePaths=/var/lib/aitbc/hermes
+ReadWritePaths=/var/lib/aitbc/hermes /var/log/aitbc
 
 [Install]
 WantedBy=multi-user.target
