@@ -76,6 +76,21 @@ class TestThresholdScale:
         assert any(a["name"] == "High Memory Usage" for a in am.get_active_alerts())
 
 
+class TestLowAgentCountFloor:
+    def test_two_active_agents_is_steady_state_not_critical(self):
+        am = AlertManager()
+        am.active_conditions["agent_count_low"] = datetime.now(UTC) - timedelta(minutes=10)
+        am.evaluate_rules({"active_agents": 2})
+        assert "Low Agent Count" not in [a["name"] for a in am.get_active_alerts()]
+
+    def test_one_active_agent_still_fires_critical(self):
+        am = AlertManager()
+        am.active_conditions["agent_count_low"] = datetime.now(UTC) - timedelta(minutes=10)
+        am.evaluate_rules({"active_agents": 1})
+        alert = next(a for a in am.get_active_alerts() if a["name"] == "Low Agent Count")
+        assert alert["severity"] == "critical"
+
+
 class TestEmailNonBlocking:
     def test_send_email_runs_off_loop_thread(self):
         nm = NotificationManager()

@@ -469,7 +469,7 @@ class AlertManager:
                 description="Number of active agents is below threshold",
                 severity=AlertSeverity.CRITICAL,
                 condition="agent_count < threshold",
-                threshold=3,
+                threshold=2,
                 duration=timedelta(minutes=2),
                 labels={"component": "agents"},
                 notification_channels=[NotificationChannel.LOG],
