@@ -14,22 +14,48 @@ association is keyword-based best-effort; `—` means unmatched.
 | `aitbc account get` | `/rpc/account/{canonical}` | `get_account_route` (core.py) | —
 | `aitbc account list` | `/rpc/accounts` | `list_accounts_route` (core.py) | —
 | `aitbc agent get-identity` | `/rpc/identity/{agent_id}{query}` | `get_agent_identity_route` (staking.py) | —
+| `aitbc agent get-identity` | `/rpc/proposer` | `get_proposer_route` (core.py) | —
 | `aitbc agent register-identity` | `/rpc/identity/register` | `register_agent_identity_route` (staking.py) | —
+| `aitbc agent register-identity` | `/rpc/proposer` | `get_proposer_route` (core.py) | —
 | `aitbc agent verify-identity` | `/rpc/identity/verify` | `verify_agent_identity_route` (staking.py) | —
+| `aitbc agent verify-identity` | `/rpc/proposer` | `get_proposer_route` (core.py) | —
 | `aitbc agent-staking add` | `/rpc/agent-staking/stake/{stake_id}/add` | `add_to_agent_stake_route` (agent_economy.py) | —
+| `aitbc agent-staking add` | `/rpc/proposer` | `get_proposer_route` (core.py) | —
 | `aitbc agent-staking claim` | `/rpc/agent-staking/claim-rewards` | `record_claim_route` (agent_economy.py) | —
+| `aitbc agent-staking claim` | `/rpc/proposer` | `get_proposer_route` (core.py) | —
 | `aitbc agent-staking complete` | `/rpc/agent-staking/stake/{stake_id}/complete` | `complete_agent_stake_route` (agent_economy.py) | —
+| `aitbc agent-staking complete` | `/rpc/proposer` | `get_proposer_route` (core.py) | —
 | `aitbc agent-staking distribute` | `/rpc/agent-staking/agents/{agent_wallet}/distribute` | `record_distribute_route` (agent_economy.py) | —
+| `aitbc agent-staking distribute` | `/rpc/proposer` | `get_proposer_route` (core.py) | —
 | `aitbc agent-staking performance` | `/rpc/agent-staking/performance` | `record_performance_route` (agent_economy.py) | —
+| `aitbc agent-staking performance` | `/rpc/proposer` | `get_proposer_route` (core.py) | —
 | `aitbc agent-staking stake` | `/rpc/agent-staking/stake` | `create_agent_stake_route` (agent_economy.py) | —
+| `aitbc agent-staking stake` | `/rpc/proposer` | `get_proposer_route` (core.py) | —
 | `aitbc agent-staking status` | `/rpc/pending` | `get_pending_transactions_route` (router.py) | —
 | `aitbc agent-staking status` | `/rpc/transactions` | `query_transactions_route` (core.py) | —
 | `aitbc agent-staking unbond` | `/rpc/agent-staking/stake/{stake_id}/unbond` | `unbond_agent_stake_route` (agent_economy.py) | `STAKE_UNBOND`
+| `aitbc agent-staking unbond` | `/rpc/proposer` | `get_proposer_route` (core.py) | —
+| `aitbc agent-task attest` | `/rpc/accounts/{address}` | `get_account_alias_route` (core.py) | —
+| `aitbc agent-task attest` | `/rpc/proposer` | `get_proposer_route` (core.py) | —
+| `aitbc agent-task attest` | `/rpc/transactions/market` | `submit_market_transaction_route` (core.py) | —
 | `aitbc agent-task hire` | `/rpc/account/{buyer}` | `get_account_route` (core.py) | —
+| `aitbc agent-task hire` | `/rpc/accounts/{address}` | `get_account_alias_route` (core.py) | —
+| `aitbc agent-task hire` | `/rpc/proposer` | `get_proposer_route` (core.py) | —
+| `aitbc agent-task hire` | `/rpc/transactions/market` | `submit_market_transaction_route` (core.py) | —
+| `aitbc agent-task hire` | `/rpc/transactions` | `query_transactions_route` (core.py) | —
+| `aitbc agent-task resume` | `/rpc/accounts/{address}` | `get_account_alias_route` (core.py) | —
+| `aitbc agent-task resume` | `/rpc/proposer` | `get_proposer_route` (core.py) | —
+| `aitbc agent-task resume` | `/rpc/transactions/market` | `submit_market_transaction_route` (core.py) | —
+| `aitbc ai cancel` | `/rpc/escrow/{job_id}/refund` | `refund_escrow` (escrow_routes.py) | `ESCROW_REFUND`
+| `aitbc ai submit` | `/rpc/proposer` | `get_proposer_route` (core.py) | —
+| `aitbc ai submit` | `/rpc/transactions` | `query_transactions_route` (core.py) | —
 | `aitbc blockchain block` | `/rpc/blocks/{block_height}` | `get_block_route` (core.py) | —
 | `aitbc blockchain consensus slashing-history` | `/rpc/consensus/slashing-history{query}` | — | —
+| `aitbc blockchain consensus slashing-history` | `/rpc/proposer` | `get_proposer_route` (core.py) | —
 | `aitbc blockchain consensus status` | `/rpc/consensus/status{query}` | — | —
+| `aitbc blockchain consensus status` | `/rpc/proposer` | `get_proposer_route` (core.py) | —
 | `aitbc blockchain consensus validators` | `/rpc/consensus/validators{query}` | — | —
+| `aitbc blockchain consensus validators` | `/rpc/proposer` | `get_proposer_route` (core.py) | —
 | `aitbc blockchain height` | `/rpc/height` | `get_height_route` (core.py) | —
 | `aitbc blockchain instances` | `/rpc/chains` | `list_chains_route` (core.py) | —
 | `aitbc blockchain list` | `/rpc/islands` | `list_islands_route` (islands.py) | —
@@ -37,12 +63,23 @@ association is keyword-based best-effort; `—` means unmatched.
 | `aitbc blockchain stop` | `/rpc/chains/stop` | `stop_chain_route` (core.py) | —
 | `aitbc blockchain sync-status` | `/rpc/head` | `get_head_route` (core.py) | —
 | `aitbc blockchain sync-status` | `/rpc/network-info` | `get_network_info_route` (core.py) | —
+| `aitbc bond lock-onchain` | `/rpc/account/{sender_address}` | `get_account_route` (core.py) | —
+| `aitbc bond lock-onchain` | `/rpc/proposer` | `get_proposer_route` (core.py) | —
+| `aitbc bond lock-onchain` | `/rpc/transaction` | `submit_transaction_route` (core.py) | —
 | `aitbc bounty deploy` | `/rpc/bounty/deploy` | `deploy_bounty_route` (bounty.py) | —
+| `aitbc bounty deploy` | `/rpc/proposer` | `get_proposer_route` (core.py) | —
 | `aitbc bounty dispute` | `/rpc/bounty/{bounty_id}/dispute` | `dispute_bounty_route` (bounty.py) | —
+| `aitbc bounty dispute` | `/rpc/proposer` | `get_proposer_route` (core.py) | —
 | `aitbc bounty expire` | `/rpc/bounty/{bounty_id}/expire` | `expire_bounty_route` (bounty.py) | —
+| `aitbc bounty expire` | `/rpc/proposer` | `get_proposer_route` (core.py) | —
+| `aitbc bounty status` | `/rpc/pending` | `get_pending_transactions_route` (router.py) | —
+| `aitbc bounty status` | `/rpc/transactions` | `query_transactions_route` (core.py) | —
 | `aitbc bounty submit` | `/rpc/bounty/{bounty_id}/submit` | `submit_bounty_route` (bounty.py) | —
+| `aitbc bounty submit` | `/rpc/proposer` | `get_proposer_route` (core.py) | —
 | `aitbc bounty verify` | `/rpc/bounty/{bounty_id}/verify` | `verify_bounty_route` (bounty.py) | —
+| `aitbc bounty verify` | `/rpc/proposer` | `get_proposer_route` (core.py) | —
 | `aitbc coin-requests execute` | `/rpc/transaction` | `submit_transaction_route` (core.py) | —
+| `aitbc coin-requests reconcile` | `/rpc/transaction/{tx_hash}` | `get_transaction_route` (core.py) | —
 | `aitbc coin-requests reopen` | `/rpc/transaction/{tx_hash}` | `get_transaction_route` (core.py) | —
 | `aitbc contract call` | `/rpc/contracts/call` | `call_contract_route` (contracts.py) | —
 | `aitbc contract deploy` | `/rpc/contracts/deploy` | `deploy_contract_route` (contracts.py) | —
@@ -68,6 +105,8 @@ association is keyword-based best-effort; `—` means unmatched.
 | `aitbc crosschain swaps` | `/rpc/cross-chain/swaps` | `list_cross_chain_swaps` (cross_chain.py) | —
 | `aitbc dashboard customer` | `/rpc/account/{canon}` | `get_account_route` (core.py) | —
 | `aitbc dashboard customer` | `/rpc/escrow/{job_id}` | `get_escrow` (escrow_routes.py) | —
+| `aitbc dashboard shop` | `/rpc/account/{canon}` | `get_account_route` (core.py) | —
+| `aitbc dashboard shop` | `/rpc/escrow/{job_id}` | `get_escrow` (escrow_routes.py) | —
 | `aitbc dispute active` | `/rpc/disputes/active` | `get_active_disputes_route` (disputes.py) | —
 | `aitbc dispute arbitrator authorize` | `/rpc/disputes/arbitrators/authorize` | `authorize_arbitrator_route` (disputes.py) | —
 | `aitbc dispute arbitrator authorize` | `/rpc/disputes/arbitrators/revoke` | `revoke_arbitrator_route` (disputes.py) | —
@@ -77,69 +116,197 @@ association is keyword-based best-effort; `—` means unmatched.
 | `aitbc dispute evidence add` | `/rpc/info` | `get_info_route` (core.py) | —
 | `aitbc dispute evidence list` | `/rpc/disputes/{dispute_id}/evidence` | `get_dispute_evidence_route` (disputes.py) | —
 | `aitbc dispute evidence verify` | `/rpc/disputes/verify-evidence` | `verify_evidence_route` (disputes.py) | —
+| `aitbc dispute evidence verify` | `/rpc/info` | `get_info_route` (core.py) | —
 | `aitbc dispute file` | `/rpc/disputes/file` | `file_dispute_route` (disputes.py) | —
+| `aitbc dispute file` | `/rpc/info` | `get_info_route` (core.py) | —
 | `aitbc dispute get` | `/rpc/disputes/{dispute_id}` | `get_dispute_route` (disputes.py) | —
 | `aitbc dispute user` | `/rpc/disputes/user/{user_address}` | `get_user_disputes_route` (disputes.py) | —
 | `aitbc dispute vote` | `/rpc/disputes/vote` | `submit_arbitration_vote_route` (disputes.py) | —
+| `aitbc dispute vote` | `/rpc/info` | `get_info_route` (core.py) | —
 | `aitbc dispute votes` | `/rpc/disputes/{dispute_id}/votes` | `get_arbitration_votes_route` (disputes.py) | —
 | `aitbc economics distributed` | `/rpc/consensus/status` | `consensus_status_route` (consensus.py) | —
 | `aitbc economics distributed` | `/rpc/info` | `get_info_route` (core.py) | —
+| `aitbc economics market` | `/rpc/consensus/status` | `consensus_status_route` (consensus.py) | —
+| `aitbc economics market` | `/rpc/info` | `get_info_route` (core.py) | —
+| `aitbc energy operator verify` | `/rpc/proposer` | `get_proposer_route` (core.py) | —
+| `aitbc exchange node register` | `/rpc/proposer` | `get_proposer_route` (core.py) | —
+| `aitbc exchange node set-payout` | `/rpc/proposer` | `get_proposer_route` (core.py) | —
+| `aitbc exchange order cancel` | `/rpc/proposer` | `get_proposer_route` (core.py) | —
+| `aitbc exchange order fund` | `/rpc/account/{sender_address}` | `get_account_route` (core.py) | —
+| `aitbc exchange order fund` | `/rpc/proposer` | `get_proposer_route` (core.py) | —
+| `aitbc exchange order fund` | `/rpc/transaction` | `submit_transaction_route` (core.py) | —
+| `aitbc exchange order place` | `/rpc/proposer` | `get_proposer_route` (core.py) | —
+| `aitbc genesis info` | `/rpc/proposer` | `get_proposer_route` (core.py) | —
 | `aitbc governance execute` | `/rpc/governance/sealed-proposal/{proposal_id}` | `get_sealed_governance_proposal_route` (core.py) | —
+| `aitbc governance execute` | `/rpc/proposer` | `get_proposer_route` (core.py) | —
+| `aitbc governance execute-cross-chain` | `/rpc/governance/sealed-proposal/{proposal_id}` | `get_sealed_governance_proposal_route` (core.py) | —
+| `aitbc governance execute-cross-chain` | `/rpc/proposer` | `get_proposer_route` (core.py) | —
+| `aitbc governance propagate` | `/rpc/governance/sealed-proposal/{proposal_id}` | `get_sealed_governance_proposal_route` (core.py) | —
+| `aitbc governance propagate` | `/rpc/proposer` | `get_proposer_route` (core.py) | —
 | `aitbc governance proposal show` | `/rpc/governance/sealed-proposal/{proposal_id}` | `get_sealed_governance_proposal_route` (core.py) | —
+| `aitbc governance proposal show` | `/rpc/proposer` | `get_proposer_route` (core.py) | —
+| `aitbc governance propose` | `/rpc/proposer` | `get_proposer_route` (core.py) | —
+| `aitbc governance vote` | `/rpc/proposer` | `get_proposer_route` (core.py) | —
+| `aitbc gpu-onchain allocate` | `/rpc/account/{buyer}` | `get_account_route` (core.py) | —
+| `aitbc gpu-onchain allocate` | `/rpc/proposer` | `get_proposer_route` (core.py) | —
+| `aitbc gpu-onchain allocate` | `/rpc/transaction/{tx_hash}` | `get_transaction_route` (core.py) | —
 | `aitbc gpu-onchain allocate` | `/rpc/transaction` | `submit_transaction_route` (core.py) | —
 | `aitbc gpu-onchain allocations` | `/rpc/gpu/allocations/{gpu_id}` | `get_gpu_allocations` (gpu_resources.py) | —
+| `aitbc gpu-onchain allocations` | `/rpc/proposer` | `get_proposer_route` (core.py) | —
+| `aitbc gpu-onchain deregister` | `/rpc/account/{buyer}` | `get_account_route` (core.py) | —
 | `aitbc gpu-onchain deregister` | `/rpc/gpu/info/{gpu_id}` | `get_gpu` (gpu_resources.py) | —
+| `aitbc gpu-onchain deregister` | `/rpc/proposer` | `get_proposer_route` (core.py) | —
+| `aitbc gpu-onchain deregister` | `/rpc/transaction/{tx_hash}` | `get_transaction_route` (core.py) | —
+| `aitbc gpu-onchain deregister` | `/rpc/transaction` | `submit_transaction_route` (core.py) | —
 | `aitbc gpu-onchain list` | `/rpc/gpus` | `list_gpus` (gpu_resources.py) | —
+| `aitbc gpu-onchain list` | `/rpc/proposer` | `get_proposer_route` (core.py) | —
 | `aitbc gpu-onchain query` | `/rpc/gpu/info/{gpu_id}` | `get_gpu` (gpu_resources.py) | —
+| `aitbc gpu-onchain query` | `/rpc/proposer` | `get_proposer_route` (core.py) | —
+| `aitbc gpu-onchain register` | `/rpc/account/{buyer}` | `get_account_route` (core.py) | —
+| `aitbc gpu-onchain register` | `/rpc/proposer` | `get_proposer_route` (core.py) | —
+| `aitbc gpu-onchain register` | `/rpc/transaction/{tx_hash}` | `get_transaction_route` (core.py) | —
+| `aitbc gpu-onchain register` | `/rpc/transaction` | `submit_transaction_route` (core.py) | —
+| `aitbc gpu-onchain release` | `/rpc/account/{buyer}` | `get_account_route` (core.py) | —
+| `aitbc gpu-onchain release` | `/rpc/proposer` | `get_proposer_route` (core.py) | —
 | `aitbc gpu-onchain release` | `/rpc/transaction/{tx_hash}` | `get_transaction_route` (core.py) | —
+| `aitbc gpu-onchain release` | `/rpc/transaction` | `submit_transaction_route` (core.py) | —
+| `aitbc ipfs island subscribe` | `/rpc/account/{sender_address}` | `get_account_route` (core.py) | —
+| `aitbc ipfs island subscribe` | `/rpc/proposer` | `get_proposer_route` (core.py) | —
+| `aitbc ipfs island subscribe` | `/rpc/transaction` | `submit_transaction_route` (core.py) | —
 | `aitbc ipfs island swarm-key` | `/rpc/proposer` | `get_proposer_route` (core.py) | —
 | `aitbc liquidity build-claim` | `/rpc/liquidity/build-claim` | `build_claim` (liquidity.py) | `LIQUIDITY_CLAIM`
 | `aitbc liquidity build-deposit` | `/rpc/liquidity/build-deposit` | `build_deposit` (liquidity.py) | `LIQUIDITY_DEPOSIT`
 | `aitbc liquidity build-withdraw` | `/rpc/liquidity/build-withdraw` | `build_withdraw` (liquidity.py) | `LIQUIDITY_WITHDRAW`
 | `aitbc market cancel` | `/rpc/escrow/{escrow_key}/refund` | `refund_escrow` (escrow_routes.py) | `ESCROW_REFUND`
+| `aitbc market cancel` | `/rpc/proposer` | `get_proposer_route` (core.py) | —
+| `aitbc market download` | `/rpc/proposer` | `get_proposer_route` (core.py) | —
+| `aitbc market escrow create` | `/rpc/account/{buyer}` | `get_account_route` (core.py) | —
 | `aitbc market escrow create` | `/rpc/escrow/create` | `create_escrow` (escrow_routes.py) | —
+| `aitbc market escrow create` | `/rpc/proposer` | `get_proposer_route` (core.py) | —
 | `aitbc market escrow refund` | `/rpc/escrow/{job_id}/refund` | `refund_escrow` (escrow_routes.py) | `ESCROW_REFUND`
 | `aitbc market escrow release` | `/rpc/escrow/{job_id}/release` | `release_escrow` (escrow_routes.py) | `ESCROW_RELEASE`
 | `aitbc market escrow release` | `/rpc/escrow/{job_id}` | `get_escrow` (escrow_routes.py) | —
+| `aitbc market escrow release` | `/rpc/proposer` | `get_proposer_route` (core.py) | —
 | `aitbc market escrow status` | `/rpc/escrow/{job_id}` | `get_escrow` (escrow_routes.py) | —
 | `aitbc market exchange mint-ait` | `/rpc/accounts/{genesis_wallet_address}` | `get_account_alias_route` (core.py) | —
 | `aitbc market exchange mint-ait` | `/rpc/mempool{mempool_query}` | — | —
 | `aitbc market exchange mint-ait` | `/rpc/transaction/{tx_hash}{query}` | `get_transaction_route` (core.py) | —
 | `aitbc market exchange mint-ait` | `/rpc/transaction` | `submit_transaction_route` (core.py) | —
 | `aitbc market exchange mint-ait` | `/rpc/transactions{query}` | — | —
+| `aitbc market gpu buy` | `/rpc/account/{buyer}` | `get_account_route` (core.py) | —
+| `aitbc market gpu buy` | `/rpc/proposer` | `get_proposer_route` (core.py) | —
+| `aitbc market gpu quote` | `/rpc/proposer` | `get_proposer_route` (core.py) | —
+| `aitbc market gpu refund` | `/rpc/proposer` | `get_proposer_route` (core.py) | —
+| `aitbc market hermes` | `/rpc/account/{buyer}` | `get_account_route` (core.py) | —
+| `aitbc market hermes` | `/rpc/accounts/{address}` | `get_account_alias_route` (core.py) | —
+| `aitbc market hermes` | `/rpc/escrow/create` | `create_escrow` (escrow_routes.py) | —
+| `aitbc market hermes` | `/rpc/escrow/{escrow_key}/refund` | `refund_escrow` (escrow_routes.py) | `ESCROW_REFUND`
+| `aitbc market hermes` | `/rpc/escrow/{job_id}/refund` | `refund_escrow` (escrow_routes.py) | `ESCROW_REFUND`
+| `aitbc market hermes` | `/rpc/proposer` | `get_proposer_route` (core.py) | —
+| `aitbc market hermes` | `/rpc/transactions/market` | `submit_market_transaction_route` (core.py) | —
 | `aitbc market hermes` | `/rpc/transactions` | `query_transactions_route` (core.py) | —
+| `aitbc market host` | `/rpc/account/{buyer}` | `get_account_route` (core.py) | —
+| `aitbc market host` | `/rpc/escrow/create` | `create_escrow` (escrow_routes.py) | —
+| `aitbc market host` | `/rpc/escrow/{escrow_key}/refund` | `refund_escrow` (escrow_routes.py) | `ESCROW_REFUND`
+| `aitbc market host` | `/rpc/escrow/{job_id}/refund` | `refund_escrow` (escrow_routes.py) | `ESCROW_REFUND`
+| `aitbc market host` | `/rpc/escrow/{job_id}/release` | `release_escrow` (escrow_routes.py) | `ESCROW_RELEASE`
+| `aitbc market host` | `/rpc/escrow/{job_id}` | `get_escrow` (escrow_routes.py) | —
+| `aitbc market host` | `/rpc/proposer` | `get_proposer_route` (core.py) | —
+| `aitbc market host` | `/rpc/transactions` | `query_transactions_route` (core.py) | —
+| `aitbc market hosting-status` | `/rpc/proposer` | `get_proposer_route` (core.py) | —
+| `aitbc market job-probe` | `/rpc/proposer` | `get_proposer_route` (core.py) | —
 | `aitbc market list` | `/rpc/mempool` | `get_mempool_api_route` (core.py) | —
 | `aitbc market list` | `/rpc/transactions` | `query_transactions_route` (core.py) | —
 | `aitbc market match` | `/rpc/transactions/market/match` | `match_market_route` (core.py) | —
 | `aitbc market offer` | `/rpc/accounts/{address}` | `get_account_alias_route` (core.py) | —
 | `aitbc market offer` | `/rpc/market/listings` | `market_listings` (market.py) | —
+| `aitbc market offer` | `/rpc/proposer` | `get_proposer_route` (core.py) | —
 | `aitbc market offer` | `/rpc/transaction/{tx_hash}` | `get_transaction_route` (core.py) | —
 | `aitbc market offer` | `/rpc/transactions/market/match` | `match_market_route` (core.py) | —
 | `aitbc market offer` | `/rpc/transactions/market` | `submit_market_transaction_route` (core.py) | —
+| `aitbc market offer-cancel` | `/rpc/accounts/{address}` | `get_account_alias_route` (core.py) | —
+| `aitbc market offer-cancel` | `/rpc/proposer` | `get_proposer_route` (core.py) | —
 | `aitbc market offer-cancel` | `/rpc/transactions/market` | `submit_market_transaction_route` (core.py) | —
+| `aitbc market offer-disable` | `/rpc/proposer` | `get_proposer_route` (core.py) | —
 | `aitbc market payment` | `/rpc/escrow/{job_id}` | `get_escrow` (escrow_routes.py) | —
+| `aitbc market process` | `/rpc/account/{buyer}` | `get_account_route` (core.py) | —
+| `aitbc market process` | `/rpc/accounts/{address}` | `get_account_alias_route` (core.py) | —
+| `aitbc market process` | `/rpc/escrow/create` | `create_escrow` (escrow_routes.py) | —
 | `aitbc market process` | `/rpc/escrow/{escrow_key}/refund` | `refund_escrow` (escrow_routes.py) | `ESCROW_REFUND`
+| `aitbc market process` | `/rpc/escrow/{job_id}/refund` | `refund_escrow` (escrow_routes.py) | `ESCROW_REFUND`
+| `aitbc market process` | `/rpc/proposer` | `get_proposer_route` (core.py) | —
 | `aitbc market process` | `/rpc/transactions/market` | `submit_market_transaction_route` (core.py) | —
 | `aitbc market process` | `/rpc/transactions` | `query_transactions_route` (core.py) | —
+| `aitbc market provider-pin` | `/rpc/proposer` | `get_proposer_route` (core.py) | —
 | `aitbc market providers` | `/rpc/transactions/market/match` | `match_market_route` (core.py) | —
+| `aitbc market rate` | `/rpc/proposer` | `get_proposer_route` (core.py) | —
+| `aitbc market run` | `/rpc/account/{buyer}` | `get_account_route` (core.py) | —
+| `aitbc market run` | `/rpc/accounts/{address}` | `get_account_alias_route` (core.py) | —
+| `aitbc market run` | `/rpc/escrow/create` | `create_escrow` (escrow_routes.py) | —
+| `aitbc market run` | `/rpc/escrow/{escrow_key}/refund` | `refund_escrow` (escrow_routes.py) | `ESCROW_REFUND`
+| `aitbc market run` | `/rpc/escrow/{job_id}/refund` | `refund_escrow` (escrow_routes.py) | `ESCROW_REFUND`
+| `aitbc market run` | `/rpc/escrow/{job_id}/release` | `release_escrow` (escrow_routes.py) | `ESCROW_RELEASE`
+| `aitbc market run` | `/rpc/escrow/{job_id}` | `get_escrow` (escrow_routes.py) | —
+| `aitbc market run` | `/rpc/proposer` | `get_proposer_route` (core.py) | —
+| `aitbc market run` | `/rpc/transactions/market` | `submit_market_transaction_route` (core.py) | —
+| `aitbc market run` | `/rpc/transactions` | `query_transactions_route` (core.py) | —
 | `aitbc market status` | `/rpc/escrow/{order_id}` | `get_escrow` (escrow_routes.py) | —
 | `aitbc market status` | `/rpc/transactions/market/{order_id}` | — | —
+| `aitbc market transcribe` | `/rpc/account/{buyer}` | `get_account_route` (core.py) | —
+| `aitbc market transcribe` | `/rpc/accounts/{address}` | `get_account_alias_route` (core.py) | —
+| `aitbc market transcribe` | `/rpc/escrow/create` | `create_escrow` (escrow_routes.py) | —
+| `aitbc market transcribe` | `/rpc/escrow/{escrow_key}/refund` | `refund_escrow` (escrow_routes.py) | `ESCROW_REFUND`
+| `aitbc market transcribe` | `/rpc/escrow/{job_id}/refund` | `refund_escrow` (escrow_routes.py) | `ESCROW_REFUND`
+| `aitbc market transcribe` | `/rpc/proposer` | `get_proposer_route` (core.py) | —
+| `aitbc market transcribe` | `/rpc/transactions/market` | `submit_market_transaction_route` (core.py) | —
+| `aitbc market transcribe` | `/rpc/transactions` | `query_transactions_route` (core.py) | —
 | `aitbc messaging dm inbox` | `/rpc/messaging/dm/{address}` | `dm_inbox_route` (messaging.py) | —
+| `aitbc messaging dm keygen` | `/rpc/account/{sender_address}` | `get_account_route` (core.py) | —
 | `aitbc messaging dm keygen` | `/rpc/messaging/dm-keys/{address}` | `dm_key_route` (messaging.py) | —
+| `aitbc messaging dm keygen` | `/rpc/proposer` | `get_proposer_route` (core.py) | —
+| `aitbc messaging dm keygen` | `/rpc/transaction` | `submit_transaction_route` (core.py) | —
 | `aitbc messaging dm read` | `/rpc/messaging/dm/{address}` | `dm_inbox_route` (messaging.py) | —
+| `aitbc messaging dm send` | `/rpc/account/{sender_address}` | `get_account_route` (core.py) | —
 | `aitbc messaging dm send` | `/rpc/messaging/dm-keys/{recipient_c}` | `dm_key_route` (messaging.py) | —
+| `aitbc messaging dm send` | `/rpc/proposer` | `get_proposer_route` (core.py) | —
+| `aitbc messaging dm send` | `/rpc/transaction` | `submit_transaction_route` (core.py) | —
 | `aitbc messaging list` | `/rpc/messaging/messages/search` | `search_route` (messaging.py) | —
 | `aitbc messaging list` | `/rpc/messaging/messages` | `messages_route` (messaging.py) | —
+| `aitbc messaging lock` | `/rpc/account/{sender_address}` | `get_account_route` (core.py) | —
 | `aitbc messaging lock` | `/rpc/messaging/messages/0x{tx_hash}` | — | —
+| `aitbc messaging lock` | `/rpc/messaging/messages/0x{want}` | — | —
+| `aitbc messaging lock` | `/rpc/messaging/topics/{topic}/moderation` | `topic_moderation_route` (messaging.py) | —
+| `aitbc messaging lock` | `/rpc/proposer` | `get_proposer_route` (core.py) | —
+| `aitbc messaging lock` | `/rpc/transaction` | `submit_transaction_route` (core.py) | —
 | `aitbc messaging moderators` | `/rpc/messaging/topics/{topic}/moderation` | `topic_moderation_route` (messaging.py) | —
 | `aitbc messaging reputation` | `/rpc/messaging/reputation/{address}` | `reputation_route` (messaging.py) | —
+| `aitbc messaging send` | `/rpc/account/{sender_address}` | `get_account_route` (core.py) | —
 | `aitbc messaging send` | `/rpc/messaging/messages/0x{want}` | — | —
 | `aitbc messaging send` | `/rpc/messaging/topics/{topic}/moderation` | `topic_moderation_route` (messaging.py) | —
+| `aitbc messaging send` | `/rpc/proposer` | `get_proposer_route` (core.py) | —
+| `aitbc messaging send` | `/rpc/transaction` | `submit_transaction_route` (core.py) | —
 | `aitbc messaging show` | `/rpc/messaging/messages/0x{tx_hash}` | — | —
 | `aitbc messaging state` | `/rpc/messaging/state` | `state_route` (messaging.py) | —
 | `aitbc messaging stats` | `/rpc/messaging/stats` | `stats_route` (messaging.py) | —
 | `aitbc messaging topics` | `/rpc/messaging/topics` | `topics_route` (messaging.py) | —
+| `aitbc messaging unlock` | `/rpc/account/{sender_address}` | `get_account_route` (core.py) | —
+| `aitbc messaging unlock` | `/rpc/messaging/messages/0x{tx_hash}` | — | —
+| `aitbc messaging unlock` | `/rpc/messaging/messages/0x{want}` | — | —
+| `aitbc messaging unlock` | `/rpc/messaging/topics/{topic}/moderation` | `topic_moderation_route` (messaging.py) | —
+| `aitbc messaging unlock` | `/rpc/proposer` | `get_proposer_route` (core.py) | —
+| `aitbc messaging unlock` | `/rpc/transaction` | `submit_transaction_route` (core.py) | —
+| `aitbc messaging unpin` | `/rpc/account/{sender_address}` | `get_account_route` (core.py) | —
+| `aitbc messaging unpin` | `/rpc/messaging/messages/0x{tx_hash}` | — | —
+| `aitbc messaging unpin` | `/rpc/messaging/messages/0x{want}` | — | —
 | `aitbc messaging unpin` | `/rpc/messaging/topics/{topic}/moderation` | `topic_moderation_route` (messaging.py) | —
+| `aitbc messaging unpin` | `/rpc/proposer` | `get_proposer_route` (core.py) | —
+| `aitbc messaging unpin` | `/rpc/transaction` | `submit_transaction_route` (core.py) | —
+| `aitbc messaging vote` | `/rpc/account/{sender_address}` | `get_account_route` (core.py) | —
+| `aitbc messaging vote` | `/rpc/messaging/messages/0x{tx_hash}` | — | —
+| `aitbc messaging vote` | `/rpc/messaging/messages/0x{want}` | — | —
+| `aitbc messaging vote` | `/rpc/messaging/topics/{topic}/moderation` | `topic_moderation_route` (messaging.py) | —
+| `aitbc messaging vote` | `/rpc/proposer` | `get_proposer_route` (core.py) | —
+| `aitbc messaging vote` | `/rpc/transaction` | `submit_transaction_route` (core.py) | —
 | `aitbc mining list` | `/rpc/mining/miners` | `list_miners_route` (router.py) | —
 | `aitbc mining start` | `/rpc/mining/start` | `start_mining_route` (router.py) | —
 | `aitbc mining status` | `/rpc/mining/status` | `get_mining_status_route` (router.py) | —
@@ -155,18 +322,25 @@ association is keyword-based best-effort; `—` means unmatched.
 | `aitbc network subscribers` | `/rpc/subscribers` | `subscribers_route` (subscription.py) | —
 | `aitbc node bridge request` | `/rpc/islands/bridge` | `request_bridge_route` (islands.py) | —
 | `aitbc node island create` | `/rpc/islands/join` | `join_island_route` (islands.py) | —
+| `aitbc node island create` | `/rpc/proposer` | `get_proposer_route` (core.py) | —
 | `aitbc node island health` | `/rpc/islands` | `list_islands_route` (islands.py) | —
 | `aitbc node island island-info` | `/rpc/islands/{island_id}` | `get_island_route` (islands.py) | —
+| `aitbc node island join` | `/rpc/islands/join` | `join_island_route` (islands.py) | —
+| `aitbc node island join` | `/rpc/proposer` | `get_proposer_route` (core.py) | —
 | `aitbc node island leave` | `/rpc/islands/leave` | `leave_island_route` (islands.py) | —
+| `aitbc node island list` | `/rpc/islands` | `list_islands_route` (islands.py) | —
 | `aitbc node island list-islands` | `/rpc/islands` | `list_islands_route` (islands.py) | —
 | `aitbc node list` | `/rpc/info` | `get_info_route` (core.py) | —
 | `aitbc node list` | `/rpc/network-info` | `get_network_info_route` (core.py) | —
 | `aitbc operations agent message` | `/rpc/account/{sender_address}` | `get_account_route` (core.py) | —
+| `aitbc operations agent message` | `/rpc/proposer` | `get_proposer_route` (core.py) | —
 | `aitbc operations agent message` | `/rpc/transaction` | `submit_transaction_route` (core.py) | —
 | `aitbc operations governance execute` | `/rpc/governance/proposal/{proposal_id}/execute` | `execute_governance_proposal_route` (staking.py) | `GOVERNANCE_EXECUTE`
 | `aitbc operations governance get-proposal` | `/rpc/governance/proposal/{proposal_id}` | `get_governance_proposal_route` (staking.py) | —
 | `aitbc operations governance proposal` | `/rpc/governance/proposal` | `create_governance_proposal_route` (staking.py) | —
+| `aitbc operations governance proposal` | `/rpc/proposer` | `get_proposer_route` (core.py) | —
 | `aitbc operations governance vote` | `/rpc/governance/vote` | `cast_governance_vote_route` (staking.py) | `GOVERNANCE_VOTE`
+| `aitbc operations governance vote` | `/rpc/proposer` | `get_proposer_route` (core.py) | —
 | `aitbc performance benchmark` | `/rpc/head` | `get_head_route` (core.py) | —
 | `aitbc performance benchmark` | `/rpc/mempool` | `get_mempool_api_route` (core.py) | —
 | `aitbc performance benchmark` | `/rpc/network-info` | `get_network_info_route` (core.py) | —
@@ -174,21 +348,38 @@ association is keyword-based best-effort; `—` means unmatched.
 | `aitbc sync status` | `/rpc/network-info` | `get_network_info_route` (core.py) | —
 | `aitbc sync status` | `/rpc/sync/config` | `get_sync_config_route` (core.py) | —
 | `aitbc system check` | `/rpc/account/{canonical}` | `get_account_route` (core.py) | —
+| `aitbc transactions batch` | `/rpc/account/{sender_address}` | `get_account_route` (core.py) | —
+| `aitbc transactions batch` | `/rpc/proposer` | `get_proposer_route` (core.py) | —
+| `aitbc transactions batch` | `/rpc/transaction` | `submit_transaction_route` (core.py) | —
 | `aitbc transactions pending` | `/rpc/pending` | `get_pending_transactions_route` (router.py) | —
 | `aitbc transactions search` | `/rpc/transactions` | `query_transactions_route` (core.py) | —
 | `aitbc transactions send` | `/rpc/account/{sender_address}` | `get_account_route` (core.py) | —
+| `aitbc transactions send` | `/rpc/proposer` | `get_proposer_route` (core.py) | —
 | `aitbc transactions send` | `/rpc/transaction` | `submit_transaction_route` (core.py) | —
 | `aitbc transactions status` | `/rpc/pending` | `get_pending_transactions_route` (router.py) | —
 | `aitbc transactions status` | `/rpc/transaction/{tx_hash}` | `get_transaction_route` (core.py) | —
 | `aitbc wallet balance` | `/rpc/account/{canonical}` | `get_account_route` (core.py) | —
 | `aitbc wallet bridge sell lock` | `/rpc/account/{from_address}` | `get_account_route` (core.py) | —
+| `aitbc wallet bridge sell lock` | `/rpc/proposer` | `get_proposer_route` (core.py) | —
 | `aitbc wallet bridge sell lock` | `/rpc/transaction` | `submit_transaction_route` (core.py) | —
 | `aitbc wallet bridge withdraw` | `/rpc/transaction` | `submit_transaction_route` (core.py) | —
+| `aitbc wallet info` | `/rpc/account/{canonical}` | `get_account_route` (core.py) | —
+| `aitbc wallet liquidity-claim` | `/rpc/proposer` | `get_proposer_route` (core.py) | —
 | `aitbc wallet liquidity-claim` | `/rpc/transaction` | `submit_transaction_route` (core.py) | —
 | `aitbc wallet liquidity-stake` | `/rpc/account/{hex_address}` | `get_account_route` (core.py) | —
+| `aitbc wallet liquidity-stake` | `/rpc/proposer` | `get_proposer_route` (core.py) | —
+| `aitbc wallet liquidity-stake` | `/rpc/transaction` | `submit_transaction_route` (core.py) | —
+| `aitbc wallet liquidity-unstake` | `/rpc/proposer` | `get_proposer_route` (core.py) | —
+| `aitbc wallet liquidity-unstake` | `/rpc/transaction` | `submit_transaction_route` (core.py) | —
 | `aitbc wallet multisig-propose` | `/rpc/account/{address}` | `get_account_route` (core.py) | —
+| `aitbc wallet rewards` | `/rpc/proposer` | `get_proposer_route` (core.py) | —
 | `aitbc wallet send` | `/rpc/account/{sender_address}{query}` | `get_account_route` (core.py) | —
+| `aitbc wallet send` | `/rpc/proposer` | `get_proposer_route` (core.py) | —
+| `aitbc wallet send` | `/rpc/transaction/{tx_hash}` | `get_transaction_route` (core.py) | —
 | `aitbc wallet send` | `/rpc/transaction` | `submit_transaction_route` (core.py) | —
+| `aitbc wallet stake` | `/rpc/proposer` | `get_proposer_route` (core.py) | —
 | `aitbc wallet stake` | `/rpc/staking/stake` | `stake_tokens_route` (staking.py) | —
+| `aitbc wallet staking-info` | `/rpc/proposer` | `get_proposer_route` (core.py) | —
 | `aitbc wallet stats` | `/rpc/account/{canonical}` | `get_account_route` (core.py) | —
+| `aitbc wallet unstake` | `/rpc/proposer` | `get_proposer_route` (core.py) | —
 | `aitbc wallet unstake` | `/rpc/staking/unstake` | `unstake_tokens_route` (staking.py) | —
