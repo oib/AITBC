@@ -20,6 +20,17 @@ def client():
     return TestClient(app)
 
 
+@pytest.fixture(autouse=True)
+def clear_csp_report_dedupe():
+    import routers.csp as csp_router
+
+    if hasattr(csp_router, "_seen_reports"):
+        csp_router._seen_reports.clear()
+    yield
+    if hasattr(csp_router, "_seen_reports"):
+        csp_router._seen_reports.clear()
+
+
 # --- Chains ---
 
 
@@ -255,6 +266,85 @@ def test_csp_report_modern_batch(client, caplog):
         assert e.extra["blocked"] == "https://blocked.invalid", e.extra
         assert e.extra["source_file"] == "data:"
         assert "private-test-value" not in e.getMessage()
+
+
+def test_csp_report_duplicate_shape_suppressed(client, caplog):
+    """A repeated sanitized shape logs once; line/column jitter is not a new shape."""
+    import logging
+    from copy import deepcopy
+
+    report = deepcopy(_CSP_REPORT)
+    body = report["csp-report"]
+    body["document-uri"] = "https://viewer.invalid/dedupe.html"
+    headers = {"Content-Type": "application/csp-report"}
+    with caplog.at_level(logging.WARNING, logger="routers.csp"):
+        first = client.post("/api/csp-report", json=report, headers=headers)
+        body["line-number"] = 999
+        body["column-number"] = 99
+        second = client.post("/api/csp-report", json=report, headers=headers)
+    assert first.status_code == 204
+    assert second.status_code == 204
+    events = _csp_events(caplog)
+    assert len(events) == 1
+    assert events[0].extra["document"] == "https://viewer.invalid/dedupe.html"
+    assert events[0].extra["line_number"] == 123
+
+
+def test_csp_report_distinct_shape_not_suppressed(client, caplog):
+    """A different directive/sample is new signal and must still log."""
+    import logging
+    from copy import deepcopy
+
+    report = deepcopy(_CSP_REPORT)
+    body = report["csp-report"]
+    body["document-uri"] = "https://viewer.invalid/dedupe-distinct.html"
+    headers = {"Content-Type": "application/csp-report"}
+    with caplog.at_level(logging.WARNING, logger="routers.csp"):
+        first = client.post("/api/csp-report", json=report, headers=headers)
+        body["script-sample"] = "different-sample"
+        second = client.post("/api/csp-report", json=report, headers=headers)
+    assert first.status_code == 204
+    assert second.status_code == 204
+    events = _csp_events(caplog)
+    assert len(events) == 2
+    assert [e.extra["sample"] for e in events] == ["private-test-value", "different-sample"]
+
+
+def test_csp_report_duplicate_window_expires(client, caplog, monkeypatch):
+    """Repeats do not refresh first-seen time: continuous noise reappears once per window."""
+    import logging
+    from copy import deepcopy
+
+    import routers.csp as csp_router
+
+    clock = [1000.0]
+    monkeypatch.setattr(csp_router, "monotonic", lambda: clock[0])
+    report = deepcopy(_CSP_REPORT)
+    report["csp-report"]["document-uri"] = "https://viewer.invalid/dedupe-expiry.html"
+    headers = {"Content-Type": "application/csp-report"}
+    with caplog.at_level(logging.WARNING, logger="routers.csp"):
+        assert client.post("/api/csp-report", json=report, headers=headers).status_code == 204
+        clock[0] += 60
+        assert client.post("/api/csp-report", json=report, headers=headers).status_code == 204
+        assert len(_csp_events(caplog)) == 1
+        clock[0] = 1000.0 + csp_router.CSP_REPORT_DEDUPE_WINDOW_SECONDS + 0.1
+        assert client.post("/api/csp-report", json=report, headers=headers).status_code == 204
+    assert len(_csp_events(caplog)) == 2
+
+
+def test_csp_report_dedupe_cache_bounded():
+    """Shape memory stays bounded when every report differs."""
+    import routers.csp as csp_router
+
+    for index in range(csp_router.CSP_REPORT_DEDUPE_CACHE_SIZE + 10):
+        fields = {
+            "document": f"https://viewer.invalid/{index}.html",
+            "effective_directive": "style-src-attr",
+            "blocked": "inline",
+            "disposition": "enforce",
+        }
+        assert csp_router._is_duplicate_report(fields) is False
+    assert len(csp_router._seen_reports) == csp_router.CSP_REPORT_DEDUPE_CACHE_SIZE
 
 
 def test_csp_report_modern_partial_batch_rejected(client, caplog):
