@@ -402,11 +402,16 @@ def _attribute_cli_routes(
         for func, literals in func_routes.items():
             if not literals:
                 continue
-            cmd_path = _resolve_cmd(module, func, callers, cb_map)
-            if cmd_path is None:
-                cmd_path = _resolve_cmd_global(module, func, global_callers, cb_map)
-            if cmd_path:
-                by_cmd.setdefault(cmd_path, set()).update(literals)
+            # #4581: fan out to EVERY reachable Click caller, same-file and
+            # cross-file — a shared helper (utils/tx_history.py) used by
+            # bounty status and agent-staking status contributes its
+            # literals to both. First-hit-wins attribution silently credited
+            # whichever command the breadth-first walk reached first and
+            # left every other real caller bare.
+            cmd_paths = _resolve_cmd(module, func, callers, cb_map) | _resolve_cmd_global(module, func, global_callers, cb_map)
+            if cmd_paths:
+                for cmd_path in cmd_paths:
+                    by_cmd.setdefault(cmd_path, set()).update(literals)
             else:
                 loose.setdefault(rel, set()).update(literals)
     return by_cmd, loose
@@ -428,9 +433,14 @@ def _reverse_callers(calls: dict[str, set[str]]) -> dict[str, set[str]]:
 
 def _resolve_cmd(
     module: str, func: str, callers: dict[str, set[str]], cb_map: dict[tuple[str, str], tuple[str, ...]]
-) -> tuple[str, ...] | None:
-    """Walk up the same-file call graph until a Click callback is reached."""
+) -> set[tuple[str, ...]]:
+    """Walk up the same-file call graph; return EVERY Click callback reached.
+
+    A callback ends its branch — anything above it is the command's own
+    machinery, not another caller of the literal — but sibling branches
+    keep walking so a shared helper credits every real caller (#4581)."""
     seen: set[str] = set()
+    hits: set[tuple[str, ...]] = set()
     queue = [func]
     while queue:
         name = queue.pop(0)
@@ -439,9 +449,10 @@ def _resolve_cmd(
         seen.add(name)
         hit = cb_map.get((module, name))
         if hit is not None:
-            return hit
+            hits.add(hit)
+            continue
         queue.extend(sorted(callers.get(name, ())))
-    return None
+    return hits
 
 
 def _resolve_cmd_global(
@@ -449,9 +460,10 @@ def _resolve_cmd_global(
     func: str,
     global_callers: dict[tuple[str, str], set[tuple[str, str]]],
     cb_map: dict[tuple[str, str], tuple[str, ...]],
-) -> tuple[str, ...] | None:
-    """Walk imported cross-file call edges until a Click callback is reached."""
+) -> set[tuple[str, ...]]:
+    """Walk imported cross-file call edges; return EVERY Click callback reached."""
     seen: set[tuple[str, str]] = set()
+    hits: set[tuple[str, ...]] = set()
     queue = [(module, func)]
     while queue:
         key = queue.pop(0)
@@ -460,9 +472,10 @@ def _resolve_cmd_global(
         seen.add(key)
         hit = cb_map.get(key)
         if hit is not None:
-            return hit
+            hits.add(hit)
+            continue
         queue.extend(sorted(global_callers.get(key, ())))
-    return None
+    return hits
 
 
 # ---------------------------------------------------------------------------
