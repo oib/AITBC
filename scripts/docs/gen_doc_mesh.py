@@ -31,6 +31,7 @@ import ast
 import os
 import re
 import sys
+from collections.abc import Iterator
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -230,18 +231,40 @@ def match_route(literal: str, routes: list[Route]) -> Route | None:
 # ---------------------------------------------------------------------------
 
 
-def _route_literals(node: ast.AST, src: str) -> set[str]:
+def _walk_route_nodes(node: ast.AST) -> Iterator[ast.AST]:
+    yield node
+    if isinstance(node, ast.JoinedStr):
+        return
+    for child in ast.iter_child_nodes(node):
+        yield from _walk_route_nodes(child)
+
+
+def _route_literal(node: ast.AST, src: str) -> str | None:
+    if isinstance(node, ast.Constant) and isinstance(node.value, str) and "/rpc/" in node.value:
+        return node.value[node.value.find("/rpc/") :]
+    if isinstance(node, ast.JoinedStr):
+        lit = _joined(node, src)
+        if lit and "/rpc/" in lit:
+            return lit[lit.find("/rpc/") :]
+    return None
+
+
+def _route_literals(node: ast.FunctionDef | ast.AsyncFunctionDef, src: str) -> set[str]:
+    body = list(node.body)
+    if (
+        body
+        and isinstance(body[0], ast.Expr)
+        and isinstance(body[0].value, ast.Constant)
+        and isinstance(body[0].value.value, str)
+    ):
+        body = body[1:]
     out: set[str] = set()
-    for sub in ast.walk(node):
-        if isinstance(sub, ast.Constant) and isinstance(sub.value, str) and "/rpc/" in sub.value:
-            lit = sub.value
-            start = lit.find("/rpc/")
-            out.add(re.sub(r"\s.*$", "", lit[start:]))
-        elif isinstance(sub, ast.JoinedStr):
-            lit = _joined(sub, src)
-            if lit and "/rpc/" in lit:
-                out.add(lit[lit.find("/rpc/") :])
-    return {lit for lit in out if re.fullmatch(r"/rpc/[a-zA-Z0-9_{][\w/.{}-]*", lit)}
+    for stmt in body:
+        for sub in _walk_route_nodes(stmt):
+            lit = _route_literal(sub, src)
+            if lit and not lit.endswith(".") and re.fullmatch(r"/rpc/[a-zA-Z0-9_{][\w/.{}-]*", lit):
+                out.add(lit)
+    return out
 
 
 def _joined(node: ast.JoinedStr, src: str) -> str:
