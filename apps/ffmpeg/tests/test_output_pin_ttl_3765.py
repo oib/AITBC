@@ -134,9 +134,16 @@ module = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(module)
 print(module._PIN_STATE_PATH)
 """
+    repo_root = Path(__file__).resolve().parents[3]
+    child_env = env.copy()
+    pythonpath = [str(repo_root)]
+    if child_env.get("PYTHONPATH"):
+        pythonpath.append(child_env["PYTHONPATH"])
+    child_env["PYTHONPATH"] = os.pathsep.join(pythonpath)
     proc = subprocess.run(
         [sys.executable, "-c", script, str(Path(__file__).resolve().parents[1] / "main.py")],
-        env=env,
+        env=child_env,
+        cwd="/",
         check=True,
         capture_output=True,
         text=True,
