@@ -196,7 +196,20 @@ async def _import_file_wallets() -> None:
         return
     sell_escrow_wallet = os.getenv("SELL_ESCROW_WALLET_PATH", "/var/lib/aitbc/wallets/ait-sell-escrow.json")
     non_import_paths = {Path(sell_escrow_wallet).expanduser().resolve()} if sell_escrow_wallet else set()
-    wallet_files = [path for path in wallet_dir.glob("*.json") if path.resolve() not in non_import_paths]
+    excluded_names = _file_import_exclusions()
+    wallet_files = []
+    for path in wallet_dir.glob("*.json"):
+        if path.resolve() in non_import_paths:
+            continue
+        # #4592: /var/lib/aitbc/wallets is a shared drop-point — ops-signer,
+        # bridge tooling and stress harnesses keep directly-consumed key
+        # files there. Without an exclusion mechanism every restart logged
+        # import warnings for files never meant for the daemon, masking
+        # real failures.
+        if path.name in excluded_names or path.stem in excluded_names:
+            logger.info("Wallet file %s excluded from auto-import via WALLET_IMPORT_EXCLUDE", path.name)
+            continue
+        wallet_files.append(path)
     if not wallet_files:
         return
     keystore_password = os.getenv("WALLET_IMPORT_PASSWORD")
@@ -217,6 +230,17 @@ async def _import_file_wallets() -> None:
             await _import_file_wallets_pass(wallet_files, file_passwords, keystore_password, daemon_url, wallet_dir)
     except _OPS_ERRORS as e:
         logger.warning("Could not auto-import file wallets: %s", e)
+
+
+def _file_import_exclusions() -> set[str]:
+    """Filenames/stems excluded from daemon auto-import (#4592).
+
+    ``WALLET_IMPORT_EXCLUDE`` is a comma-separated list matching either the
+    exact filename (``ops.json``) or its stem (``ops``). Entries are
+    case-sensitive like the filesystem itself.
+    """
+    raw = os.getenv("WALLET_IMPORT_EXCLUDE", "")
+    return {entry.strip() for entry in raw.split(",") if entry.strip()}
 
 
 def _file_import_passwords() -> list[str]:
