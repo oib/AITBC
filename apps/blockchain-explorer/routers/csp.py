@@ -12,6 +12,8 @@ from __future__ import annotations
 
 import json
 import re
+from collections import OrderedDict
+from time import monotonic
 from urllib.parse import urlsplit, urlunsplit
 
 from fastapi import APIRouter, HTTPException, Request, Response
@@ -23,6 +25,24 @@ logger = get_logger(__name__)
 
 MAX_REPORT_BYTES = 16_384
 MAX_BATCH_REPORTS = 16
+# Identical browser reports are diagnostic repeats, not new signal. Keep the
+# first warning per sanitized shape, suppress repeats for one hour, and bound
+# the cache so a hostile client cannot grow process memory by varying shapes.
+# Line/column numbers are deliberately outside the shape key: browser builds
+# and extension injection points make them jitter without changing the
+# violation being reported.
+CSP_REPORT_DEDUPE_WINDOW_SECONDS = 3600.0
+CSP_REPORT_DEDUPE_CACHE_SIZE = 256
+_DEDUPE_KEY_FIELDS = (
+    "document",
+    "effective_directive",
+    "blocked",
+    "disposition",
+    "source_file",
+    "sample",
+    "status_code",
+)
+_seen_reports: OrderedDict[tuple[object, ...], float] = OrderedDict()
 _NO_STORE = {"Cache-Control": "no-store"}
 _MEDIA_TYPES = {"application/csp-report", "application/reports+json"}
 _DIRECTIVE = re.compile(r"[a-z][a-z-]{0,63}")
@@ -108,6 +128,43 @@ def _normalize(body: dict[str, object], *, modern: bool, fallback_url: object = 
     return fields
 
 
+def _dedupe_key(fields: dict[str, object]) -> tuple[object, ...]:
+    """Semantic shape of a sanitized report for repeat suppression.
+
+    The key uses only fields already bounded/sanitized for logging. Position
+    fields are excluded because they are location details, not a distinct
+    violation shape.
+    """
+
+    return tuple(fields.get(name) for name in _DEDUPE_KEY_FIELDS)
+
+
+def _is_duplicate_report(fields: dict[str, object]) -> bool:
+    """Return True when this sanitized shape was already logged recently.
+
+    Entries are keyed by first-seen time and are not refreshed by repeats:
+    a continuously repeating violation re-appears at most once per window
+    rather than being hidden forever. Eviction is expiry-first, then oldest
+    insertions once the bounded cache fills.
+    """
+
+    now = monotonic()
+    cutoff = now - CSP_REPORT_DEDUPE_WINDOW_SECONDS
+    while _seen_reports:
+        oldest_key, oldest_seen = next(iter(_seen_reports.items()))
+        if oldest_seen >= cutoff:
+            break
+        _seen_reports.popitem(last=False)
+
+    key = _dedupe_key(fields)
+    if key in _seen_reports:
+        return True
+    _seen_reports[key] = now
+    while len(_seen_reports) > CSP_REPORT_DEDUPE_CACHE_SIZE:
+        _seen_reports.popitem(last=False)
+    return False
+
+
 def _reports(payload: object, media_type: str) -> list[dict[str, object]]:
     if media_type == "application/csp-report":
         body = payload.get("csp-report") if isinstance(payload, dict) else None
@@ -124,6 +181,17 @@ def _reports(payload: object, media_type: str) -> list[dict[str, object]]:
             raise _error(400, "Invalid CSP report batch")
         records.append(_normalize(item["body"], modern=True, fallback_url=item.get("url", "")))
     return records
+
+
+def _log_new_reports(records: list[dict[str, object]]) -> None:
+    for fields in records:
+        if _is_duplicate_report(fields):
+            continue
+        logger.warning(
+            "csp_violation %s",
+            json.dumps(fields, sort_keys=True, separators=(",", ":"), ensure_ascii=True),
+            extra={"extra": fields},
+        )
 
 
 @router.post("/api/csp-report", status_code=204, include_in_schema=False)
@@ -153,10 +221,5 @@ async def csp_report(request: Request) -> Response:
     # Validate the entire batch first: a malformed later item must not produce
     # a partial set of events followed by a failed HTTP response.
     records = _reports(payload, media_type)
-    for fields in records:
-        logger.warning(
-            "csp_violation %s",
-            json.dumps(fields, sort_keys=True, separators=(",", ":"), ensure_ascii=True),
-            extra={"extra": fields},
-        )
+    _log_new_reports(records)
     return Response(status_code=204, headers=_NO_STORE)
