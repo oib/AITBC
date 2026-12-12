@@ -780,6 +780,8 @@ The paid-job gate services (`aitbc-whisper`, `aitbc-ffmpeg`, `aitbc-ollama-gate`
 
 - **aitbc-wallet.service:** Loads only the dedicated `aitbc-wallet.env` (required — see `apps/wallet/aitbc-wallet.env.example` for the full variable list). The shared `blockchain.env`/`blockchain-secrets.env`/`node.env`/`exchange.env` are deliberately not loaded: `EnvironmentFile` cannot filter keys, and the wallet needs only a subset (#3306).
 
+- **File-wallet auto-import exclusions (#4592):** at startup the service scans `/var/lib/aitbc/wallets/*.json` and imports everything into the daemon. That directory is a shared drop-point — key files consumed directly by other tooling (ops-signer's `ops.json`, bridge/stress wallets encrypted with their own passwords) live there too and used to log `Permission denied`/`failed to decrypt` warnings on every restart, masking real import failures. Set `WALLET_IMPORT_EXCLUDE=ops.json,sepolia` (comma-separated, matches filename or stem) so intentional non-imports leave the import set; a wallet file that still fails after that is a genuine failure worth investigating.
+
 ### CLI
 
 - **aitbc CLI:** Loads `blockchain.env` and `node.env` via `get_config()`

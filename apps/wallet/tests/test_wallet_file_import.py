@@ -172,3 +172,58 @@ async def test_file_import_auth_failure_is_logged(tmp_path: Path, monkeypatch, c
     assert calls["post"] == [], "no POSTs may be attempted after a failed wallet list"
     assert "wallet list failed" in caplog.text
     assert "401" in caplog.text
+
+
+@pytest.mark.asyncio
+async def test_wallet_import_exclude_skips_direct_consumption_files(tmp_path: Path, monkeypatch, caplog):
+    """#4592: WALLET_IMPORT_EXCLUDE keeps directly-consumed key files
+    (ops-signer/bridge/stress drops) out of the daemon auto-import set, so
+    they no longer warn on every restart; non-excluded files still import."""
+    excluded_by_name = tmp_path / "ops.json"
+    excluded_by_name.write_text(
+        json.dumps(
+            {
+                "wallet_id": "ops",
+                "address": "0x" + "55" * 20,
+                "private_key": {"ciphertext": "ops-signer-slot"},
+            }
+        )
+    )
+    excluded_by_stem = tmp_path / "sepolia.json"
+    excluded_by_stem.write_text(
+        json.dumps(
+            {
+                "wallet_id": "sepolia",
+                "address": "0x" + "66" * 20,
+                "private_key": {"ciphertext": "bridge-slot"},
+            }
+        )
+    )
+    importable = tmp_path / "agentbuyer.json"
+    importable.write_text(
+        json.dumps(
+            {
+                "wallet_id": "agentbuyer",
+                "address": "0x" + "77" * 20,
+                "private_key": "22" * 32,
+                "chain_id": "ait-testnet",
+            }
+        )
+    )
+
+    calls: dict[str, list] = {"get": [], "post": []}
+    monkeypatch.setattr(httpx, "AsyncClient", lambda *args, **kwargs: _DaemonClient(calls))
+    monkeypatch.setenv("WALLET_DIR", str(tmp_path))
+    monkeypatch.setenv("WALLET_IMPORT_PASSWORD", "test-import-password")
+    monkeypatch.setenv("SELL_ESCROW_WALLET_PATH", str(tmp_path / "ait-sell-escrow.json"))
+    monkeypatch.setenv("WALLET_IMPORT_EXCLUDE", "ops.json, sepolia")
+
+    with caplog.at_level(logging.WARNING):
+        await wallet_main._import_file_wallets()
+
+    assert len(calls["post"]) == 1
+    url, payload = calls["post"][0]
+    assert payload["wallet_id"] == "agentbuyer"
+    assert "ops.json" not in caplog.text
+    assert "sepolia.json" not in caplog.text
+    assert "failed to decrypt private_key dict" not in caplog.text
