@@ -413,9 +413,19 @@ def _log_request_outcome(
         )
     elif status_code >= 400:
         # The counter stays exact for every client error — alerts read
-        # it — only the log level differs for an expected account miss.
+        # it — only the log level differs for an expected miss. An expected
+        # account miss drops to DEBUG (#4579): the authority-balance scraper
+        # probes validator identities every minute and validators that never
+        # received funds legitimately have no account row, so the INFO line
+        # was ~1440 journal lines/day/node of pure noise that logcheck then
+        # mailed. tx/escrow expected misses stay at INFO — they probe rarely.
         metrics_registry.increment("rpc_client_errors_total")
-        log = _app_logger.info if _expected_get_404(method, status_code, path) else _app_logger.warning
+        if method == "GET" and status_code == 404 and _ACCOUNT_MISS_PATH.fullmatch(path):
+            log = _app_logger.debug
+        elif _expected_get_404(method, status_code, path):
+            log = _app_logger.info
+        else:
+            log = _app_logger.warning
         log(
             "Client error: %s %s from %s (UA: %s) → %d (%.1fms)",
             method,

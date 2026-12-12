@@ -3,8 +3,9 @@ always required; a node told to produce blocks must additionally hold the key
 for its declared proposer identity — the same gate startup applies.
 
 Also covers the request-logging middleware's 4xx levels: an expected account
-404 (polled every minute by the authority-balance scraper) logs at INFO while
-every other client error still logs at WARNING.
+404 (polled every minute by the authority-balance scraper) logs at DEBUG
+(#4579) so production journals stay quiet, tx/escrow expected misses log at
+INFO, and every other client error still logs at WARNING.
 """
 
 import logging
@@ -96,20 +97,24 @@ def _client_errors(caplog):
 
 
 class TestRequestLoggingLevels:
-    """Expected account 404s stay below WARNING; other client errors warn."""
+    """Expected account 404s log at DEBUG (#4579 — the authority-balance
+    scraper probes missing validator accounts once a minute, and even INFO
+    lines reach the journal and logcheck); tx/escrow expected misses stay
+    at INFO; every other client error still warns."""
 
-    def test_missing_account_404_logs_info_not_warning(self, client, caplog):
-        caplog.set_level(logging.INFO, logger="aitbc_chain.app")
+    def test_missing_account_404_logs_debug_not_info(self, client, caplog):
+        caplog.set_level(logging.DEBUG, logger="aitbc_chain.app")
         resp = client.get(f"/rpc/accounts/{_MISSING_ADDR}?chain_id=bc-2.test")
         assert resp.status_code == 404
         records = _client_errors(caplog)
-        assert [r.levelno for r in records] == [logging.INFO]
+        assert [r.levelno for r in records] == [logging.DEBUG]
 
-    def test_missing_account_alias_route_also_quiet(self, client, caplog):
-        caplog.set_level(logging.INFO, logger="aitbc_chain.app")
+    def test_missing_account_alias_route_also_debug(self, client, caplog):
+        caplog.set_level(logging.DEBUG, logger="aitbc_chain.app")
         resp = client.get(f"/rpc/account/{_MISSING_ADDR}?chain_id=bc-2.test")
         assert resp.status_code == 404
-        assert not [r for r in _client_errors(caplog) if r.levelno >= logging.WARNING]
+        records = _client_errors(caplog)
+        assert [r.levelno for r in records] == [logging.DEBUG]
 
     def test_unknown_route_404_still_warns(self, client, caplog):
         caplog.set_level(logging.INFO, logger="aitbc_chain.app")
