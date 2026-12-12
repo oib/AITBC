@@ -224,3 +224,62 @@ async def test_missing_buyer_address_keeps_escrowed_past_the_bound(sweeper) -> N
     await sw.sweep_once()
     _, payment = await _readback(job_id)
     assert payment.status == "escrowed"
+
+
+@pytest.mark.asyncio
+async def test_permanent_nonterminal_rows_never_starve_phantom_observation(sweeper) -> None:
+    """#4558 r3 — validator reproduction 3: batch starvation. Eleven
+    permanent non-terminal scan inhabitants (no escrow row but a sealed
+    ESCROW_LOCK — correctly escrowed forever) refill every unordered
+    head-limited batch, so the proven phantom behind them was never even
+    probed at the r2 sha (3 sweeps, victim_probed=False). The rotating
+    keyset scan must observe every row within ceil(N/batch) sweeps and
+    terminalize the phantom once its deferral bound passes — while the
+    correct inhabitants stay escrowed."""
+    service, _, rpc = sweeper
+    batch = 5
+    sw = MarketJobSweeper(
+        rpc_client=rpc,
+        session_factory=lambda: get_session_context(),
+        settle_max_seconds=3600,
+        batch_size=batch,
+    )
+
+    permanent: list[tuple[str, str]] = []
+    for _ in range(11):
+        job_id, alias = await _make_alias_job(service)
+        rpc.lock_txs[alias] = {"tx_type": "ESCROW_LOCK", "job_id": alias}
+        permanent.append((job_id, alias))
+    victim_job, victim_alias = await _make_alias_job(service)
+
+    probed: list[str] = []
+    original_verify = rpc.verify_escrow
+
+    async def counting_verify(key: str):
+        probed.append(key)
+        return await original_verify(key)
+
+    rpc.verify_escrow = counting_verify
+
+    # Rotation proof: the victim is observed within ceil(12/5) = 3 sweeps.
+    for _ in range(3):
+        await sw.sweep_once()
+    assert victim_alias in probed, f"victim never probed; probe order: {probed}"
+
+    # Once probed and past the deferral bound, the phantom terminalizes even
+    # though the permanent rows keep inhabiting the scan set.
+    await _backdate_deferral_stamp(victim_job, seconds=7200)
+    expired = False
+    for _ in range(8):
+        await sw.sweep_once()
+        _, payment = await _readback(victim_job)
+        if payment.status == "expired":
+            expired = True
+            break
+    assert expired, "proven phantom behind permanent rows never terminalized"
+
+    # The correct non-terminal rows are scan inhabitants, not victims: all
+    # still escrowed, still probed in rotation.
+    for job_id, alias in permanent:
+        _, payment = await _readback(job_id)
+        assert payment.status == "escrowed", alias

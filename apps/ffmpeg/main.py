@@ -403,11 +403,22 @@ def _ipfs_pin_absent_proven(cid: str) -> bool:
     pin-state lookup's own deterministic answer: the daemon's not-pinned /
     invalid-cid message. A 200 means the pin exists; transport failure,
     internal errors and malformed answers are unknown, never absence.
+
+    r3: the Kubo API is POST-only — ``pin/ls`` over GET is answered 405
+    Method Not Allowed before any pin state is read, so a GET probe can
+    never terminalize anything (the r2 probe silently never fired in
+    production). And the live residue shapes this row exists for —
+    truncated fake CIDs like ``bafyTESTCID`` — are answered with the
+    deterministic malformed-CID shape ``invalid path "<cid>": path does
+    not have enough components`` rather than "not pinned": a bare-cid
+    pin/ls query can only produce "invalid path" when the cid itself is
+    malformed, and a malformed cid can never name a valid pin, so that
+    answer is positive absence evidence too.
     """
     import requests
 
     try:
-        resp = requests.get(
+        resp = requests.post(
             f"{_ISLAND_IPFS_API.rstrip('/')}/api/v0/pin/ls",
             params={"arg": cid},
             timeout=30,
@@ -425,7 +436,7 @@ def _ipfs_pin_absent_proven(cid: str) -> bool:
     else:
         body = resp.text or ""
     lowered = body.lower()
-    return any(sig in lowered for sig in ("not pinned", "invalid cid", "unknown cid"))
+    return any(sig in lowered for sig in ("not pinned", "invalid cid", "unknown cid", "invalid path"))
 
 
 def _load_pin_state() -> dict[str, float]:
