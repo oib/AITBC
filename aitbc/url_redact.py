@@ -11,7 +11,15 @@ from __future__ import annotations
 import re
 from urllib.parse import urlsplit
 
-_URL_RE = re.compile(r"https?://\S+")
+# The double quote terminates the match: RFC 3986 excludes it from
+# every URL component (it would have to be percent-encoded), while in
+# compact JSON the URL is immediately followed by `","<next-key>` and a
+# \S+ match swallowed every following key up to the next whitespace,
+# corrupting the log line (#4584). The single quote is NOT excluded:
+# it is a legal RFC 3986 sub-delim in userinfo, path and query, so
+# terminating there would leak the tail of any credential containing
+# an apostrophe — redaction must fail toward over-redaction.
+_URL_RE = re.compile(r"https?://[^\s\"]+")
 
 # Trailing characters a URL regex match commonly over-captures from the
 # surrounding sentence — kept so "for url '<redacted>'." stays readable.
