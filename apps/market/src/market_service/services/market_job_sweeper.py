@@ -30,6 +30,7 @@ from ..config import settings
 from ..domain.market import Bid, MarketJob, MarketJobPayment, MarketOffer
 from ..domain.offer_status import spellings_of, to_offer_status
 from ..storage import get_session_context
+from .market_job_phantom import phantom_lock_check
 from .escrow_lifecycle import (
     BID_ESCROW_EXPIRY_TERMINAL_STATES,
     BID_ESCROW_REFUNDED,
@@ -159,7 +160,7 @@ class MarketJobSweeper:
         # scan set, so an unordered head-limited batch re-reads the same
         # rows every sweep and a terminalizable phantom behind them is never
         # even observed. The cursor drains the scan set across sweeps.
-        self._verdict_scan_cursor: int | None = None
+        self._verdict_scan_cursor: str | None = None
         self._task: asyncio.Task[Any] | None = None
         self._stop_event = asyncio.Event()
 
@@ -671,7 +672,7 @@ class MarketJobSweeper:
         elapsed = (now - first_at).total_seconds()
         if elapsed <= self.settle_max_seconds:
             return False
-        phantom = await self._phantom_lock_check(job, escrow_key)
+        phantom = await phantom_lock_check(self._rpc_client, job, escrow_key)
         if phantom is not True:
             logger.error(
                 "Escrowed payment %s on job %s deferred %.0fs past the %ss bound; "
@@ -856,7 +857,7 @@ class MarketJobSweeper:
         elapsed = (now - first_at).total_seconds()
         if elapsed <= self.settle_max_seconds:
             return False
-        phantom = await self._phantom_lock_check(job, escrow_key)
+        phantom = await phantom_lock_check(self._rpc_client, job, escrow_key)
         if phantom is not True:
             logger.error(
                 "Pending payment %s on terminal job %s deferred %.0fs past the %ss bound; "
@@ -1586,7 +1587,7 @@ class MarketJobSweeper:
             # any refusal streak is phantom only when chain truth shows no
             # sealed ESCROW_LOCK — a sealed lock keeps deferring for an
             # operator, a failed lookup is 'unknown', never 'absent'.
-            phantom = await self._phantom_lock_check(job, contract_id)
+            phantom = await phantom_lock_check(self._rpc_client, job, contract_id)
             if phantom is True:
                 return await self._mark_settlement_failed(
                     session,
@@ -1667,7 +1668,7 @@ class MarketJobSweeper:
             # decides: no sealed ESCROW_LOCK means the escrow row is
             # phantom — the lock tx never landed, no money moved, and
             # deferring forever is noise (#2386).
-            phantom = await self._phantom_lock_check(job, contract_id)
+            phantom = await phantom_lock_check(self._rpc_client, job, contract_id)
             if phantom is True:
                 return await self._mark_settlement_failed(
                     session,
@@ -1704,60 +1705,6 @@ class MarketJobSweeper:
             else f"still present (state={escrow.get('state') if escrow else 'unreadable'})",
         )
         return False
-
-    async def _phantom_lock_check(self, job: MarketJob, escrow_key: str) -> bool | None:
-        """Chain-truth check for a locked-looking escrow past the bound.
-
-        Returns True only when phantom is PROVEN: no sealed ESCROW_LOCK in
-        chain history AND no live matching lock in the buyer-scoped mempool
-        with the pre-eviction completeness metadata vouching for the window.
-        False when a sealed or in-flight lock is found; None when either
-        probe failed or the mempool window is inconclusive (truncated, or
-        the node predates the metadata) — unknown is never absence, the row
-        stays escrowed. ``escrow_key`` is the resolved on-chain key (#2851
-        alias-aware).
-
-        #4558 respin: the original check read the sealed table only. But
-        escrow create explicitly funds against a mempool-held lock, so a
-        payment could flip terminal-expired while its ESCROW_LOCK was still
-        live in mempool — and when that lock later sealed, the mirror had
-        left the scan set and the funds were orphaned.
-        """
-        try:
-            lock_tx = await self._rpc_client.find_escrow_lock(escrow_key)
-        # probe failure is "unknown", never "absent"
-        except Exception as e:  # noqa: BLE001
-            logger.warning(
-                "Escrow lock lookup for job %s failed (%s); cannot confirm phantom state",
-                job.id,
-                e,
-            )
-            return None
-        if lock_tx is not None:
-            return False
-        # Mempool leg: find_pending_escrow_locks carries the #4553
-        # fail-closed semantics — it raises ChainProbeInconclusiveError when
-        # the pre-eviction window is truncated or the node cannot prove
-        # completeness, which we treat as unknown like any probe failure.
-        buyer = job.buyer_address
-        if not buyer:
-            logger.warning(
-                "Escrowed job %s carries no buyer_address; cannot scope the mempool probe — phantom unprovable",
-                job.id,
-            )
-            return None
-        try:
-            pending_locks = await self._rpc_client.find_pending_escrow_locks(escrow_key, buyer)
-        except Exception as e:  # noqa: BLE001
-            logger.info(
-                "Mempool lock probe for job %s inconclusive (%s); phantom unproven, row stays escrowed",
-                job.id,
-                e,
-            )
-            return None
-        if pending_locks:
-            return False
-        return True
 
     async def _mark_settlement_failed(
         self,

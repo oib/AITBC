@@ -227,6 +227,41 @@ async def test_missing_buyer_address_keeps_escrowed_past_the_bound(sweeper) -> N
 
 
 @pytest.mark.asyncio
+async def test_sealed_lock_under_fallback_job_id_key_keeps_escrowed(sweeper) -> None:
+    """#4558 r4 — validator reproduction 1: the alias key is completely
+    empty (no escrow row, no sealed lock, no mempool lock), but a sealed
+    ESCROW_LOCK exists under the market job id — the fallback key. These
+    rows are exactly the legacy/test/inconsistent residue class being
+    terminalized, so "the alias is the only possible key" is not an
+    admissible invariant: a direct lock keyed by job.id is a real lock
+    over real funds. Pre-fix the probe read only the resolved alias and
+    expired the payment while locked funds existed."""
+    service, sw, rpc = sweeper
+    job_id, alias = await _make_alias_job(service)
+    rpc.lock_txs[job_id] = {"tx_type": "ESCROW_LOCK", "job_id": job_id}
+    await sw.sweep_once()
+    await _backdate_deferral_stamp(job_id, seconds=7200)
+    await sw.sweep_once()
+    _, payment = await _readback(job_id)
+    assert payment.status == "escrowed"
+
+
+@pytest.mark.asyncio
+async def test_live_mempool_lock_under_fallback_job_id_key_keeps_escrowed(sweeper) -> None:
+    """#4558 r4 — validator reproduction 2: same shape, but the
+    fallback-key lock is live in the buyer-scoped mempool rather than
+    sealed. Terminal expiry would orphan the funds when it later seals."""
+    service, sw, rpc = sweeper
+    job_id, alias = await _make_alias_job(service)
+    rpc.pending_locks[job_id] = [{"tx_type": "ESCROW_LOCK", "payload": {"job_id": job_id}}]
+    await sw.sweep_once()
+    await _backdate_deferral_stamp(job_id, seconds=7200)
+    await sw.sweep_once()
+    _, payment = await _readback(job_id)
+    assert payment.status == "escrowed"
+
+
+@pytest.mark.asyncio
 async def test_permanent_nonterminal_rows_never_starve_phantom_observation(sweeper) -> None:
     """#4558 r3 — validator reproduction 3: batch starvation. Eleven
     permanent non-terminal scan inhabitants (no escrow row but a sealed
@@ -251,6 +286,18 @@ async def test_permanent_nonterminal_rows_never_starve_phantom_observation(sweep
         rpc.lock_txs[alias] = {"tx_type": "ESCROW_LOCK", "job_id": alias}
         permanent.append((job_id, alias))
     victim_job, victim_alias = await _make_alias_job(service)
+    # #4588: payment ids are uuid4 hex, so a victim that happens to sort
+    # inside the first batch makes even a non-rotating scan pass by luck
+    # (2 of 4 runs). Pin the victim to the maximum possible id string —
+    # it sorts strictly after every real uuid, so only genuine rotation
+    # can ever reach it.
+    async with get_session_context() as session:
+        job = await session.get(MarketJob, victim_job)
+        payment = await session.get(MarketJobPayment, job.payment_id)
+        victim_pid = "f" * 32
+        payment.id = victim_pid
+        job.payment_id = victim_pid
+        await session.commit()
 
     probed: list[str] = []
     original_verify = rpc.verify_escrow
