@@ -154,6 +154,12 @@ class MarketJobSweeper:
         # the cursor prevents permanent funded/unknown rows at the head of the
         # queue from starving every later expiry probe.
         self._expiry_scan_cursor: tuple[datetime, str] | None = None
+        # Same rotation for the verdict-adoption scan (#4558 r3): correct
+        # non-terminal rows (escrow present, still active) never leave the
+        # scan set, so an unordered head-limited batch re-reads the same
+        # rows every sweep and a terminalizable phantom behind them is never
+        # even observed. The cursor drains the scan set across sweeps.
+        self._verdict_scan_cursor: int | None = None
         self._task: asyncio.Task[Any] | None = None
         self._stop_event = asyncio.Event()
 
@@ -475,10 +481,30 @@ class MarketJobSweeper:
                 )
             )
             .where(_settleable_job_clause())
-            .limit(self.batch_size)
         )
+        # #4558 r3: batch-starvation-safe scan. The scan set permanently
+        # holds correct non-terminal rows (escrow present, state active —
+        # they are re-probed and stepped over every pass), so an unordered
+        # head-limited batch starves every row behind the first batch_size
+        # inhabitants: the validator's probe (50 permanent non-terminal
+        # rows ahead of one proven phantom) never even observed the phantom
+        # in 3 sweeps. Deterministic payment-id ordering plus a rotating
+        # keyset cursor — the same shape as the #4553 stale-bid scan —
+        # drains the scan set across sweeps: a permanent row is probed and
+        # stepped over instead of occupying the head of every later sweep.
+        # Correctness never depends on the cursor surviving a restart —
+        # a reset simply restarts the rotation, bounded by the scan size.
+        if self._verdict_scan_cursor is not None:
+            stmt = stmt.where(col(MarketJobPayment.id) > self._verdict_scan_cursor)
+        stmt = stmt.order_by(col(MarketJobPayment.id).asc()).limit(self.batch_size + 1)
+        rows = list((await session.execute(stmt)).all())
+        page = rows[: self.batch_size]
+        if len(rows) > self.batch_size and page:
+            self._verdict_scan_cursor = page[-1][1].id
+        else:
+            self._verdict_scan_cursor = None
         adopted = 0
-        for job, payment in (await session.execute(stmt)).all():
+        for job, payment in page:
             if payment is not None and await self._adopt_one_chain_verdict(session, job, payment, now_naive):
                 adopted += 1
         return adopted

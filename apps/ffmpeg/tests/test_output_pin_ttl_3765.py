@@ -258,41 +258,95 @@ def test_sweeper_answered_refusal_without_absence_proof_never_drops(pin_state: P
 
 
 def test_pin_absent_proven_only_on_deterministic_daemon_message(monkeypatch: pytest.MonkeyPatch):
-    """#4558 respin: the probe itself — 200 means pinned, a daemon
-    not-pinned/invalid-cid message proves absence, and transport failure,
-    internal errors or malformed answers are all unknown (never absence)."""
+    """#4558 r3: the probe itself, against the REAL transport shape — Kubo's
+    API is POST-only, so the test patches ``requests.post`` and hard-fails
+    on any GET. 200 means pinned, a daemon not-pinned/invalid-cid answer or
+    the malformed-CID invalid-path shape proves absence, and transport
+    failure, internal errors, 405, or malformed answers are all unknown
+    (never absence)."""
     import requests as real_requests
 
     monkeypatch.setattr(ffmpeg_main, "_ISLAND_IPFS_API", "http://ipfs.test")
-    real_get = real_requests.get
 
-    def fake_get(url, params=None, timeout=None):
-        answer = fake_get.answer
+    def exploding_get(*args, **kwargs):
+        raise AssertionError("pin/ls over GET is answered 405 by Kubo — the probe must POST (#4558 r3)")
+
+    def fake_post(url, params=None, timeout=None, **kwargs):
+        assert url.endswith("/api/v0/pin/ls"), f"unexpected probe url {url}"
+        answer = fake_post.answer
         if isinstance(answer, Exception):
             raise answer
         return answer
 
-    monkeypatch.setattr(real_requests, "get", fake_get)
-    try:
-        fake_get.answer = _MockResp(status=200, json_data={"Keys": {"bafyX": {}}})
-        assert ffmpeg_main._ipfs_pin_absent_proven("bafyX") is False
+    monkeypatch.setattr(real_requests, "get", exploding_get)
+    monkeypatch.setattr(real_requests, "post", fake_post)
 
-        fake_get.answer = _MockResp(status=500, json_data={"Message": "path 'bafyX' is not pinned"})
-        assert ffmpeg_main._ipfs_pin_absent_proven("bafyX") is True
+    fake_post.answer = _MockResp(status=200, json_data={"Keys": {"bafyX": {}}})
+    assert ffmpeg_main._ipfs_pin_absent_proven("bafyX") is False
 
-        fake_get.answer = _MockResp(status=500, json_data={"Message": "pin rm: not pinned or pinned indirectly"})
-        assert ffmpeg_main._ipfs_pin_absent_proven("bafyX") is True
+    fake_post.answer = _MockResp(status=500, json_data={"Message": "path 'bafyX' is not pinned"})
+    assert ffmpeg_main._ipfs_pin_absent_proven("bafyX") is True
 
-        fake_get.answer = _MockResp(status=500, json_data={"Message": "invalid cid 'xyz'"})
-        assert ffmpeg_main._ipfs_pin_absent_proven("bafyX") is True
+    fake_post.answer = _MockResp(status=500, json_data={"Message": "pin rm: not pinned or pinned indirectly"})
+    assert ffmpeg_main._ipfs_pin_absent_proven("bafyX") is True
 
-        fake_get.answer = _MockResp(status=500, json_data={"Message": "internal daemon error while reading pin state"})
-        assert ffmpeg_main._ipfs_pin_absent_proven("bafyX") is False
+    fake_post.answer = _MockResp(status=500, json_data={"Message": "invalid cid 'xyz'"})
+    assert ffmpeg_main._ipfs_pin_absent_proven("bafyX") is True
 
-        fake_get.answer = _MockResp(status=503, json_data={"Message": "upstream timeout"})
-        assert ffmpeg_main._ipfs_pin_absent_proven("bafyX") is False
+    fake_post.answer = _MockResp(status=500, json_data={"Message": "internal daemon error while reading pin state"})
+    assert ffmpeg_main._ipfs_pin_absent_proven("bafyX") is False
 
-        fake_get.answer = requests.ConnectionError("daemon down")
-        assert ffmpeg_main._ipfs_pin_absent_proven("bafyX") is False
-    finally:
-        monkeypatch.setattr(real_requests, "get", real_get)
+    fake_post.answer = _MockResp(status=503, json_data={"Message": "upstream timeout"})
+    assert ffmpeg_main._ipfs_pin_absent_proven("bafyX") is False
+
+    fake_post.answer = requests.ConnectionError("daemon down")
+    assert ffmpeg_main._ipfs_pin_absent_proven("bafyX") is False
+
+
+def test_pin_absent_proven_method_not_allowed_is_never_absence(monkeypatch: pytest.MonkeyPatch):
+    """#4558 r3 validator reproduction 1: production Kubo answers GET
+    pin/ls with 405 'Method Not Allowed'. Whatever method a future refactor
+    uses, a 405 says nothing about pin state — it must never classify as
+    absence, or a regression to the wrong verb would silently terminalize
+    real pins."""
+    import requests as real_requests
+
+    monkeypatch.setattr(ffmpeg_main, "_ISLAND_IPFS_API", "http://ipfs.test")
+
+    def fake_post(url, params=None, timeout=None, **kwargs):
+        return _MockResp(status=405, json_data={"Message": "405 - Method Not Allowed"})
+
+    monkeypatch.setattr(real_requests, "post", fake_post)
+    assert ffmpeg_main._ipfs_pin_absent_proven("bafyX") is False
+
+
+def test_pin_absent_proven_classifies_live_malformed_cid_shapes(monkeypatch: pytest.MonkeyPatch):
+    """#4558 r3 validator reproduction 2: the exact live residue shapes from
+    the cleaned backup — bafyTESTCID, bafycid, bafy, bafytestcid — answered
+    by node2's real daemon with the deterministic malformed-CID body
+    'invalid path "<cid>": path does not have enough components'. These are
+    the records the row exists to terminalize; unclassified, they retry
+    forever and the trap stays closed."""
+    import requests as real_requests
+
+    monkeypatch.setattr(ffmpeg_main, "_ISLAND_IPFS_API", "http://ipfs.test")
+
+    def daemon_shaped_post(url, params=None, timeout=None, **kwargs):
+        cid = (params or {}).get("arg", "")
+        if cid in {"bafyTESTCID", "bafycid", "bafy", "bafytestcid"}:
+            return _MockResp(
+                status=500,
+                json_data={
+                    "Message": f'invalid path "{cid}": path does not have enough components',
+                    "Code": 0,
+                    "Type": "error",
+                },
+            )
+        # a well-formed but genuinely unpinned cid answers differently
+        return _MockResp(status=500, json_data={"Message": f"path '{cid}' is not pinned", "Code": 0, "Type": "error"})
+
+    monkeypatch.setattr(real_requests, "post", daemon_shaped_post)
+    for fake_cid in ("bafyTESTCID", "bafycid", "bafy", "bafytestcid"):
+        assert ffmpeg_main._ipfs_pin_absent_proven(fake_cid) is True, fake_cid
+    wellformed = "bafybeihdwdcefgh4dqkjv67uzcmw7ojee6xedzdetojuzjevtenxquvyku"
+    assert ffmpeg_main._ipfs_pin_absent_proven(wellformed) is True  # not pinned is absence too
