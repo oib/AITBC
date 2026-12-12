@@ -75,6 +75,16 @@ class BridgeConfig(BaseModel):
     # re-probed. A transient failure (store file not yet created, sqlite lock
     # during startup) must not silence the chain for the process's lifetime.
     bridge_chain_unavailable_retry_seconds: int = 300
+    # #4595: comma-separated chain ids this node deliberately does not follow.
+    # ``bridge_supported_chains`` is network topology — every node lists every
+    # bridge chain because verification is network-wide — but only the
+    # producing/following nodes hold a chain's db. Without this declaration
+    # the finalizer's first readiness probe per process logs a missing-store
+    # INFO for a chain that is absent *by design* (bc-2-island-1 on
+    # hub/node2), training operators to ignore the warning that matters when
+    # a store is accidentally missing. Listed chains skip the probe quietly
+    # (DEBUG); unlisted chains keep the full probe + INFO behaviour.
+    bridge_unfollowed_chains: str = ""
     # #1290: total budget for retrying a bridge header store that hits
     # "database is locked" past the per-connection busy_timeout. Every
     # app-lifespan process (RPC workers, island RPC) mirrors the same headers

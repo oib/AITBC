@@ -343,6 +343,16 @@ class BridgeTransferFinalizerMixin(BridgeBase):
         entry is exactly how a finalizer pass goes quiet with only a single
         INFO line to show for it.
         """
+        # #4595: a chain declared deliberately unfollowed on this node is
+        # absent by design — skip the probe quietly instead of logging a
+        # missing-store INFO once per process restart forever.
+        unfollowed = {c.strip() for c in str(getattr(settings, "bridge_unfollowed_chains", "") or "").split(",") if c.strip()}
+        if chain_id in unfollowed:
+            logger.debug(
+                "Bridge chain %s deliberately unfollowed on this node (bridge_unfollowed_chains); skipping finalizer passes",
+                chain_id,
+            )
+            return False
         unavailable = getattr(self, "_unavailable_bridge_chains", None)
         if unavailable is None:
             self._unavailable_bridge_chains: dict[str, float] = {}
