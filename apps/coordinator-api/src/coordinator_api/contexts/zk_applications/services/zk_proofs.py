@@ -5,6 +5,8 @@ ZK Proof generation service for privacy-preserving receipt attestation
 import asyncio
 import json
 import os
+import shutil
+import subprocess
 import tempfile
 import weakref
 from collections.abc import Iterator
@@ -824,6 +826,41 @@ class ZKProofService:
     def is_enabled(self) -> bool:
         """Check if ZK proof generation is available"""
         return self.enabled
+
+    def prover_status(self) -> dict[str, Any]:
+        """Liveness probe for the Node+snarkjs prover path (#4613).
+
+        Circuits loading says nothing about whether a proof can actually run:
+        every generate/verify call is a ``node`` subprocess that must resolve
+        snarkjs through ``SNARKJS_NODE_PATH``. A deployment with the artifacts
+        but no runtime reports healthy here while every ZK-gated job fails
+        ``No such file or directory: 'node'`` — probe each leg so /zk/health
+        surfaces it first.
+        """
+        node = shutil.which("node")
+        node_version: str | None = None
+        if node:
+            try:
+                proc = subprocess.run(
+                    [node, "--version"],
+                    capture_output=True,
+                    text=True,
+                    timeout=5,
+                    env=subprocess_env(),
+                )
+                if proc.returncode == 0:
+                    node_version = proc.stdout.strip() or None
+            except (OSError, subprocess.SubprocessError):
+                node_version = None
+        snarkjs = snarkjs_available()
+        return {
+            "node": node_version is not None,
+            "node_path": node,
+            "node_version": node_version,
+            "snarkjs": snarkjs,
+            "poseidon_lite": poseidon_lite_available(),
+            "ready": node_version is not None and snarkjs,
+        }
 
 
 zk_proof_service = ZKProofService()

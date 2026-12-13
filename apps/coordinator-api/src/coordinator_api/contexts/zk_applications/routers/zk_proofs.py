@@ -289,9 +289,15 @@ def health_check(request: Request) -> dict[str, Any]:
     """Check if ZK proof service is operational"""
     try:
         zk_service = zk_proof_service
+        enabled = zk_service.is_enabled()
+        prover = zk_service.prover_status()
+        # Enabled circuits with no working prover is degraded, not healthy:
+        # every proof subprocess fails on the missing runtime (#4613).
+        health_status = "disabled" if not enabled else ("healthy" if prover["ready"] else "degraded")
         return {
-            "status": "healthy" if zk_service.is_enabled() else "disabled",
+            "status": health_status,
             "available_circuits": list(zk_service.available_circuits.keys()),
+            "prover": prover,
         }
     except _OPS_ERRORS as e:
         return {"status": "unhealthy", "error": str(e)}
