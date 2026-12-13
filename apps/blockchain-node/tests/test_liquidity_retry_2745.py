@@ -568,7 +568,7 @@ def _seal_only(engine, mempool: InMemoryMempool | DatabaseMempool, expected_hash
         timestamp = datetime.now(UTC)
         get_state_transition().reset_processed_cache()
         pending_txs, account_map, existing_tx_map, _reserved, _stale = proposer._collect_proposal_txs(
-            session, mempool, block_version=30
+            session, mempool, block_version=30, mempool_hashes_out=set()
         )
         assert expected_hash in {tx.tx_hash for tx in pending_txs}
         processed_txs, _changed, ok = proposer._process_proposal_txs(
