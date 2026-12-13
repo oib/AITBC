@@ -48,6 +48,36 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 
 _SCRATCH_ROOT: Path | None = None
 
+# Subprocess budgets — the pytest timeout on tests that exercise these paths
+# is derived from them so the harness can never kill a run the implementation
+# still considers in-budget (#4602).
+_WORKTREE_ADD_TIMEOUT = 300
+_WORKTREE_REMOVE_TIMEOUT = 120
+
+# Scratch placement (#4602): tempfile's default on fleet nodes is an 8G tmpfs
+# (/tmp) or RAID1 HDDs, where a cold-boot `git worktree add` can exceed the
+# pytest timeout. Prefer an ops-approved fast disk — an explicit env override
+# first, then /nvme-tmp where it exists (node2's NVMe bind mount) — and fall
+# back to the default tempdir when neither is usable.
+_SCRATCH_DIR_ENV = "AITBC_MUTATION_SPOTS_TMPDIR"
+_PREFERRED_SCRATCH_DIRS = (Path("/nvme-tmp"),)
+
+
+def _scratch_parent() -> str | None:
+    """Parent directory for the scratch worktree, or None for mkdtemp's default."""
+    candidates = []
+    env_dir = os.environ.get(_SCRATCH_DIR_ENV)
+    if env_dir:
+        candidates.append(Path(env_dir))
+    candidates.extend(_PREFERRED_SCRATCH_DIRS)
+    for candidate in candidates:
+        try:
+            if candidate.is_dir() and os.access(candidate, os.W_OK | os.X_OK):
+                return str(candidate)
+        except OSError:
+            continue
+    return None
+
 
 @dataclass(frozen=True)
 class MutationSpot:
@@ -127,17 +157,19 @@ def _sha(data: bytes) -> str:
 def _make_scratch_copy() -> Path:
     """Create a throwaway ``git worktree`` of REPO_ROOT at HEAD.
 
+    The checkout lands under ``_scratch_parent()`` — an ops-approved fast
+    disk when one is configured/present, else the default tempdir (#4602).
     Returns the scratch checkout path. Raises ``RuntimeError`` on failure —
     running the spots in-place is exactly the defect #3191 removes, so there
     is deliberately no in-place fallback.
     """
-    scratch = Path(tempfile.mkdtemp(prefix="aitbc-mutation-spots-"))
+    scratch = Path(tempfile.mkdtemp(prefix="aitbc-mutation-spots-", dir=_scratch_parent()))
     try:
         proc = subprocess.run(
             ["git", "-C", str(REPO_ROOT), "worktree", "add", "--detach", str(scratch), "HEAD"],
             capture_output=True,
             text=True,
-            timeout=300,
+            timeout=_WORKTREE_ADD_TIMEOUT,
         )
     except BaseException:
         # Includes KeyboardInterrupt from a signal mid-checkout — never leave
@@ -166,7 +198,7 @@ def _remove_scratch(scratch: Path) -> None:
             ["git", "-C", str(REPO_ROOT), "worktree", "remove", "--force", str(scratch)],
             capture_output=True,
             text=True,
-            timeout=120,
+            timeout=_WORKTREE_REMOVE_TIMEOUT,
         )
         if proc.returncode != 0:
             print(f"warning: git worktree remove failed: {proc.stderr.strip()}", file=sys.stderr)
