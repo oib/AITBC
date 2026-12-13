@@ -110,19 +110,45 @@ S95 produces that evidence on disposable meshes.
 ### Step 1: Version inventory baseline
 
 Record what every container is actually running — "uniform" is a claim
-to verify, not assume:
+to verify, not assume. Every mesh-code-sync / repo-ify run stamps two
+markers (aitbc#4644): `.deployed-sha` (the target commit) and
+`.deployed-tree` (a content hash of the real tree, computed by
+`aitbc-sandbox/test/aitbc-tree-sync.py`). The tree hash is the
+discriminating signal — `.deployed-sha` alone was forged by a tar
+overlay in the S95 first run (marker said `9f9881a02c`, trees ran
+~`160116e63d` content):
 
 ```bash
 for c in aitbc-drill2-hub aitbc-drill2-n1 aitbc-drill2-n2 aitbc-drill2-n3 aitbc-drill2-r1; do
   echo "== $c"; sudo -n incus exec $c -- bash -c \
-    'cd /opt/aitbc && git rev-parse --short HEAD 2>/dev/null || cat /opt/aitbc/.deployed-version 2>/dev/null || echo no-git'
+    'cat /opt/aitbc/.deployed-sha /opt/aitbc/.deployed-tree 2>/dev/null; \
+     cd /opt/aitbc && git rev-parse --short HEAD 2>/dev/null || true'
 done
 ```
 
-(Drill containers may be tar-provisioned rather than git checkouts —
-if `git rev-parse` fails, find the version marker the provisioning
-writes, or compare file hashes of a consensus-critical module like
-`v9_policy.py` across containers.)
+All five `.deployed-tree` values must be **identical** before the drill
+starts (the 8 renderer-owned `website/` files are excluded from the
+hash, so hub branding does not skew it). If they differ, the mesh is
+already skewed — stop and heal before drilling.
+
+Cross-check with a discriminating module — pick a file that actually
+changed inside your skew window, not a stable one. `v9_policy.py` is
+byte-identical across wide commit ranges and proves nothing:
+
+```bash
+cd /opt/aitbc && git diff --name-only <OLD>..<NEW> \
+  -- apps/blockchain-node/src/aitbc_chain/ | head -5
+# e.g. app.py changed between 9f9881a02c and 160116e63d — hash it per node:
+for c in aitbc-drill2-hub aitbc-drill2-n1 aitbc-drill2-n2 aitbc-drill2-n3 aitbc-drill2-r1; do
+  printf '%s ' "$c"; sudo -n incus exec $c -- sha256sum \
+    /opt/aitbc/apps/blockchain-node/src/aitbc_chain/app.py | cut -c1-16
+done
+```
+
+(Drill containers are tar-provisioned, not git checkouts — there is no
+`git rev-parse`; the two marker files are the version source of truth.
+On meshes synced before aitbc#4644, `.deployed-tree` may be absent —
+re-run the tree-sync helper or treat the inventory as unverified.)
 
 ### Step 2: Choose and validate the skew pair
 
@@ -214,7 +240,9 @@ Record exactly what the alert surface shows during the window.
 - Every break → Gitea issue (`kind/bug`, `area/blockchain-node` or
   `area/monitoring`, `mark/sandbox`, `mark/scenario`), citing S95.
 - Restore uniform code on all drill2 containers (re-run the mesh
-  code-sync), restart, verify all heads converged and 0 failed units.
+  code-sync), restart, verify all heads converged, 0 failed units, and
+  re-run the step-1 marker check — every `.deployed-tree` identical
+  again before powering down.
 - `sandbox-power.sh only test`; confirm test RUNNING, head advancing.
 
 ---
