@@ -2,8 +2,10 @@
 Workflow commands for AITBC CLI
 """
 
+import builtins
 import json
 import os
+from decimal import Decimal
 from typing import Any
 
 import click
@@ -12,7 +14,7 @@ import yaml
 
 from ..auth import ExpiredAdminToken
 from ..config import get_config
-from ..utils import resolve_output_format, success
+from ..utils import DECIMAL, resolve_output_format, success
 from ..utils.error_handling import CLIError, abort
 from ..utils.http_client import auth_headers, service_root_url
 
@@ -155,7 +157,7 @@ def _workflow_dry_run(
   aitbc workflow run --workflow-name gpu-market"""
 )
 def workflow():
-    """List, run, stop, and check the status of coordinator workflows."""
+    """Create, list, run, stop, and check the status of coordinator workflows."""
     pass
 
 
@@ -375,3 +377,129 @@ def stop(ctx, workflow_name: str, execution_id: str):
         raise
     except _WORKFLOW_ERRORS as e:
         abort(None, f"Error stopping workflow: {e}")
+
+
+@workflow.command(
+    epilog="""Examples:
+
+  aitbc workflow create --name gpu-market --steps-file steps.json
+
+  aitbc workflow create --name nightly-report --description 'Daily digest' \\
+    --steps-file steps.json --tags report --tags nightly --is-public"""
+)
+@click.option("--name", "name", required=True, help="Workflow name shown by `workflow list`.")
+@click.option("--description", default="", help="Workflow description")
+@click.option(
+    "--steps-file",
+    "steps_file",
+    required=True,
+    type=click.Path(exists=True),
+    help="JSON file with the workflow steps object",
+)
+@click.option(
+    "--dependencies-file",
+    "dependencies_file",
+    type=click.Path(exists=True),
+    help="JSON file with step dependencies ({step: [deps]})",
+)
+@click.option("--tags", multiple=True, help="Tag (repeatable)")
+@click.option("--is-public", is_flag=True, help="Mark the workflow public")
+@click.option("--max-execution-time", type=int, default=3600, show_default=True, help="Max execution seconds")
+@click.option("--max-cost-budget", type=DECIMAL, default=Decimal("0.0"), show_default=True, help="Max cost budget")
+@click.option("--no-verification", is_flag=True, help="Disable verification requirements")
+@click.option(
+    "--verification-level",
+    type=click.Choice(["basic", "full", "zero-knowledge"]),
+    default="basic",
+    show_default=True,
+    help="Verification level",
+)
+@click.option("--format", type=click.Choice(["table", "json"]), default=None, help="Output format")
+@click.pass_context
+def create(
+    ctx,
+    name: str,
+    description: str,
+    steps_file: str,
+    dependencies_file: str | None,
+    tags: tuple[str, ...],
+    is_public: bool,
+    max_execution_time: int,
+    max_cost_budget: Decimal,
+    no_verification: bool,
+    verification_level: str,
+    format: str,
+):
+    """Register a workflow on the coordinator's /v1/agents/workflows registry (admin-only).
+
+    The registry behind `workflow list|run|status|stop` — distinct from the
+    agent-coordinator `aitbc agent workflow create-workflow` surface, which
+    writes a different store (#4605).
+    """
+    fmt = resolve_output_format(ctx, format)
+    try:
+        import httpx
+
+        with open(steps_file) as f:
+            steps = json.load(f)
+        if not isinstance(steps, dict):
+            abort(None, f"Steps file must contain a JSON object, got {type(steps).__name__}")
+        dependencies: dict[str, Any] = {}
+        if dependencies_file:
+            with open(dependencies_file) as f:
+                raw_dependencies = json.load(f)
+            if not isinstance(raw_dependencies, dict):
+                abort(None, f"Dependencies file must contain a JSON object, got {type(raw_dependencies).__name__}")
+            dependencies = raw_dependencies
+    except json.JSONDecodeError as e:
+        abort(None, f"Invalid JSON in workflow definition file: {e}")
+    except OSError as e:
+        abort(None, f"Error reading workflow definition file: {e}")
+
+    config_obj = get_config()
+    coordinator_url = _coordinator_url(config_obj)
+    try:
+        headers = _coordinator_headers(config_obj, ctx)
+    except ExpiredAdminToken as e:
+        abort(None, str(e))
+
+    payload: dict[str, Any] = {
+        "name": name,
+        "description": description,
+        "steps": steps,
+        "dependencies": dependencies,
+        "max_execution_time": max_execution_time,
+        # max_cost_budget is money — serialize the Decimal as a string so no
+        # float ever touches it (no-float-money ratchet).
+        "max_cost_budget": str(max_cost_budget),
+        "requires_verification": not no_verification,
+        "verification_level": verification_level,
+        # ``list`` is shadowed by this module's command function — use builtins.
+        "tags": builtins.list(tags),
+        "is_public": is_public,
+    }
+
+    try:
+        response = httpx.post(
+            f"{coordinator_url}/v1/agents/workflows",
+            json=payload,
+            headers=headers,
+            timeout=15,
+        )
+    except httpx.HTTPError as e:
+        abort(None, f"Error creating workflow: {e}")
+
+    if response.status_code in (401, 403):
+        _abort_admin_required(f"workflow create {name}", response.status_code, response.text)
+    if response.status_code != 200:
+        abort(None, f"Failed to create workflow: HTTP {response.status_code} — {response.text[:200]}")
+
+    try:
+        result = response.json()
+    except ValueError as e:
+        abort(None, f"Failed to parse workflow create response: {e}")
+    if fmt == "json":
+        click.echo(json.dumps(result, indent=2))
+    success(f"Workflow '{name}' registered as {result.get('id', '?')}")
+    click.echo(f"ID: {result.get('id', '?')}")
+    click.echo(f"Run it with: aitbc workflow run --workflow-name {result.get('id', name)}")

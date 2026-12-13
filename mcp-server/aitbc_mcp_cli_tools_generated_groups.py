@@ -649,6 +649,7 @@ GENERATED_DESTRUCTIVE_AITBC_PATHS = frozenset(
         "wallet stake",
         "wallet switch",
         "wallet unstake",
+        "workflow create",
         "workflow run",
         "workflow stop",
         "zk verify",
