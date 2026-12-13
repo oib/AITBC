@@ -38,4 +38,21 @@ def test_bandit_hook_runs_the_warning_asserting_script():
     hook = bandit_hooks[0]
     assert hook["entry"] == "bash scripts/ci/check-bandit.sh"
     assert hook["stages"] == ["pre-push"]
-    assert hook["pass_filenames"] is False
+    # #4630: the hook must NOT be always_run/pass_filenames:false — the
+    # repo-wide `-r .` scan cost ~60s of silence per push and read as a hang.
+    # The script scopes to the push's changed files instead (bandit findings
+    # are per-file, so nothing is hidden) and still falls back to a full scan
+    # on no args or a pyproject.toml change.
+    assert hook.get("always_run") is not True
+    assert hook.get("pass_filenames") is not False
+    assert "\\.py$" in hook.get("files", "")
+
+
+def test_bandit_script_keeps_full_scan_fallback():
+    """#4630: check-bandit.sh must retain the no-args `-r .` path — `make
+    bandit` / `make ci` call it without filenames and still need the whole
+    tree scanned, and a pyproject.toml arg must force that same full scan
+    because the config can change the gate itself."""
+    script = (REPO_ROOT / "scripts/ci/check-bandit.sh").read_text()
+    assert "scan_args=(-r .)" in script
+    assert 'os.path.basename(a) == "pyproject.toml"' in script
