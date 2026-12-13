@@ -150,6 +150,22 @@ def _hub_rpc_url() -> str | None:
     return hub_rpc or None
 
 
+def _rpc_base_url(url: str) -> str:
+    """Normalize an RPC URL to the origin base the ``/rpc/...`` call sites expect.
+
+    ``--rpc-url`` and ``blockchain_rpc_url`` are documented as base URLs, but
+    operators habitually paste the ``.../rpc`` form used by the bridge/node
+    commands (where it is a path prefix, not a suffix to strip). Accept both:
+    drop trailing slashes and one trailing ``/rpc`` segment so
+    ``http://host:8302`` and ``http://host:8302/rpc`` resolve identically
+    (#4654).
+    """
+    base = url.rstrip("/")
+    if base.endswith("/rpc"):
+        base = base[: -len("/rpc")]
+    return base
+
+
 def _resolve_transaction_rpc_url(rpc_url: str | None) -> str:
     """Return the RPC URL to submit a transaction from.
 
@@ -158,14 +174,14 @@ def _resolve_transaction_rpc_url(rpc_url: str | None) -> str:
     prefer the hub's public blockchain RPC URL instead.
     """
     if rpc_url:
-        return rpc_url
+        return _rpc_base_url(rpc_url)
     config = get_config()
     rpc_url = getattr(config, "blockchain_rpc_url", DEFAULT_RPC_URL) or DEFAULT_RPC_URL
     if "localhost" in rpc_url or "127.0.0.1" in rpc_url:
         hub_rpc = _hub_rpc_url()
         if hub_rpc:
             return hub_rpc
-    return rpc_url
+    return _rpc_base_url(rpc_url)
 
 
 def _pending_probe_urls(rpc_url: str) -> list[str]:

@@ -43,7 +43,7 @@ Unversioned operator material (TOPOLOGY, scenarios, credentials, live sandbox st
 - **`mcp-server/`** — the MCP server exposing node operations to agents
 - **`packages/py/`** — shared Python libraries (`aitbc-agent-core`, `aitbc-agent-sdk`, `aitbc-crypto`, `aitbc-errors`, `aitbc-sdk`); `aitbc-core` lives at `packages/aitbc-core/`
 - **`plugins/`** — plugin entry points
-- **`scripts/`** — CI, deployment, development, testing, and product-side utilities (`scripts/monitoring/` is only the shared `health_check.sh`; fleet monitoring units live in `aitbc-ops`). A small **PRODUCT** set remains under `scripts/ops/` (genesis builder, exchange verify, bootstrap render) — fleet ops paths are `/opt/aitbc-ops/scripts/`.
+- **`scripts/`** — CI, deployment, development, testing, and product-side utilities (`scripts/monitoring/` is only the shared `health_check.sh`; fleet monitoring units live in `aitbc-ops`). A small **PRODUCT** set remains under `scripts/genesis/`, `scripts/exchange/` and `scripts/website/` (genesis builder, exchange verify, bootstrap render, website sync) — fleet ops paths are `/opt/aitbc-ops/scripts/`.
 - **`tests/`** — repository-wide test suites and fixtures
 - **`website/`** — public site, dashboards, docs portal, and wallet assets
 
