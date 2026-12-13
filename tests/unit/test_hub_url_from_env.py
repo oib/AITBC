@@ -7,6 +7,7 @@ from pathlib import Path
 import pytest
 
 from aitbc.config.hub import (
+    coordinator_service_root,
     hub_agent_url,
     hub_coordinator_url,
     hub_discovery_host,
@@ -278,3 +279,14 @@ def test_edge_origin_discovery_beats_rpc_url(isolated_env: Path, monkeypatch: py
     monkeypatch.setenv("HUB_RPC_URL", "http://192.0.2.113:8202")
 
     assert hub_edge_origin() == "https://hub.example.net"
+
+
+def test_coordinator_service_root_bare_public_hub_uses_c_mount(isolated_env: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("HUB_DISCOVERY_URL", "hub.example.net")
+    monkeypatch.setenv("BLOCKCHAIN_MODE", "follower")
+
+    assert coordinator_service_root("https://hub.example.net") == "https://hub.example.net/c"
+
+
+def test_coordinator_service_root_direct_coordinator_unchanged(isolated_env: Path) -> None:
+    assert coordinator_service_root("http://coordinator.internal:8203") == "http://coordinator.internal:8203"

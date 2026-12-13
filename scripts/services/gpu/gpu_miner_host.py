@@ -14,6 +14,8 @@ from logging.handlers import RotatingFileHandler
 
 import httpx
 
+from aitbc.config.hub import coordinator_service_root
+
 # Configuration
 # #1027: credentials and ids come from the environment, not template
 # placeholders — a script that ships with "${MINER_API_KEY}" literally
@@ -177,7 +179,8 @@ def wait_for_coordinator():
     """Wait for coordinator to be available"""
     for i in range(MAX_RETRIES):
         try:
-            response = httpx.get(f"{COORDINATOR_URL}/v1/health", timeout=5)
+            probe_base = coordinator_service_root(COORDINATOR_URL)
+            response = httpx.get(f"{probe_base}/health", timeout=5)
             if response.status_code == 200:
                 logger.info("Coordinator is available!")
                 return True

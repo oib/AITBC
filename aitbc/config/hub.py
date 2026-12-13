@@ -13,6 +13,7 @@ that has not been told where its hub is cannot invent one.
 from __future__ import annotations
 
 import os
+import urllib.parse
 from pathlib import Path
 
 from aitbc.constants import CONFIG_DIR
@@ -262,3 +263,44 @@ def hub_coordinator_url() -> str | None:
     # proxies the service at /c/v1 — a bare /v1 hits the API gateway, so
     # POST /v1/auth/nonce 404s there (GAP-18).
     return hub_service_url("c/v1")
+
+
+def _service_root_url(url: str | None) -> str:
+    """Root form for callers whose endpoints already start with ``/v1``."""
+    base = (url or "").rstrip("/")
+    if base.endswith("/v1"):
+        base = base[:-3].rstrip("/")
+    return base
+
+
+def _url_host_key(value: str | None) -> str:
+    raw = (value or "").strip()
+    if not raw:
+        return ""
+    parsed = urllib.parse.urlparse(raw if "://" in raw else f"https://{raw}")
+    return (parsed.netloc or parsed.path.split("/", 1)[0]).lower()
+
+
+def coordinator_service_root(coordinator_url: str | None = None) -> str:
+    """HTTP root for coordinator-api probes (``/health``) and versioned routes.
+
+    A bare public hub ``COORDINATOR_URL`` resolves through the ``/c`` mount;
+    direct coordinator URLs and explicitly mounted paths stay as configured.
+    ``MINER_MARKET_COORDINATOR_URL``, ``HUB_COORDINATOR_URL``, and
+    ``COORDINATOR_API_URL`` override the derivation.
+    """
+    explicit = (
+        os.getenv("MINER_MARKET_COORDINATOR_URL") or os.getenv("HUB_COORDINATOR_URL") or os.getenv("COORDINATOR_API_URL")
+    )
+    if explicit:
+        return _service_root_url(explicit)
+    raw = (coordinator_url or os.getenv("COORDINATOR_URL") or "").strip()
+    if not raw:
+        return ""
+    parsed = urllib.parse.urlparse(raw if "://" in raw else f"https://{raw}")
+    if parsed.path.rstrip("/"):
+        return _service_root_url(raw)
+    hub_base = hub_coordinator_url()
+    if hub_base and _url_host_key(hub_base) == _url_host_key(raw):
+        return _service_root_url(hub_base)
+    return _service_root_url(raw)

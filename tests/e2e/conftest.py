@@ -72,7 +72,7 @@ def service_health_check(coordinator_url, blockchain_url, market_url):
     """Check if required services are healthy - non-blocking version"""
     import time
 
-    def _check_service(url: str, service_name: str, max_retries: int = 2, health_path: str = "/v1/health") -> bool:
+    def _check_service(url: str, service_name: str, max_retries: int = 2, health_path: str = "/health") -> bool:
         """Check if a service is healthy - reduced retries to avoid hanging"""
         for i in range(max_retries):
             try:
@@ -86,7 +86,7 @@ def service_health_check(coordinator_url, blockchain_url, market_url):
         return False
 
     # Check all services with appropriate health endpoints (non-blocking)
-    _check_service(coordinator_url, "Coordinator API", health_path="/v1/health")
+    _check_service(coordinator_url, "Coordinator API", health_path="/health")
     _check_service(blockchain_url, "Blockchain Node", health_path="/health")
     _check_service(market_url, "Market", health_path="/health")
 
