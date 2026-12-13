@@ -64,7 +64,7 @@ def coordinator_client():
                 return mock_receipts_response
             elif "/docs" in url or "/openapi.json" in url:
                 return MockResponse(status_code=200, text='{"openapi": "3.0.0", "info": {"title": "AITBC Coordinator API"}}')
-            elif "/v1/health" in url:
+            elif url.rstrip("/").endswith("/health"):
                 return MockResponse(status_code=200, json_data={"status": "ok", "env": "dev"})
             elif "/payment" in url:
                 return MockResponse(

@@ -26,7 +26,7 @@ from aitbc.utils.time_utils import ExponentialBackoff
 import agent_task_executor
 import ipfs_pinning_sweeper
 from aitbc.market import is_market_ipfs_escrow_rail
-from aitbc.config.hub import hub_coordinator_url, normalize_hub_base
+from aitbc.config.hub import coordinator_service_root, normalize_hub_base
 from aitbc.market.offer_spec import (
     compute_plugin_id,
     ipfs_public_multiaddr,
@@ -137,22 +137,6 @@ def _claim_job_slot(job_id: str) -> bool:
     return True
 
 
-def _service_root_url(url: str | None) -> str:
-    """Root form for callers whose endpoints already start with ``/v1``."""
-    base = (url or "").rstrip("/")
-    if base.endswith("/v1"):
-        base = base[:-3].rstrip("/")
-    return base
-
-
-def _url_host_key(value: str | None) -> str:
-    raw = (value or "").strip()
-    if not raw:
-        return ""
-    parsed = urllib.parse.urlparse(raw if "://" in raw else f"https://{raw}")
-    return (parsed.netloc or parsed.path.split("/", 1)[0]).lower()
-
-
 def market_gpu_coordinator_base_url() -> str:
     """Coordinator root for the market-GPU registry write.
 
@@ -162,19 +146,7 @@ def market_gpu_coordinator_base_url() -> str:
     mount; direct coordinator URLs and explicitly mounted paths stay as
     configured. ``MINER_MARKET_COORDINATOR_URL`` is the explicit override.
     """
-    explicit = (
-        os.getenv("MINER_MARKET_COORDINATOR_URL") or os.getenv("HUB_COORDINATOR_URL") or os.getenv("COORDINATOR_API_URL")
-    )
-    if explicit:
-        return _service_root_url(explicit)
-    raw = COORDINATOR_URL.strip()
-    parsed = urllib.parse.urlparse(raw if "://" in raw else f"https://{raw}")
-    if parsed.path.rstrip("/"):
-        return _service_root_url(raw)
-    hub_base = hub_coordinator_url()
-    if hub_base and _url_host_key(hub_base) == _url_host_key(raw):
-        return _service_root_url(hub_base)
-    return _service_root_url(raw)
+    return coordinator_service_root(COORDINATOR_URL)
 
 
 coordinator_client = AITBCHTTPClient(
@@ -638,7 +610,7 @@ def build_gpu_capabilities() -> dict:
 def measure_coordinator_latency() -> float:
     start = time.time()
     try:
-        client = AITBCHTTPClient(base_url=COORDINATOR_URL, timeout=3)
+        client = AITBCHTTPClient(base_url=coordinator_service_root(COORDINATOR_URL), timeout=3)
         resp = client.get("/health")
         if resp:
             return (time.time() - start) * 1000
@@ -730,7 +702,7 @@ async def wait_for_coordinator():
     """Wait for coordinator to be available"""
     for i in range(MAX_RETRIES):
         try:
-            client = AITBCHTTPClient(base_url=COORDINATOR_URL, timeout=5)
+            client = AITBCHTTPClient(base_url=coordinator_service_root(COORDINATOR_URL), timeout=5)
             response = client.get("/health")
             if response:
                 logger.info("Coordinator is available!")

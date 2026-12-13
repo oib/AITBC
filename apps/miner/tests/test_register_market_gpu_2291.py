@@ -30,7 +30,7 @@ def test_registers_when_enabled(monkeypatch):
     with (
         patch("production_miner.get_gpu_info", return_value=_GPU),
         patch("production_miner.AITBCHTTPClient", return_value=client),
-        patch("production_miner.hub_coordinator_url", return_value=None),
+        patch("aitbc.config.hub.hub_coordinator_url", return_value=None),
     ):
         assert production_miner.register_market_gpu() == "gpu_ab12"
     path, kwargs = client.post.call_args.args[0], client.post.call_args.kwargs
@@ -50,7 +50,7 @@ def test_public_hub_registration_uses_coordinator_c_mount(monkeypatch):
     with (
         patch("production_miner.get_gpu_info", return_value=_GPU),
         patch("production_miner.AITBCHTTPClient", return_value=client) as client_cls,
-        patch("production_miner.hub_coordinator_url", return_value="https://hub.example.net/c/v1"),
+        patch("aitbc.config.hub.hub_coordinator_url", return_value="https://hub.example.net/c/v1"),
     ):
         assert production_miner.register_market_gpu() == "gpu_ab12"
     assert client_cls.call_args.kwargs["base_url"] == "https://hub.example.net/c"
@@ -60,7 +60,7 @@ def test_public_hub_registration_uses_coordinator_c_mount(monkeypatch):
 def test_direct_coordinator_url_is_not_rewritten(monkeypatch):
     _clear_url_env(monkeypatch)
     monkeypatch.setattr(production_miner, "COORDINATOR_URL", "http://coordinator.internal:8203")
-    with patch("production_miner.hub_coordinator_url", return_value="https://hub.example.net/c/v1"):
+    with patch("aitbc.config.hub.hub_coordinator_url", return_value="https://hub.example.net/c/v1"):
         assert production_miner.market_gpu_coordinator_base_url() == "http://coordinator.internal:8203"
 
 
@@ -73,7 +73,7 @@ def test_explicit_market_coordinator_url_wins_and_accepts_versioned_base(monkeyp
 def test_explicit_mounted_coordinator_path_is_preserved(monkeypatch):
     _clear_url_env(monkeypatch)
     monkeypatch.setattr(production_miner, "COORDINATOR_URL", "https://hub.example.net/custom")
-    with patch("production_miner.hub_coordinator_url", return_value="https://hub.example.net/c/v1"):
+    with patch("aitbc.config.hub.hub_coordinator_url", return_value="https://hub.example.net/c/v1"):
         assert production_miner.market_gpu_coordinator_base_url() == "https://hub.example.net/custom"
 
 
