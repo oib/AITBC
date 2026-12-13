@@ -99,6 +99,7 @@ docs/agent/repo-split-manifest.md: scripts/monitoring/state-digest-remote.py
 docs/agent/repo-split-manifest.md: scripts/monitoring/state-digest-spec.py
 docs/agent/repo-split-manifest.md: scripts/monitoring/verify-monitoring.sh
 docs/agent/repo-split-manifest.md: scripts/monitoring/verify_chain_isolation.sh
+docs/agent/repo-split-manifest.md: scripts/ops/
 docs/agent/repo-split-manifest.md: scripts/ops/ait-reference-price.py
 docs/agent/repo-split-manifest.md: scripts/ops/backfill-follower-gap.sh
 docs/agent/repo-split-manifest.md: scripts/ops/backup-verify.py

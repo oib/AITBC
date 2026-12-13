@@ -133,3 +133,17 @@ def test_sender_and_recipient_together(stub):
     assert "0xa" in r.output
     assert "0xb" not in r.output and "0xc" not in r.output
     assert "did not match the filter" in r.output
+
+
+def test_rpc_url_with_rpc_suffix_resolves_to_same_base(stub):
+    # #4654: operators paste the `.../rpc` form used by bridge/node commands;
+    # transactions commands take an origin base and append /rpc/... themselves,
+    # so the suffix must be stripped rather than doubled into /rpc/rpc/....
+    base, _ = stub
+    from aitbc_cli.commands.transactions import transactions
+
+    for suffix in ("/rpc", "/rpc/"):
+        stub[1]["queries"].clear()
+        r = CliRunner().invoke(transactions, ["search", "--rpc-url", base + suffix, "--address", ADDR])
+        assert r.exit_code == 0, r.output
+        assert "0xabc" in r.output
