@@ -8,6 +8,7 @@ import socket
 import time
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit, urlunsplit
 
 from fastapi import HTTPException, Request
 from pydantic import BaseModel
@@ -85,6 +86,25 @@ def _hub_advertised_host() -> str:
     return os.getenv("AITBC_HOSTNAME") or settings.hub_discovery_url or socket.gethostname()
 
 
+def _advertised_rpc_url(hub_host: str, public_scheme: str) -> str:
+    """``<scheme>://<host>/rpc`` without double-scheming (#4619).
+
+    ``AITBC_HOSTNAME``/``hub_discovery_url`` may carry a scheme
+    (``HUB_DISCOVERY_URL=http://10.103.5.113`` on http-only meshes); prefixing
+    ``public_scheme://`` onto that produced ``https://http://host/rpc`` and
+    every exchange-island call then dialed ``host='http'``. A scheme-ful value
+    is operator configuration like AITBC_PROTOCOL, so its own scheme wins; a
+    bare host keeps the AITBC_PROTOCOL/default-https behaviour. Any path on
+    the configured URL is preserved ahead of ``/rpc``.
+    """
+    host = hub_host.strip()
+    candidate = host if "://" in host else f"{public_scheme}://{host}"
+    parts = urlsplit(candidate)
+    scheme = parts.scheme.lower() if parts.scheme in ("http", "https") else public_scheme
+    base = urlunsplit((scheme, parts.netloc, parts.path.rstrip("/"), "", ""))
+    return f"{base}/rpc"
+
+
 def _build_join_credentials(island_id: str, island_name: str, island_chain_id: str) -> dict[str, Any]:
     """Build the credentials block returned to a joining node."""
     hub_host = _hub_advertised_host()
@@ -100,7 +120,7 @@ def _build_join_credentials(island_id: str, island_name: str, island_chain_id: s
     public_scheme = (os.getenv("AITBC_PROTOCOL") or "https").lower()
     if public_scheme not in ("http", "https"):
         public_scheme = "https"
-    public_rpc = os.getenv("RPC_PUBLIC_ENDPOINT", f"{public_scheme}://{hub_host}/rpc")
+    public_rpc = os.getenv("RPC_PUBLIC_ENDPOINT") or _advertised_rpc_url(hub_host, public_scheme)
     credentials: dict[str, Any] = {
         "chain_id": island_chain_id,
         "island_id": island_id,
