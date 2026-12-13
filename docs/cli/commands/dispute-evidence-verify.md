@@ -15,7 +15,7 @@ aitbc dispute evidence verify [OPTIONS]
 | Option | Type | Default | Required | Description |
 |---|---|---|---|---|
 | `--dispute-id` | integer | — | yes | Dispute the evidence belongs to. |
-| `--evidence-id` | integer | — | yes | Evidence entry to rule on. |
+| `--evidence-id` | integer | — | yes | Evidence entry to rule on (global id, not per-dispute). |
 | `--reject` | flag | `false` | no | Mark the evidence as not verified instead of verified. |
 | `--node-url` | text | — | no | Blockchain node RPC URL |
 | `--wallet` | text | — | no | Wallet name whose key signs this write (sends X-Wallet-Address + signature, #3052). |

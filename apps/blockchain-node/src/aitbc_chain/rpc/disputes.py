@@ -242,7 +242,16 @@ def verify_evidence(
             arbitrator_address=arbitrator_address,
         )
         if not result.get("success"):
-            raise HTTPException(status_code=500, detail=result.get("error", "Failed to verify evidence"))
+            detail = result.get("error", "Failed to verify evidence")
+            lowered = str(detail).lower()
+            # Same mapping as the vote route: an unknown dispute/evidence id
+            # is a 404, an unauthorized arbitrator a 403 — a bare 500 made a
+            # missing id indistinguishable from a server fault (#4633).
+            if "not found" in lowered:
+                raise HTTPException(status_code=404, detail=detail)
+            if "arbitrator" in lowered:
+                raise HTTPException(status_code=403, detail=detail)
+            raise HTTPException(status_code=500, detail=detail)
         return VerifyEvidenceResponse(success=True, status=result["status"], message=result["message"])
     except HTTPException:
         raise

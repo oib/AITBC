@@ -339,12 +339,21 @@ def dispute():
     "file",
     epilog="""Examples:
 
-  aitbc dispute file --agreement-id 12 --respondent 0xab07... --dispute-type non_delivery \\
+  aitbc dispute file --agreement-id 12 --respondent 0xab07... --dispute-type ServiceQuality \\
       --reason "job never returned a result" --evidence-hash 0x9f2c...""",
 )
 @click.option("--agreement-id", "agreement_id", type=int, required=True, help="Agreement the dispute is raised against.")
 @click.option("--respondent", required=True, help="Address of the party the dispute is filed against.")
-@click.option("--dispute-type", "dispute_type", required=True, help="Dispute category, e.g. non_delivery or quality.")
+# Values mirror DisputeType in
+# apps/blockchain-node/src/aitbc_chain/contracts/dispute_resolution.py —
+# the node 422s anything else (#4633).
+@click.option(
+    "--dispute-type",
+    "dispute_type",
+    type=click.Choice(["Performance", "Payment", "ServiceQuality", "Availability", "Other"]),
+    required=True,
+    help="Dispute category.",
+)
 @click.option("--reason", required=True, help="Why the dispute is being filed.")
 @click.option("--evidence-hash", "evidence_hash", required=True, help="Hash of the supporting evidence.")
 @NODE_URL_OPTION
@@ -615,10 +624,20 @@ def evidence_list(ctx, dispute_id, node_url, format):
 
   aitbc dispute evidence verify --dispute-id 42 --evidence-id 3
 
-  aitbc dispute evidence verify --dispute-id 42 --evidence-id 3 --reject""",
+  aitbc dispute evidence verify --dispute-id 42 --evidence-id 3 --reject
+
+Evidence ids are global across disputes, not per-dispute: dispute 42's
+first piece of evidence may be id 7, not 1. List a dispute's evidence
+with `aitbc dispute evidence list --dispute-id 42` to get the real ids.""",
 )
 @click.option("--dispute-id", "dispute_id", type=int, required=True, help="Dispute the evidence belongs to.")
-@click.option("--evidence-id", "evidence_id", type=int, required=True, help="Evidence entry to rule on.")
+@click.option(
+    "--evidence-id",
+    "evidence_id",
+    type=int,
+    required=True,
+    help="Evidence entry to rule on (global id, not per-dispute).",
+)
 @click.option("--reject", "reject", is_flag=True, default=False, help="Mark the evidence as not verified instead of verified.")
 @NODE_URL_OPTION
 @WALLET_OPTION

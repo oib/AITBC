@@ -16,7 +16,7 @@ aitbc dispute file [OPTIONS]
 |---|---|---|---|---|
 | `--agreement-id` | integer | — | yes | Agreement the dispute is raised against. |
 | `--respondent` | text | — | yes | Address of the party the dispute is filed against. |
-| `--dispute-type` | text | — | yes | Dispute category, e.g. non_delivery or quality. |
+| `--dispute-type` | choice | — | yes | Dispute category. |
 | `--reason` | text | — | yes | Why the dispute is being filed. |
 | `--evidence-hash` | text | — | yes | Hash of the supporting evidence. |
 | `--node-url` | text | — | no | Blockchain node RPC URL |

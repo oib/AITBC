@@ -329,7 +329,7 @@ def aitbc_dispute_evidence_list(
 @mcp.tool(annotations=ToolAnnotations(destructive_hint=True, open_world_hint=False))
 def aitbc_dispute_evidence_verify(
     dispute_id: Annotated[int, Field(description="Dispute the evidence belongs to.")],
-    evidence_id: Annotated[int, Field(description="Evidence entry to rule on.")],
+    evidence_id: Annotated[int, Field(description="Evidence entry to rule on (global id, not per-dispute).")],
     reject: Annotated[bool | None, Field(description="Mark the evidence as not verified instead of verified.")] = None,
     node_url: Annotated[str | None, Field(description="Blockchain node RPC URL")] = None,
     wallet_name: Annotated[
@@ -395,7 +395,9 @@ def aitbc_dispute_evidence_verify(
 def aitbc_dispute_file(
     agreement_id: Annotated[int, Field(description="Agreement the dispute is raised against.")],
     respondent: Annotated[str, Field(description="Address of the party the dispute is filed against.")],
-    dispute_type: Annotated[str, Field(description="Dispute category, e.g. non_delivery or quality.")],
+    dispute_type: Annotated[
+        Literal["Performance", "Payment", "ServiceQuality", "Availability", "Other"], Field(description="Dispute category.")
+    ],
     reason: Annotated[str, Field(description="Why the dispute is being filed.")],
     evidence_hash: Annotated[str, Field(description="Hash of the supporting evidence.")],
     node_url: Annotated[str | None, Field(description="Blockchain node RPC URL")] = None,
