@@ -203,6 +203,46 @@ def test_bond_lock_and_release(runner, mock_client):
     assert mock_client.post.call_args[0][0] == "/v1/market/providers/aitbc-miner-1/bonds/release"
 
 
+def test_bond_expired_store_does_not_mask_api_key(runner, mock_client):
+    """#4629: an expired stored login must not block an explicit --api-key."""
+    from aitbc_cli.auth import ExpiredAdminToken
+    from aitbc_cli.commands.bond import bond
+
+    with patch("aitbc_cli.commands.bond.AuthManager") as mock_auth:
+        mock_auth.return_value.get_admin_token.side_effect = ExpiredAdminToken(
+            "The stored admin credential has expired. Run `aitbc auth login` to refresh it."
+        )
+        result = runner.invoke(
+            bond, ["status", "--provider-id", "aitbc-miner-1"], obj={"output_format": "table", "api_key": "test-key"}
+        )
+    assert result.exit_code == 0, result.output
+    mock_client.get.assert_called_once_with("/v1/market/providers/aitbc-miner-1/eligibility")
+
+
+def test_bond_expired_store_without_key_aborts(runner):
+    """#4629: with no explicit credential the expired-store re-login hint stays."""
+    from aitbc_cli.auth import ExpiredAdminToken
+    from aitbc_cli.commands.bond import bond
+
+    client = MagicMock()
+    config = MagicMock()
+    config.coordinator_api_url = "http://localhost:8203"
+    config.api_key = ""
+    config.timeout = 10
+    with (
+        patch("aitbc_cli.commands.bond.AITBCHTTPClient", return_value=client),
+        patch("aitbc_cli.commands.bond.get_config", return_value=config),
+        patch("aitbc_cli.commands.bond.AuthManager") as mock_auth,
+    ):
+        mock_auth.return_value.get_admin_token.side_effect = ExpiredAdminToken(
+            "The stored admin credential has expired. Run `aitbc auth login` to refresh it."
+        )
+        result = runner.invoke(bond, ["status", "--provider-id", "aitbc-miner-1"], obj={"output_format": "table"})
+    assert result.exit_code != 0
+    assert "auth login" in result.output
+    client.get.assert_not_called()
+
+
 def test_bond_lock_onchain_submits_bond_lock(runner, tmp_path):
     """lock-onchain wraps transactions send with the BOND_LOCK payload schema."""
     import json
