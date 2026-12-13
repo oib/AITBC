@@ -148,7 +148,6 @@ docs/agent/repo-split-manifest.md: scripts/ops/reset-follower-to-snapshot.sh
 docs/agent/repo-split-manifest.md: scripts/ops/rotate_api_key_secret.sh
 docs/agent/repo-split-manifest.md: scripts/ops/rotate_jwt_secret.sh
 docs/agent/repo-split-manifest.md: scripts/ops/sepolia_balance.py
-docs/agent/repo-split-manifest.md: scripts/ops/stamp-website-assets.py
 docs/agent/repo-split-manifest.md: scripts/ops/unpause-precheck.py
 docs/agent/repo-split-manifest.md: scripts/ops/v17-activation-verify.sh
 docs/agent/repo-split-manifest.md: scripts/ops/wallets-perms-audit.py
