@@ -2,12 +2,12 @@
 
 # MCP tool inventory
 
-**816 tools** across 142 modules.
+**817 tools** across 142 modules.
 
 | Kind | Tools |
 |---|---|
 | cli | 136 |
-| generated | 556 |
+| generated | 557 |
 | other | 8 |
 | rpc | 116 |
 
@@ -142,7 +142,7 @@
 | mcp-server/aitbc_mcp_cli_tools_generated_wallet_switch.py | 1 |
 | mcp-server/aitbc_mcp_cli_tools_generated_wallet_transactions.py | 1 |
 | mcp-server/aitbc_mcp_cli_tools_generated_wallet_unstake.py | 1 |
-| mcp-server/aitbc_mcp_cli_tools_generated_workflow.py | 4 |
+| mcp-server/aitbc_mcp_cli_tools_generated_workflow.py | 5 |
 | mcp-server/aitbc_mcp_cli_tools_generated_zk.py | 3 |
 | mcp-server/aitbc_mcp_cli_tools_market.py | 21 |
 | mcp-server/aitbc_mcp_control_tools.py | 5 |
@@ -820,6 +820,7 @@
 | `aitbc_wallet_switch` | mcp-server/aitbc_mcp_cli_tools_generated_wallet_switch.py | generated | `aitbc wallet switch` |
 | `aitbc_wallet_transactions` | mcp-server/aitbc_mcp_cli_tools_generated_wallet_transactions.py | generated | `aitbc wallet transactions` |
 | `aitbc_wallet_unstake` | mcp-server/aitbc_mcp_cli_tools_generated_wallet_unstake.py | generated | `aitbc wallet unstake` |
+| `aitbc_workflow_create` | mcp-server/aitbc_mcp_cli_tools_generated_workflow.py | generated | `aitbc workflow create` |
 | `aitbc_workflow_list` | mcp-server/aitbc_mcp_cli_tools_generated_workflow.py | generated | `aitbc workflow list` |
 | `aitbc_workflow_run` | mcp-server/aitbc_mcp_cli_tools_generated_workflow.py | generated | `aitbc workflow run` |
 | `aitbc_workflow_status` | mcp-server/aitbc_mcp_cli_tools_generated_workflow.py | generated | `aitbc workflow status` |
