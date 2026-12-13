@@ -249,6 +249,12 @@ def aitbc_ai_pay(
 @mcp.tool(annotations=ToolAnnotations(destructive_hint=True, open_world_hint=False))
 def aitbc_ai_refund(
     job_id: Annotated[str, Field(description="Job ID to refund")],
+    payment_id: Annotated[
+        str | None,
+        Field(
+            description="Payment ID — skips the client-owned job lookup so an admin credential can refund another client's payment (#4634)"
+        ),
+    ] = None,
     reason: Annotated[str | None, Field(description="Reason for refund")] = None,
     coordinator_url: Annotated[str | None, Field(description="Coordinator URL")] = None,
     role: Annotated[NodeRole | None, Field(description="Node role to query.")] = None,
@@ -261,7 +267,7 @@ def aitbc_ai_refund(
     options: dict[str, Any] = _collect_options(
         locals(),
         flags={},
-        values={"job_id": "job-id", "reason": "reason", "coordinator_url": "coordinator-url"},
+        values={"job_id": "job-id", "payment_id": "payment-id", "reason": "reason", "coordinator_url": "coordinator-url"},
     )
     args = None
     target = _host_for_role(role, host)

@@ -15,6 +15,7 @@ aitbc ai refund [OPTIONS]
 | Option | Type | Default | Required | Description |
 |---|---|---|---|---|
 | `--job-id` | text | — | yes | Job ID to refund |
+| `--payment-id` | text | — | no | Payment ID — skips the client-owned job lookup so an admin credential can refund another client's payment (#4634) |
 | `--reason` | text | `buyer_requested` | no | Reason for refund |
 | `--coordinator-url` | text | — | no | Coordinator URL |
 
