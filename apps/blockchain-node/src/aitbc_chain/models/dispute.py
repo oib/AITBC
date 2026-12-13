@@ -87,7 +87,7 @@ class SubmitArbitrationVoteResponse(BaseModel):
     vote_id: int
 
 
-class AuthorizeArbitratorRequest(BaseModel):
+class AuthorizeArbitratorRequest(_SignedDisputeMutation):
     arbitrator_address: str
     authorized: bool
     owner_signature: str | None = None
@@ -97,7 +97,7 @@ class AuthorizeArbitratorResponse(BaseModel):
     status: str
 
 
-class RevokeArbitratorRequest(BaseModel):
+class RevokeArbitratorRequest(_SignedDisputeMutation):
     arbitrator_address: str
     owner_signature: str | None = None
 

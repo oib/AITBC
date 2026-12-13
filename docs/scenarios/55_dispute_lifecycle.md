@@ -189,7 +189,7 @@ aitbc dispute arbitrator queue <arbitrator_address>
 
 ### 8. Authorize an arbitrator
 
-`aitbc dispute arbitrator authorize <arbitrator_address>` is grants arbitration rights — an operator/signature-gated action.
+`aitbc dispute arbitrator authorize <arbitrator_address> --wallet <owner>` grants arbitration rights. `--wallet` must name the dispute owner's keystore: its key produces both the #3052 request signature and the contract `owner_signature` (`--signature` overrides the latter if the proof was minted elsewhere). `--revoke` revokes through the same flow. No `TRUST_X_WALLET_ADDRESS` or manual signing step is needed (#4632).
 
 ### 9. Verify dispute evidence
 

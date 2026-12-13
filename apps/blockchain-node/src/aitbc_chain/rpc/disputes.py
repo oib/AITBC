@@ -8,7 +8,12 @@ from fastapi import HTTPException, Request
 from fastapi.security import HTTPAuthorizationCredentials
 from pydantic import BaseModel
 
-from aitbc.blockchain.dispute_auth import AUTH_FIELDS, dispute_sign_data
+from aitbc.blockchain.dispute_auth import (
+    ACTION_AUTHORIZE_ARBITRATOR,
+    ACTION_REVOKE_ARBITRATOR,
+    AUTH_FIELDS,
+    dispute_sign_data,
+)
 from aitbc.crypto.signature_recovery import canonical_address
 
 from ..chain_id import ChainIdNotConfigured, resolve_chain_id
@@ -31,7 +36,6 @@ from ..models.dispute import (
     VerifyEvidenceResponse,
 )
 from ..rpc.dispute_resolution_service import dispute_resolution_service
-from .auth import get_authenticated_address
 from .utils import check_signed_request_freshness, verify_request_signature
 
 _logger = get_logger(__name__)
@@ -319,7 +323,17 @@ def authorize_arbitrator(
     authorize anyway. Revocation lives at ``/arbitrators/revoke``.
     """
     try:
-        owner_address = get_authenticated_address(http_request, credentials)
+        # #4632: same wallet-signed request auth as the other dispute writes —
+        # the signer becomes owner_address and must still be the contract
+        # owner with a valid owner_signature on-chain.
+        owner_address = get_signed_dispute_address(
+            http_request,
+            action=ACTION_AUTHORIZE_ARBITRATOR,
+            signature=request.signature,
+            issued_at=request.issued_at,
+            nonce=request.nonce,
+            payload=_signed_payload(request),
+        )
         if request.authorized is False:
             raise HTTPException(
                 status_code=400,
@@ -351,7 +365,14 @@ def revoke_arbitrator(
     This can only be called by the contract owner.
     """
     try:
-        owner_address = get_authenticated_address(http_request, credentials)
+        owner_address = get_signed_dispute_address(
+            http_request,
+            action=ACTION_REVOKE_ARBITRATOR,
+            signature=request.signature,
+            issued_at=request.issued_at,
+            nonce=request.nonce,
+            payload=_signed_payload(request),
+        )
         result = dispute_resolution_service.revoke_arbitrator(
             arbitrator_address=request.arbitrator_address,
             owner_address=owner_address,

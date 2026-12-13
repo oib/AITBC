@@ -15,7 +15,6 @@ else talks to the chain.
 
 from __future__ import annotations
 
-import json
 import os
 from typing import Any
 
@@ -23,13 +22,16 @@ import click
 import httpx
 
 from aitbc.blockchain.dispute_auth import (
+    ACTION_AUTHORIZE_ARBITRATOR,
     ACTION_EVIDENCE,
     ACTION_FILE,
+    ACTION_REVOKE_ARBITRATOR,
     ACTION_VERIFY_EVIDENCE,
     ACTION_VOTE,
     new_dispute_proof_fields,
     sign_dispute_request,
 )
+from aitbc.crypto.crypto import sign_transaction_data
 from aitbc.exceptions import AITBCError
 from ..auth import ExpiredAdminToken
 from ..config import get_config
@@ -37,7 +39,6 @@ from ..utils import output, resolve_output_format
 from ..utils.error_handling import CLIError, abort, is_unauthorized
 from ..utils.http_client import AITBCHTTPClient, NetworkError, auth_client_kwargs, http_error_detail
 from ..utils.wallet_loader import find_wallet_by_address, load_wallet_for_payment
-from ..utils.wallet_paths import find_wallet_file
 from ..utils.wallet_secret import wallet_password_options
 
 # Expected failure surface for the command handlers below: filesystem/JSON,
@@ -135,29 +136,6 @@ def _chain_client(
     return AITBCHTTPClient(**client_kwargs)
 
 
-def _load_wallet_address(wallet_name: str) -> str:
-    """Read the ``address`` field from a named keystore JSON."""
-    path = find_wallet_file(wallet_name)
-    if path is None:
-        raise CLIError(f"Wallet '{wallet_name}' not found in the keystore search path")
-    try:
-        data = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError) as e:
-        raise CLIError(f"Cannot read wallet '{wallet_name}' at {path}: {e}") from e
-    address = data.get("address") if isinstance(data, dict) else None
-    if not address:
-        raise CLIError(f"Wallet '{wallet_name}' at {path} has no 'address' field")
-    return str(address)
-
-
-def _resolve_wallet_address(wallet_name: str | None) -> str | None:
-    """Address for ``X-Wallet-Address``: --wallet, AITBC_DEFAULT_WALLET, or config."""
-    name = wallet_name or os.getenv("AITBC_DEFAULT_WALLET")
-    if name:
-        return _load_wallet_address(name)
-    return get_config().wallet_address or None
-
-
 def _resolve_signing_wallet(
     ctx,
     wallet_name: str | None,
@@ -167,9 +145,9 @@ def _resolve_signing_wallet(
 ) -> tuple[str, str]:
     """``(address, private_key)`` that signs dispute mutations (#3052).
 
-    Resolution mirrors :func:`_resolve_wallet_address` — ``--wallet``, then
-    ``AITBC_DEFAULT_WALLET``, then ``config.wallet_address`` (for which a
-    matching file wallet is located so its key can sign). Unlike the old
+    Resolution order — ``--wallet``, then ``AITBC_DEFAULT_WALLET``, then
+    ``config.wallet_address`` (for which a matching file wallet is located
+    so its key can sign). Unlike the old
     header-only flow a bare address is no longer a credential: without a
     usable private key the command aborts.
     """
@@ -239,6 +217,8 @@ def _signed_dispute_body(
     password: str | None,
     password_file: str | None,
     password_stdin: bool,
+    *,
+    signing: tuple[str, str] | None = None,
 ) -> tuple[str, dict[str, Any]]:
     """Return ``(signer_address, body)`` with the signature fields added.
 
@@ -246,8 +226,10 @@ def _signed_dispute_body(
     issued_at, nonce, chain_id)`` where ``payload`` is exactly the business
     fields posted and ``chain_id`` the serving node's resolved chain id —
     the node rebuilds both sides byte-for-byte (#3073 domain separation).
+    ``signing`` lets a caller that already resolved the wallet (e.g. to mint
+    a second signature over the same key) skip the second keystore read.
     """
-    address, private_key = _resolve_signing_wallet(ctx, wallet_name, password, password_file, password_stdin)
+    address, private_key = signing or _resolve_signing_wallet(ctx, wallet_name, password, password_file, password_stdin)
     chain_id = _resolve_dispute_chain_id(ctx, node_url)
     proof = new_dispute_proof_fields()
     signature = sign_dispute_request(
@@ -724,13 +706,29 @@ def arbitrator_queue(ctx, arbitrator_address, node_url, format):
         abort(ctx, f"Error fetching caseload for {arbitrator_address}: {e}", from_exception=e)
 
 
+def _contract_owner_signature(private_key: str, *, action: str, arbitrator_address: str) -> str:
+    """Sign the owner proof the DisputeResolution contract verifies (#4632).
+
+    ``authorize_arbitrator``/``revoke_arbitrator`` recover the signer over
+    ``keccak(canonical-json {action, arbitrator_address[, reputation_score]})``
+    — byte-identical to what :func:`sign_transaction_data` produces, so the
+    same wallet key that authenticates the request also proves ownership
+    on-chain. The RPC layer always grants ``reputation_score=1``; revocation
+    signs no score field.
+    """
+    sign_data: dict[str, Any] = {"action": action, "arbitrator_address": arbitrator_address}
+    if action == "authorize_arbitrator":
+        sign_data["reputation_score"] = 1
+    return sign_transaction_data(sign_data, private_key)
+
+
 @arbitrator.command(
     "authorize",
     epilog="""Examples:
 
-  aitbc dispute arbitrator authorize 0xab07... --signature 0x4d1e...
+  aitbc dispute arbitrator authorize 0xab07... --wallet operator
 
-  aitbc dispute arbitrator authorize 0xab07... --revoke --signature 0x4d1e...""",
+  aitbc dispute arbitrator authorize 0xab07... --revoke --wallet operator""",
 )
 @click.argument("arbitrator_address")
 @click.option("--revoke", is_flag=True, default=False, help="Revoke authorization instead of granting it.")
@@ -738,34 +736,66 @@ def arbitrator_queue(ctx, arbitrator_address, node_url, format):
     "--signature",
     "owner_signature",
     default=None,
-    help="Owner signature authorising the change; required by nodes that enforce it.",
+    help="Owner signature authorising the change; signed from --wallet when omitted.",
 )
 @NODE_URL_OPTION
 @WALLET_OPTION
+@wallet_password_options
 @FORMAT_OPTION
 @click.pass_context
-def arbitrator_authorize(ctx, arbitrator_address, revoke, owner_signature, node_url, wallet_name, format):
-    """Grant or revoke arbitrator rights for an address (admin only)."""
+def arbitrator_authorize(
+    ctx,
+    arbitrator_address,
+    revoke,
+    owner_signature,
+    node_url,
+    wallet_name,
+    format,
+    password,
+    password_file,
+    password_stdin,
+):
+    """Grant or revoke arbitrator rights for an address (owner only).
+
+    The request carries the same wallet-signature proof as the other dispute
+    writes (#3052/#4632) — ``--wallet`` must name the dispute owner's keystore.
+    The contract additionally verifies ``owner_signature`` over the grant
+    payload; it is produced from the same key automatically unless
+    ``--signature`` supplies one.
+    """
     action = "Revoked" if revoke else "Authorized"
-    signer = None
+    address = None
     try:
-        signer = _resolve_wallet_address(wallet_name)
-        client = _chain_client(ctx, node_url, wallet_address=signer)
-        if revoke:
+        signing = _resolve_signing_wallet(ctx, wallet_name, password, password_file, password_stdin)
+        address = signing[0]
+        if not owner_signature:
+            owner_signature = _contract_owner_signature(
+                signing[1],
+                action="revoke_arbitrator" if revoke else "authorize_arbitrator",
+                arbitrator_address=arbitrator_address,
+            )
+        payload: dict[str, Any] = {"arbitrator_address": arbitrator_address, "owner_signature": owner_signature}
+        if not revoke:
             # #2524: revocation is its own route — posting authorized=false
             # to /authorize used to be ignored and the node granted anyway.
-            payload: dict[str, Any] = {"arbitrator_address": arbitrator_address}
-            if owner_signature:
-                payload["owner_signature"] = owner_signature
-            result = client.post("/rpc/disputes/arbitrators/revoke", json=payload)
-        else:
-            payload = {"arbitrator_address": arbitrator_address, "authorized": True}
-            if owner_signature:
-                payload["owner_signature"] = owner_signature
-            result = client.post("/rpc/disputes/arbitrators/authorize", json=payload)
+            payload["authorized"] = True
+        address, body = _signed_dispute_body(
+            ctx,
+            node_url,
+            wallet_name,
+            ACTION_REVOKE_ARBITRATOR if revoke else ACTION_AUTHORIZE_ARBITRATOR,
+            payload,
+            password,
+            password_file,
+            password_stdin,
+            signing=signing,
+        )
+        client = _chain_client(ctx, node_url, wallet_address=address)
+        path = "/rpc/disputes/arbitrators/revoke" if revoke else "/rpc/disputes/arbitrators/authorize"
+        result = client.post(path, json=body)
         output(result, resolve_output_format(ctx, format), title=f"Arbitrator {action}")
     except NetworkError as e:
-        _chain_error(ctx, e, signer=signer, node_url=node_url)
+        _chain_error(ctx, e, signer=address, node_url=node_url)
     except _OPS_ERRORS as e:
         abort(ctx, f"Error updating arbitrator {arbitrator_address}: {e}", from_exception=e)
 

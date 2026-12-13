@@ -111,6 +111,7 @@ association is keyword-based best-effort; `—` means unmatched.
 | `aitbc dispute active` | `/rpc/disputes/active` | `get_active_disputes_route` (disputes.py) | —
 | `aitbc dispute arbitrator authorize` | `/rpc/disputes/arbitrators/authorize` | `authorize_arbitrator_route` (disputes.py) | —
 | `aitbc dispute arbitrator authorize` | `/rpc/disputes/arbitrators/revoke` | `revoke_arbitrator_route` (disputes.py) | —
+| `aitbc dispute arbitrator authorize` | `/rpc/info` | `get_info_route` (core.py) | —
 | `aitbc dispute arbitrator list` | `/rpc/disputes/arbitrators` | `get_authorized_arbitrators_route` (disputes.py) | —
 | `aitbc dispute arbitrator queue` | `/rpc/disputes/arbitrators/{arbitrator_address}` | `get_arbitrator_disputes_route` (disputes.py) | —
 | `aitbc dispute evidence add` | `/rpc/disputes/evidence` | `submit_evidence_route` (disputes.py) | —

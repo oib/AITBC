@@ -2,7 +2,7 @@
 
 # `aitbc dispute arbitrator authorize`
 
-Grant or revoke arbitrator rights for an address (admin only).
+Grant or revoke arbitrator rights for an address (owner only). The request carries the same wallet-signature proof as the other dispute writes (#3052/#4632) — ``--wallet`` must name the dispute owner's keystore. The contract additionally verifies ``owner_signature`` over the grant payload; it is produced from the same key automatically unless ``--signature`` supplies one.
 
 ## Usage
 
@@ -21,9 +21,12 @@ aitbc dispute arbitrator authorize [OPTIONS] ARBITRATOR_ADDRESS
 | Option | Type | Default | Required | Description |
 |---|---|---|---|---|
 | `--revoke` | flag | `false` | no | Revoke authorization instead of granting it. |
-| `--signature` | text | — | no | Owner signature authorising the change; required by nodes that enforce it. |
+| `--signature` | text | — | no | Owner signature authorising the change; signed from --wallet when omitted. |
 | `--node-url` | text | — | no | Blockchain node RPC URL |
 | `--wallet` | text | — | no | Wallet name whose key signs this write (sends X-Wallet-Address + signature, #3052). |
+| `--password-stdin` | flag | `false` | no | Read the wallet password from one line of standard input |
+| `--password-file` | file | — | no | Path to a file containing only the wallet password (mode 0600, owned by you) |
+| `--password` | text | — | no | Wallet password (deprecated: visible in process lists and shell history; prefer --password-stdin or --password-file) |
 | `--format` | choice | — | no | Output format |
 
 ## Examples
