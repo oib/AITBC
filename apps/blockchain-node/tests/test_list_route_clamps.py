@@ -134,15 +134,21 @@ def test_mempool_clamps_limit(monkeypatch):
     seen = {}
 
     class FakeMempool:
+        # No get_pending_entries: exercises the legacy fallback branch,
+        # which still receives the clamped limit plus one lookahead row
+        # for the pre-eviction completeness window (#4216/#4446).
         def get_pending_transactions(self, chain_id=None, limit=100):
             seen["limit"] = limit
             return [{"tx_hash": "0x1"}] * min(limit, 3)
 
     monkeypatch.setattr("aitbc_chain.mempool.get_mempool", lambda: FakeMempool())
-    rpc_tx.get_mempool(_request(), limit=-5)
-    assert seen["limit"] == 1
-    rpc_tx.get_mempool(_request(), limit=10**9)
-    assert seen["limit"] == 500
+    out = rpc_tx.get_mempool(_request(), limit=-5)
+    assert seen["limit"] == 2  # -5 clamps to 1, then +1 lookahead
+    assert out["count"] == 1
+    assert out["raw_window_truncated"] is True
+    out = rpc_tx.get_mempool(_request(), limit=10**9)
+    assert seen["limit"] == 501  # 500 cap, then +1 lookahead
+    assert out["count"] <= 500
 
 
 def test_pending_alias_uses_mempool_handler(monkeypatch):
@@ -158,7 +164,7 @@ def test_pending_alias_uses_mempool_handler(monkeypatch):
 
     monkeypatch.setattr("aitbc_chain.mempool.get_mempool", lambda: FakeMempool())
     out = rpc_router.get_pending_transactions_route(_request(), limit=-5)
-    assert seen["limit"] == 1  # clamped like /mempool
+    assert seen["limit"] == 2  # clamped to 1 like /mempool, then +1 lookahead
     assert out["success"] is True
     assert out["count"] == 1
     assert out["transactions"][0]["state"] == "pending"
