@@ -116,8 +116,12 @@ gpu-0       RTX 4090     24            0.0500 AIT       available
 # List all locally registered GPUs
 aitbc gpu list-gpus
 
-# Update pricing and status
-aitbc gpu update --gpu-id gpu-0 --pricing '{"price_per_hour": 0.075}' --status active
+# Update pricing; --status takes offer-FSM values only
+aitbc gpu update --gpu-id gpu-0 --pricing '{"price_per_hour": 0.075}'
+
+# Status round-trip: available -> offline -> available
+aitbc gpu update --gpu-id gpu-0 --status offline
+aitbc gpu update --gpu-id gpu-0 --status available
 ```
 
 **Expected output (list):**
@@ -126,9 +130,11 @@ aitbc gpu update --gpu-id gpu-0 --pricing '{"price_per_hour": 0.075}' --status a
 Local Registered GPUs
 =====================
 GPU ID      Model        Memory (GB)   Price/Hour       Status      Region
-gpu-0       RTX 4090     24            0.0750 AIT       active      us-east
+gpu-0       RTX 4090     24            0.0750 AIT       available   us-east
 gpu-1       RTX 4090     24            0.0500 AIT       available   us-east
 ```
+
+> `--status` is offer-FSM validated — `active` is not a GPU-service status (it exists only on-chain via `gpu-onchain`). From `available`, `offline` is the safe reversible target and returns with `--status available`.
 
 ### Step 4: Register a GPU on-chain (immutable specs)
 
