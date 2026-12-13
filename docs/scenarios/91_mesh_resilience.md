@@ -116,7 +116,7 @@ regression, not a chain problem.
 
 ```bash
 sudo -n incus exec aitbc-drill2-hub -- curl -s \
-  http://127.0.0.1:8100/explorer-api/api/alerts | python3 -m json.tool
+  http://127.0.0.1:8100/api/alerts | python3 -m json.tool
 ```
 
 **Expected**: `prometheus_ok: true`. Record firing/pending — a fresh
@@ -129,7 +129,7 @@ the hourly collector ticks, post-restart catch-up noise).
 sudo -n incus stop aitbc-drill2-n3 --project raid1
 # wait ~2-3 evaluation windows (15s scrape + pending/firing durations)
 sudo -n incus exec aitbc-drill2-hub -- curl -s \
-  http://127.0.0.1:8100/explorer-api/api/alerts | \
+  http://127.0.0.1:8100/api/alerts | \
   python3 -c 'import json,sys; d=json.load(sys.stdin); \
 print([a["alertname"] for a in d["firing"]+d["pending"]])'
 ```
@@ -144,7 +144,7 @@ mesh is broken — that itself is a finding.
 sudo -n incus start aitbc-drill2-n3 --project raid1
 # wait for the node to rejoin (journal: sync resumes, height reconverges)
 sudo -n incus exec aitbc-drill2-hub -- curl -s \
-  http://127.0.0.1:8100/explorer-api/api/alerts | \
+  http://127.0.0.1:8100/api/alerts | \
   python3 -c 'import json,sys; d=json.load(sys.stdin); \
 print("firing:",[a["alertname"] for a in d["firing"]])'
 ```
