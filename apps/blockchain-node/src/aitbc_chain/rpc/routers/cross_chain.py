@@ -31,6 +31,7 @@ from sqlalchemy.exc import SQLAlchemyError
 from aitbc.rate_limiting import rate_limit
 
 from ...config import settings
+from ...cross_chain.bridge_transfer_intake import _bridge_supported_targets
 from ...logger import get_logger
 from ...models import CrossChainSwap, CrossChainTransfer, Transaction
 from ..utils import (
@@ -142,10 +143,6 @@ def _parse_slippage_tolerance(value: Any) -> float:
     if not tolerance.is_finite() or tolerance < 0 or tolerance > 1:
         raise HTTPException(status_code=400, detail="slippage_tolerance must be a finite fraction in [0, 1]")
     return float(tolerance)
-
-
-def _bridge_supported_targets() -> list[str]:
-    return [c.strip() for c in (getattr(settings, "bridge_supported_chains", "") or "").split(",") if c.strip()]
 
 
 def _lock_transfer(

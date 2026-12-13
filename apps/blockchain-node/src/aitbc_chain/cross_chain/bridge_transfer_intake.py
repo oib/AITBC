@@ -68,6 +68,30 @@ def _local_mempool_reaches_producer(source_chain: str) -> bool:
     return not local_chains or source_chain in local_chains
 
 
+def _bridge_supported_targets() -> list[str]:
+    """Chain ids the bridge serves (``bridge_supported_chains``); [] when unset.
+
+    An empty list means unconfigured — dev/test topologies may lock to any
+    target. Once the operator sets the list every lock target must be on it.
+    """
+    return [c.strip() for c in (getattr(settings, "bridge_supported_chains", "") or "").split(",") if c.strip()]
+
+
+def _enforce_supported_target(target_chain: str) -> None:
+    """#4622: refuse lock targets the bridge does not serve.
+
+    The same gate ``_lock_transfer`` applies on ``/swap`` and
+    ``/cross-chain/bridge``. ``/bridge/lock`` reached ``initiate_transfer``
+    without it, so a lock to a nonexistent or unserved target was admitted:
+    nothing seals a ``BRIDGE_LOCK`` for it, the record stayed ``pending``
+    forever while the sender was debited, and unlock refused because the
+    lock never sealed.
+    """
+    supported_targets = _bridge_supported_targets()
+    if supported_targets and target_chain not in supported_targets:
+        raise ValueError(f"Target chain '{target_chain}' not in bridge_supported_chains (allowed: {supported_targets})")
+
+
 class BridgeTransferIntakeMixin(BridgeBase):
     """Lock admission gates and ``initiate_transfer``."""
 
@@ -328,6 +352,7 @@ class BridgeTransferIntakeMixin(BridgeBase):
             raise BridgeLocksPausedError(BRIDGE_LOCKS_PAUSED_DETAIL)
         if source_chain == target_chain:
             raise ValueError("Source and target chain must be different")
+        _enforce_supported_target(target_chain)
         if release_amount is not None and release_amount < 0:
             raise ValueError("release_amount must be non-negative")
 
