@@ -14,7 +14,7 @@ aitbc energy provider rate [OPTIONS]
 
 | Option | Type | Default | Required | Description |
 |---|---|---|---|---|
-| `--publish` | flag | `false` | no | Publish a new rate (requires wallet) |
+| `--publish` | flag | `false` | no | Publish a new rate (EVM: wallet; native: admin credential) |
 | `--ait-per-eur` | float | — | no | AIT per EUR rate to publish |
 | `--observed-at` | integer | — | no | Unix timestamp when the rate was observed |
 | `--source-kind` | text | `manual` | no | Rate source kind |

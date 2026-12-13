@@ -120,6 +120,7 @@ def _native_energy_request(
     path: str,
     *,
     miner: bool = False,
+    credential: str | None = None,
     miner_id: str | None = None,
     params: dict | None = None,
     json_body: dict | None = None,
@@ -151,7 +152,7 @@ def _native_energy_request(
     for base in bases:
         explicit = (getattr(ctx, "obj", None) or {}).get("api_key")
         kwargs = auth_client_kwargs(
-            explicit, getattr(get_config(), "api_key", None), credential="miner" if miner else "client"
+            explicit, getattr(get_config(), "api_key", None), credential=credential or ("miner" if miner else "client")
         )
         client_kwargs = dict(kwargs)
         merged_headers = dict(client_kwargs.pop("headers", None) or {})
@@ -478,7 +479,7 @@ def _native_rate_command(ctx, publish, ait_per_eur, source_kind, json_output) ->
             ctx,
             "post",
             "/v1/market/native-energy/rate",
-            miner=True,
+            credential="admin",
             json_body={"ait_per_eur": ait_per_eur, "source_kind": source_kind},
         )
     except NetworkError as e:
@@ -600,7 +601,7 @@ def _evm_rate_publish(
 
 
 @provider.command("rate")
-@click.option("--publish", is_flag=True, help="Publish a new rate (requires wallet)")
+@click.option("--publish", is_flag=True, help="Publish a new rate (EVM: wallet; native: admin credential)")
 @click.option("--ait-per-eur", type=float, help="AIT per EUR rate to publish")
 @click.option("--observed-at", type=int, help="Unix timestamp when the rate was observed")
 @click.option("--source-kind", default="manual", help="Rate source kind")

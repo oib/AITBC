@@ -13,6 +13,7 @@ from __future__ import annotations
 import json
 from decimal import Decimal
 from types import SimpleNamespace
+from typing import ClassVar
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -56,6 +57,73 @@ def _est():
         node_gpu_count=1,
         node_wall_watts=500,
     )
+
+
+class _FakeNativeHTTPClient:
+    instances: ClassVar[list[_FakeNativeHTTPClient]] = []
+
+    def __init__(self, base_url=None, timeout=None, **kwargs):
+        self.base_url = base_url
+        self.timeout = timeout
+        self.kwargs = kwargs
+        _FakeNativeHTTPClient.instances.append(self)
+
+    def post(self, path, json=None, **_kwargs):
+        self.last_post = (path, json)
+        return {"status": "published", "version": 1}
+
+    def get(self, path, params=None, **_kwargs):
+        self.last_get = (path, params)
+        return {"enabled": True, "version": 1, "ait_per_eur": "4.0", "source_kind": "manual"}
+
+
+def _capture_auth_credentials(monkeypatch):
+    used = []
+
+    def capture(*args, **kwargs):
+        used.append(kwargs.get("credential"))
+        return {"headers": {"Authorization": "Bearer test-token"}}
+
+    monkeypatch.setattr("aitbc_cli.commands.energy.auth_client_kwargs", capture)
+    return used
+
+
+def test_provider_rate_publish_uses_admin_credential(runner, monkeypatch):
+    """#4599: native rate publication is admin-gated server-side; the CLI
+    must resolve the stored admin credential instead of sending miner auth."""
+    config = _config()
+    used = _capture_auth_credentials(monkeypatch)
+    _FakeNativeHTTPClient.instances = []
+    with (
+        patch("aitbc_cli.commands.energy.get_config", return_value=config),
+        patch("aitbc_cli.config.get_config", return_value=config),
+        patch("aitbc_cli.commands.energy.AITBCHTTPClient", _FakeNativeHTTPClient),
+    ):
+        result = runner.invoke(
+            energy,
+            ["provider", "rate", "--publish", "--ait-per-eur", "4.0", "--source-kind", "manual"],
+            obj={"output_format": "table"},
+        )
+    assert result.exit_code == 0, result.output
+    assert used == ["admin"]
+    assert _FakeNativeHTTPClient.instances[0].last_post[0] == "/v1/market/native-energy/rate"
+
+
+def test_provider_rate_read_keeps_miner_credential(runner, monkeypatch):
+    """The admin credential is scoped to publication; reads keep the existing
+    miner-first behavior used by provider-side deployments."""
+    config = _config()
+    used = _capture_auth_credentials(monkeypatch)
+    _FakeNativeHTTPClient.instances = []
+    with (
+        patch("aitbc_cli.commands.energy.get_config", return_value=config),
+        patch("aitbc_cli.config.get_config", return_value=config),
+        patch("aitbc_cli.commands.energy.AITBCHTTPClient", _FakeNativeHTTPClient),
+    ):
+        result = runner.invoke(energy, ["provider", "rate"], obj={"output_format": "table"})
+    assert result.exit_code == 0, result.output
+    assert used == ["miner"]
+    assert _FakeNativeHTTPClient.instances[0].last_get[0] == "/v1/market/native-energy/rate"
 
 
 def _suggest_patches(config, native_side_effect=None):
