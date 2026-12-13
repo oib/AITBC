@@ -274,7 +274,7 @@ Regenerate with `scripts/docs/gen_cli_command_docs.py`.
 ## `dispute`
 
 - [`aitbc dispute active`](dispute-active.md) — List every dispute still open for arbitration.
-- [`aitbc dispute arbitrator authorize`](dispute-arbitrator-authorize.md) — Grant or revoke arbitrator rights for an address (admin only).
+- [`aitbc dispute arbitrator authorize`](dispute-arbitrator-authorize.md) — Grant or revoke arbitrator rights for an address (owner only).
 - [`aitbc dispute arbitrator list`](dispute-arbitrator-list.md) — List every authorized arbitrator.
 - [`aitbc dispute arbitrator queue`](dispute-arbitrator-queue.md) — List the disputes assigned to an arbitrator.
 - [`aitbc dispute auto-adjudicate`](dispute-auto-adjudicate.md) — Auto-resolve every dispute whose spot-check evidence proves a mismatch (S-3).

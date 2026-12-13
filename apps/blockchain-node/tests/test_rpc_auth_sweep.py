@@ -808,6 +808,8 @@ _SIGNED_PAYLOAD_ROUTES = frozenset(
         "POST /rpc/bridge/unlock",
         "POST /rpc/bridge/validators/register",
         "POST /rpc/cross-chain/bridge",
+        "POST /rpc/disputes/arbitrators/authorize",
+        "POST /rpc/disputes/arbitrators/revoke",
         "POST /rpc/disputes/evidence",
         "POST /rpc/disputes/file",
         "POST /rpc/disputes/verify-evidence",
@@ -823,12 +825,8 @@ _SIGNED_PAYLOAD_ROUTES = frozenset(
 )
 
 #: Routes gated by the admin wallet identity (``get_authenticated_address``).
-#: The dispute arbitrator grants additionally carry an owner signature that
-#: the contract verifies on-chain.
 _ADMIN_AUTH_ROUTES = frozenset(
     {
-        "POST /rpc/disputes/arbitrators/authorize",
-        "POST /rpc/disputes/arbitrators/revoke",
         "POST /rpc/mining/start",
         "POST /rpc/mining/stop",
     }

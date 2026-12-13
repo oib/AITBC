@@ -197,7 +197,6 @@ class TestSignedBody:
         assert recording_client.instances == []
 
     def test_unknown_wallet_aborts(self, runner, monkeypatch):
-        monkeypatch.setattr(dispute_mod, "find_wallet_file", lambda name: None)
         result = _invoke_write(
             runner,
             [

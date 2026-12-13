@@ -33,7 +33,7 @@ def _call(authorized: bool):
 
 @pytest.fixture
 def authed(monkeypatch):
-    monkeypatch.setattr(disputes, "get_authenticated_address", lambda *a, **kw: OWNER)
+    monkeypatch.setattr(disputes, "get_signed_dispute_address", lambda *a, **kw: OWNER)
 
 
 def test_authorized_false_is_refused(authed, monkeypatch):

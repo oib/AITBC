@@ -13,9 +13,10 @@ RPC request in this repo uses (``verify_request_signature`` /
 
 ``X-Wallet-Address`` survives only as the claimed-identity hint the signature
 is verified against; the env flag no longer authorizes anything on these
-routes. ``TRUST_X_WALLET_ADDRESS`` still gates the *other* routes that share
-``get_authenticated_address`` (mining bookkeeping, arbitrator authorize /
-revoke — the latter additionally verify an owner signature on-chain).
+routes — including arbitrator authorize/revoke (#4632), which additionally
+verify an owner signature on-chain. ``TRUST_X_WALLET_ADDRESS`` still gates
+the *other* routes that share ``get_authenticated_address`` (mining
+bookkeeping).
 
 This module is the single place both sides build the signed dict, so the
 CLI and the node cannot drift on the field set. The server adds the replay
@@ -36,6 +37,8 @@ ACTION_FILE = "rpc/disputes/file"
 ACTION_EVIDENCE = "rpc/disputes/evidence"
 ACTION_VERIFY_EVIDENCE = "rpc/disputes/verify-evidence"
 ACTION_VOTE = "rpc/disputes/vote"
+ACTION_AUTHORIZE_ARBITRATOR = "rpc/disputes/arbitrators/authorize"
+ACTION_REVOKE_ARBITRATOR = "rpc/disputes/arbitrators/revoke"
 
 #: Request-body fields carrying the proof. Everything else in the body is
 #: business payload and is covered by the signature.

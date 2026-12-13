@@ -55,11 +55,14 @@ def aitbc_dispute_arbitrator_authorize(
     arbitrator_address: Annotated[str, Field(description="Positional argument: arbitrator_address")],
     revoke: Annotated[bool | None, Field(description="Revoke authorization instead of granting it.")] = None,
     owner_signature: Annotated[
-        str | None, Field(description="Owner signature authorising the change; required by nodes that enforce it.")
+        str | None, Field(description="Owner signature authorising the change; signed from --wallet when omitted.")
     ] = None,
     node_url: Annotated[str | None, Field(description="Blockchain node RPC URL")] = None,
     wallet_name: Annotated[
         str | None, Field(description="Wallet name whose key signs this write (sends X-Wallet-Address + signature, #3052).")
+    ] = None,
+    password_file: Annotated[
+        str | None, Field(description="Path to a file containing only the wallet password (mode 0600, owned by you)")
     ] = None,
     format: Annotated[Literal["table", "json"] | None, Field(description="Output format")] = None,
     role: Annotated[NodeRole | None, Field(description="Node role to query.")] = None,
@@ -68,11 +71,17 @@ def aitbc_dispute_arbitrator_authorize(
     dry_run: Annotated[bool, Field(description="Show the command without executing it.")] = True,
     confirm: Annotated[bool, Field(description="Confirm the action.")] = False,
 ) -> str:
-    """Grant or revoke arbitrator rights for an address (admin only)."""
+    """Grant or revoke arbitrator rights for an address (owner only)."""
     options: dict[str, Any] = _collect_options(
         locals(),
         flags={"revoke": "revoke"},
-        values={"owner_signature": "signature", "node_url": "node-url", "wallet_name": "wallet", "format": "format"},
+        values={
+            "owner_signature": "signature",
+            "node_url": "node-url",
+            "wallet_name": "wallet",
+            "password_file": "password-file",
+            "format": "format",
+        },
     )
     args = [arbitrator_address] if arbitrator_address is not None else []
     target = _host_for_role(role, host)
