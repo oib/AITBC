@@ -1308,6 +1308,7 @@ class _ProposalGatesMixin(_PoaBaseMixin):
         reservation_round: int | None = None,
         reservation_attempt: int = 0,
         block_version: int = 0,
+        mempool_hashes_out: set[str],
     ) -> tuple[list[Any], dict[str, Account], dict[str, int], set[str], list[Any]]:
         """Drain the mempool and batch-fetch the state the tx loop needs.
 
@@ -1319,6 +1320,12 @@ class _ProposalGatesMixin(_PoaBaseMixin):
         and the set of tx_hashes this attempt reserved (empty unless
         ``mempool_reservation_enabled`` and the database backend is active —
         #1300 P2-v2.4/S3).
+
+        ``mempool_hashes_out`` is populated with the tx_hashes that came from
+        the mempool drain/peek — i.e. the subset an abort path may requeue.
+        Pre-registered DB rows are excluded: they are re-collected every
+        round and re-adding their synthetic content would inject an unsigned
+        duplicate that fails the v9 bridge-lock gate (#4607).
         """
         from ..mempool import PendingTransaction as MempoolPendingTx
 
@@ -1335,6 +1342,7 @@ class _ProposalGatesMixin(_PoaBaseMixin):
             reservation_round=reservation_round,
             reservation_attempt=reservation_attempt,
         )
+        mempool_hashes_out.update(tx.tx_hash for tx in pending_txs)
         self._logger.info("[PROPOSE] drained %s txs from mempool, chain=%s", len(pending_txs), self._config.chain_id)
         # Include transactions that were pre-registered in the DB (e.g. bridge releases)
         # but not yet assigned to a block. #3885: bound the drain — hydrate at

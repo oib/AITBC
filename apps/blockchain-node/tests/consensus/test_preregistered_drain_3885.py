@@ -88,7 +88,7 @@ def _seed_preregistered(session: Session, count: int, *, start: int = 0) -> list
 
 
 def _collect(proposer: PoAProposer, session: Session):
-    return proposer._collect_proposal_txs(session, _EmptyMempool(), block_version=0)
+    return proposer._collect_proposal_txs(session, _EmptyMempool(), block_version=0, mempool_hashes_out=set())
 
 
 def test_preregistered_drain_capped_and_oldest_first(tmp_path):

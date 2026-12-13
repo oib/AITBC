@@ -375,6 +375,46 @@ class _ProposalReleaseLedger:
         self.release_hashes(self._reserved - self._released, reason)
 
 
+def _requeue_unsealed_txs(
+    mempool: Any,
+    chain_id: str,
+    pending_txs: Iterable[Any],
+    rejected_txs: Iterable[tuple[Any, str]],
+    mempool_hashes: set[str],
+    logger: Any,
+) -> int:
+    """Return drained-but-unsealed mempool txs to the pool after an abort.
+
+    ``drain`` deletes rows at selection time, so every non-sealing proposal
+    exit must account for them: apply/gate rejects get terminal ``rejected``
+    rows, and the rest go back to the pool — otherwise a tx (e.g. a
+    wallet-signed bridge lock) vanishes with no sealed or rejected record
+    while its off-chain state stays pending forever (#4607). Only hashes in
+    ``mempool_hashes`` are eligible: pre-registered DB rows are re-collected
+    every round, and re-adding their synthetic content would inject an
+    unsigned duplicate that fails the v9 bridge-lock gate. ``mempool.add``
+    re-runs admission (sealed check, nonce slot, conflicts), so a tx that
+    sealed or was outbid while drained is refused rather than duplicated.
+    """
+    rejected_hashes = {tx.tx_hash for tx, _ in rejected_txs}
+    requeued = 0
+    for tx in pending_txs:
+        tx_hash = getattr(tx, "tx_hash", None)
+        if not tx_hash or tx_hash not in mempool_hashes or tx_hash in rejected_hashes:
+            continue
+        content = getattr(tx, "content", None)
+        if not isinstance(content, dict):
+            continue
+        try:
+            mempool.add(content, chain_id=chain_id, tx_hash=tx_hash)
+            requeued += 1
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("[PROPOSE] failed to requeue unsealed tx %s on %s: %s", tx_hash, chain_id, exc)
+    if requeued:
+        logger.info("[PROPOSE] requeued %s unsealed txs on %s after proposal abort", requeued, chain_id)
+    return requeued
+
+
 def _active_consensus_domain(height: int | None, domain: str) -> str | None:
     """#1298: return ``domain`` when the block height is at/above the armed
     domain-separation activation height, else None (legacy preimage)."""
@@ -845,6 +885,11 @@ class _PoaBaseMixin:
             self._propose_phase = "collect_txs"
             _t2 = time.time()
             reservation_owner = self._reservation_owner_for(proposer)
+            # #4607: drain deletes mempool rows at selection time, so abort
+            # paths below must know which drained txs actually came from the
+            # pool (pre-registered DB rows are re-collected every round and
+            # must NOT be re-added — their synthetic content is unsigned).
+            mempool_hashes: set[str] = set()
             pending_txs, account_map, existing_tx_map, reserved_hashes, stale_nonce_txs = self._collect_proposal_txs(
                 session,
                 mempool,
@@ -853,6 +898,7 @@ class _PoaBaseMixin:
                 reservation_height=next_height,
                 reservation_round=round_number,
                 block_version=get_block_version_for_height(next_height),
+                mempool_hashes_out=mempool_hashes,
             )
             # #1300 §3 release map: every exit below accounts for the hashes
             # this attempt reserved; the finally is the BaseException safety
@@ -861,23 +907,26 @@ class _PoaBaseMixin:
             ledger = _ProposalReleaseLedger(
                 mempool, self._config.chain_id, reserved_hashes, existing_tx_map, reservation_owner
             )
+            # DRAIN-SKIP-SILENT-1 (#669) / #2414: every drained tx the apply
+            # path refuses is collected here and written back as
+            # status='rejected' so the submitter's hash query surfaces a
+            # terminal outcome instead of the record vanishing with the
+            # mempool entry. Nonce-stale drains are terminally dead — record
+            # them alongside apply-rejected txs so they get a ``rejected``
+            # row, a block_metadata entry for follower eviction, and mempool
+            # release on every exit path.
+            rejected_txs: list[tuple[Any, str]] = [(tx, "nonce_below_confirmed") for tx in stale_nonce_txs]
             try:
                 resolved_tx = await self._resolve_post_collect_proposal(
                     head, next_height, timestamp, proposer, round_number, retry_cand, pending_txs
                 )
                 if resolved_tx is None:
                     ledger.release_hashes((tx.tx_hash for tx in pending_txs), "post_collect_abort")
+                    _requeue_unsealed_txs(
+                        mempool, self._config.chain_id, pending_txs, rejected_txs, mempool_hashes, self._logger
+                    )
                     return False
                 timestamp, proposer, round_number = resolved_tx
-                # DRAIN-SKIP-SILENT-1 (#669): every drained tx the apply path
-                # refuses is collected here and written back as status='rejected'
-                # so the submitter's hash query surfaces a terminal outcome instead
-                # of the record vanishing with the mempool entry.
-                # #2414: nonce-stale drains are terminally dead — record them
-                # alongside apply-rejected txs so they get a ``rejected`` row,
-                # a block_metadata entry for follower eviction, and mempool
-                # release on every exit path.
-                rejected_txs: list[tuple[Any, str]] = [(tx, "nonce_below_confirmed") for tx in stale_nonce_txs]
                 # #2193 F2: pre-apply copies for the post-gates re-apply (None = flag off).
                 release_plan = self._gate_release_plan(pending_txs, account_map, existing_tx_map)
                 processed_txs, changed_addresses, ok = self._process_proposal_txs(
@@ -891,12 +940,18 @@ class _PoaBaseMixin:
                     ledger.release_hashes((tx.tx_hash for tx, _ in rejected_txs), "apply_rejected")
                     ledger.release_hashes((tx.tx_hash for tx in pending_txs), "apply_abort")
                     self._evict_mempool_txs(mempool, [tx for tx, _ in rejected_txs])
+                    _requeue_unsealed_txs(
+                        mempool, self._config.chain_id, pending_txs, rejected_txs, mempool_hashes, self._logger
+                    )
                     return False
                 if self._reject_if_all_invalid(session, pending_txs, processed_txs):
                     self._persist_rejected_txs(session, rejected_txs, next_height, timestamp, commit=True)
                     ledger.release_hashes((tx.tx_hash for tx, _ in rejected_txs), "apply_rejected")
                     ledger.release_hashes((tx.tx_hash for tx in pending_txs), "all_invalid_abort")
                     self._evict_mempool_txs(mempool, [tx for tx, _ in rejected_txs])
+                    _requeue_unsealed_txs(
+                        mempool, self._config.chain_id, pending_txs, rejected_txs, mempool_hashes, self._logger
+                    )
                     return False
                 # Success path: the rows join the proposal's own transaction and
                 # commit (or roll back) with the block.
@@ -963,6 +1018,9 @@ class _PoaBaseMixin:
                     ledger.release_hashes((tx.tx_hash for tx, _ in rejected_txs), "apply_rejected")
                     ledger.release_hashes((tx.tx_hash for tx in pending_txs), "gate_abort")
                     self._evict_mempool_txs(mempool, [tx for tx, _ in rejected_txs])
+                    _requeue_unsealed_txs(
+                        mempool, self._config.chain_id, pending_txs, rejected_txs, mempool_hashes, self._logger
+                    )
                     return False
                 self._logger.debug("[PROPOSE:%s] phase=consensus_gates done %.3fs", chain, time.time() - _t4)
                 # #1281: the sealed block carries its unlock justification so

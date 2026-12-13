@@ -477,6 +477,10 @@ class TestAdmissionCoverage:
             "rpc/staking.py": (1, "GOVERNANCE_EXECUTE; internally signed, aitbc_msg unreachable"),
             "cross_chain/bridge_transfer_intake.py": (1, "credit types; verified issuance only"),
             "cross_chain/bridge_transfer_confirm.py": (2, "credit types; verified issuance only"),
+            # #4607: proposal-abort requeue of drained txs — the content was
+            # already admitted once, and add() re-runs the full admission
+            # checks (fee, size, sealed, nonce slot, conflicts) regardless.
+            "consensus/poa.py": (1, "internal abort requeue; add() re-runs admission"),
         }
         assert site_counts == {k: v[0] for k, v in expected.items()}, (
             "mempool.add call-site set changed — classify the new path "
