@@ -474,6 +474,7 @@ Regenerate with `scripts/docs/gen_cli_command_docs.py`.
 
 ## `market`
 
+- [`aitbc market admin miners`](market-admin-miners.md) — List coordinator-registered miners (``Miner.id`` rows).
 - [`aitbc market admin prune-orphan-payments`](market-admin-prune-orphan-payments.md) — Mark displaced ``job_payments`` siblings terminal (not ``job.payment_id``).
 - [`aitbc market cancel`](market-cancel.md) — Cancel an active market job and request a refund.
 - [`aitbc market download`](market-download.md) — Download IPFS content by market job, access token, or free CID.

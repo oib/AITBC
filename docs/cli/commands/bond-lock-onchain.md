@@ -2,7 +2,7 @@
 
 # `aitbc bond lock-onchain`
 
-Submit the on-chain BOND_LOCK escrow transaction for a provider bond. ``bond create``/``top-up`` record the bond coordinator-side but require a prior chain-verified ``BOND_LOCK``; this command is that missing leg. The tx pays ``--escrow-address`` (the node's ``BOND_ESCROW_ADDRESS``) with payload ``{bond_id, provider, lock_days}`` where ``provider`` is the signing wallet's own address — the chain refuses any other signer.
+Submit the on-chain BOND_LOCK escrow transaction for a provider bond. ``bond create``/``top-up`` record the bond coordinator-side but require a prior chain-verified ``BOND_LOCK``; this command is that missing leg. The tx pays ``--escrow-address`` (the node's ``BOND_ESCROW_ADDRESS``, read from ``/rpc/bond/addresses`` when the flag is omitted) with payload ``{bond_id, provider, lock_days}`` where ``provider`` is the signing wallet's own address — the chain refuses any other signer.
 
 ## Usage
 
@@ -15,7 +15,7 @@ aitbc bond lock-onchain [OPTIONS]
 | Option | Type | Default | Required | Description |
 |---|---|---|---|---|
 | `--bond-id` | text | — | yes | Bond identifier recorded in the BOND_LOCK payload |
-| `--escrow-address` | text | — | yes | Node BOND_ESCROW_ADDRESS — chain env config, not exposed via RPC |
+| `--escrow-address` | text | — | no | Node BOND_ESCROW_ADDRESS — resolved from /rpc/bond/addresses when omitted |
 | `--amount` | decimal | — | yes | AIT amount to lock into the bond escrow |
 | `--lock-days` | integer | `30` | no | Lock duration in days (1-3650) |
 | `--wallet` | text | — | yes | Provider wallet — payload.provider must equal the signer |
@@ -28,9 +28,9 @@ aitbc bond lock-onchain [OPTIONS]
 ## Examples
 
 ```bash
-aitbc bond lock-onchain --bond-id <bond_id> --escrow-address <escrow_address> --amount <amount> --wallet <wallet_name>
+aitbc bond lock-onchain --bond-id <bond_id> --amount <amount> --wallet <wallet_name>
 RPC_URL=http://127.0.0.1:8202/rpc
-aitbc bond lock-onchain --bond-id <bond_id> --escrow-address <escrow_address> --amount <amount> --wallet <wallet_name> --rpc-url "$RPC_URL"
+aitbc bond lock-onchain --bond-id <bond_id> --amount <amount> --wallet <wallet_name> --rpc-url "$RPC_URL"
 ```
 
 ## Related

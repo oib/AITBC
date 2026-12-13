@@ -64,6 +64,7 @@ association is keyword-based best-effort; `—` means unmatched.
 | `aitbc blockchain sync-status` | `/rpc/head` | `get_head_route` (core.py) | —
 | `aitbc blockchain sync-status` | `/rpc/network-info` | `get_network_info_route` (core.py) | —
 | `aitbc bond lock-onchain` | `/rpc/account/{sender_address}` | `get_account_route` (core.py) | —
+| `aitbc bond lock-onchain` | `/rpc/bond/addresses` | `get_bond_addresses_route` (bond.py) | —
 | `aitbc bond lock-onchain` | `/rpc/proposer` | `get_proposer_route` (core.py) | —
 | `aitbc bond lock-onchain` | `/rpc/transaction` | `submit_transaction_route` (core.py) | —
 | `aitbc bounty deploy` | `/rpc/bounty/deploy` | `deploy_bounty_route` (bounty.py) | —

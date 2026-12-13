@@ -732,7 +732,9 @@ def register_miner() -> str | None:
         client = AITBCHTTPClient(base_url=COORDINATOR_URL, headers=headers, timeout=10)
         response = client.post("/v1/miners/register", json=register_data)
         if response:
-            logger.info("Successfully registered miner: %s", response)
+            # #4625: bond/provider flows key on the registered Miner.id — the
+            # log line must name it, not just the session token.
+            logger.info("Successfully registered miner %s: %s", MINER_ID, response)
             token: str | None = response.get("session_token")
             if not token:
                 logger.error("Registration succeeded but no session_token returned by coordinator")

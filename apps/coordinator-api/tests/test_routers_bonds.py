@@ -112,6 +112,25 @@ class TestBondAuth:
             resp = client.get(f"{BASE}/providers/p1/eligibility", headers=_headers("u", role))
             assert resp.status_code == 200, role
 
+    def test_denied_detail_names_owner_wallet(self, client: TestClient) -> None:
+        """#4625: the 403 must say who owns the provider, not just 'not the provider owner'."""
+        resp = client.post(f"{BASE}/providers/p1/bonds/challenge", headers=_headers("mallory"))
+        assert resp.status_code == 403
+        detail = resp.json()["detail"]
+        assert "p1" in detail
+        assert PROVIDER_WALLET.lower() in detail.lower()
+        assert "auth login" in detail
+
+    def test_denied_detail_unknown_miner(self, client: TestClient) -> None:
+        resp = client.post(f"{BASE}/providers/ghost-miner/bonds/challenge", headers=_headers("mallory"))
+        assert resp.status_code == 403
+        assert "no miner registered" in resp.json()["detail"]
+
+    def test_denied_detail_miner_without_wallet(self, client: TestClient) -> None:
+        resp = client.post(f"{BASE}/providers/nowallet/bonds/challenge", headers=_headers("mallory"))
+        assert resp.status_code == 403
+        assert "no registered wallet" in resp.json()["detail"]
+
 
 class TestBondLifecycle:
     def test_create_below_floor_pending(self, client: TestClient, _chain_bonds) -> None:

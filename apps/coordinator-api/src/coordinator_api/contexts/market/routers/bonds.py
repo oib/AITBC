@@ -18,7 +18,7 @@ from aitbc.rate_limiting import rate_limit
 from aitbc.utils.units import units_to_ait
 from ....auth import AdminDep, require_auth
 from ....storage import get_session
-from ....utils.ownership import caller_identities, is_admin
+from ....utils.ownership import caller_identities, is_admin, provider_denied_detail
 from ...blockchain.services.blockchain import BlockchainService
 from ..domain.provider_bond import (
     ProviderBond,
@@ -111,7 +111,9 @@ def _provider_accessible(session: Session, user: dict[str, Any], provider_id: st
 
 def _require_provider_access(session: Session, user: dict[str, Any], provider_id: str) -> None:
     if not _provider_accessible(session, user, provider_id):
-        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="not the provider owner")
+        # #4625: name the expected owner — "not the provider owner" left
+        # operators guessing which id/credential the route wanted.
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=provider_denied_detail(session, provider_id))
 
 
 def _bond_for_rebind(session: Session, provider_id: str, bond_id: str) -> ProviderBond | None:

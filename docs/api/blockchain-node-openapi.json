@@ -7083,6 +7083,40 @@
         }
       }
     },
+    "/rpc/bond/addresses": {
+      "get": {
+        "tags": [
+          "rpc",
+          "bond"
+        ],
+        "summary": "Get bond escrow and burn addresses",
+        "operationId": "get_bond_addresses_route_rpc_bond_addresses_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "type": "object",
+                  "title": "Response Get Bond Addresses Route Rpc Bond Addresses Get"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Bond module not available",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/rpc/bond/{bond_id}": {
       "get": {
         "tags": [
@@ -19912,6 +19946,40 @@
           },
           "404": {
             "description": "Stake {body.stake_id} not found for address {body.address} / Account {body.address} not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/bond/addresses": {
+      "get": {
+        "tags": [
+          "v1",
+          "bond"
+        ],
+        "summary": "Get bond escrow and burn addresses",
+        "operationId": "get_bond_addresses_route_v1_bond_addresses_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "type": "object",
+                  "title": "Response Get Bond Addresses Route V1 Bond Addresses Get"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Bond module not available",
             "content": {
               "application/json": {
                 "schema": {

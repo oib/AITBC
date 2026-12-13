@@ -29,7 +29,9 @@ from sqlalchemy.orm import Session
 from sqlmodel import func, select
 
 from ..contexts.agent_identity.domain.agent_identity import AgentIdentity
+from ..contexts.infrastructure.domain.miner import Miner
 from ..contexts.infrastructure.domain.user import Wallet
+from ..contexts.payments.provider_binding import miner_wallet_address
 
 
 def is_admin(user: dict[str, Any]) -> bool:
@@ -111,6 +113,34 @@ def agent_access_granted(session: Session, user: dict[str, Any], agent_id: str) 
     if agent and agent == agent_id:
         return True
     return bool(agent_owner_addresses(session, agent_id) & caller_wallets(session, user))
+
+
+def provider_denied_detail(session: Session, provider_id: str) -> str:
+    """403 detail naming why a provider-scoped call failed (#4625).
+
+    Distinguishes "no such miner" from "miner has no registered wallet"
+    from "owned by a different wallet", and points at the two ways in:
+    authenticate as the provider's registered wallet (wallet login puts it
+    in ``caller_identities``) or use an admin JWT. ``provider_id`` is a
+    ``Miner.id`` — never the payout wallet or node id.
+    """
+    miner = session.get(Miner, provider_id)
+    if miner is None:
+        return (
+            f"no miner registered with id '{provider_id}' — provider_id is the "
+            "coordinator Miner.id (see `aitbc market admin miners` or the miner "
+            "registration log), not a wallet or node id"
+        )
+    wallet = miner_wallet_address(miner)
+    if not wallet:
+        return (
+            f"miner '{provider_id}' has no registered wallet address — only an admin "
+            "JWT or a principal whose id equals the miner id can act on its bonds"
+        )
+    return (
+        f"provider '{provider_id}' is owned by wallet {wallet} — authenticate with "
+        "that wallet (`aitbc auth login --wallet <provider-wallet>`) or an admin JWT"
+    )
 
 
 def agent_denied_detail(session: Session, agent_id: str) -> str:

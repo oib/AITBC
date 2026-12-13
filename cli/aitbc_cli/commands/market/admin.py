@@ -98,6 +98,46 @@ def market_admin():
     """Coordinator admin operations for market payment hygiene."""
 
 
+@market_admin.command("miners")
+@click.option("--format", "output_format", type=click.Choice(["table", "json"]), default=None, help="Output format")
+@click.pass_context
+def list_coordinator_miners(ctx, output_format: str | None):
+    """List coordinator-registered miners (``Miner.id`` rows).
+
+    ``provider_id`` for ``aitbc bond``/eligibility flows is this ``miner_id``
+    field — not the payout wallet or node id (#4625). Requires an admin JWT.
+    """
+    client = _admin_client(ctx)
+    try:
+        result = client.get("/v1/admin/miners")
+    except ExpiredAdminToken as exc:
+        abort(ctx, str(exc))
+        raise click.Abort() from exc
+    except Exception as exc:
+        if is_unauthorized(exc):
+            error(_admin_login_hint())
+        else:
+            error(f"miner list failed: {http_error_detail(exc) or exc}")
+        raise click.Abort() from exc
+    finally:
+        client.close()
+
+    fmt = output_format or (ctx.obj.get("output_format", "table") if ctx.obj else "table")
+    rows = [
+        {
+            "miner_id": m.get("miner_id"),
+            "status": m.get("status"),
+            "region": m.get("region"),
+            "inflight": m.get("inflight"),
+            "concurrency": m.get("concurrency"),
+            "jobs_completed": m.get("jobs_completed"),
+            "last_heartbeat": m.get("last_heartbeat"),
+        }
+        for m in (result or {}).get("items", [])
+    ]
+    output(rows, fmt, title="Coordinator Miners")
+
+
 @market_admin.command("prune-orphan-payments")
 @click.option("--job-id", "job_ids", multiple=True, help="Job id to inspect (repeatable).")
 @click.option("--all", "scan_all", is_flag=True, help="Scan jobs with multiple payment rows (bounded).")

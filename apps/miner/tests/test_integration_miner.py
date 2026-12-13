@@ -64,6 +64,23 @@ def test_register_miner_success(mock_build, mock_http):
 
 @pytest.mark.integration
 @patch("production_miner.build_gpu_capabilities")
+def test_register_miner_log_names_miner_id(mock_build, mock_http, caplog):
+    """#4625: the registration log must print the Miner.id — bond/provider
+    flows key on it and operators previously had to scrape the session
+    token response for nothing."""
+    import logging
+
+    mock_build.return_value = {"gpus": [{"name": "RTX 4090"}]}
+
+    with caplog.at_level(logging.INFO, logger="production_miner"):
+        with mock_http(post={"session_token": "tok", "miner_id": production_miner.MINER_ID}):
+            production_miner.register_miner()
+
+    assert any(production_miner.MINER_ID in rec.getMessage() for rec in caplog.records)
+
+
+@pytest.mark.integration
+@patch("production_miner.build_gpu_capabilities")
 def test_register_miner_without_session_token_is_a_failure(mock_build, mock_http):
     """Registration that returns 200 and no token is not a success.
 
