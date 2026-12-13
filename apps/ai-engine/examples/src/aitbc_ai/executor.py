@@ -18,6 +18,7 @@ from sqlalchemy import select, update
 from sqlmodel import SQLModel
 
 from aitbc.aitbc_logging import get_logger
+from aitbc.database.readiness import wait_for_database_ready_async
 
 from .domain.jobs import Job, JobReceipt, JobState
 from .storage import AsyncSessionLocal, engine, get_session
@@ -177,6 +178,8 @@ async def run_executor_loop(stop: asyncio.Event) -> None:
 
 
 async def ensure_schema() -> None:
+    # #4615: postgresql@<cluster> reports active before accepting connections.
+    await wait_for_database_ready_async(engine, service="ai-engine")
     async with engine.begin() as conn:
         await conn.run_sync(SQLModel.metadata.create_all)
 

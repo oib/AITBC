@@ -5,6 +5,7 @@ from fastapi import FastAPI
 from sqlalchemy.exc import SQLAlchemyError
 
 from aitbc.aitbc_logging import configure_logging, get_logger
+from aitbc.database.readiness import wait_for_database_ready_async
 from aitbc.middleware import RequestValidationMiddleware, register_request_validation_error_handler
 from aitbc.rate_limiting import RateLimitMiddleware, client_ip_for_rate_limit
 
@@ -44,6 +45,8 @@ async def lifespan(_: FastAPI) -> AsyncIterator[None]:
     from sqlalchemy import text
 
     engine = get_engine()
+    # #4615: postgresql@<cluster> reports active before accepting connections.
+    await wait_for_database_ready_async(engine, service="pool-hub")
     async with engine.begin() as conn:
         # Enable citext extension if available (optional, ignore errors)
         try:

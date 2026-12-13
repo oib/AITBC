@@ -11,6 +11,10 @@ Wants=postgresql.service aitbc-blockchain-rpc.service
 Type=simple
 User=aitbc
 Group=aitbc
+# #4615: ExecStartPre alembic now waits for Postgres readiness (up to
+# AITBC_DB_READY_TIMEOUT, default 300s); the 90s default would kill the wait
+# mid-recovery and churn restarts.
+TimeoutStartSec=600
 WorkingDirectory=/opt/aitbc/apps/edge
 Environment="PATH=/opt/aitbc/venv/bin"
 Environment="PYTHONPATH=/opt/aitbc/packages/py/aitbc-core/src:/opt/aitbc/apps/edge/src:/opt/aitbc"

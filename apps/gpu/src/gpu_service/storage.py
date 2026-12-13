@@ -15,6 +15,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from aitbc.aitbc_logging import get_logger
 from aitbc.constants import DATA_DIR
 from aitbc.database.pooling import create_async_pooled_engine
+from aitbc.database.readiness import wait_for_database_ready_async
 from aitbc.database.target import resolve_service_database_url
 
 # Importing the models is what puts them on `gpu_metadata`; create_all builds nothing
@@ -113,6 +114,9 @@ async def init_db() -> None:
     migrations and only adds columns no revision covers; every gpu
     revision is column-guarded, so it cannot pre-empt one.
     """
+
+    # #4615: postgresql@<cluster> reports active before accepting connections.
+    await wait_for_database_ready_async(engine, service="gpu")
 
     async with engine.begin() as conn:
         await conn.run_sync(_ensure_all_columns_sync)

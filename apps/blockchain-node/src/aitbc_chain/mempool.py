@@ -44,6 +44,8 @@ from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.dialects.postgresql import DOUBLE_PRECISION as DOUBLE_PRECISION
 from sqlmodel import Field as Field, Session, create_engine, select, text
 
+from aitbc.database.readiness import wait_for_database_ready
+
 from .metadata import ChainBase as ChainBase
 from .mempool_common import (
     MempoolEntry as MempoolEntry,
@@ -501,6 +503,10 @@ class DatabaseMempool(_DbAdmissionMixin, _DbReservationMixin):
         self._install_sqlite_pragmas()
         with DatabaseMempool._db_locks_guard:
             self._lock = DatabaseMempool._db_locks.setdefault(db_url, RLock())
+        # #4615: postgresql@<cluster> reports active before accepting
+        # connections — probe instead of crashing on the first _init_table
+        # connect. No-op for sqlite/memory URLs.
+        wait_for_database_ready(self._engine, service="mempool")
         self._init_table()
 
     def _install_sqlite_pragmas(self) -> None:

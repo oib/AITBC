@@ -79,6 +79,11 @@ async def run_migrations_online() -> None:
     safe_dsn = make_url(_get_postgres_dsn()).render_as_string(hide_password=True)
     print(f"alembic: target database -> {safe_dsn}", file=sys.stderr)
     connectable = create_async_engine(_get_postgres_dsn(), pool_pre_ping=True)
+    # #4615: postgresql@<cluster> reports active before accepting connections —
+    # wait for readiness instead of failing the migration on the first connect.
+    from aitbc.database.readiness import wait_for_database_ready_async
+
+    await wait_for_database_ready_async(connectable, service="pool-hub")
     async with connectable.connect() as connection:
         await connection.run_sync(do_run_migrations)
     await connectable.dispose()
