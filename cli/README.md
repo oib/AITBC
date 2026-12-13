@@ -80,7 +80,7 @@ aitbc --help
 | `update` | Pull the latest code and run scripts/deployment/update.sh. |  |
 | `version` | Show version information |  |
 | `wallet` | Manage your wallets and transactions | `address`, `backup`, `balance`, `bridge`, `create`, `delete`, `earn`, `eth-balance`, `eth-send`, `export`, `import-wallet`, `info`, `inspect`, `liquidity-claim`, `liquidity-stake`, `liquidity-unstake`, `list`, `multisig-create`, `multisig-propose`, `multisig-sign`, `request-payment`, `restore`, `rewards`, `send`, `spend`, `stake`, `staking-info`, `stats`, `switch`, `transactions`, `unstake` |
-| `workflow` | Workflow management commands | `list`, `run`, `status`, `stop` |
+| `workflow` | Workflow management commands | `create`, `list`, `run`, `status`, `stop` |
 | `zk` | Zero-knowledge proof commands. | `circuits`, `health`, `verify` |
 | `http` | Generic HTTP client for local AITBC services | `call` |
 | `service` | Manage AITBC systemd services | `harden` |
