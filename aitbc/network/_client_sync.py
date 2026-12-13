@@ -226,7 +226,44 @@ class AITBCHTTPClient:
             Decoded JSON object
 
         Raises:
-            TypeError: If the endpoint returned a JSON array
+            TypeError: If the endpoint returned a JSON array -- use
+                post_json() for those
+            AmbiguousRequestError: a post-send failure occurred and no
+                idempotency key was given — the write may have committed
+            NetworkError: If request fails
+            CircuitBreakerOpenError: If circuit breaker is open
+            RateLimitError: If rate limit is exceeded
+        """
+        return expect_object(
+            self.post_json(endpoint, data=data, json=json, headers=headers, idempotency_key=idempotency_key),
+            self._build_url(endpoint),
+        )
+
+    def post_json(
+        self,
+        endpoint: str,
+        data: dict[str, Any] | None = None,
+        json: dict[str, Any] | list[Any] | None = None,
+        headers: dict[str, str] | None = None,
+        idempotency_key: str | None = None,
+    ) -> JSONResponse:
+        """
+        Perform POST request.
+
+        Args:
+            endpoint: API endpoint
+            data: Form data
+            json: JSON data
+            headers: Additional headers
+            idempotency_key: sent as the Idempotency-Key header; when set,
+                ambiguous post-send failures are retried on the assumption
+                the upstream deduplicates by key
+
+        Returns:
+            Decoded JSON body: an object, or an array for the endpoints that
+            return one. The caller must check the shape.
+
+        Raises:
             AmbiguousRequestError: a post-send failure occurred and no
                 idempotency key was given — the write may have committed
             NetworkError: If request fails
@@ -257,7 +294,7 @@ class AITBCHTTPClient:
             if self.enable_logging:
                 elapsed = (datetime.now(UTC) - start_time).total_seconds()
                 self.logger.info("POST %s succeeded in %ss", url, elapsed)
-            return expect_object(result, url)
+            return result
         except (RateLimitError, CircuitBreakerOpenError):
             raise
         except AmbiguousRequestError as e:

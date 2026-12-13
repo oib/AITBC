@@ -266,6 +266,24 @@ class TestHTTPMethods:
                 with pytest.raises(NetworkError):
                     client.post("/test", json={"name": "x"})
 
+    def test_post_json_returns_array_body(self):
+        # #4620: endpoints that answer a bare JSON array need the union-
+        # returning variant, mirroring get()/get_json().
+        client = AITBCHTTPClient(base_url="https://api.example.com")
+        mock_resp = MagicMock()
+        mock_resp.json.return_value = [{"id": 1}, {"id": 2}]
+        with patch.object(client.session, "post", return_value=mock_resp):
+            result = client.post_json("/test", json={})
+        assert result == [{"id": 1}, {"id": 2}]
+
+    def test_post_still_rejects_array_body(self):
+        client = AITBCHTTPClient(base_url="https://api.example.com")
+        mock_resp = MagicMock()
+        mock_resp.json.return_value = [{"id": 1}]
+        with patch.object(client.session, "post", return_value=mock_resp):
+            with pytest.raises(TypeError):
+                client.post("/test", json={})
+
     def test_put_success(self):
         client = AITBCHTTPClient(base_url="https://api.example.com")
         mock_resp = MagicMock()

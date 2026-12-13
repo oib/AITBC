@@ -15,12 +15,14 @@ Provides commands for inter-chain trading operations:
 These commands talk to the trading service REST API (port 8104).
 """
 
+import builtins
+
 import click
 import httpx
 
 from aitbc.exceptions import AITBCError
 
-from ..utils import output, resolve_output_format
+from ..utils import output, resolve_output_format, success
 from ..utils.http_client import AITBCHTTPClient, NetworkError, get_logger, retired_surface_message
 from ..utils.error_handling import CLIError, abort
 
@@ -368,7 +370,13 @@ def match_all(ctx, format):
     """Match all open inter-chain trades automatically."""
     try:
         client = _get_client()
-        result = client.post("/v1/trading/inter-chain/match-all")
+        # The endpoint returns a bare JSON array of match results;
+        # post() narrows via expect_object and raises TypeError (#4620).
+        result = client.post_json("/v1/trading/inter-chain/match-all")
+        # `list` is shadowed by this module's list command — use builtins.
+        if isinstance(result, builtins.list) and not result and resolve_output_format(ctx, format) != "json":
+            success("No pending trades matched.")
+            return
         output(result, resolve_output_format(ctx, format))
     except NetworkError as e:
         abort(None, f"Network error: {e}")
