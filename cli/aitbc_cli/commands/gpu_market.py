@@ -157,7 +157,7 @@ def unregister(ctx, gpu_id: str):
 
   aitbc gpu update --gpu-id gpu-1 --pricing '{"price_per_hour":10}'
 
-  aitbc gpu update --gpu-id gpu-1 --status active"""
+  aitbc gpu update --gpu-id gpu-1 --status offline"""
 )
 @click.option("--gpu-id", "gpu_id", required=True, help="The Gpu id.")
 @click.option("--pricing", help="Updated pricing model (JSON string)")
