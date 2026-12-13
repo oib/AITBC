@@ -1,14 +1,14 @@
 #!/usr/bin/env python3
 """Read-only exchange-book verifier (ETH-19 phase 3, C7).
 
-    venv/bin/python scripts/ops/exchange_verify.py --db /path/exchange.db
-    venv/bin/python scripts/ops/exchange_verify.py --db /path/exchange.db \
+    venv/bin/python scripts/exchange/exchange_verify.py --db /path/exchange.db
+    venv/bin/python scripts/exchange/exchange_verify.py --db /path/exchange.db \
         --bridge-db /var/lib/aitbc/data/bridge_deposits.db \
         --bridge-address 0xBridgeWallet... \
         --ait-rpc http://127.0.0.1:8202 --escrow-address 0xEscrow...
-    venv/bin/python scripts/ops/exchange_verify.py --db /path/exchange.db \
+    venv/bin/python scripts/exchange/exchange_verify.py --db /path/exchange.db \
         --bridge-db /var/lib/aitbc/data/bridge_deposits.db --settlement
-    venv/bin/python scripts/ops/exchange_verify.py --db ... --no-chain --json
+    venv/bin/python scripts/exchange/exchange_verify.py --db ... --no-chain --json
 
     On hub the AIT chain RPC for --ait-rpc is http://127.0.0.1:8202 (not
     8201 — that listener answers 401).

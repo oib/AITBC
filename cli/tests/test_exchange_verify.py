@@ -1,5 +1,5 @@
 """Tests for ``aitbc exchange verify`` (CLI-2) — the read-only wrapper
-around scripts/ops/exchange_verify.py.
+around scripts/exchange/exchange_verify.py.
 
 The wrapper execs the script with the CLI's own interpreter as an argv list
 (never a shell), validates --db/--bridge-db as absolute existing regular

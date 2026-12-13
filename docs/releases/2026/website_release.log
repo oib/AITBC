@@ -93,7 +93,7 @@ dashboards carrying a different set entirely).
 - `website/style.css`: `is-current` is a color-only state (border/text
   `var(--primary)`) — no padding, weight, or width change, so items never
   reflow. `flex-wrap: wrap` keeps the row tidy at phone width.
-- `scripts/ops/sync-website-menu.py` stamps the menu between
+- `scripts/website/sync-website-menu.py` stamps the menu between
   `<!-- aitbc-menu:start/end -->` markers (dashboards have their own
   `aitbc-dashboard-menu` pair), is idempotent, and has a `--check` mode
   that fails on drift. To change the menu, edit the `MENU` list in the

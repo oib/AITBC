@@ -34,8 +34,8 @@ divergence.
 
 Usage:
 
-    venv/bin/python scripts/ops/side-root-probe.py --db /path/to/chain.db
-    venv/bin/python scripts/ops/side-root-probe.py --db chain.db --json
+    venv/bin/python scripts/genesis/side-root-probe.py --db /path/to/chain.db
+    venv/bin/python scripts/genesis/side-root-probe.py --db chain.db --json
 
 Exit status: 0 = ran (digests are data, not a verdict), 2 = usage error /
 unreadable database. Cross-host comparison is done by the operator from the

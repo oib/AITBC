@@ -18,7 +18,7 @@ breadcrumb: Home > Scenarios > Secret-Form Coverage
 > password file") or `:153` ("No password on stdin") — always before
 > signing and before any write/POST. The inline `--password`/`--private-key`/
 > `--secret-key` forms stay excluded, as do the password-file/stdin forms
-> on leaves tagged `unplayable:` (`scripts/ops/option-coverage-exclusions.json`
+> on leaves tagged `unplayable:` (`scripts/dev/option-coverage-exclusions.json`
 > — dead flags, swallowed fallbacks, pre-guard writes).
 >
 > **Gate order (#2450):** every secret-bearing leaf now checks the wallet

@@ -290,7 +290,7 @@ server {
 
     # Self-serve bootstrap (V23-58 still applies to real env files):
     # bootstrap.env is a sanitized allowlist-rendered copy made by
-    # scripts/ops/render-bootstrap-env.sh — the node's real
+    # scripts/genesis/render-bootstrap-env.sh — the node's real
     # /etc/aitbc/blockchain.env carries PROPOSER_KEY/VALIDATOR_KEYS and must
     # never be aliased. genesis.json is public chain data; aliasing the live
     # file keeps it always current. Exact-match `=` blocks take precedence

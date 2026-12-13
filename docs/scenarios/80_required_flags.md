@@ -21,7 +21,7 @@ breadcrumb: Home > Scenarios > Required-Flag Coverage
 > **Option-coverage scenario (REQ-FLAGS-EDGEOPS-1, issue #545).** This
 > play exercises the last four **required** CLI options that the
 > option-level census
-> (`scripts/ops/option-coverage.py` over the SCENARIO-PLAY-1 census +
+> (`scripts/dev/option-coverage.py` over the SCENARIO-PLAY-1 census +
 > `plays*.json`) still reported as never exercised:
 >
 > - `aitbc operations agent message --message` and `--wallet`

@@ -9,7 +9,7 @@
 # template.
 #
 # Usage (on the hub, as root):
-#   bash /opt/aitbc/scripts/ops/render-bootstrap-env.sh
+#   bash /opt/aitbc/scripts/genesis/render-bootstrap-env.sh
 #
 # Re-run after rotating FOLLOWER_API_KEY or changing chain endpoints, then
 # `systemctl reload nginx` is not needed — the file is read per request.

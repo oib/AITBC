@@ -51,7 +51,7 @@ Output: a per-class table plus PASS/FAIL. Prints public addresses and
 amounts only. Exit status: 0 = PASS, 1 = FAIL or unreadable input,
 2 = usage error.
 
-    venv/bin/python scripts/ops/check-alloc-file.py \
+    venv/bin/python scripts/genesis/check-alloc-file.py \
         --allocations allocations.json --classes classes.json --require-classes
 """
 

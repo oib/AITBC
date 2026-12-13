@@ -696,11 +696,13 @@ def _abort_verify(message: str) -> NoReturn:
 
 
 def _verify_script_path() -> Path:
-    """Locate scripts/ops/exchange_verify.py relative to this CLI's repo checkout."""
-    repo_root = next((p for p in Path(__file__).resolve().parents if (p / "scripts/ops/exchange_verify.py").is_file()), None)
+    """Locate scripts/exchange/exchange_verify.py relative to this CLI's repo checkout."""
+    repo_root = next(
+        (p for p in Path(__file__).resolve().parents if (p / "scripts/exchange/exchange_verify.py").is_file()), None
+    )
     if repo_root is None:
         _abort_verify("exchange_verify.py not found relative to this CLI's repo checkout")
-    return repo_root / "scripts" / "ops" / "exchange_verify.py"
+    return repo_root / "scripts" / "exchange" / "exchange_verify.py"
 
 
 _VERIFY_DB_ALLOWED_PREFIX = "/var/lib/aitbc/"
@@ -788,7 +790,7 @@ def _verify_argv(db, bridge_db, rpc_url, ait_rpc, escrow_address, bridge_address
 @click.option("--json", "as_json", is_flag=True, help="Machine-readable output")
 @click.pass_context
 def verify(ctx, db, bridge_db, rpc_url, ait_rpc, escrow_address, bridge_address, settlement, as_json):
-    """Read-only exchange-book verifier (scripts/ops/exchange_verify.py).
+    """Read-only exchange-book verifier (scripts/exchange/exchange_verify.py).
 
     Re-derives the exchange DB's funding and settlement claims. Read-only by
     construction: DBs open ``mode=ro`` and ``--no-chain`` is passed unless an

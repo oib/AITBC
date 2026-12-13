@@ -60,7 +60,7 @@ The website provides machine-readable discovery endpoints for autonomous agents 
 | Endpoint | Description | Source |
 |----------|-------------|--------|
 | `/health` | Blockchain RPC health | `aitbc-blockchain-rpc.service` |
-| `/agent/bootstrap.env` | Sanitized public follower config | `/etc/aitbc/bootstrap.env` (rendered by `scripts/ops/render-bootstrap-env.sh`) |
+| `/agent/bootstrap.env` | Sanitized public follower config | `/etc/aitbc/bootstrap.env` (rendered by `scripts/genesis/render-bootstrap-env.sh`) |
 | `/agent/genesis.json` | Chain genesis block | `/var/lib/aitbc/data/<chain>/genesis.json` |
 | `/rpc/join` | Self-serve peer-key issuance (POST, node-bound) | `aitbc-blockchain-rpc.service` |
 | `/rpc/network-info` | Network discovery and join instructions | `aitbc-blockchain-rpc.service` |

@@ -214,7 +214,7 @@ Validator keys, bridge keys, and oracle keys need secure storage. Production req
 
 ### SECRET-EXCL-1
 
-- `scripts/ops/option-coverage.py` promoted from staging — the
+- `scripts/dev/option-coverage.py` promoted from staging — the
   option-coverage census now reports `secret-excluded` per group so
   the 259 password/key/seed flags read as intentionally uncovered
   instead of inflating the gap count.

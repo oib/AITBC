@@ -485,7 +485,7 @@ below the sweep fee are logged and left in escrow rather than refunded.
 ### E.4 Verify
 
 ```bash
-ssh hub 'venv/bin/python /opt/aitbc/scripts/ops/exchange_verify.py \
+ssh hub 'venv/bin/python /opt/aitbc/scripts/exchange/exchange_verify.py \
     --db /var/lib/aitbc/data/exchange/exchange.db \
     --bridge-db /var/lib/aitbc/data/bridge_deposits.db \
     --bridge-address "$BRIDGE_ETH_ADDRESS" \

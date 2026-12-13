@@ -1,4 +1,4 @@
-"""Tests for scripts/ops/verify-genesis-root.py (C11).
+"""Tests for scripts/genesis/verify-genesis-root.py (C11).
 
 The script's aitbc_chain imports are lazy (inside ``verify``), so this module
 loads the script directly by path — same pattern as test_replay_chain.py.
@@ -14,7 +14,7 @@ from pathlib import Path
 
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
-SCRIPT = REPO_ROOT / "scripts" / "ops" / "verify-genesis-root.py"
+SCRIPT = REPO_ROOT / "scripts" / "genesis" / "verify-genesis-root.py"
 
 spec = importlib.util.spec_from_file_location("verify_genesis_root", SCRIPT)
 vgr = importlib.util.module_from_spec(spec)

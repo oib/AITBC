@@ -360,7 +360,7 @@ Regenerate with `scripts/docs/gen_cli_command_docs.py`.
 - [`aitbc exchange sell_admin status`](exchange-sell_admin-status.md) — Show the sell lane's enabled/disabled state and non-secret config
 - [`aitbc exchange start-trading`](exchange-start-trading.md) — Start trading for a specific pair with optional initial price and liquidity.
 - [`aitbc exchange status`](exchange-status.md) — Get the status and configuration of a specific registered exchange.
-- [`aitbc exchange verify`](exchange-verify.md) — Read-only exchange-book verifier (scripts/ops/exchange_verify.py).
+- [`aitbc exchange verify`](exchange-verify.md) — Read-only exchange-book verifier (scripts/exchange/exchange_verify.py).
 
 ## `exchange-island`
 
@@ -391,7 +391,7 @@ Regenerate with `scripts/docs/gen_cli_command_docs.py`.
 ## `genesis`
 
 - [`aitbc genesis info`](genesis-info.md) — Show the genesis block information for a chain.
-- [`aitbc genesis init`](genesis-init.md) — Retired — cannot produce the canonical bc-2 genesis; use scripts/ops/build-genesis.py.
+- [`aitbc genesis init`](genesis-init.md) — Retired — cannot produce the canonical bc-2 genesis; use scripts/genesis/build-genesis.py.
 - [`aitbc genesis reset`](genesis-reset.md) — Reset the local chain: back up old data, generate a new genesis block, and restart services.
 - [`aitbc genesis sync-from-hub`](genesis-sync-from-hub.md) — Sync the genesis block from the hub for a chain.
 - [`aitbc genesis verify`](genesis-verify.md) — Verify the genesis block and configuration for a chain.

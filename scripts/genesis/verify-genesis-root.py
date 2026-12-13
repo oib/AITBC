@@ -24,9 +24,9 @@ correct before it is ever trusted by a joining node.
 
 Usage:
 
-    venv/bin/python scripts/ops/verify-genesis-root.py \
+    venv/bin/python scripts/genesis/verify-genesis-root.py \
         /var/lib/aitbc/data/<chain>/genesis.json
-    venv/bin/python scripts/ops/verify-genesis-root.py genesis.json --quiet
+    venv/bin/python scripts/genesis/verify-genesis-root.py genesis.json --quiet
 
 Exit status: 0 = PASS, 1 = FAIL or unreadable file. All printed hashes are
 shortened to their first 8 hex digits; addresses are never printed.

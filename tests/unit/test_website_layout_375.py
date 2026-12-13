@@ -13,7 +13,7 @@ binary by environment (``AITBC_WEBSITE_BROWSER`` or ``chromium``/
 ``chromium-browser``/``google-chrome`` on PATH) plus the ``websockets``
 package, and **skips cleanly with "no browser" otherwise** — so it is never
 enforced in CI until a browser host exists. The same assertions can be run
-by hand against any live page via ``scripts/ops/website-375-check.js``
+by hand against any live page via ``scripts/website/website-375-check.js``
 (paste into devtools at a 375px device viewport).
 """
 
@@ -37,7 +37,7 @@ from pathlib import Path
 REPO = Path(__file__).resolve().parents[2]
 WEBSITE = REPO / "website"
 STYLE = WEBSITE / "style.css"
-SCRIPT = REPO / "scripts" / "ops" / "website-375-check.js"
+SCRIPT = REPO / "scripts" / "website" / "website-375-check.js"
 
 PAGES = {
     "index.html": "",

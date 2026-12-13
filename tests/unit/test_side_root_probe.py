@@ -1,4 +1,4 @@
-"""Tests for scripts/ops/side-root-probe.py (V-3 first step).
+"""Tests for scripts/genesis/side-root-probe.py (V-3 first step).
 
 Each test builds a small chain.db fixture in a temp dir with just the columns
 the tool selects, and exercises the digest invariants a fleet run relies on:
@@ -15,7 +15,7 @@ from pathlib import Path
 import pytest
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
-SCRIPT = REPO_ROOT / "scripts" / "ops" / "side-root-probe.py"
+SCRIPT = REPO_ROOT / "scripts" / "genesis" / "side-root-probe.py"
 
 
 def _load():

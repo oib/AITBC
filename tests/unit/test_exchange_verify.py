@@ -1,4 +1,4 @@
-"""Tests for scripts/ops/exchange_verify.py (ETH-19 C7 read-only verifier).
+"""Tests for scripts/exchange/exchange_verify.py (ETH-19 C7 read-only verifier).
 
 Fixture DBs carry only the columns the verifier selects. Chain access is
 stubbed: ``_post_rpc``/``_ait_transfers`` are monkeypatched with canned
@@ -14,7 +14,7 @@ from pathlib import Path
 import pytest
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
-SCRIPT = REPO_ROOT / "scripts" / "ops" / "exchange_verify.py"
+SCRIPT = REPO_ROOT / "scripts" / "exchange" / "exchange_verify.py"
 
 BUYER = "0xfB6916095ca1df60bB79Ce92cE3Ea74c37c5d359"
 SELLER = "0x5aAeb6053F3E94C9b9A09f33669435E7Ef1BeAed"

@@ -21,8 +21,8 @@ eth_account = pytest.importorskip("eth_account")
 from eth_account import Account  # noqa: E402
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
-SIGN = REPO_ROOT / "scripts" / "ops" / "sign-snapshot-manifest.py"
-GEN = REPO_ROOT / "scripts" / "ops" / "snapshot-manifest.py"
+SIGN = REPO_ROOT / "scripts" / "genesis" / "sign-snapshot-manifest.py"
+GEN = REPO_ROOT / "scripts" / "genesis" / "snapshot-manifest.py"
 CHAIN = "ait-test"
 
 

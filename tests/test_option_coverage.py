@@ -6,8 +6,8 @@ import subprocess
 import sys
 from pathlib import Path
 
-SCRIPT = Path(__file__).parents[1] / "scripts/ops/option-coverage.py"
-EXC = Path(__file__).parents[1] / "scripts/ops/option-coverage-exclusions.json"
+SCRIPT = Path(__file__).parents[1] / "scripts/dev/option-coverage.py"
+EXC = Path(__file__).parents[1] / "scripts/dev/option-coverage-exclusions.json"
 
 TREE = {
     "path": ["aitbc"],

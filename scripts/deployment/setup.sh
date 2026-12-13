@@ -1881,7 +1881,7 @@ ensure_service_env_files() {
     # linked unit and stayed 0644 world-readable. Sweep EVERY
     # ${AITBC_ETC_DIR}/*.env so no env file keeps other-class access.
     # bootstrap.env is the documented exception: it is the PUBLIC follower
-    # bootstrap rendered by scripts/ops/render-bootstrap-env.sh and served
+    # bootstrap rendered by scripts/genesis/render-bootstrap-env.sh and served
     # at /agent/bootstrap.env — it must stay world-readable.
     local env_f
     for env_f in "${AITBC_ETC_DIR}"/*.env; do

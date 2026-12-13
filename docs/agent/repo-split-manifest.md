@@ -265,16 +265,16 @@ Base commit: `ae618255e9`. Generated inventory count: **420 tracked path entries
 - `scripts/ops/bridge_validators_compare.py` — **OPS** — refs: test: tests/unit/test_bridge_validators_compare.py
 - `scripts/ops/bridge_wallet_reconcile.py` — **OPS** — refs: test: tests/unit/test_bridge_wallet_reconcile.py; script: scripts/ops/bridge_outbound_migration_dryrun.py; doc: docs/ops/bridge-outbound-ledger-migration-runbook.md
 - `scripts/ops/bridge_wallet_rotation_report.py` — **OPS** — refs: test: tests/unit/test_bridge_wallet_rotation_report.py; doc: docs/ops/node-sepolia-wallets.md
-- `scripts/ops/build-genesis.py` — **PRODUCT** — canonical genesis builder needed to create/join islands; product utilities and reset harness reference it; refs: app/cli/pkg: 7 refs incl. aitbc/utils/reset_guard.py, apps/blockchain-node/create_enhanced_genesis.py; test: tests/cli/test_commands_genesis.py; script: 5 refs incl. scripts/ops/create-genesis-block.py, scripts/ops/reset-follower-to-genesis.sh; doc: 7 refs incl. docs/cli/commands/README.md, docs/cli/commands/genesis-init.md
-- `scripts/ops/check-alloc-file.py` — **PRODUCT** — genesis allocation validator pinned by product tests/docs; refs: test: tests/unit/test_bc2_genesis_files.py, tests/unit/test_check_alloc_file.py; script: scripts/ci/manual-ci-known-red.txt; doc: 5 refs incl. docs/deployment/bc2-genesis/README.md, docs/deployment/bc2-reset-runbook.md
-- `scripts/ops/create-genesis-block.py` — **OPS** — XB->PRODUCT-SIDE scripts/ops/build-genesis.py; refs: script: scripts/utils/genesis-init.py
+- `scripts/genesis/build-genesis.py` — **PRODUCT** — canonical genesis builder needed to create/join islands; product utilities and reset harness reference it; refs: app/cli/pkg: 7 refs incl. aitbc/utils/reset_guard.py, apps/blockchain-node/create_enhanced_genesis.py; test: tests/cli/test_commands_genesis.py; script: 5 refs incl. scripts/ops/create-genesis-block.py, scripts/ops/reset-follower-to-genesis.sh; doc: 7 refs incl. docs/cli/commands/README.md, docs/cli/commands/genesis-init.md
+- `scripts/genesis/check-alloc-file.py` — **PRODUCT** — genesis allocation validator pinned by product tests/docs; refs: test: tests/unit/test_bc2_genesis_files.py, tests/unit/test_check_alloc_file.py; script: scripts/ci/manual-ci-known-red.txt; doc: 5 refs incl. docs/deployment/bc2-genesis/README.md, docs/deployment/bc2-reset-runbook.md
+- `scripts/ops/create-genesis-block.py` — **OPS** — XB->PRODUCT-SIDE scripts/genesis/build-genesis.py; refs: script: scripts/utils/genesis-init.py
 - `scripts/ops/env-set-plan.py` — **OPS** — refs: doc: docs/deployment/bc2-environment-set.md
 - `scripts/ops/escrow-repair.py` — **OPS** — refs: test: tests/unit/test_escrow_repair.py; doc: docs/design/escrow-rebuild-from-chain.md
 - `scripts/ops/escrow-stuck-sweep.py` — **OPS** — refs: test: tests/unit/test_escrow_stuck_sweep.py; script: scripts/ci/manual-ci-known-red.txt; doc: docs/ops/escrow-relays.md
 - `scripts/ops/escrow_residue_classify.py` — **OPS** — refs: test: tests/unit/test_escrow_residue_classify_2925.py; script: scripts/monitoring/escrow-residue-textfile.py
 - `scripts/ops/escrow_residue_dryrun.py` — **OPS** — refs: test: tests/unit/test_escrow_residue_dryrun.py; script: scripts/monitoring/aitbc_rules.yml, scripts/ops/escrow_residue_classify.py
-- `scripts/ops/exchange-ticks-preflight.py` — **PRODUCT** — product upgrade migration preflight; refs: app/cli/pkg: apps/exchange/simple_exchange/db.py
-- `scripts/ops/exchange_verify.py` — **PRODUCT** — aitbc exchange verify CLI locates and executes this script; refs: app/cli/pkg: cli/aitbc_cli/commands/exchange/hub_orders.py, cli/tests/test_exchange_verify.py, mcp-server/aitbc_mcp_cli_tools_generated_exchange.py; test: cli/tests/test_exchange_verify.py, tests/unit/test_exchange_verify.py; doc: 7 refs incl. docs/apps/exchange/exchange.md, docs/cli/commands/README.md
+- `scripts/exchange/exchange-ticks-preflight.py` — **PRODUCT** — product upgrade migration preflight; refs: app/cli/pkg: apps/exchange/simple_exchange/db.py
+- `scripts/exchange/exchange_verify.py` — **PRODUCT** — aitbc exchange verify CLI locates and executes this script; refs: app/cli/pkg: cli/aitbc_cli/commands/exchange/hub_orders.py, cli/tests/test_exchange_verify.py, mcp-server/aitbc_mcp_cli_tools_generated_exchange.py; test: cli/tests/test_exchange_verify.py, tests/unit/test_exchange_verify.py; doc: 7 refs incl. docs/apps/exchange/exchange.md, docs/cli/commands/README.md
 - `scripts/ops/failover-gen.py` — **OPS** — refs: test: tests/test_failover_gen_proto.py; doc: docs/ops/failover-runbook.md
 - `scripts/ops/failover-preflight.sh` — **OPS** — refs: test: tests/test_failover_preflight.py; doc: docs/getting-started/UPDATE.md, docs/ops/failover-runbook.md, docs/ops/fleet-wave-runbook.md
 - `scripts/ops/failover-readback.sh` — **OPS** — refs: test: tests/unit/test_failover_readback.py; doc: docs/ops/failover-runbook.md, docs/releases/2026/README.md#v0280; LEAK(operator-domain)
@@ -287,46 +287,46 @@ Base commit: `ae618255e9`. Generated inventory count: **420 tracked path entries
 - `scripts/ops/host-compare.py` — **OPS** — refs: test: tests/test_host_compare.py
 - `scripts/ops/key-audit.py` — **PRODUCT** — aitbc-backup.sh invokes key audit before backup; relocate with backup tooling; refs: script: scripts/maintenance/aitbc-backup.sh; doc: 6 refs incl. docs/deployment/bc3-genesis/README.md, docs/deployment/reset2-runbook.md
 - `scripts/ops/key_residue_census.py` — **OPS** — refs: test: tests/unit/test_key_residue_census.py; doc: docs/releases/2026/README.md#v02511
-- `scripts/ops/manage-peer-keys.sh` — **PRODUCT** — open-island peer-key lifecycle tooling; refs: app/cli/pkg: apps/blockchain-node/src/aitbc_chain/rpc/peer_keys.py; doc: docs/agent/guides/open-island-joining-guide.md, docs/deployment/bc2-environment-set.md, docs/ops/peer-keys.md
+- `scripts/genesis/manage-peer-keys.sh` — **PRODUCT** — open-island peer-key lifecycle tooling; refs: app/cli/pkg: apps/blockchain-node/src/aitbc_chain/rpc/peer_keys.py; doc: docs/agent/guides/open-island-joining-guide.md, docs/deployment/bc2-environment-set.md, docs/ops/peer-keys.md
 - `scripts/ops/offsite-pull-backups.service` — **OPS** — refs: script: scripts/security/security_audit.py
 - `scripts/ops/offsite-pull-backups.sh` — **OPS** — refs: unit: scripts/ops/offsite-pull-backups.service; test: tests/unit/test_offsite_pull_backups.py; script: scripts/ops/offsite-pull-backups.service; doc: docs/ops/backup-restore.md
 - `scripts/ops/offsite-pull-backups.timer` — **OPS** — refs: no exact static refs
 - `scripts/ops/ops_http.py` — **OPS** — refs: script: scripts/ci/manual-ci-known-red.txt; doc: docs/releases/2026/README.md#v0260
-- `scripts/ops/option-coverage-exclusions.json` — **DEV-INFRA** — data consumed by option-coverage generator; refs: test: tests/test_option_coverage.py; script: scripts/ops/option-coverage.py; doc: docs/scenarios/85_secret_forms.md
-- `scripts/ops/option-coverage.py` — **DEV-INFRA** — scenario/operator-option coverage documentation generator; refs: test: tests/test_option_coverage.py; script: scripts/ci/manual-ci-known-red.txt; doc: docs/releases/2026/README.md#v0260, docs/scenarios/80_required_flags.md
+- `scripts/dev/option-coverage-exclusions.json` — **DEV-INFRA** — data consumed by option-coverage generator; refs: test: tests/test_option_coverage.py; script: scripts/dev/option-coverage.py; doc: docs/scenarios/85_secret_forms.md
+- `scripts/dev/option-coverage.py` — **DEV-INFRA** — scenario/operator-option coverage documentation generator; refs: test: tests/test_option_coverage.py; script: scripts/ci/manual-ci-known-red.txt; doc: docs/releases/2026/README.md#v0260, docs/scenarios/80_required_flags.md
 - `scripts/ops/post-cut-verify.py` — **OPS** — refs: test: tests/test_post_cut_verify.py; script: scripts/ci/manual-ci-known-red.txt; doc: docs/ops/chain-reset-runbook.md
 - `scripts/ops/post_activation_audit.py` — **OPS** — refs: test: tests/unit/test_post_activation_audit.py; script: scripts/ci/manual-ci-known-red.txt; doc: docs/deployment/bc2-consumers.md, docs/ops/v14-activation-runbook.md; LEAK(operator-domain)
 - `scripts/ops/post_cut_checks.py` — **OPS** — refs: no exact static refs
 - `scripts/ops/rebuild-escrows.py` — **OPS** — refs: test: tests/unit/test_rebuild_escrows.py; doc: docs/design/escrow-rebuild-from-chain.md
 - `scripts/ops/reconcile-operations.py` — **OPS** — refs: doc: docs/releases/2026/README.md#v0257
 - `scripts/ops/register_bridge_validators.py` — **OPS** — refs: test: tests/test_register_bridge_validators.py, tests/unit/test_register_bridge_validators_file_source.py; doc: docs/deployment/bc2-environment-set.json, docs/deployment/bc2-environment-set.md
-- `scripts/ops/render-bootstrap-env.sh` — **PRODUCT** — open-island bootstrap env renderer used by joining flow; refs: app/cli/pkg: apps/blockchain-node/src/aitbc_chain/app.py; other: examples/blockchain.env.open-island, examples/nginx/nginx-aitbc.conf.example, website/README.md
+- `scripts/genesis/render-bootstrap-env.sh` — **PRODUCT** — open-island bootstrap env renderer used by joining flow; refs: app/cli/pkg: apps/blockchain-node/src/aitbc_chain/app.py; other: examples/blockchain.env.open-island, examples/nginx/nginx-aitbc.conf.example, website/README.md
 - `scripts/ops/render-website.sh` — **OPS** — refs: test: tests/unit/test_render_website.py; script: scripts/deployment/update.sh; doc: 5 refs incl. AGENTS.md, docs/deployment/bc2-consumers.md; other: examples/website.env.example, website/README.md; LEAK(operator-domain)
 - `scripts/ops/replay-chain.py` — **OPS** — refs: test: tests/test_replay_chain.py, tests/unit/test_replay_chain.py; script: scripts/ops/gpu-registry-sweep.py; doc: docs/ops/v5-replay-inventory.md, docs/releases/2026/README.md#v0258, docs/releases/2026/README.md#v0259; LEAK(operator-domain)
-- `scripts/ops/reset-follower-to-genesis.sh` — **OPS** — XB->PRODUCT-SIDE scripts/ops/build-genesis.py; refs: doc: docs/releases/2026/README.md#v0241
+- `scripts/ops/reset-follower-to-genesis.sh` — **OPS** — XB->PRODUCT-SIDE scripts/genesis/build-genesis.py; refs: doc: docs/releases/2026/README.md#v0241
 - `scripts/ops/reset-follower-to-snapshot.sh` — **OPS** — SSH-orchestrated fleet follower recovery with hub root access and internal default HUB; product sync_divergence reference is a break-point; refs: app/cli/pkg: apps/blockchain-node/src/aitbc_chain/sync_divergence.py; script: scripts/monitoring/aitbc_hub_rules.yml; doc: docs/agent/guides/open-island-joining-guide.md; LEAK(operator-domain)
 - `scripts/ops/rotate_api_key_secret.sh` — **OPS** — refs: no exact static refs
 - `scripts/ops/rotate_jwt_secret.sh` — **OPS** — refs: doc: docs/deployment/environment-configuration.md
-- `scripts/ops/secret_scan.py` — **DEV-INFRA** — repository secret scanning gate/helper; refs: no exact static refs
+- `scripts/dev/secret_scan.py` — **DEV-INFRA** — repository secret scanning gate/helper; refs: no exact static refs
 - `scripts/ops/sepolia_balance.py` — **OPS** — refs: test: tests/unit/test_sepolia_balance.py; doc: docs/ops/node-sepolia-wallets.md, docs/scenarios/59_sepolia_buy_sell_ait.md
-- `scripts/ops/side-root-probe.py` — **PRODUCT** — executable canonical digest reference mirrored by product side_root_shadow; refs: app/cli/pkg: apps/blockchain-node/src/aitbc_chain/state/side_root_shadow.py; test: tests/unit/test_side_root_probe.py; script: scripts/stress/plays/15-committed-table.sh; doc: docs/design/v3-side-table-root-shadow.md
-- `scripts/ops/sign-snapshot-manifest.py` — **PRODUCT** — snapshot publication tool for hub operators; refs: test: tests/unit/test_snapshot_manifest_signing.py
-- `scripts/ops/snapshot-manifest.py` — **PRODUCT** — snapshot manifest generation/inspection for product snapshot sync; refs: test: tests/unit/test_snapshot_manifest.py
+- `scripts/genesis/side-root-probe.py` — **PRODUCT** — executable canonical digest reference mirrored by product side_root_shadow; refs: app/cli/pkg: apps/blockchain-node/src/aitbc_chain/state/side_root_shadow.py; test: tests/unit/test_side_root_probe.py; script: scripts/stress/plays/15-committed-table.sh; doc: docs/design/v3-side-table-root-shadow.md
+- `scripts/genesis/sign-snapshot-manifest.py` — **PRODUCT** — snapshot publication tool for hub operators; refs: test: tests/unit/test_snapshot_manifest_signing.py
+- `scripts/genesis/snapshot-manifest.py` — **PRODUCT** — snapshot manifest generation/inspection for product snapshot sync; refs: test: tests/unit/test_snapshot_manifest.py
 - `scripts/ci/stamp-website-assets.py` — **PRODUCT** — relocated from scripts/ops/ per carve-out ruling; website-asset-stamp hook invokes it; refs: test: tests/unit/test_website_asset_stamp.py; script: scripts/ci/check-website-stamp.sh; doc: docs/releases/2026/README.md#v02511
-- `scripts/ops/sync-website-menu.py` — **DEV-INFRA** — website/docs navigation synchronization utility; refs: test: tests/unit/test_website_menu_consistency.py; doc: docs/releases/2026/README.md#v02511
+- `scripts/website/sync-website-menu.py` — **DEV-INFRA** — website/docs navigation synchronization utility; refs: test: tests/unit/test_website_menu_consistency.py; doc: docs/releases/2026/README.md#v02511
 - `scripts/ops/unpause-precheck.py` — **OPS** — refs: test: tests/test_unpause_precheck.py; script: scripts/ci/manual-ci-known-red.txt; doc: docs/deployment/bc2-reset-runbook.md
 - `scripts/ops/v17-activation-verify.sh` — **OPS** — refs: test: tests/unit/test_v17_activation_verify.py
-- `scripts/ops/verify-genesis-root.py` — **PRODUCT** — join-time genesis verification tool; refs: test: tests/unit/test_verify_genesis_root.py; doc: docs/agent/guides/open-island-joining-guide.md, docs/ops/companion-island-deploy.md
-- `scripts/ops/verify-snapshot-manifest.py` — **PRODUCT** — snapshot attestation verification consumed by recovery/join tooling; refs: doc: docs/agent/guides/open-island-joining-guide.md
+- `scripts/genesis/verify-genesis-root.py` — **PRODUCT** — join-time genesis verification tool; refs: test: tests/unit/test_verify_genesis_root.py; doc: docs/agent/guides/open-island-joining-guide.md, docs/ops/companion-island-deploy.md
+- `scripts/genesis/verify-snapshot-manifest.py` — **PRODUCT** — snapshot attestation verification consumed by recovery/join tooling; refs: doc: docs/agent/guides/open-island-joining-guide.md
 - `scripts/ops/wallets-perms-audit.py` — **OPS** — refs: test: tests/test_wallets_perms_audit.py
 - `scripts/ops/watch_drift_check.py` — **OPS** — refs: test: tests/unit/test_watch_drift_check.py; doc: docs/releases/2026/README.md#v02511
-- `scripts/ops/website-375-check.js` — **DEV-INFRA** — website rendering/check utility; refs: test: tests/unit/test_website_layout_375.py; doc: docs/releases/2026/README.md#v02511
+- `scripts/website/website-375-check.js` — **DEV-INFRA** — website rendering/check utility; refs: test: tests/unit/test_website_layout_375.py; doc: docs/releases/2026/README.md#v02511
 - `scripts/performance/run_load_tests.sh` — **DEV-INFRA** — CI/load-test workflow runner with thresholds; refs: test: tests/conftest.py, tests/load/conftest.py; doc: docs/releases/2026/README.md#v050
 - `scripts/quality/audit_cli_help.py` — **DEV-INFRA** — refs: no exact static refs
 - `scripts/release/append-changelog.sh` — **DEV-INFRA** — refs: no exact static refs
 - `scripts/release/check-v0.5.0.sh` — **DEV-INFRA** — refs: test: tests/unit/test_check_v050_release_gate.py; doc: docs/releases/2026/README.md#v023, docs/releases/2026/README.md#v02334
 - `scripts/reset-harness/gossip_filter.py` — **OPS** — refs: script: scripts/ci/manual-ci-known-red.txt
-- `scripts/reset-harness/rehearsal.py` — **OPS** — XB->PRODUCT-SIDE scripts/ops/build-genesis.py; refs: test: tests/test_reset_harness.py; script: scripts/ci/manual-ci-known-red.txt, scripts/ci/module-size-baseline.txt; doc: docs/ops/chain-reset-runbook.md, docs/ops/companion-island-deploy.md
+- `scripts/reset-harness/rehearsal.py` — **OPS** — XB->PRODUCT-SIDE scripts/genesis/build-genesis.py; refs: test: tests/test_reset_harness.py; script: scripts/ci/manual-ci-known-red.txt, scripts/ci/module-size-baseline.txt; doc: docs/ops/chain-reset-runbook.md, docs/ops/companion-island-deploy.md
 - `scripts/reset-harness/rehearsal_keys.py` — **OPS** — refs: no exact static refs
 - `scripts/reset-harness/rollback.py` — **OPS** — refs: doc: docs/deployment/bc2-reset-runbook.md, docs/ops/chain-reset-runbook.md; LEAK(operator-domain)
 - `scripts/security/aitbc-security-nightly.service` — **OPS** — fleet-scheduled security audit unit; XB->PRODUCT-SIDE scripts/security/nightly-security.sh; refs: script: scripts/security/security_audit.py
@@ -371,7 +371,7 @@ Base commit: `ae618255e9`. Generated inventory count: **420 tracked path entries
 - `scripts/stress/plays/12-bridge.sh` — **OPS** — refs: no exact static refs; LEAK(operator-domain)
 - `scripts/stress/plays/13-governance.sh` — **OPS** — refs: no exact static refs
 - `scripts/stress/plays/14-island.sh` — **OPS** — refs: no exact static refs
-- `scripts/stress/plays/15-committed-table.sh` — **OPS** — XB->PRODUCT-SIDE scripts/ops/side-root-probe.py; refs: no exact static refs
+- `scripts/stress/plays/15-committed-table.sh` — **OPS** — XB->PRODUCT-SIDE scripts/genesis/side-root-probe.py; refs: no exact static refs
 - `scripts/stress/plays/16-nonce-storm.sh` — **OPS** — refs: no exact static refs
 - `scripts/stress/plays/17-restart-under-load.sh` — **OPS** — refs: no exact static refs
 - `scripts/stress/plays/18-wedge-replay.sh` — **OPS** — refs: no exact static refs
@@ -420,7 +420,7 @@ Base commit: `ae618255e9`. Generated inventory count: **420 tracked path entries
 - `scripts/utils/genesis-init.py` — **OPS** — legacy/historical chain initialization and reset helper; refs: test: tests/unit/test_genesis_legacy_guards.py; doc: docs/deployment/bc2-consumers.md
 - `scripts/utils/git-pre-commit-hook.sh` — **DEV-INFRA** — developer hook installation/helper; refs: test: tests/test_git_pre_commit_hook.py
 - `scripts/utils/harden-systemd-services.py` — **DEV-INFRA** — one-off source-tree systemd hardening migration; refs: test: tests/unit/test_harden_systemd_services.py; doc: docs/releases/2026/README.md#v050, docs/releases/2026/README.md#v058, docs/releases/2026/README.md#v059
-- `scripts/utils/init_production_genesis.py` — **OPS** — historical production genesis initializer; XB->PRODUCT-SIDE scripts/ops/build-genesis.py; refs: test: tests/unit/test_genesis_legacy_guards.py; doc: docs/deployment/bc2-consumers.md, docs/releases/2026/versions/v0.4/v0.4.25_SYSPATH_DEBT.md
+- `scripts/utils/init_production_genesis.py` — **OPS** — historical production genesis initializer; XB->PRODUCT-SIDE scripts/genesis/build-genesis.py; refs: test: tests/unit/test_genesis_legacy_guards.py; doc: docs/deployment/bc2-consumers.md, docs/releases/2026/versions/v0.4/v0.4.25_SYSPATH_DEBT.md
 - `scripts/utils/install-path-packages.sh` — **PRODUCT** — refs: app/cli/pkg: mcp-server/sync-venv.sh; script: scripts/deployment/setup.sh, scripts/deployment/update.sh, scripts/dev/setup.sh
 - `scripts/utils/keystore.py` — **PRODUCT** — refs: test: tests/unit/test_keystore_util.py
 - `scripts/utils/link-systemd.sh` — **PRODUCT** — refs: unit: scripts/utils/aitbc-recovery.service; script: 6 refs incl. scripts/deployment/deploy.sh, scripts/deployment/setup.sh; doc: 12 refs incl. docs/agent/guides/open-island-joining-guide.md, docs/getting-started/UPDATE.md
@@ -442,7 +442,7 @@ Base commit: `ae618255e9`. Generated inventory count: **420 tracked path entries
 - `scripts/utils/workspace-manager.sh` — **OPS** — internal agent workspace lifecycle manager; refs: doc: docs/releases/2026/versions/v0.10/v0.10.13_AGENTS.md, docs/releases/2026/README.md#v01013
 - `scripts/validate_docs.sh` — **DEV-INFRA** — pre-commit docs validator; refs: hook: .pre-commit-config.yaml; ci: .gitea/workflows/ci.yml, .github/pull_request_template.md, .github/workflows/ci.yml; script: scripts/ci/run-suite-manual.sh; doc: 4 refs incl. docs/CONTRIBUTING.md, docs/audit/DOCS_REFRESH_AUDIT.md
 - `scripts/workflow/01_preflight_setup.sh` — **OPS** — refs: test: tests/unit/test_workflow_preflight.py; doc: docs/deployment/bc2-environment-set.md
-- `scripts/workflow/02_genesis_authority_setup.sh` — **OPS** — XB->PRODUCT-SIDE scripts/deployment/setup_postgresql_databases.sh, scripts/ops/build-genesis.py; refs: test: tests/unit/test_utils_setup_production_retired.py; doc: docs/deployment/bc2-consumers.md
+- `scripts/workflow/02_genesis_authority_setup.sh` — **OPS** — XB->PRODUCT-SIDE scripts/deployment/setup_postgresql_databases.sh, scripts/genesis/build-genesis.py; refs: test: tests/unit/test_utils_setup_production_retired.py; doc: docs/deployment/bc2-consumers.md
 - `scripts/workflow/03_follower_node_setup.sh` — **OPS** — XB->PRODUCT-SIDE scripts/deployment/setup.sh, scripts/deployment/setup_postgresql_databases.sh; refs: test: tests/unit/test_workflow_preflight.py; script: scripts/workflow/23_scaling_preparation.sh
 - `scripts/workflow/04_create_wallet.sh` — **OPS** — refs: no exact static refs
 - `scripts/workflow/05_send_transaction.sh` — **OPS** — refs: no exact static refs
@@ -742,8 +742,8 @@ Base commit: `ae618255e9`. Generated inventory count: **420 tracked path entries
 | `scripts/monitoring/aitbc-ntfy-heartbeat-hourly.service` | `scripts/monitoring` | OPS | yes | monitoring unit; moves with OPS unless explicitly reclassified |
 | `scripts/monitoring/aitbc-ntfy-heartbeat-hourly.timer` | `scripts/monitoring` | OPS | yes | timer activation unit; service pair expected |
 | `scripts/monitoring/aitbc-prometheus-watch.service` | `scripts/monitoring` | OPS | yes | monitoring unit; moves with OPS unless explicitly reclassified |
-| `scripts/ops/offsite-pull-backups.service` | `scripts/ops` | OPS | no | offsite backup aggregation unit |
-| `scripts/ops/offsite-pull-backups.timer` | `scripts/ops` | OPS | no | timer activation unit; service pair expected |
+| `aitbc-ops:scripts/ops/offsite-pull-backups.service` | `aitbc-ops:scripts/ops` | OPS | no | offsite backup aggregation unit |
+| `aitbc-ops:scripts/ops/offsite-pull-backups.timer` | `aitbc-ops:scripts/ops` | OPS | no | timer activation unit; service pair expected |
 | `scripts/security/aitbc-security-nightly.service` | `scripts/security` | OPS | yes | nightly security unit |
 | `scripts/security/aitbc-security-nightly.timer` | `scripts/security` | OPS | yes | timer activation unit; service pair expected |
 | `scripts/utils/aitbc-load-secrets.service` | `scripts/utils` | PRODUCT | yes | infrastructure unit always linked by link-systemd role model |
@@ -897,7 +897,7 @@ Static tracked-file scan found **207 lines** containing the literal `/opt/aitbc/
 - `docs/releases/2026/README.md#v0511` — `**Problem:** The service file exists at \`/opt/aitbc/scripts/utils/aitbc-recovery.service\` but was not symlinked into \`/etc/systemd/system/\`. Systemd showed \`Loaded: not-found\` despite the service being active.`
 - `docs/releases/2026/README.md#v0511` — `/etc/systemd/system/aitbc-recovery.service → /opt/aitbc/scripts/utils/aitbc-recovery.service`
 - `docs/scenarios/27_cli_commands.md:50` — `- AITBC CLI (\`aitbc\`) on \`$PATH\` — not \`/opt/aitbc/scripts/aitbc-cli\``
-- `docs/scenarios/59_sepolia_buy_sell_ait.md:488` — `ssh hub 'venv/bin/python /opt/aitbc/scripts/ops/exchange_verify.py \`
+- `docs/scenarios/59_sepolia_buy_sell_ait.md:488` — `ssh hub 'venv/bin/python /opt/aitbc/scripts/exchange/exchange_verify.py \`
 - `docs/scenarios/70_script_runner.md:52` — `\`/opt/aitbc/scripts\`)`
 - `docs/scenarios/70_script_runner.md:62` — `aitbc script list --script-dir /opt/aitbc/scripts`
 - `docs/scenarios/70_script_runner.md:74` — `aitbc script run --script-path /opt/aitbc/scripts/monitoring/fleet-config-check.sh`
@@ -945,7 +945,7 @@ Static tracked-file scan found **207 lines** containing the literal `/opt/aitbc/
 - `scripts/ops/fix-x-forwarded-proto.sh:10` — `# ssh hub 'sh /opt/aitbc/scripts/ops/fix-x-forwarded-proto.sh --apply' # fix + reload`
 - `scripts/ops/offsite-pull-backups.service:11` — `ExecStart=/opt/aitbc/scripts/ops/offsite-pull-backups.sh`
 - `scripts/ops/register_bridge_validators.py:15` — `python3 /opt/aitbc/scripts/ops/register_bridge_validators.py \`
-- `scripts/ops/render-bootstrap-env.sh:12` — `# bash /opt/aitbc/scripts/ops/render-bootstrap-env.sh`
+- `scripts/genesis/render-bootstrap-env.sh:12` — `# bash /opt/aitbc/scripts/genesis/render-bootstrap-env.sh`
 - `scripts/ops/render-website.sh:29` — `# bash /opt/aitbc/scripts/ops/render-website.sh`
 - `scripts/ops/reset-follower-to-snapshot.sh:9` — `# sudo bash /opt/aitbc/scripts/ops/reset-follower-to-snapshot.sh`
 - `scripts/security/aitbc-security-nightly.service:21` — `ExecStart=/bin/bash /opt/aitbc/scripts/security/nightly-security.sh`
@@ -1023,8 +1023,8 @@ Static tracked-file scan found **207 lines** containing the literal `/opt/aitbc/
 - **scripts/workflow** — OPS. Numbered multi-node production workflow plays are legacy fleet runbooks with host/genesis coupling, not public quickstart material.
 - **scripts/config** — PRODUCT. `aitbc-secrets.conf` is tmpfiles configuration installed by setup/systemd secret flow.
 - **scripts/templates** — DEV-INFRA. `service-wrapper.py.j2` is an unreferenced source template for generating service wrappers.
-- **scripts/ops genesis/snapshot subset** — mixed, as encoded: canonical build/alloc/verify genesis tools PRODUCT because they are the only loader-valid island-creation path; hard-fork `create-genesis-block.py` and SSH-orchestrated follower resets OPS. Snapshot manifest generation/sign/verify are PRODUCT-side generic chain artifacts, but the current reset script is OPS and the product `sync_divergence` reference must be replaced with a public snapshot-fetch flow.
-- **scripts/ops bridge subset** — OPS recommendation already encoded. Bridge administration/preflight/transplant/reconciliation scripts touch operator funds and rollout state. Public bridge operators will need replacements or a documented product-safe subset in Phase 4.
+- **product `scripts/genesis` + snapshot tools** — mixed, as encoded: canonical build/alloc/verify genesis tools PRODUCT because they are the only loader-valid island-creation path; hard-fork `create-genesis-block.py` and SSH-orchestrated follower resets OPS. Snapshot manifest generation/sign/verify are PRODUCT-side generic chain artifacts, but the current reset script is OPS and the product `sync_divergence` reference must be replaced with a public snapshot-fetch flow.
+- **aitbc-ops bridge subset** — OPS recommendation already encoded. Bridge administration/preflight/transplant/reconciliation scripts touch operator funds and rollout state. Public bridge operators will need replacements or a documented product-safe subset in Phase 4.
 - **scripts/monitoring Prometheus rule files** — OPS recommendation already encoded despite `deployment/update.sh` referencing `deploy-rules.sh`. Treat that as a deliberate XB break-point: product update must make monitoring-rule deployment optional/pluggable rather than dragging fleet monitoring into the public repo.
 - **scripts/utils legacy mesh helpers** — OPS recommendation for `common.sh`/`env_config.sh` even though currently mostly test-pinned; they belong to legacy multi-node workflow machinery and are not used by product setup.
 

@@ -79,7 +79,7 @@ grep -q '^BLOCKCHAIN_RPC_API_KEY=' /etc/aitbc/blockchain-secrets.env 2>/dev/null
 chmod 600 /etc/aitbc/blockchain-secrets.env
 ```
 
-If your `node_id` is already enrolled (`409`), pick another or ask the operator to revoke the old key (`scripts/ops/manage-peer-keys.sh`) — a node can then re-join.
+If your `node_id` is already enrolled (`409`), pick another or ask the operator to revoke the old key (`scripts/genesis/manage-peer-keys.sh`) — a node can then re-join.
 
 The `bootstrap_env_url`/`genesis_json_url`/`subscribe_url` fields in the join response are built from the hub's configured `AITBC_PROTOCOL`/`AITBC_HOSTNAME` — request `Host`/`X-Forwarded-*` headers are ignored, so they always point at the real public endpoints.
 
@@ -90,7 +90,7 @@ pre-check the downloaded file yourself:
 
 ```bash
 cd /opt/aitbc
-PYTHONPATH=apps/blockchain-node/src venv/bin/python scripts/ops/verify-genesis-root.py /etc/aitbc/genesis.json
+PYTHONPATH=apps/blockchain-node/src venv/bin/python scripts/genesis/verify-genesis-root.py /etc/aitbc/genesis.json
 ```
 
 `PASS` means the file is self-consistent. `FAIL` means the hub is serving a
@@ -104,16 +104,16 @@ DB transplant is the working join path until a corrected genesis is published.
 **Verify the signed manifest before you bootstrap from it.** A manifest is
 signed by the operator's dedicated manifest-signing key; the trusted address
 lives in exactly one place — `TRUSTED_MANIFEST_SIGNER` in
-`scripts/ops/verify-snapshot-manifest.py`. The verified path is:
+`scripts/genesis/verify-snapshot-manifest.py`. The verified path is:
 
 ```bash
 # 1. fetch the signed manifest the operator published (e.g. via gitea or scp)
 # 2. verify the signature against the trusted address
-venv/bin/python scripts/ops/verify-snapshot-manifest.py manifest.json
+venv/bin/python scripts/genesis/verify-snapshot-manifest.py manifest.json
 #    expected: signer <trusted address>, signature-check OK, OK
 # 3. optionally re-check the content against the checkpoint chain.db itself
 PYTHONPATH=apps/blockchain-node/src venv/bin/python \
-  scripts/ops/verify-snapshot-manifest.py manifest.json --db /path/to/chain.db
+  scripts/genesis/verify-snapshot-manifest.py manifest.json --db /path/to/chain.db
 #    expected: signature-check OK, content-check OK, OK
 # 4. only then bootstrap through the operator-supported checkpoint procedure
 #    (fleet operators: aitbc-ops:scripts/ops/reset-follower-to-snapshot.sh)

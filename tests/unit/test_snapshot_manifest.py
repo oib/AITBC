@@ -1,4 +1,4 @@
-"""Tests for scripts/ops/snapshot-manifest.py (V-5 attested-snapshot manifest).
+"""Tests for scripts/genesis/snapshot-manifest.py (V-5 attested-snapshot manifest).
 
 Fixtures are tiny chain.db files carrying the columns the tool selects:
 ``block`` (chain_id, height, hash, state_root) plus one apply-written table.
@@ -16,7 +16,7 @@ from pathlib import Path
 import pytest
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
-SCRIPT = REPO_ROOT / "scripts" / "ops" / "snapshot-manifest.py"
+SCRIPT = REPO_ROOT / "scripts" / "genesis" / "snapshot-manifest.py"
 CHAIN = "ait-test"
 
 

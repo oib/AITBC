@@ -11,7 +11,7 @@ must resolve under that root.
 
 There is deliberately **no live override**.  The reset-day write on the live
 hosts is the job of the new genesis builder (``aitbc_chain.genesis_builder`` /
-``scripts/ops/build-genesis.py``), which has its own refusals.
+``scripts/genesis/build-genesis.py``), which has its own refusals.
 
 Checks, in order:
 
@@ -64,7 +64,7 @@ def scratch_root(environ: dict[str, str] | None = None) -> Path:
             f"{SCRATCH_ENV} is not set — refusing to run a destructive reset "
             "tool outside a declared scratch root. These legacy tools no "
             "longer have a live mode; reset-day writes go through "
-            "scripts/ops/build-genesis.py."
+            "scripts/genesis/build-genesis.py."
         )
     root = Path(raw).expanduser()
     if not root.is_absolute():

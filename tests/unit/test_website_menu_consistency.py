@@ -14,7 +14,7 @@ This test parses every ``website/*.html`` and asserts:
    represented in either nav (explorer sub-pages like block/tx/search/blocks)
    must carry no ``aria-current`` — marking another item would misreport the
    current page.
-3. ``scripts/ops/sync-website-menu.py --check`` exits 0 — the stamped marker
+3. ``scripts/website/sync-website-menu.py --check`` exits 0 — the stamped marker
    regions have not drifted from the generator's canonical output.
 
 Failure messages print the page name and a unified diff of the link lists.
@@ -32,7 +32,7 @@ from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[2]
 WEBSITE = REPO / "website"
-GENERATOR = REPO / "scripts" / "ops" / "sync-website-menu.py"
+GENERATOR = REPO / "scripts" / "website" / "sync-website-menu.py"
 
 # Keep in sync with sync-website-menu.py — the script is the source of truth
 # for what gets stamped; this list is what gets asserted.

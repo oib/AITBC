@@ -7,7 +7,7 @@ at 8 decimal places (which would abort startup), and the tick ranges that would
 result.
 
 Usage:
-    python scripts/ops/exchange-ticks-preflight.py [DB_PATH]
+    python scripts/exchange/exchange-ticks-preflight.py [DB_PATH]
 
 DB_PATH defaults to the exchange's configured location
 (EXCHANGE_DATABASE_URL, else the DATA_DIR default). Point it at a *copy* of a

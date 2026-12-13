@@ -30,7 +30,7 @@ There is no write flag, no ATTACH, no temp copy.
 Usage:
 
     PYTHONPATH=/opt/aitbc/apps/blockchain-node/src \\
-      venv/bin/python scripts/ops/snapshot-manifest.py --db /path/to/chain.db
+      venv/bin/python scripts/genesis/snapshot-manifest.py --db /path/to/chain.db
     ... --chain-id <id>   required only when the DB holds several chains
     ... --no-state-root   skip the recompute (e.g. aitbc_chain unavailable)
 
