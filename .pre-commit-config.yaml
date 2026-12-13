@@ -301,8 +301,12 @@ repos:
         name: bandit
         entry: bash scripts/ci/check-bandit.sh
         language: system
-        pass_filenames: false
-        always_run: true
+        # #4630: pass the push's changed files instead of always_run — the
+        # repo-wide `-r .` scan cost ~60s of silence per push. Bandit findings
+        # are per-file so scoping hides nothing; the script still does a full
+        # scan when invoked with no args (make bandit / make ci) or when
+        # pyproject.toml itself changes (it can alter the gate).
+        files: \.py$|^pyproject\.toml$
         stages: [pre-push]
 
   # C901 cyclomatic-complexity ratchet. The rule is globally ignored in

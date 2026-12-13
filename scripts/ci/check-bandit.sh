@@ -13,6 +13,17 @@
 #
 # Bandit writes these diagnostics to stderr while still exiting 0, so the
 # hook's exit code alone lets thousands of warnings accumulate unseen.
+#
+# Two modes (#4630 — the full `-r .` scan costs ~60s and made every push look
+# hung):
+#   no args        -> full repo scan (make bandit / make ci / manual runs)
+#   file args      -> scan only the changed files (pre-push hook). Bandit
+#                     findings are per-file, so scoping cannot hide one: a
+#                     medium+ issue can only exist in a file this push
+#                     touched. Files under bandit's own exclude_dirs are
+#                     filtered out here because bandit does NOT apply
+#                     exclude_dirs to explicitly-passed files. A pyproject.toml
+#                     arg forces the full scan — it can change the gate itself.
 set -euo pipefail
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 cd "$REPO_ROOT"
@@ -27,8 +38,48 @@ warnings="$(mktemp)"
 findings="$(mktemp)"
 trap 'rm -f "$warnings" "$findings"' EXIT
 
+if [ "$#" -eq 0 ]; then
+    scan_args=(-r .)
+else
+    selection="$("$PYTHON" - "$@" <<'PY'
+import fnmatch
+import os
+import sys
+import tomllib
+
+root = os.getcwd()
+with open("pyproject.toml", "rb") as fh:
+    cfg = tomllib.load(fh)
+excl = cfg.get("tool", {}).get("bandit", {}).get("exclude_dirs") or []
+
+args = sys.argv[1:]
+if any(os.path.basename(a) == "pyproject.toml" for a in args):
+    print("FULL")
+    raise SystemExit
+
+files = []
+for arg in args:
+    if not arg.endswith(".py") or not os.path.isfile(arg):
+        continue
+    norm = "./" + arg
+    if any(x and (fnmatch.fnmatch(norm, x) or x in norm) for x in excl):
+        continue
+    files.append(arg)
+print("\n".join(files))
+PY
+)"
+    if [ "$selection" = "FULL" ]; then
+        scan_args=(-r .)
+    elif [ -z "$selection" ]; then
+        echo "bandit: no scannable Python files in change set — skipping"
+        exit 0
+    else
+        mapfile -t scan_args <<< "$selection"
+    fi
+fi
+
 set +e
-"$PYTHON" -m bandit -c pyproject.toml -r . --severity-level medium -q -f txt \
+"$PYTHON" -m bandit -c pyproject.toml "${scan_args[@]}" --severity-level medium -q -f txt \
     >"$findings" 2>"$warnings"
 status=$?
 set -e
