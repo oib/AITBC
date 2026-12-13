@@ -211,6 +211,39 @@ def _get_expiry_hours() -> int:
     return value
 
 
+def _get_expiry_seconds() -> int | None:
+    """Sub-hour access-token lifetime override (#4631).
+
+    ``JWT_EXPIRATION_HOURS`` is integer hours, so the shortest mintable
+    lifetime was 1 h — too coarse to replay an expiry path on a sandbox.
+    ``JWT_EXPIRATION_SECONDS`` accepts any positive number of seconds and
+    takes precedence over the hours variable. Empty, non-numeric, zero and
+    negative values are ignored (the hours/default path still applies).
+    """
+    raw = os.getenv("JWT_EXPIRATION_SECONDS", "").strip()
+    if not raw:
+        return None
+    try:
+        value = int(raw)
+    except ValueError:
+        logger.warning("Invalid JWT_EXPIRATION_SECONDS %r; using JWT_EXPIRATION_HOURS", raw)
+        return None
+    if value <= 0:
+        logger.warning("JWT_EXPIRATION_SECONDS %r is not positive; using JWT_EXPIRATION_HOURS", raw)
+        return None
+    return value
+
+
+def _get_expiry_delta() -> timedelta:
+    """Effective access-token lifetime: seconds override, else hours."""
+    if _is_no_expiration():
+        return timedelta(0)
+    seconds = _get_expiry_seconds()
+    if seconds is not None:
+        return timedelta(seconds=seconds)
+    return timedelta(hours=_get_expiry_hours())
+
+
 def _get_refresh_expiry_days() -> int:
     """Get refresh-token expiry days from env or default (0 means no expiry)."""
     if _is_no_expiration():
@@ -367,6 +400,9 @@ class JWTAuth:
         self.extra_secrets = _extra_verify_secrets()
         self.algorithm = _validate_algorithm(algorithm or _get_algorithm())
         self.expiration_hours = max(0, _get_expiry_hours() if expiration_hours is None else expiration_hours)
+        # #4631: minting uses the delta so JWT_EXPIRATION_SECONDS can express
+        # sub-hour lifetimes; expiration_hours stays the hours view for callers.
+        self._expiry_delta = _get_expiry_delta() if expiration_hours is None else timedelta(hours=self.expiration_hours)
         if self._env_backed:
             _env_backed_instances.add(self)
 
@@ -389,8 +425,8 @@ class JWTAuth:
         to_encode = _identity_payload(payload)
         to_encode.setdefault("type", "access")
         _apply_iss_aud(to_encode)
-        if self.expiration_hours > 0:
-            to_encode.setdefault("exp", datetime.now(UTC) + timedelta(hours=self.expiration_hours))
+        if self._expiry_delta.total_seconds() > 0:
+            to_encode.setdefault("exp", datetime.now(UTC) + self._expiry_delta)
         return jwt.encode(to_encode, self.secret, algorithm=self.algorithm)
 
     def decode_token(self, token: str) -> dict[str, Any]:
@@ -561,7 +597,7 @@ class JWTHandler:
             _validate_secret(self.secret_key)
         self.extra_secrets = _extra_verify_secrets()
         self.algorithm = _get_algorithm()
-        self.token_expiry = timedelta(hours=_get_expiry_hours())
+        self.token_expiry = _get_expiry_delta()
         self.refresh_expiry = timedelta(days=_get_refresh_expiry_days())
         if self._env_backed:
             _env_backed_instances.add(self)
