@@ -312,7 +312,7 @@ Base commit: `ae618255e9`. Generated inventory count: **420 tracked path entries
 - `scripts/ops/side-root-probe.py` — **PRODUCT** — executable canonical digest reference mirrored by product side_root_shadow; refs: app/cli/pkg: apps/blockchain-node/src/aitbc_chain/state/side_root_shadow.py; test: tests/unit/test_side_root_probe.py; script: scripts/stress/plays/15-committed-table.sh; doc: docs/design/v3-side-table-root-shadow.md
 - `scripts/ops/sign-snapshot-manifest.py` — **PRODUCT** — snapshot publication tool for hub operators; refs: test: tests/unit/test_snapshot_manifest_signing.py
 - `scripts/ops/snapshot-manifest.py` — **PRODUCT** — snapshot manifest generation/inspection for product snapshot sync; refs: test: tests/unit/test_snapshot_manifest.py
-- `scripts/ops/stamp-website-assets.py` — **PRODUCT** — explicit issue ruling; relocate to scripts/ci because website-asset-stamp hook invokes it; refs: test: tests/unit/test_website_asset_stamp.py; script: scripts/ci/check-website-stamp.sh; doc: docs/releases/2026/README.md#v02511
+- `scripts/ci/stamp-website-assets.py` — **PRODUCT** — relocated from scripts/ops/ per carve-out ruling; website-asset-stamp hook invokes it; refs: test: tests/unit/test_website_asset_stamp.py; script: scripts/ci/check-website-stamp.sh; doc: docs/releases/2026/README.md#v02511
 - `scripts/ops/sync-website-menu.py` — **DEV-INFRA** — website/docs navigation synchronization utility; refs: test: tests/unit/test_website_menu_consistency.py; doc: docs/releases/2026/README.md#v02511
 - `scripts/ops/unpause-precheck.py` — **OPS** — refs: test: tests/test_unpause_precheck.py; script: scripts/ci/manual-ci-known-red.txt; doc: docs/deployment/bc2-reset-runbook.md
 - `scripts/ops/v17-activation-verify.sh` — **OPS** — refs: test: tests/unit/test_v17_activation_verify.py
@@ -517,7 +517,7 @@ Base commit: `ae618255e9`. Generated inventory count: **420 tracked path entries
 - `scripts/deployment/update.sh` **executes** OPS-classified `scripts/monitoring/deploy-rules.sh` and `scripts/ops/render-website.sh`. This is a real invocation dependency, not a documentation mention; Phase 4 must make both optional/pluggable or move replacement product-safe implementations in.
 - `scripts/utils/link-systemd.sh` is PRODUCT but its role model and reconcile sweep manage **40 monitoring units plus OPS/security backup timer units** by basename. The references are unit names rather than script-path literals, so the exact-path scan under-reports this coupling. Moving those units requires a role-model/relink migration in the same fleet pass.
 - `scripts/maintenance/aitbc-backup.service`/`aitbc-backup-verify.service` are PRODUCT per ruling, but `aitbc-backup.sh` invokes `scripts/ops/key-audit.py` and the verify unit executes `scripts/ops/backup-verify.py`. Both scripts are classified PRODUCT here and must relocate out of `ops/` or the path coupling remains misleading.
-- The `website-asset-stamp` hook survives only because `scripts/ops/stamp-website-assets.py` is PRODUCT and relocates to `scripts/ci` per the ruling; leaving the current path in place preserves an `ops/` dependency in a product-side gate.
+- The `website-asset-stamp` hook uses `scripts/ci/stamp-website-assets.py` (relocated from scripts/ops/ per the ruling).
 - Product runtime/docstring surfaces mention OPS operator scripts: `sync_divergence.py` names `reset-follower-to-snapshot.sh`; bridge docs/code name `bridge-admin.sh`; consensus/config modules name fleet audit/sweep scripts. Most are operator instructions rather than subprocess calls, but they still break public operator flow and must be rewritten or given product-safe replacements.
 - Reverse dependencies exist too: OPS reset/workflow/security units reference PRODUCT-side genesis, backup, health, or nightly-test scripts. Because both repos must verify self-contained, Phase 3/4 must either copy the needed product helpers into ops, move the pins, or explicitly retain a read-only product-repo dependency in the ops deployment model.
 - `scripts/testing/test_link_systemd_preserve.sh` is a PRODUCT pin with OPS unit fixture names; `scripts/testing/test_coldstart_db_race.sh` is OPS but also covers PRODUCT backup behavior. Both need split/generalized coverage rather than a naive file move.
@@ -751,7 +751,7 @@ Base commit: `ae618255e9`. Generated inventory count: **420 tracked path entries
 
 ## Pre-commit hook survival inventory
 
-All local hook entries resolve to PRODUCT or DEV-INFRA paths and therefore survive on the product side. The single cross-tree oddity is already ruled: `website-asset-stamp` invokes `scripts/ci/check-website-stamp.sh`, which in turn expects the PRODUCT-classified `scripts/ops/stamp-website-assets.py` to relocate to `scripts/ci`. External upstream hooks are unaffected by the split.
+All local hook entries resolve to PRODUCT or DEV-INFRA paths and therefore survive on the product side. `website-asset-stamp` invokes `scripts/ci/check-website-stamp.sh` and `scripts/ci/stamp-website-assets.py`. External upstream hooks are unaffected by the split.
 
 | hook id | repo | entry | survives PRODUCT-side? | resolution |
 |---|---|---|---|---|
@@ -783,7 +783,7 @@ All local hook entries resolve to PRODUCT or DEV-INFRA paths and therefore survi
 | `no-float-money` | `local` | `python3 scripts/lint/no_float_money.py` | yes | scripts/lint/no_float_money.py (DEV-INFRA) |
 | `no-orphan-modules` | `local` | `python3 scripts/lint/no_orphan_modules.py` | yes | scripts/lint/no_orphan_modules.py (DEV-INFRA) |
 | `mcp-cli-drift` | `local` | `bash scripts/ci/check-mcp-cli-drift.sh` | yes | scripts/ci/check-mcp-cli-drift.sh (DEV-INFRA) |
-| `website-asset-stamp` | `local` | `bash scripts/ci/check-website-stamp.sh` | yes | scripts/ci/check-website-stamp.sh (DEV-INFRA); requires ops/stamp-website-assets.py relocation to scripts/ci per ruling |
+| `website-asset-stamp` | `local` | `bash scripts/ci/check-website-stamp.sh` | yes | scripts/ci/check-website-stamp.sh (DEV-INFRA); scripts/ci/stamp-website-assets.py (PRODUCT) |
 | `openapi-drift` | `local` | `bash scripts/ci/check-openapi-drift.sh` | yes | scripts/ci/check-openapi-drift.sh (DEV-INFRA) |
 | `bandit` | `https://github.com/PyCQA/bandit` | `(upstream default)` | yes | external upstream hook repo https://github.com/PyCQA/bandit |
 | `c901-ratchet` | `local` | `bash scripts/ci/check-c901-ratchet.sh` | yes | scripts/ci/check-c901-ratchet.sh (DEV-INFRA) |
