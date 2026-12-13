@@ -243,8 +243,11 @@ def test_fhe_enabled_defaults_by_arch(monkeypatch):
 
 
 class TestReceiptSigningStatusLog:
-    """_log_receipt_signing_status must page (ERROR) when production boots
-    without RECEIPT_SIGNING_KEY_HEX — the journal-errors monitor counts it."""
+    """_log_receipt_signing_status must page (ERROR) at every boot without
+    RECEIPT_SIGNING_KEY_HEX — production AND non-production (#4612): a
+    sandbox/dev coordinator without the key looks healthy while every paid
+    job wedges at acceptance, so the journal-errors monitor must see it
+    regardless of environment."""
 
     def _settings(self, *, key, env):
         from types import SimpleNamespace
@@ -272,15 +275,26 @@ class TestReceiptSigningStatusLog:
         assert not any(r.levelno >= logging.ERROR for r in caplog.records)
         assert any("Receipt signing: enabled" in r.message for r in caplog.records)
 
-    def test_development_without_key_stays_quiet(self, monkeypatch, caplog):
+    def test_development_without_key_logs_error(self, monkeypatch, caplog):
         import logging
 
         from coordinator_api import main
 
         monkeypatch.setattr(main, "settings", self._settings(key=None, env="development"))
+        with caplog.at_level(logging.ERROR, logger="coordinator_api.main"):
+            main._log_receipt_signing_status()
+        assert any("RECEIPT_SIGNING_KEY_HEX" in r.message for r in caplog.records)
+
+    def test_nonproduction_with_key_stays_quiet(self, monkeypatch, caplog):
+        import logging
+
+        from coordinator_api import main
+
+        monkeypatch.setattr(main, "settings", self._settings(key="ab" * 32, env="development"))
         with caplog.at_level(logging.INFO, logger="coordinator_api.main"):
             main._log_receipt_signing_status()
         assert not any(r.levelno >= logging.ERROR for r in caplog.records)
+        assert any("Receipt signing: enabled" in r.message for r in caplog.records)
 
 
 class TestAssertProductionConfig:

@@ -561,11 +561,14 @@ def _log_receipt_signing_status() -> None:
     The 12 Oct env-file rewrite removed RECEIPT_SIGNING_KEY_HEX and receipt
     signing silently stayed disabled until a live job exposed it — nothing
     noticed the setting was gone. ERROR level so the journal-errors monitor
-    pages on the next restart after such a rewrite.
+    pages on the next restart after such a rewrite. Non-production
+    deployments page too (#4612): a sandbox/dev coordinator without the key
+    looks healthy while every paid job wedges at acceptance — there is no
+    legitimate "receipts off" mode for a coordinator serving paid jobs.
     """
     if settings.receipt_signing_key_hex:
         logger.info("Receipt signing: enabled")
-    elif settings.environment == "production":
+    else:
         logger.error(
             "RECEIPT_SIGNING_KEY_HEX not configured — JobReceipt signing disabled; "
             "paid jobs cannot release escrow. Restore the key in the coordinator env and restart."
