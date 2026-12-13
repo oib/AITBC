@@ -114,6 +114,12 @@ def run_migrations_online() -> None:
         poolclass=pool.NullPool,
     )
 
+    # #4615: postgresql@<cluster> reports active before accepting connections —
+    # wait for readiness instead of failing the start on the first connect.
+    from aitbc.database.readiness import wait_for_database_ready
+
+    wait_for_database_ready(connectable, service="coordinator-api")
+
     # #3912: the migration integration tests shell out to `python -m alembic`
     # against throwaway sqlite files on disk-backed filesystems (btrfs on the
     # fleet's storage nodes), where per-statement fsyncs push a full

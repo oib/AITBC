@@ -13,6 +13,7 @@ from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, create_async_engin
 
 from aitbc.aitbc_logging import get_logger
 from aitbc.constants import DATA_DIR
+from aitbc.database.readiness import wait_for_database_ready_async
 from aitbc.database.ssl_args import build_ssl_arg
 from aitbc.database.target import resolve_service_database_url
 
@@ -77,6 +78,9 @@ async def init_db() -> None:
     if os.getenv("DB_TYPE", "sqlite") != "postgresql":
         async with engine.begin() as conn:
             await conn.run_sync(governance_metadata.create_all)
+
+    # #4615: postgresql@<cluster> reports active before accepting connections.
+    await wait_for_database_ready_async(engine, service="governance")
 
     logger.info("Governance service database initialized")
 

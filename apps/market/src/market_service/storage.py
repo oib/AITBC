@@ -20,6 +20,7 @@ from sqlmodel import select
 from aitbc.aitbc_logging import get_logger
 from aitbc.constants import DATA_DIR
 from aitbc.database.pooling import create_async_pooled_engine
+from aitbc.database.readiness import wait_for_database_ready_async
 from aitbc.database.target import resolve_service_database_url
 from aitbc.env_compat import market_getenv
 
@@ -182,6 +183,8 @@ async def init_db() -> None:
     the import graph had touched them. `create_all` never drops, so databases that already have
     those three keep them (V23-72).
     """
+    # #4615: postgresql@<cluster> reports active before accepting connections.
+    await wait_for_database_ready_async(engine, service="market")
     # Straight off the class, not looked up in `SQLModel.metadata`: two test conftests mutate
     # that registry -- one clears it, the other removes every table it does not own -- and a
     # name lookup then raises KeyError for a table that is perfectly intact. The `Table` object

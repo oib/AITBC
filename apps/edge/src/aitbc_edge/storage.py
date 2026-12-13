@@ -9,6 +9,7 @@ from sqlalchemy import event
 from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
 
 from aitbc.aitbc_logging import get_logger
+from aitbc.database.readiness import wait_for_database_ready_async
 
 from .config import settings
 
@@ -61,6 +62,8 @@ async def init_db() -> None:
     (``0001b2c3d4e5``) ``create_all``s the same metadata, so Alembic alone
     produces the full schema.
     """
+    # #4615: postgresql@<cluster> reports active before accepting connections.
+    await wait_for_database_ready_async(engine, service="edge")
     logger.info("Edge API database initialized (schema managed by Alembic)")
 
 

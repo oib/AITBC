@@ -1,6 +1,7 @@
 [Unit]
 Description=AITBC AI Service
 After=network.target redis.service postgresql.service
+Wants=redis.service postgresql.service
 
 [Service]
 Type=simple

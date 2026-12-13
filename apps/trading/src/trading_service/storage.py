@@ -10,6 +10,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from aitbc.aitbc_logging import get_logger
 from aitbc.constants import DATA_DIR
 from aitbc.database.pooling import create_async_pooled_engine
+from aitbc.database.readiness import wait_for_database_ready_async
 from aitbc.database.target import resolve_service_database_url
 
 logger = get_logger(__name__)
@@ -31,6 +32,8 @@ async def init_db() -> None:
     Run `alembic upgrade head` before service startup.
     """
     # Ensure the engine is ready; migrations must be applied externally.
+    # #4615: postgresql@<cluster> reports active before accepting connections.
+    await wait_for_database_ready_async(engine, service="trading")
     logger.info("Trading service database engine ready (migrations managed by Alembic)")
 
 

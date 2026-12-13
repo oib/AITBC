@@ -100,6 +100,11 @@ def run_migrations_online() -> None:
     section = config.get_section(config.config_ini_section, {})
     section["sqlalchemy.url"] = _resolved_target()
     connectable = engine_from_config(section, prefix="sqlalchemy.", poolclass=pool.NullPool)
+    # #4615: postgresql@<cluster> reports active before accepting connections —
+    # wait for readiness instead of failing the start on the first connect.
+    from aitbc.database.readiness import wait_for_database_ready
+
+    wait_for_database_ready(connectable, service="edge")
     with connectable.connect() as connection:
         context.configure(connection=connection, target_metadata=target_metadata)
         with context.begin_transaction():

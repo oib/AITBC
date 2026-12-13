@@ -1,7 +1,7 @@
 [Unit]
 Description=AITBC Market Service
-After=network.target aitbc-blockchain-rpc.service
-Wants=aitbc-blockchain-rpc.service
+After=network.target aitbc-blockchain-rpc.service postgresql.service
+Wants=aitbc-blockchain-rpc.service postgresql.service
 
 [Service]
 Type=simple
