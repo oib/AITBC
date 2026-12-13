@@ -63,16 +63,20 @@ def _api_client(ctx, coordinator_url: str | None = None, timeout: int | None = N
     if not url:
         abort(ctx, "Coordinator URL not configured")
 
-    try:
-        stored = AuthManager().get_admin_token() or ""
-    except ExpiredAdminToken as e:
-        abort(ctx, str(e))
     # Bond routes authenticate via require_auth — a Bearer JWT is the only
     # accepted credential, so a non-JWT key (miner key resolved from env, or a
     # non-JWT stored credential) can never pass and always 401s. Prefer the
     # first candidate that actually is a JWT; otherwise keep the existing
-    # precedence (flag > ambient > stored).
-    candidates = [ctx.obj.get("api_key") or "", config.api_key or "", stored]
+    # precedence (flag > ambient > stored). The stored credential is only
+    # consulted when the explicit candidates hold no JWT — an expired store
+    # must not mask an explicitly supplied key (#4629).
+    candidates = [ctx.obj.get("api_key") or "", config.api_key or ""]
+    if not any(_looks_like_jwt(t) for t in candidates):
+        try:
+            candidates.append(AuthManager().get_admin_token() or "")
+        except ExpiredAdminToken as e:
+            if not any(candidates):
+                abort(ctx, str(e))
     token = next((t for t in candidates if _looks_like_jwt(t)), "") or next((t for t in candidates if t), "")
 
     headers: dict[str, str] | None = None
