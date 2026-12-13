@@ -494,6 +494,42 @@ async def _age_for_sweep(job_id: str) -> None:
         await session.commit()
 
 
+async def test_sweeper_releases_final_attested_billing_before_expiry() -> None:
+    """#4598: a provider-final billing report is the metered job's completion
+    and settlement input — the sweeper must not hold the escrow until the
+    hire expiry window when the actual billed usage is already attested."""
+    job_id, _ = await _seed_job(price="0.0073", payment_amount="1.0")
+    await _record(job_id, {"eval_count": Decimal("2000")}, final=True)
+
+    async with get_session_context() as session:
+        job = await session.get(MarketJob, job_id)
+        assert job is not None
+        assert job.state == "COMPLETED"
+        assert job.expires_at is not None and job.expires_at > datetime.now(UTC).replace(tzinfo=None)
+
+    rpc = _ReleaseStub()
+    sw = MarketJobSweeper(rpc_client=rpc, session_factory=lambda: get_session_context())
+    await sw.sweep_once()
+    call = next(c for c in rpc.calls if c[0] == job_id)
+    assert Decimal(str(call[1]["amount"])) == Decimal("0.0146")
+    payment = await _payment_of(job_id)
+    assert payment.status == "released"
+    assert payment.released_amount == Decimal("0.0146")
+
+
+async def test_sweeper_completed_unattested_job_waits_for_expiry() -> None:
+    """The early-release exception is scoped to final provider-attested
+    metered billing; an ordinary COMPLETED row keeps the expiry/grace rule."""
+    job_id, _ = await _seed_job(state="COMPLETED")
+
+    rpc = _ReleaseStub()
+    sw = MarketJobSweeper(rpc_client=rpc, session_factory=lambda: get_session_context())
+    await sw.sweep_once()
+    assert job_id not in [call[0] for call in rpc.calls]
+    payment = await _payment_of(job_id)
+    assert payment.status == "escrowed"
+
+
 async def test_sweeper_release_sends_attested_amount() -> None:
     job_id, _ = await _seed_job(price="0.0073", payment_amount="1.0")
     await _record(job_id, {"eval_count": Decimal("2000")}, final=True)
