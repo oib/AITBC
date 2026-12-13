@@ -378,10 +378,37 @@ def lock(ctx, provider_id, coordinator_url, format):
         abort(ctx, f"Error locking bond for {provider_id}: {e}", from_exception=e)
 
 
+def _resolve_bond_escrow_address(ctx, rpc_url: str) -> str:
+    """Read the node's bond escrow address from ``GET /rpc/bond/addresses`` (#4625).
+
+    ``BOND_ESCROW_ADDRESS`` is chain env config the RPC previously never
+    exposed, so operators computed ``keccak("aitbc.bond.escrow")`` by hand.
+    Nodes older than the endpoint fall back to the explicit flag with a
+    clear error.
+    """
+    try:
+        client = AITBCHTTPClient(base_url=rpc_url, timeout=10)
+        result = client.get("/rpc/bond/addresses")
+    except NetworkError as e:
+        abort(
+            ctx,
+            f"Could not resolve the bond escrow address from {rpc_url} ({e}) — pass --escrow-address explicitly",
+            from_exception=e,
+        )
+    address = str((result or {}).get("bond_escrow_address") or "").strip()
+    if not address:
+        abort(
+            ctx,
+            f"{rpc_url} did not return a bond_escrow_address — this node predates "
+            "GET /rpc/bond/addresses; pass --escrow-address explicitly",
+        )
+    return address
+
+
 @bond.command(
     epilog="""Examples:
 
-  aitbc bond lock-onchain --bond-id bond-1 --escrow-address 0xEscrow... --amount 10 --wallet provider-1
+  aitbc bond lock-onchain --bond-id bond-1 --amount 10 --wallet provider-1
 
   aitbc bond lock-onchain --bond-id bond-1 --escrow-address 0xEscrow... --amount 10 --wallet provider-1 --lock-days 90"""
 )
@@ -389,8 +416,8 @@ def lock(ctx, provider_id, coordinator_url, format):
 @click.option(
     "--escrow-address",
     "escrow_address",
-    required=True,
-    help="Node BOND_ESCROW_ADDRESS — chain env config, not exposed via RPC",
+    default=None,
+    help="Node BOND_ESCROW_ADDRESS — resolved from /rpc/bond/addresses when omitted",
 )
 @click.option("--amount", required=True, type=DECIMAL, help="AIT amount to lock into the bond escrow")
 @click.option("--lock-days", type=int, default=30, show_default=True, help="Lock duration in days (1-3650)")
@@ -406,7 +433,8 @@ def lock_onchain(
 
     ``bond create``/``top-up`` record the bond coordinator-side but require a
     prior chain-verified ``BOND_LOCK``; this command is that missing leg. The
-    tx pays ``--escrow-address`` (the node's ``BOND_ESCROW_ADDRESS``) with
+    tx pays ``--escrow-address`` (the node's ``BOND_ESCROW_ADDRESS``, read
+    from ``/rpc/bond/addresses`` when the flag is omitted) with
     payload ``{bond_id, provider, lock_days}`` where ``provider`` is the
     signing wallet's own address — the chain refuses any other signer.
     """
@@ -414,7 +442,11 @@ def lock_onchain(
 
     from aitbc.utils.units import DEFAULT_TX_FEE_AIT
     from ..utils.wallet_paths import find_wallet_file
-    from .transactions import _send_transaction_impl
+    from .transactions import _resolve_transaction_rpc_url, _send_transaction_impl
+
+    resolved_rpc = _resolve_transaction_rpc_url(rpc_url)
+    if not escrow_address:
+        escrow_address = _resolve_bond_escrow_address(ctx, resolved_rpc)
 
     wallet_file = find_wallet_file(wallet_name)
     if wallet_file is None:
@@ -442,7 +474,7 @@ def lock_onchain(
         amount,
         DEFAULT_TX_FEE_AIT,
         resolved_password,
-        rpc_url=rpc_url,
+        rpc_url=resolved_rpc,
         tx_type="BOND_LOCK",
         payload=payload,
     )

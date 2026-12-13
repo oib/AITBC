@@ -492,6 +492,7 @@ GENERATED_DESTRUCTIVE_AITBC_PATHS = frozenset(
         "liquidity build-withdraw",
         "liquidity stakes",
         "liquidity-stake",
+        "market admin miners",
         "market admin prune-orphan-payments",
         "market cancel",
         "market download",

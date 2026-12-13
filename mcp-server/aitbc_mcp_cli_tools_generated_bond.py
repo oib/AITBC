@@ -232,9 +232,11 @@ def aitbc_bond_lock(
 @mcp.tool(annotations=ToolAnnotations(destructive_hint=True, open_world_hint=False))
 def aitbc_bond_lock_onchain(
     bond_id: Annotated[str, Field(description="Bond identifier recorded in the BOND_LOCK payload")],
-    escrow_address: Annotated[str, Field(description="Node BOND_ESCROW_ADDRESS — chain env config, not exposed via RPC")],
     amount: Annotated[str, Field(description="AIT amount to lock into the bond escrow")],
     wallet_name: Annotated[str, Field(description="Provider wallet — payload.provider must equal the signer")],
+    escrow_address: Annotated[
+        str | None, Field(description="Node BOND_ESCROW_ADDRESS — resolved from /rpc/bond/addresses when omitted")
+    ] = None,
     lock_days: Annotated[int | None, Field(description="Lock duration in days (1-3650)")] = None,
     password_file: Annotated[
         str | None, Field(description="Path to a file containing only the wallet password (mode 0600, owned by you)")

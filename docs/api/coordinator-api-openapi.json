@@ -4023,7 +4023,7 @@
             }
           },
           "403": {
-            "description": "not the provider owner / invalid or expired bond wallet proof: request a challenge and sign it with the provider wallet",
+            "description": "invalid or expired bond wallet proof: request a challenge and sign it with the provider wallet",
             "content": {
               "application/json": {
                 "schema": {
@@ -4122,7 +4122,7 @@
             }
           },
           "403": {
-            "description": "not the provider owner",
+            "description": "Forbidden",
             "content": {
               "application/json": {
                 "schema": {
@@ -4329,7 +4329,7 @@
             }
           },
           "403": {
-            "description": "not the provider owner",
+            "description": "Forbidden",
             "content": {
               "application/json": {
                 "schema": {
@@ -4418,7 +4418,7 @@
             }
           },
           "403": {
-            "description": "not the provider owner",
+            "description": "Forbidden",
             "content": {
               "application/json": {
                 "schema": {
@@ -4607,7 +4607,7 @@
             }
           },
           "403": {
-            "description": "not the provider owner",
+            "description": "Forbidden",
             "content": {
               "application/json": {
                 "schema": {

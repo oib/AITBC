@@ -310,7 +310,9 @@ async def register(
 ) -> dict[str, Any]:
     service = MinerService(session)
     record = await run_in_threadpool(service.register, user["sub"], req)
-    return {"status": "ok", "session_token": record.session_token}
+    # #4625: echo the resolved Miner.id — bond/provider flows key on it and
+    # callers previously had to scrape logs to learn it.
+    return {"status": "ok", "miner_id": record.id, "session_token": record.session_token}
 
 
 @router.post("/miners/heartbeat", summary="Send miner heartbeat")

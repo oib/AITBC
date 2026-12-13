@@ -243,6 +243,46 @@ def test_bond_lock_onchain_submits_bond_lock(runner, tmp_path):
     assert '"0xTxHash"' in result.output
 
 
+def test_bond_lock_onchain_resolves_escrow_via_rpc(runner, tmp_path):
+    """#4625: --escrow-address is optional — resolved from /rpc/bond/addresses."""
+    import json
+
+    wallet = tmp_path / "provider-1.json"
+    wallet.write_text(json.dumps({"address": "0xProvider", "type": "private"}))
+
+    from aitbc_cli.commands.bond import bond
+
+    class _FakeClient:
+        def __init__(self, *a, **k):
+            pass
+
+        def get(self, path):
+            assert path == "/rpc/bond/addresses"
+            return {"success": True, "bond_escrow_address": "0xResolvedEscrow", "bond_burn_address": "0xBurn"}
+
+    with patch("aitbc_cli.utils.wallet_paths.wallet_search_dirs", return_value=[tmp_path]):
+        with patch("aitbc_cli.commands.bond.resolve_wallet_password", return_value=""):
+            with patch("aitbc_cli.commands.bond.AITBCHTTPClient", _FakeClient):
+                with patch("aitbc_cli.commands.transactions._send_transaction_impl", return_value="0xTxHash") as m:
+                    result = runner.invoke(
+                        bond,
+                        [
+                            "lock-onchain",
+                            "--bond-id",
+                            "bond-1",
+                            "--amount",
+                            "10",
+                            "--wallet",
+                            "provider-1",
+                            "--rpc-url",
+                            "http://rpc:8202",
+                        ],
+                        obj={"output_format": "json"},
+                    )
+    assert result.exit_code == 0, result.output
+    assert m.call_args.args[1] == "0xResolvedEscrow"
+
+
 def test_bond_lock_onchain_missing_wallet_aborts(runner):
     from aitbc_cli.commands.bond import bond
 

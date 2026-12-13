@@ -49,6 +49,11 @@ class TestMinerLifecycle:
         assert body["status"] == "ok"
         assert body["session_token"]
 
+    def test_register_echoes_miner_id(self, client: TestClient) -> None:
+        """#4625: the response names the Miner.id bond/provider flows key on."""
+        body = _register(client, sub="miner-echo-1")
+        assert body["miner_id"] == "miner-echo-1"
+
     def test_register_is_upsert(self, client: TestClient) -> None:
         _register(client)
         resp = client.post(

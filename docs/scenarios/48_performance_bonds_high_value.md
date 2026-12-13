@@ -38,7 +38,10 @@ PROVIDER=0x4A5b3bf95aa06072c568Cfcb7392b4e86608B5D2   # node2 `default` — live
 CUSTOMER_WALLET=default   # funded file wallet on the submit host
 MINER_ID=aitbc-miner-1   # must be the *registered* Miner.id — see Step 1
 BOND_ID=bond-s48-1       # chosen bond_id for the on-chain BOND_LOCK
-BOND_ESCROW_ADDRESS=<node BOND_ESCROW_ADDRESS>  # chain env config, not on RPC
+# BOND_ESCROW_ADDRESS no longer needs resolving by hand — `bond lock-onchain`
+# reads it from GET /rpc/bond/addresses when --escrow-address is omitted.
+# Set it only to override a non-default node config.
+BOND_ESCROW_ADDRESS=<optional override>
 ```
 
 ## Step 1: Resolve the live miner id
@@ -52,11 +55,13 @@ bond on `miner-747ba6e6…` left `aitbc-miner-1` ineligible, #2296).
 Confirm the id the miner actually registered with before bonding:
 
 ```bash
-# on the miner host — the registration log prints the live id:
+# on the miner host — the registration log prints the live id (and the
+# register response echoes it as `miner_id` since #4625):
 journalctl -u aitbc-miner --no-pager | grep "registered miner"
 
-# or via the coordinator (admin auth):
-curl -s "$COORDINATOR_API_URL/v1/miners" -H "Authorization: Bearer $ADMIN_JWT" | jq '.[].id'
+# or via the coordinator — operators with an admin JWT:
+aitbc market admin miners           # CLI wrapper for the endpoint below
+curl -s "$COORDINATOR_API_URL/v1/admin/miners" -H "Authorization: Bearer $ADMIN_JWT" | jq '.items[].miner_id'
 ```
 
 Set `MINER_ID` to that value — for the current shop deployment it is
@@ -75,20 +80,22 @@ config) with payload `{bond_id, provider, lock_days}` and the chain
 refuses any signer other than `provider`:
 
 ```bash
-# on node2 — submit the on-chain BOND_LOCK first:
+# on node2 — submit the on-chain BOND_LOCK first (--escrow-address is
+# optional; the CLI resolves it from /rpc/bond/addresses):
 aitbc bond lock-onchain --bond-id "$BOND_ID" \
-  --escrow-address "$BOND_ESCROW_ADDRESS" \
   --amount 10 --wallet <provider-file-wallet>   # e.g. default on node2
 
-# then record the bond coordinator-side against that bond_id:
+# then record the bond coordinator-side against that bond_id.
+# Bond commands are provider-scoped (#1881): the caller's JWT must control
+# the provider's registered wallet — log in with the PROVIDER wallet, not
+# the customer wallet, or use an admin credential. The customer-wallet
+# login 403s with "provider '<id>' is owned by wallet 0x…".
 export COORDINATOR_API_URL=http://127.0.0.1:8203
-export WALLET="$CUSTOMER_WALLET"
-
-# Log in once with a funded customer wallet; subsequent commands use the stored token.
-aitbc auth login --wallet "$WALLET" --coordinator-url "$COORDINATOR_API_URL"
+aitbc auth login --wallet <provider-file-wallet> --coordinator-url "$COORDINATOR_API_URL"
 
 aitbc bond create --provider-id "$MINER_ID" \
   --bond-id "$BOND_ID" \
+  --wallet <provider-file-wallet> \
   --amount 10 \
   --required-amount 10
 ```
@@ -96,7 +103,10 @@ aitbc bond create --provider-id "$MINER_ID" \
 Non-admin callers must also prove control of the provider's registered
 wallet on create/top-up (#1967): pass `--wallet`/`--private-key`/
 `--private-key-file` and the CLI signs the `bonds/challenge` proof
-automatically; an admin JWT passes unsigned.
+automatically; an admin JWT passes unsigned. Job-submission legs
+(Steps 4–5) sign payments with `--wallet "$CUSTOMER_WALLET"` per command —
+re-run `aitbc auth login` with the customer wallet first if the provider
+JWT should not be the ambient credential.
 
 Expected output:
 
@@ -269,12 +279,14 @@ aitbc bond top-up --provider-id "$MINER_ID" --bond-id "$BOND_ID" --amount 10
 
 ## What the CLI actually does
 
-- `aitbc bond lock-onchain --bond-id … --escrow-address … --amount …
-  --wallet …` submits the on-chain `BOND_LOCK` escrow transaction
-  (`provider` = the signing wallet's own address; the chain refuses any
-  other signer). It must run and seal **before** `bond create`/`top-up`,
-  which verify the `bond_id` against chain state and refuse (HTTP 400)
-  when it is missing, not this provider's, or not `active`.
+- `aitbc bond lock-onchain --bond-id … --amount … --wallet …` submits the
+  on-chain `BOND_LOCK` escrow transaction (`provider` = the signing
+  wallet's own address; the chain refuses any other signer). `--escrow-address`
+  is optional — the CLI reads the node's `BOND_ESCROW_ADDRESS` from
+  `GET /rpc/bond/addresses` when the flag is omitted (#4625). It must run
+  and seal **before** `bond create`/`top-up`, which verify the `bond_id`
+  against chain state and refuse (HTTP 400) when it is missing, not this
+  provider's, or not `active`.
 - `aitbc bond create` `POST`s to `/v1/market/providers/{provider_id}/bonds`
   and creates a `ProviderBond` record with `status: active` — only when
   `--bond-id` names that verified on-chain bond.
@@ -314,7 +326,7 @@ aitbc bond top-up --provider-id "$MINER_ID" --bond-id "$BOND_ID" --amount 10
 - `cli/tests/test_cli_comprehensive.py` + `test_cli_basic.py` — 33 passed
   (regression).
 - Live validation on `<hub-node>` + `<node2>`:
-  - `aitbc bond lock-onchain --bond-id bond-s48-1 --escrow-address "$BOND_ESCROW_ADDRESS" --amount 10 --wallet default` → sealed `BOND_LOCK`.
+  - `aitbc bond lock-onchain --bond-id bond-s48-1 --amount 10 --wallet default` → sealed `BOND_LOCK` (escrow address resolved via `/rpc/bond/addresses`).
   - `aitbc bond create --provider-id aitbc-miner-1 --bond-id bond-s48-1 --amount 10 --required-amount 10` → active
     bond.
   - `aitbc bond status --provider-id aitbc-miner-1` → `eligible: true`.

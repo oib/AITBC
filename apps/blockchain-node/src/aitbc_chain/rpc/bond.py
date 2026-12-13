@@ -24,6 +24,24 @@ _logger = get_logger(__name__)
 
 
 @rate_limit(rate=100, per=60)
+def get_bond_addresses(request: Request) -> dict[str, Any]:  # noqa: ARG001
+    """Return the node's bond escrow/burn addresses (#4625).
+
+    ``BOND_LOCK`` pays the escrow address, which lives in chain env config
+    (``BOND_ESCROW_ADDRESS``) and was previously undiscoverable over RPC —
+    callers computed ``keccak("aitbc.bond.escrow")`` by hand. Read-only;
+    the values are the same constants block apply enforces.
+    """
+    from ..state.state_transition import _BOND_BURN_ADDRESS, _BOND_ESCROW_ADDRESS
+
+    return {
+        "success": True,
+        "bond_escrow_address": _BOND_ESCROW_ADDRESS,
+        "bond_burn_address": _BOND_BURN_ADDRESS,
+    }
+
+
+@rate_limit(rate=100, per=60)
 def get_bond(request: Request, bond_id: str, chain_id: str | None = None) -> dict[str, Any]:
     chain_id = get_chain_id(chain_id)
     with session_scope(chain_id) as session:

@@ -964,6 +964,13 @@
           ]
         },
         {
+          "public": "/api/v2/chain/rpc/bond/addresses",
+          "upstream": "/rpc/bond/addresses",
+          "methods": [
+            "GET"
+          ]
+        },
+        {
           "public": "/api/v2/chain/rpc/bond/provider/{provider}",
           "upstream": "/rpc/bond/provider/{provider}",
           "methods": [
@@ -2326,6 +2333,13 @@
         {
           "public": "/api/v2/chain/v1/blocks/{height}",
           "upstream": "/v1/blocks/{height}",
+          "methods": [
+            "GET"
+          ]
+        },
+        {
+          "public": "/api/v2/chain/v1/bond/addresses",
+          "upstream": "/v1/bond/addresses",
           "methods": [
             "GET"
           ]
