@@ -277,6 +277,59 @@ class TestJWTNoExpiration:
         assert "exp" not in refresh_payload
 
 
+class TestJWTExpirationSeconds:
+    """JWT_EXPIRATION_SECONDS — sub-hour access-token lifetime (#4631).
+
+    The hours variable cannot express anything under 1 h, so expiry paths
+    were unreplayable on a sandbox. The seconds override feeds both
+    JWTAuth.create_token and JWTHandler.generate_token.
+    """
+
+    SECRET = "test_secret_key_for_testing_that_is_at_least_32_characters"
+
+    def _exp_minus_iat(self, token: str) -> float:
+        payload = jwt.decode(token, self.SECRET, algorithms=["HS256"], options={"verify_aud": False})
+        return float(payload["exp"]) - float(payload["iat"])
+
+    def test_handler_token_expiry_uses_seconds(self, monkeypatch):
+        monkeypatch.setenv("JWT_EXPIRATION_SECONDS", "90")
+        handler = JWTHandler(secret_key=self.SECRET)
+        assert handler.token_expiry == timedelta(seconds=90)
+
+    def test_auth_create_token_mints_sub_hour_exp(self, monkeypatch):
+        monkeypatch.setenv("JWT_EXPIRATION_SECONDS", "90")
+        auth = JWTAuth(secret=self.SECRET)
+        token = auth.create_token({"sub": "user1", "role": "admin"})
+        assert 80 <= self._exp_minus_iat(token) <= 95
+
+    def test_seconds_override_hours(self, monkeypatch):
+        monkeypatch.setenv("JWT_EXPIRATION_HOURS", "5")
+        monkeypatch.setenv("JWT_EXPIRATION_SECONDS", "120")
+        handler = JWTHandler(secret_key=self.SECRET)
+        assert handler.token_expiry == timedelta(seconds=120)
+
+    @pytest.mark.parametrize("bad", ["", "abc", "0", "-30"])
+    def test_invalid_seconds_falls_back_to_hours(self, monkeypatch, bad):
+        monkeypatch.setenv("JWT_EXPIRATION_HOURS", "5")
+        monkeypatch.setenv("JWT_EXPIRATION_SECONDS", bad)
+        handler = JWTHandler(secret_key=self.SECRET)
+        assert handler.token_expiry == timedelta(hours=5)
+
+    def test_no_expiration_still_wins_over_seconds(self, monkeypatch):
+        monkeypatch.setenv("JWT_NO_EXPIRATION", "1")
+        monkeypatch.setenv("JWT_EXPIRATION_SECONDS", "90")
+        auth = JWTAuth(secret=self.SECRET)
+        token = auth.create_token({"sub": "user1", "role": "admin"})
+        payload = jwt.decode(token, self.SECRET, algorithms=["HS256"], options={"verify_aud": False})
+        assert "exp" not in payload
+
+    def test_explicit_expiration_hours_param_beats_env_seconds(self, monkeypatch):
+        monkeypatch.setenv("JWT_EXPIRATION_SECONDS", "90")
+        auth = JWTAuth(secret=self.SECRET, expiration_hours=3)
+        token = auth.create_token({"sub": "user1", "role": "admin"})
+        assert self._exp_minus_iat(token) == pytest.approx(3 * 3600, abs=5)
+
+
 class TestJWTAuth:
     """Test JWTAuth exception-style API"""
 
