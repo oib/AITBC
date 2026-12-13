@@ -21,7 +21,7 @@ from eth_keys import keys
 import aitbc_cli.commands.bridge as bridge_mod
 import aitbc_cli.commands.bridge._proofs as proofs_mod
 from aitbc_cli.commands.bridge import attest, ingest_header, store_header
-from aitbc_cli.commands.bridge._helpers import _canonical_hash, _derive_address
+from aitbc_cli.commands.bridge._helpers import _admin_signed_header_payload, _canonical_hash, _derive_address
 
 VALIDATOR_KEY = "0x" + "11" * 32
 ADMIN_KEY = "0x" + "22" * 32
@@ -68,6 +68,8 @@ def _assert_admin_contract(payload: dict) -> None:
     assert payload["target_chain_id"] == "aitbc-test-1"
     assert payload["target_node_id"] == "node-test-1"
     assert payload["issued_at"] and payload["nonce"]
+    assert payload["confirmation_count"] == 0
+    assert payload["finality_confirmed"] is False
     sig = payload["admin_signature"]
     assert sig.startswith("0x") and len(sig) == 132
     # The signature must verify over the exact payload sent, minus itself.
@@ -215,3 +217,52 @@ class TestStoreHeaderUnchanged:
         assert payload["height"] == 100
         assert payload["hash"] == "0x" + "ab" * 32
         assert payload["signature"].startswith("0x")
+
+
+class TestAdminSignedHeaderPayload:
+    def test_adds_pydantic_defaults_and_drops_none_optionals(self, node_info):
+        payload = _admin_signed_header_payload(
+            {
+                "chain_id": "aitbc-test-1",
+                "height": 20380,
+                "hash": "0x" + "ef" * 32,
+                "parent_hash": None,
+                "proposer": "0x" + "99" * 20,
+                "state_root": "0x" + "12" * 32,
+                "bridge_state_root": None,
+                "signature": None,
+            },
+            "http://tgt:8202/rpc",
+            ADMIN_KEY,
+            None,
+        )
+        assert payload["confirmation_count"] == 0
+        assert payload["finality_confirmed"] is False
+        assert "parent_hash" not in payload
+        assert "bridge_state_root" not in payload
+        assert "signature" not in payload
+        sign_payload = {k: v for k, v in payload.items() if k != "admin_signature"}
+        recovered = (
+            keys.Signature(bytes.fromhex(payload["admin_signature"].removeprefix("0x")))
+            .recover_public_key_from_msg_hash(_canonical_hash(sign_payload))
+            .to_checksum_address()
+        )
+        assert recovered == ADMIN_ADDR
+
+    def test_preserves_explicit_confirmation_fields(self, node_info):
+        payload = _admin_signed_header_payload(
+            {
+                "chain_id": "aitbc-test-1",
+                "height": 20380,
+                "hash": "0x" + "ef" * 32,
+                "proposer": "0x" + "99" * 20,
+                "state_root": "0x" + "12" * 32,
+                "confirmation_count": 3,
+                "finality_confirmed": True,
+            },
+            "http://tgt:8202/rpc",
+            ADMIN_KEY,
+            None,
+        )
+        assert payload["confirmation_count"] == 3
+        assert payload["finality_confirmed"] is True
