@@ -126,6 +126,144 @@ def _tracked_python_files() -> list[Path]:
     return sorted(files)
 
 
+# #4638: per-file import facts are cached on disk keyed on (mtime_ns, size).
+# The scan used to parse every tracked .py twice (~17s per push); a push
+# changes a handful of files, so only those are re-parsed now. The cache
+# lives in --absolute-git-dir (per-worktree) and every file's edges still
+# feed the graph each run — the whole-tree signal is unchanged.
+_FACTS_MEMO: dict[str, tuple[frozenset[str], frozenset[str]]] = {}
+_FACTS_DISK: dict[str, list] | None = None
+_FACTS_DISK_DIRTY = False
+
+
+def _git_dir() -> Path | None:
+    try:
+        out = subprocess.run(
+            ["git", "rev-parse", "--absolute-git-dir"],
+            cwd=REPO_ROOT,
+            capture_output=True,
+            text=True,
+            timeout=30,
+        )
+        if out.returncode == 0:
+            return Path(out.stdout.strip())
+    except (OSError, subprocess.SubprocessError):
+        pass
+    return None
+
+
+def _facts_cache_path() -> Path | None:
+    git_dir = _git_dir()
+    return git_dir / "no_orphan_modules_facts.json" if git_dir is not None else None
+
+
+def _load_facts_disk() -> dict[str, list]:
+    global _FACTS_DISK
+    if _FACTS_DISK is None:
+        _FACTS_DISK = {}
+        cache_path = _facts_cache_path()
+        if cache_path is not None and cache_path.is_file():
+            try:
+                data = json.loads(cache_path.read_text(encoding="utf-8"))
+                if isinstance(data, dict):
+                    _FACTS_DISK = data
+            except (OSError, ValueError):
+                _FACTS_DISK = {}
+    return _FACTS_DISK
+
+
+def _save_facts_disk() -> None:
+    global _FACTS_DISK_DIRTY
+    if not _FACTS_DISK_DIRTY or _FACTS_DISK is None:
+        return
+    cache_path = _facts_cache_path()
+    if cache_path is None:
+        return
+    try:
+        cache_path.write_text(json.dumps(_FACTS_DISK, separators=(",", ":")), encoding="utf-8")
+    except OSError:
+        pass
+    _FACTS_DISK_DIRTY = False
+
+
+def _parse_import_facts(path: Path) -> tuple[frozenset[str], frozenset[str]]:
+    """One read+parse yielding (bare names, resolved dotted paths).
+
+    ``git ls-files`` reads the index, so a file deleted in the working tree
+    but not yet staged is still listed — same crash class that took down
+    no_float_money.py in V23-102. Missing files yield empty facts.
+    """
+    try:
+        source = (REPO_ROOT / path).read_text(encoding="utf-8")
+        tree = ast.parse(source)
+    except (FileNotFoundError, UnicodeDecodeError, SyntaxError, ValueError, OSError):
+        return frozenset(), frozenset()
+
+    own = _module_dotted(path)
+    # For __init__.py the module IS the package: relative imports start from
+    # it, not its parent.
+    own_pkg = (own if path.name == "__init__.py" else own.rpartition(".")[0]) if own else ""
+
+    names: set[str] = set()
+    resolved: set[str] = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.ImportFrom):
+            if node.module:
+                names.update(node.module.split("."))
+            names.update(alias.name.split(".")[0] for alias in node.names)
+            # level == 0 is an absolute import: the module path stands alone
+            # and the importer's own package must NOT be prepended. Only
+            # relative imports (level > 0) anchor at own_pkg.
+            base_parts = own_pkg.split(".") if own_pkg and node.level else []
+            if node.level:
+                # level N goes up N-1 packages from the importing module's package
+                base_parts = base_parts[: len(base_parts) - (node.level - 1)] if node.level <= len(base_parts) else []
+            mod_parts = node.module.split(".") if node.module else []
+            full = ".".join([*base_parts, *mod_parts])
+            if full:
+                resolved.add(full)
+                for alias in node.names:
+                    resolved.add(f"{full}.{alias.name}")
+        elif isinstance(node, ast.Import):
+            for alias in node.names:
+                names.update(alias.name.split("."))
+                resolved.add(alias.name)
+    return frozenset(names), frozenset(t for t in resolved if t)
+
+
+def _file_facts(path: Path) -> tuple[frozenset[str], frozenset[str]]:
+    """(bare import names, resolved dotted paths) for one file, disk-cached."""
+    global _FACTS_DISK_DIRTY
+    posix = path.as_posix()
+    memo = _FACTS_MEMO.get(posix)
+    if memo is not None:
+        return memo
+
+    facts: tuple[frozenset[str], frozenset[str]] | None = None
+    try:
+        st = (REPO_ROOT / path).stat()
+        stat_key = [st.st_mtime_ns, st.st_size]
+    except OSError:
+        stat_key = None
+
+    if stat_key is not None:
+        disk = _load_facts_disk()
+        hit = disk.get(posix)
+        if hit is not None and hit[:2] == stat_key:
+            facts = (frozenset(hit[2]), frozenset(hit[3]))
+
+    if facts is None:
+        names, resolved = _parse_import_facts(path)
+        facts = (names, resolved)
+        if stat_key is not None:
+            disk = _load_facts_disk()
+            disk[posix] = [*stat_key, sorted(names), sorted(resolved)]
+            _FACTS_DISK_DIRTY = True
+
+    _FACTS_MEMO[posix] = facts
+    return facts
+
+
 def _imported_module_names(path: Path) -> set[str]:
     """Every module name this file could be importing, as bare identifiers.
 
@@ -136,33 +274,7 @@ def _imported_module_names(path: Path) -> set[str]:
     over-matching -- which errs toward calling a module reachable, the safe direction for
     a guard whose output is a deletion candidate list.
     """
-    try:
-        source = (REPO_ROOT / path).read_text(encoding="utf-8")
-    except FileNotFoundError:
-        # ``git ls-files`` reads the index, so a file deleted in the working tree but not
-        # yet staged is still listed. The same crash took down no_float_money.py in
-        # V23-102 on a routine deletion. It matters more here: deleting orphans is the
-        # workflow this guard exists to encourage, so the hook must survive the exact
-        # moment the user acts on it.
-        return set()
-    except (UnicodeDecodeError, SyntaxError, ValueError):
-        return set()
-
-    try:
-        tree = ast.parse(source)
-    except (SyntaxError, ValueError):
-        return set()
-
-    names: set[str] = set()
-    for node in ast.walk(tree):
-        if isinstance(node, ast.ImportFrom):
-            if node.module:
-                names.update(node.module.split("."))
-            names.update(alias.name.split(".")[0] for alias in node.names)
-        elif isinstance(node, ast.Import):
-            for alias in node.names:
-                names.update(alias.name.split("."))
-    return names
+    return set(_file_facts(path)[0])
 
 
 def _module_dotted(path: Path) -> str | None:
@@ -184,36 +296,7 @@ def _module_dotted(path: Path) -> str | None:
 
 def _resolved_import_paths(path: Path) -> set[str]:
     """Fully-resolved module paths this file imports (relative imports resolved)."""
-    try:
-        source = (REPO_ROOT / path).read_text(encoding="utf-8")
-        tree = ast.parse(source)
-    except (FileNotFoundError, UnicodeDecodeError, SyntaxError, ValueError):
-        return set()
-
-    own = _module_dotted(path)
-    # For __init__.py the module IS the package: relative imports start from
-    # it, not its parent.
-    own_pkg = (own if path.name == "__init__.py" else own.rpartition(".")[0]) if own else ""
-    out: set[str] = set()
-    for node in ast.walk(tree):
-        if isinstance(node, ast.ImportFrom):
-            # level == 0 is an absolute import: the module path stands alone and
-            # the importer's own package must NOT be prepended. Only relative
-            # imports (level > 0) anchor at own_pkg.
-            base_parts = own_pkg.split(".") if own_pkg and node.level else []
-            if node.level:
-                # level N goes up N-1 packages from the importing module's package
-                base_parts = base_parts[: len(base_parts) - (node.level - 1)] if node.level <= len(base_parts) else []
-            mod_parts = node.module.split(".") if node.module else []
-            full = ".".join([*base_parts, *mod_parts])
-            if full:
-                out.add(full)
-                for alias in node.names:
-                    out.add(f"{full}.{alias.name}")
-        elif isinstance(node, ast.Import):
-            for alias in node.names:
-                out.add(alias.name)
-    return {t for t in out if t}
+    return set(_file_facts(path)[1])
 
 
 def _is_candidate(path: Path) -> bool:
@@ -271,6 +354,7 @@ def _scan() -> dict[str, int]:
         if dotted and dotted not in imported_paths:
             # The stem matched but no resolved import reaches this module.
             orphans[p.as_posix()] = _line_count(p)
+    _save_facts_disk()
     return orphans
 
 
