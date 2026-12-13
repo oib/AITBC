@@ -16,6 +16,7 @@ aitbc agent-task attest [OPTIONS]
 |---|---|---|---|---|
 | `--task-id` | text | — | yes | Task identifier |
 | `--to-agent` | text | — | no | Provider agent ID (default: sender of the task_result message) |
+| `--from-agent` | text | — | no | Buyer agent ID (default: $AGENT_ID or wallet-bound) |
 | `--wallet` | text | — | no | Buyer wallet that signed the escrow lock |
 | `--password-stdin` | flag | `false` | no | Read the wallet password from one line of standard input |
 | `--password-file` | file | — | no | Path to a file containing only the wallet password (mode 0600, owned by you) |
