@@ -19,6 +19,7 @@ from ..utils import error, info, output, success, warning
 from ..utils.address import to_canonical
 from ..utils.error_handling import CLIError, LOGIN_HINT, LOGIN_REJECTED_HINT, is_unauthorized
 from ..utils.http_client import AITBCHTTPClient, JSONResponse, NetworkError, get_logger
+from ..utils.miner_env import miner_env as _read_miner_env, parse_env_assignment as _parse_env_assignment_impl
 from aitbc.config.hub import normalize_hub_base
 from aitbc.utils import format_ait
 
@@ -48,35 +49,12 @@ _MINER_UNIT_FILE = "/opt/aitbc/apps/miner/aitbc-miner.service"
 
 
 def _parse_env_assignment(line: str) -> tuple[str, str] | None:
-    line = line.strip()
-    if not line or line.startswith("#") or "=" not in line:
-        return None
-    if line.startswith("Environment="):
-        line = line.split("=", 1)[1].strip().strip("'\"")
-    key, value = line.split("=", 1)
-    key, value = key.strip().strip("'\""), value.strip().strip("'\"")
-    if key in ("MINER_ID", "MINER_API_KEY", "AITBC_API_KEY", "MINER_WALLET_ADDRESS", "SHOP_WALLET_ADDRESS") and value:
-        return key, value
-    return None
+    return _parse_env_assignment_impl(line)
 
 
 def _miner_env() -> dict[str, str]:
     """Return miner identity, auth key, and payout-wallet fields from miner env sources."""
-    values: dict[str, str] = {}
-    for key in ("MINER_ID", "MINER_API_KEY", "AITBC_API_KEY", "MINER_WALLET_ADDRESS", "SHOP_WALLET_ADDRESS"):
-        value = os.environ.get(key)
-        if value:
-            values[key] = value
-    for path in (_MINER_ENV_FILE, _MINER_UNIT_FILE):
-        try:
-            with open(path) as handle:
-                for raw in handle:
-                    parsed = _parse_env_assignment(raw)
-                    if parsed and parsed[0] not in values:
-                        values[parsed[0]] = parsed[1]
-        except OSError:
-            logger.debug("Could not read %s", path, exc_info=True)
-    return values
+    return _read_miner_env(env_file=_MINER_ENV_FILE, unit_file=_MINER_UNIT_FILE)
 
 
 def _ctx_obj(ctx: click.Context | dict[str, Any]) -> dict[str, Any]:

@@ -98,7 +98,7 @@ These are operator hardening plays (21–35). The A/B task ids in each play are 
 
 - Primary tool: `aitbc` (never the retired `aitbc-cli` / `aitbc-cli.sh`).
 - SDK extras import `aitbc_agent` (`from aitbc_agent import Agent, AgentIdentity, AgentCapabilities`).
-- JWT for coordinator calls: use `aitbc auth login --wallet <wallet-name>` to store a token, then run commands without `--api-key`. For scripts, `aitbc auth login --wallet <wallet-name>` followed by commands that read the stored credential. Do not scrape `/etc/aitbc/*.env` for `JWT_SECRET` in a scenario.
+- JWT for customer/admin coordinator calls: use `aitbc auth login --wallet <wallet-name>` to store a token, then run commands without `--api-key`. Wallet login mints only admin/client roles; miner-tier service writes use the provisioned miner API key (or an explicit `--api-key` where the playbook says so). Do not scrape `/etc/aitbc/*.env` for `JWT_SECRET` in a scenario.
 - Label **live** vs **simulated** output. Several hub-only groups fall back to deterministic simulated data on a shop node; see the table below.
 - No hermes / mock-training references.
 - Do not invent commands. If `aitbc <group> --help` does not list it, it is not in the play.

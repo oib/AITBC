@@ -8,6 +8,7 @@ and its default.
 
 from __future__ import annotations
 
+import base64
 import json
 
 from click.testing import CliRunner
@@ -20,19 +21,27 @@ from aitbc_cli.core.main import cli
 _PRIVATE_KEY = "0x" + "11" * 32
 
 
+def _jwt_with_role(role: str) -> str:
+    payload = base64.urlsafe_b64encode(json.dumps({"sub": "user-1", "role": role}).encode()).rstrip(b"=").decode()
+    return f"eyJhbGciOiJIUzI1NiJ9.{payload}.c2ln"
+
+
 class _FakeClient:
+    def __init__(self, token: str = "tok-123"):
+        self.token = token
+
     def post(self, path, json=None, **kw):
         if path.endswith("/auth/nonce"):
             return {"nonce": "n-1"}
         if path.endswith("/login"):
-            return {"session_token": "tok-123"}
+            return {"session_token": self.token}
         raise AssertionError(f"unexpected endpoint {path}")
 
 
-def _stub_login_flow(monkeypatch, stored: list[tuple[str, str, str]]):
+def _stub_login_flow(monkeypatch, stored: list[tuple[str, str, str]], token: str = "tok-123"):
     """Bypass wallet resolution and coordinator HTTP; capture store_credential."""
     monkeypatch.setattr(auth_mod, "_resolve_private_key", lambda *a, **kw: _PRIVATE_KEY)
-    monkeypatch.setattr(auth_mod, "AITBCHTTPClient", lambda *a, **kw: _FakeClient())
+    monkeypatch.setattr(auth_mod, "AITBCHTTPClient", lambda *a, **kw: _FakeClient(token))
 
     def _store(self, name, token, environment="default"):
         stored.append((name, token, environment))
@@ -101,3 +110,25 @@ def test_logout_honours_credential_name(monkeypatch):
     result = CliRunner().invoke(cli, ["auth", "logout", "--credential-name", "admin"])
     assert result.exit_code == 0, result.output
     assert deleted == ["admin"]
+
+
+def test_login_miner_slot_warns_when_server_issues_client_role(monkeypatch):
+    stored: list[tuple[str, str, str]] = []
+    _stub_login_flow(monkeypatch, stored, token=_jwt_with_role("client"))
+    result = CliRunner().invoke(
+        cli,
+        [
+            "auth",
+            "login",
+            "--private-key",
+            _PRIVATE_KEY,
+            "--coordinator-url",
+            "http://coord.test",
+            "--credential-name",
+            "miner",
+        ],
+    )
+    assert result.exit_code == 0, result.output
+    assert stored
+    assert "role 'client', not a miner credential" in result.output
+    assert "miner service API key" in result.output

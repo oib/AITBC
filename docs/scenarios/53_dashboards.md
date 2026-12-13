@@ -32,11 +32,11 @@ This scenario exercises the two operational dashboards that the CLI exposes thro
 
 ### Use Case
 
-A customer wants to see recent jobs, payment statuses, and wallet balances. A shop operator wants to see assigned jobs, published market offers, local GPUs, and earnings. Both use the same `aitbc dashboard` group, authenticated with `aitbc auth login`.
+A customer wants to see recent jobs, payment statuses, and wallet balances. A shop operator wants to see assigned jobs, published market offers, local GPUs, and earnings. Both use the same `aitbc dashboard` group. Customer views authenticate with `aitbc auth login`; shop miner-only sections authenticate with the miner service API key provisioned on the shop node.
 
 ### What You'll Learn
 
-- How to authenticate for dashboard calls with `aitbc auth login`
+- How to authenticate customer dashboard calls with `aitbc auth login` and shop miner calls with the miner service key
 - How to view the customer dashboard with `aitbc dashboard customer`
 - How to view the shop dashboard with `aitbc dashboard shop`
 - Which services each dashboard depends on
@@ -59,7 +59,9 @@ A customer wants to see recent jobs, payment statuses, and wallet balances. A sh
 
 - A funded wallet
 - A customer role with `aitbc auth login --wallet customer-wallet`
-- A shop role with `aitbc auth login --wallet shop-wallet`
+- A shop node whose miner service key is provisioned in the environment,
+  `/etc/aitbc/aitbc-miner.env`, or the miner unit (`MINER_API_KEY`/`MINER_API_KEYS`;
+  `MINER_AUTH_TOKEN`/`AITBC_API_KEY` legacy aliases are also read)
 - At least one submitted AI job and one published market offer for meaningful output
 
 ---
@@ -98,9 +100,13 @@ A 403 or empty `recent_jobs` usually means the client token is missing or the wa
 On the shop node:
 
 ```bash
-aitbc auth login --wallet shop-wallet
 aitbc dashboard shop
 ```
+
+The shop view reads the miner service key automatically on the shop node.
+Do not use `aitbc auth login --credential-name miner` for this: wallet
+login mints only admin/client JWTs, and the storage-slot name does not
+change the server-issued role.
 
 **Expected output:** a table or JSON summary with:
 
@@ -195,6 +201,6 @@ journalctl -u aitbc-coordinator-api -u aitbc-market -u aitbc-gpu -u aitbc-wallet
 
 ## Important notes
 
-- The customer view requires a client JWT with `role: client`; the shop view requires `role: miner`. Obtain these with `aitbc auth login --wallet <wallet>`.
+- The customer view requires a client JWT with `role: client` from `aitbc auth login --wallet <wallet>`. The shop view's miner-only sections require miner authentication; in practice that is the miner service `X-Api-Key`, not a wallet-login JWT.
 - The dashboards do **not** use mock or simulated data. Empty sections indicate the backing service is unreachable or the wallet has no data, not a CLI fallback.
 - P1.2 (customer/shop dashboards talking to live APIs) is satisfied by `aitbc dashboard customer` and `aitbc dashboard shop` plus the matching web views at `/dashboard/` and `/shop/`.

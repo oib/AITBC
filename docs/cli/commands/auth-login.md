@@ -23,7 +23,7 @@ aitbc auth login [OPTIONS]
 | `--wallet-address` | text | — | no | Wallet address (defaults to address derived from private key) |
 | `--coordinator-url` | text | — | no | Coordinator API URL |
 | `--environment` | text | `default` | no | Credential environment name |
-| `--credential-name` | text | `client` | no | Name the credential is stored under (e.g. 'admin' for aitbc monitor sweepers) |
+| `--credential-name` | text | `client` | no | Storage slot name only (e.g. 'admin' for sweepers); the coordinator decides the JWT role independently of the slot |
 
 ## Examples
 

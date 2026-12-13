@@ -166,7 +166,8 @@ def register_gpu_cmd(
 ):
     """Register a GPU in the coordinator registry (POST /v1/market/gpu/register).
 
-    Needs a miner credential (``aitbc auth login`` or ``--api-key``).
+    Needs the miner service API key (explicit ``--api-key`` or the local
+    miner env); wallet login does not mint a miner-role credential.
     Idempotent: registering the same name/resource again returns the same id.
     """
     try:
@@ -189,7 +190,7 @@ def register_gpu_cmd(
         specs["resource_id"] = resource_id
     if model_id:
         specs["model_id"] = model_id
-    client = AITBCHTTPClient(base_url=_coordinator_url(), timeout=30, headers=_auth_headers(ctx))
+    client = AITBCHTTPClient(base_url=_coordinator_url(), timeout=30, headers=_auth_headers(ctx, miner=True))
     try:
         result = client.post("/v1/market/gpu/register", json={"gpu": specs})
     except NetworkError as e:
@@ -1360,11 +1361,15 @@ def _refund_via_coordinator(ctx, job_id: str, reason: str) -> dict[str, Any] | N
         sys.exit(1)
 
 
-def _auth_headers(ctx) -> dict[str, str]:
+def _auth_headers(ctx, *, miner: bool = False) -> dict[str, str]:
     """Auth headers for coordinator calls (#2246).
 
-    Precedence: explicit ``--api-key`` > stored ``auth login`` credential >
-    ``config.api_key``; a JWT goes out as ``Authorization: Bearer``, any
-    other key as ``X-API-Key``.
+    Precedence: explicit ``--api-key`` > stored credential > miner-service
+    env key (for miner writes) > ``config.api_key``. A JWT goes out as
+    ``Authorization: Bearer``, any other key as ``X-API-Key``.
     """
-    return auth_headers(ctx.obj.get("api_key") if ctx.obj else None, getattr(get_config(), "api_key", None))
+    return auth_headers(
+        ctx.obj.get("api_key") if ctx.obj else None,
+        getattr(get_config(), "api_key", None),
+        credential="miner" if miner else "client",
+    )

@@ -241,11 +241,10 @@ aitbc dashboard customer
 Shop view (on `<node2>` as `aitbc`):
 
 ```bash
-aitbc auth login --wallet default --password-file /path/to/wallet.pw
 aitbc dashboard shop
 ```
 
-**Expected output:** customer summary shows the buyer's jobs (e.g. the Step 11 `linear-1` job `COMPLETED`/`released`), payment statuses and node0 wallet balances; shop summary shows market offers, wallet addresses, and network job/miner counts. The dashboard uses the stored client/miner JWT; the customer view needs `role: client` and the shop view needs `role: miner` plus a login tied to the **miner/GPU registry wallet** on node2 (otherwise GPU panels return **401** — store credentials before `dashboard shop`).
+**Expected output:** customer summary shows the buyer's jobs (e.g. the Step 11 `linear-1` job `COMPLETED`/`released`), payment statuses and node0 wallet balances; shop summary shows market offers, wallet addresses, and network job/miner counts. The customer view needs a stored `role: client` JWT. The shop view's miner-only sections use the miner service API key provisioned on node2; `auth login` does not mint miner-role credentials.
 
 ### Step 11: High-value ZK receipt proof
 
@@ -304,7 +303,7 @@ master ≥900 — the exact value is data-dependent (live replay 20 Nov:
 
 After completing this scenario, you should be able to:
 
-- Log in with `aitbc auth login` and use stored credentials for customer and shop views
+- Log in with `aitbc auth login` and use stored credentials for customer views; use the provisioned miner service key for shop miner-only views
 - Run the inner loop with `aitbc` only (config, auth, ai, zk, wallet, account, market, reputation, dashboard, bridge, exchange-island)
 - Accept a completed job and release escrow with `aitbc ai accept`
 - See `ESCROW_RELEASE` in the provider wallet

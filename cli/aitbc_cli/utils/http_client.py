@@ -10,7 +10,7 @@ use, so the ``coordinator_api_url`` conventions stay in one place (GAP-22).
 """
 
 import re
-from typing import Any
+from typing import Any, cast
 from urllib.parse import urlparse
 # re-export
 
@@ -93,6 +93,58 @@ def origin_base_url(url: str | None, default: str = "") -> str:
     return raw.rstrip("/")
 
 
+def _credential_slots(credential: str) -> list[str]:
+    return [credential] if credential == "client" else [credential, "client"]
+
+
+def _rejects_miner_jwt(token: str | None, credential: str) -> bool:
+    """Whether ``token`` is a JWT that cannot satisfy miner-tier auth."""
+    if credential != "miner" or not token or not looks_like_jwt(token):
+        return False
+    # The storage slot is only a name. A wallet-login JWT stored in the miner
+    # slot still carries the server-minted role (normally client) and
+    # require_miner rejects it exactly; treating it as the miner credential
+    # also suppresses the service API key that would work. Non-JWT values are
+    # opaque API keys and remain eligible (#4600).
+    from ..auth import jwt_claims  # late import: auth imports ..utils
+
+    return (jwt_claims(token) or {}).get("role") != "miner"
+
+
+def _stored_auth_token(manager: Any, credential: str, warn_within_seconds: float | None) -> str | None:
+    """Resolve the stored credential, including wallet-JWT renewal (#4508)."""
+    if credential == "admin":
+        # May raise ExpiredAdminToken — callers surface it as a re-auth hint.
+        return cast(str | None, manager.get_admin_token(warn_within_seconds=warn_within_seconds))
+
+    token: str | None = None
+    slot = credential
+    for candidate_slot in _credential_slots(credential):
+        candidate = manager.get_credential(candidate_slot, quiet=True)
+        if candidate and not _rejects_miner_jwt(candidate, credential):
+            token = candidate
+            slot = candidate_slot
+            break
+    if not token:
+        return None
+
+    # #4508: an expired wallet-derived JWT renews itself silently — the wallet
+    # is the root credential, the token only a 24h cache of it. Without this
+    # every coordinator call (the escrow-refund money path included) degraded
+    # into a bare 401 one day after login and buyer money read as trapped.
+    # Renewal uses the slot the token was read from — its metadata drives the
+    # re-login.
+    from ..auth.relogin import renew_if_expired  # late import: auth imports ..utils
+
+    token = renew_if_expired(manager, token, slot)
+    # Renewal is wallet-login based; until the coordinator can mint miner
+    # roles that flow can downgrade an expired miner JWT back to client. Never
+    # send the downgraded token as a miner credential.
+    if token and _rejects_miner_jwt(token, credential):
+        return None
+    return token
+
+
 def auth_client_kwargs(
     explicit_key: str | None = None,
     config_key: str | None = None,
@@ -105,9 +157,10 @@ def auth_client_kwargs(
 
     Precedence: the explicit ``--api-key`` value, then the ``auth login``
     credential store (the named slot, falling back to ``client``, or the
-    ``admin``-aware lookup when ``credential="admin"``), then the configured
-    API key. A JWT-shaped token goes in ``Authorization: Bearer``; anything
-    else is sent via the client's ``api_key`` kwarg (``X-API-Key``). Returns
+    ``admin``-aware lookup when ``credential="admin"``), then the local miner
+    service key for ``credential="miner"``, then the configured API key. A
+    JWT-shaped token goes in ``Authorization: Bearer``; anything else is sent
+    via the client's ``api_key`` kwarg (``X-API-Key``). Returns
     ``{}`` when no credential exists.
 
     ``warn_within_seconds`` opts into the near-expiry refresh warning (#2140):
@@ -118,25 +171,15 @@ def auth_client_kwargs(
     if not token and use_store:
         from ..auth import AuthManager  # late import: auth imports ..utils
 
-        manager = AuthManager()
-        if credential == "admin":
-            # May raise ExpiredAdminToken — callers surface it as a re-auth hint.
-            token = manager.get_admin_token(warn_within_seconds=warn_within_seconds)
-        else:
-            slot = credential
-            token = manager.get_credential(slot, quiet=True)
-            if not token and credential != "client":
-                slot = "client"
-                token = manager.get_credential(slot, quiet=True)
-            # #4508: an expired wallet-derived JWT renews itself silently —
-            # the wallet is the root credential, the token only a 24h cache
-            # of it. Without this every coordinator call (the escrow-refund
-            # money path included) degraded into a bare 401 one day after
-            # login and buyer money read as trapped. Renewal uses the slot
-            # the token was read from — its metadata drives the re-login.
-            from ..auth.relogin import renew_if_expired  # late import: auth imports ..utils
+        token = _stored_auth_token(AuthManager(), credential, warn_within_seconds)
+    if not token and credential == "miner":
+        # Miner writes are service-authenticated on the fleet. On a miner/shop
+        # host the canonical credential is already provisioned in the miner
+        # env/unit; use it before the generic CLI key so a mistaken client JWT
+        # login is not the only credential the command can find (#4600).
+        from .miner_env import miner_api_key
 
-            token = renew_if_expired(manager, token, slot)
+        token = miner_api_key()
     if not token:
         token = config_key
     if not token:

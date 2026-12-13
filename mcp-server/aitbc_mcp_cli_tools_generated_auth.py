@@ -38,7 +38,10 @@ def aitbc_auth_login(
     coordinator_url: Annotated[str | None, Field(description="Coordinator API URL")] = None,
     environment: Annotated[str | None, Field(description="Credential environment name")] = None,
     credential_name: Annotated[
-        str | None, Field(description="Name the credential is stored under (e.g. 'admin' for aitbc monitor sweepers)")
+        str | None,
+        Field(
+            description="Storage slot name only (e.g. 'admin' for sweepers); the coordinator decides the JWT role independently of the slot"
+        ),
     ] = None,
     role: Annotated[NodeRole | None, Field(description="Node role to query.")] = None,
     host: Annotated[str | None, Field(description="Override the host for this call.")] = None,

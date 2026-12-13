@@ -2,7 +2,7 @@
 
 # `aitbc market gpu register`
 
-Register a GPU in the coordinator registry (POST /v1/market/gpu/register). Needs a miner credential (``aitbc auth login`` or ``--api-key``). Idempotent: registering the same name/resource again returns the same id.
+Register a GPU in the coordinator registry (POST /v1/market/gpu/register). Needs the miner service API key (explicit ``--api-key`` or the local miner env); wallet login does not mint a miner-role credential. Idempotent: registering the same name/resource again returns the same id.
 
 ## Usage
 
