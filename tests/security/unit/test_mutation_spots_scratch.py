@@ -15,6 +15,7 @@ properties of the fix:
 
 from __future__ import annotations
 
+import shutil
 import signal
 import subprocess
 import sys
@@ -140,6 +141,55 @@ def test_main_removes_scratch_after_success(tmp_path: Path, monkeypatch: pytest.
     assert not scratch_dir.exists()
 
 
+def test_scratch_parent_prefers_env_override(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """#4602 — an explicit ops override wins over the built-in preferred dirs."""
+    preferred = tmp_path / "preferred"
+    preferred.mkdir()
+    monkeypatch.setattr(mutation_spots, "_PREFERRED_SCRATCH_DIRS", (preferred,))
+    env_dir = tmp_path / "envdir"
+    env_dir.mkdir()
+    monkeypatch.setenv(mutation_spots._SCRATCH_DIR_ENV, str(env_dir))
+    assert mutation_spots._scratch_parent() == str(env_dir)
+
+
+def test_scratch_parent_falls_back_to_preferred(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """#4602 — missing/unusable candidates are skipped in order."""
+    preferred = tmp_path / "nvme-like"
+    preferred.mkdir()
+    monkeypatch.setattr(mutation_spots, "_PREFERRED_SCRATCH_DIRS", (tmp_path / "missing", preferred))
+    monkeypatch.delenv(mutation_spots._SCRATCH_DIR_ENV, raising=False)
+    assert mutation_spots._scratch_parent() == str(preferred)
+
+
+def test_scratch_parent_none_when_nothing_usable(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(mutation_spots, "_PREFERRED_SCRATCH_DIRS", ())
+    monkeypatch.delenv(mutation_spots._SCRATCH_DIR_ENV, raising=False)
+    assert mutation_spots._scratch_parent() is None
+
+
+def test_make_scratch_copy_lands_under_scratch_parent(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """#4602 — the mkdtemp dir argument is the resolved scratch parent, so the
+    worktree lands on the ops-approved disk instead of the default tempdir."""
+    parent = tmp_path / "scratch-parent"
+    parent.mkdir()
+    monkeypatch.setenv(mutation_spots._SCRATCH_DIR_ENV, str(parent))
+    monkeypatch.setattr(
+        mutation_spots.subprocess,
+        "run",
+        lambda *a, **k: SimpleNamespace(returncode=0, stdout="", stderr=""),
+    )
+    scratch = mutation_spots._make_scratch_copy()
+    try:
+        assert scratch.parent == parent
+        assert scratch.name.startswith("aitbc-mutation-spots-")
+    finally:
+        shutil.rmtree(scratch, ignore_errors=True)
+
+
+# The real `git worktree add` below is budgeted at _WORKTREE_ADD_TIMEOUT inside
+# mutation_spots; the pytest timeout must cover add + remove + margin or a
+# cold-boot IO stall gets killed mid-checkout (#4602).
+@pytest.mark.timeout(mutation_spots._WORKTREE_ADD_TIMEOUT + mutation_spots._WORKTREE_REMOVE_TIMEOUT + 60)
 def test_make_scratch_copy_is_real_worktree() -> None:
     """The scratch copy is an actual `git worktree` of the repo at HEAD —
     pins inside it resolve the checkout under test via pytest pythonpath."""
