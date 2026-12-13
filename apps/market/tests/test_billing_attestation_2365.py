@@ -53,6 +53,7 @@ _PROVIDER_KEY = "0x" + "22" * 32
 _BUYER_KEY = "0x" + "11" * 32
 _PROVIDER_ADDRESS = None  # resolved lazily — derive needs the crypto stack
 _BUYER_ADDRESS = None
+_BILLING_JOB_IDS: list[str] = []
 
 
 def _provider_address() -> str:
@@ -164,6 +165,7 @@ async def _seed_job(
             }
         )
         assert created["job_id"] == job_id
+        _BILLING_JOB_IDS.append(job_id)
         # Drive the escrowed lifecycle the way settlement leaves it.
         job = await svc.session.get(MarketJob, job_id)
         assert job is not None
@@ -177,6 +179,41 @@ async def _seed_job(
         svc.session.add_all([job, payment])
         await svc.session.commit()
     return job_id, svc
+
+
+async def _retire_billing_job_rows(job_ids: list[str]) -> None:
+    """Leave no sweep-eligible escrow behind for sibling test modules.
+
+    The market suite shares one throwaway database. Final-attested billing
+    rows are intentionally release-eligible before expiry (#4598), so without
+    this teardown a later ``MarketJobSweeper`` pin counts them as its own
+    releases.
+    """
+    if not job_ids:
+        return
+    now = datetime.now(UTC).replace(tzinfo=None)
+    async with get_session_context() as session:
+        for job_id in job_ids:
+            job = await session.get(MarketJob, job_id)
+            if job is None:
+                continue
+            payment = await session.get(MarketJobPayment, job.payment_id) if job.payment_id else None
+            if payment is not None and payment.status in {"escrowed", "refund_pending"}:
+                payment.status = "released"
+                payment.released_at = now
+                payment.updated_at = now
+                session.add(payment)
+                job.payment_status = "released"
+            session.add(job)
+        await session.commit()
+
+
+@pytest.fixture(autouse=True)
+async def _retire_billing_jobs():
+    _BILLING_JOB_IDS.clear()
+    yield
+    await _retire_billing_job_rows(_BILLING_JOB_IDS)
+    _BILLING_JOB_IDS.clear()
 
 
 async def _fetch(job_id: str) -> dict:
@@ -320,6 +357,7 @@ async def test_buyer_cannot_seed_attested_billing_at_creation() -> None:
                 "payment": {"amount": "1.0"},
             }
         )
+        _BILLING_JOB_IDS.append(created["job_id"])
     fetched = await _fetch(created["job_id"])
     assert PAYLOAD_BILLING_KEY not in (fetched["payload"] or {})
 
