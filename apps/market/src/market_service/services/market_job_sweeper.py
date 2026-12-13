@@ -31,6 +31,7 @@ from ..domain.market import Bid, MarketJob, MarketJobPayment, MarketOffer
 from ..domain.offer_status import spellings_of, to_offer_status
 from ..storage import get_session_context
 from .market_job_phantom import phantom_lock_check
+from .market_service.billing import PAYLOAD_BILLING_KEY
 from .escrow_lifecycle import (
     BID_ESCROW_EXPIRY_TERMINAL_STATES,
     BID_ESCROW_REFUNDED,
@@ -93,6 +94,22 @@ def _settleable_job_clause():
     """#1783: jobs under an open dispute (disputed_at set, dispute_cleared_at
     unset) are invisible to both the release and refund passes."""
     return or_(col(MarketJob.disputed_at).is_(None), col(MarketJob.dispute_cleared_at).is_not(None))
+
+
+def _release_due_clause(release_cutoff: datetime):
+    """Release eligibility for COMPLETED rows.
+
+    Ordinary completions keep the historical expiry-plus-grace rule. A
+    provider-final metered billing report is itself the completion signal
+    and carries the actual usage input, so holding that escrow until the
+    hire expiry window serves no dispute or pricing purpose (#4598).
+    """
+    final_attested_billing = col(MarketJob.payload)[(PAYLOAD_BILLING_KEY, "final")].as_boolean()
+    return or_(
+        col(MarketJob.expires_at).is_(None),
+        col(MarketJob.expires_at) < release_cutoff,
+        final_attested_billing,
+    )
 
 
 def _env_int(name: str, default: int) -> int:
@@ -257,7 +274,7 @@ class MarketJobSweeper:
                 .where(col(MarketJobPayment.escrowed_at).is_not(None))
                 .where(_settleable_job_clause())
                 .where(col(MarketJob.state).in_({"COMPLETED"}))
-                .where((col(MarketJob.expires_at).is_(None)) | (col(MarketJob.expires_at) < release_cutoff))
+                .where(_release_due_clause(release_cutoff))
                 .limit(self.batch_size)
             )
             release_result = await session.execute(release_stmt)
