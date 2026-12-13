@@ -2,6 +2,8 @@
 """Static gate that fails on production `assert` and `print()` calls."""
 
 import ast
+import json
+import subprocess
 import sys
 from pathlib import Path
 
@@ -100,32 +102,127 @@ def _should_scan(rel: Path) -> bool:
 
 
 def _iter_python_files() -> list[Path]:
-    files: list[Path] = []
-    for path in ROOT.rglob("*.py"):
-        try:
-            rel_path = path.relative_to(ROOT)
-        except ValueError:
-            continue
-        if _should_scan(rel_path):
-            files.append(path)
-    return sorted(files)
+    """Tracked ``.py`` files via ``git ls-files`` — #4638.
+
+    ``rglob`` walked every vendored tree (``.venv``, ``node_modules``,
+    ``.git``) on each push: ~18k stats for ~4.8k tracked files. Only tracked
+    files can be part of a push, so the index is the correct universe. A
+    scratch tree that is not a git checkout (the unit tests copy this script
+    into ``tmp_path``) falls back to ``rglob``; a scratch dir nested inside
+    an unrelated checkout must not inherit that repo's file list, hence the
+    toplevel check.
+    """
+    try:
+        top = subprocess.run(
+            ["git", "rev-parse", "--show-toplevel"],
+            cwd=ROOT,
+            capture_output=True,
+            text=True,
+            timeout=30,
+        )
+        listed = subprocess.run(
+            ["git", "ls-files", "-z", "--", "*.py"],
+            cwd=ROOT,
+            capture_output=True,
+            timeout=30,
+        )
+        if top.returncode == 0 and listed.returncode == 0 and Path(top.stdout.strip()).resolve() == ROOT.resolve():
+            candidates = [ROOT / rel for rel in listed.stdout.decode().split("\0") if rel]
+        else:
+            candidates = [p for p in ROOT.rglob("*.py") if p.is_file()]
+    # git missing or ROOT is not a checkout — the rglob fallback keeps the
+    # gate usable in scratch trees and thin archives.
+    except (OSError, subprocess.SubprocessError):
+        candidates = [p for p in ROOT.rglob("*.py") if p.is_file()]
+    return sorted(p for p in candidates if _should_scan(p.relative_to(ROOT)))
+
+
+def _cache_file() -> Path | None:
+    """Per-checkout scan cache inside the git dir (#4638).
+
+    The AST pass over every tracked ``.py`` is the hook's whole cost, and a
+    push typically changes a handful of files. Caching per-file violation
+    counts keyed on ``(mtime_ns, size)`` keeps the whole-tree signal — every
+    file is still accounted for each run — while only changed files are
+    re-parsed. The cache lives in ``--absolute-git-dir`` so linked
+    worktrees never share entries; a non-git scratch tree gets no cache.
+    """
+    try:
+        out = subprocess.run(
+            ["git", "rev-parse", "--absolute-git-dir"],
+            cwd=ROOT,
+            capture_output=True,
+            text=True,
+            timeout=30,
+        )
+        if out.returncode == 0:
+            return Path(out.stdout.strip()) / "assert-print-scan-cache.json"
+    except (OSError, subprocess.SubprocessError):
+        pass
+    return None
+
+
+def _load_scan_cache(cache_path: Path | None) -> dict[str, list]:
+    if cache_path is None or not cache_path.is_file():
+        return {}
+    try:
+        loaded = json.loads(cache_path.read_text())
+        return loaded if isinstance(loaded, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def _scan_file(path: Path, cache: dict[str, list], new_cache: dict[str, list]) -> tuple[int, bool]:
+    """AST-scan one file through the stat-keyed cache.
+
+    Returns ``(violation_count, had_syntax_error)``. A file tracked in the
+    index but deleted in the worktree yields ``(0, False)`` and no cache
+    entry — ``rglob`` never yielded these, so there is nothing to scan.
+    """
+    rel = path.relative_to(ROOT).as_posix()
+    try:
+        st = path.stat()
+    except OSError:
+        return 0, False
+    stat_key = [st.st_mtime_ns, st.st_size]
+    hit = cache.get(rel)
+    if hit is not None and hit[:2] == stat_key:
+        new_cache[rel] = hit
+        return int(hit[2]), bool(hit[3])
+    try:
+        tree = ast.parse(path.read_text(), str(path))
+    except FileNotFoundError:
+        return 0, False
+    except SyntaxError:
+        new_cache[rel] = [*stat_key, 0, True]
+        return 0, True
+    visitor = _AssertPrintVisitor(allow_print_in_main=True)
+    visitor.visit(tree)
+    count = len(visitor.violations)
+    new_cache[rel] = [*stat_key, count, False]
+    return count, False
 
 
 def _scan() -> tuple[dict[str, int], list[str]]:
     """Return (violations per file, error lines)."""
     per_file: dict[str, int] = {}
     errors: list[str] = []
+    cache_path = _cache_file()
+    cache = _load_scan_cache(cache_path)
+    new_cache: dict[str, list] = {}
     for path in _iter_python_files():
-        try:
-            tree = ast.parse(path.read_text(), str(path))
-        except SyntaxError:
+        count, had_error = _scan_file(path, cache, new_cache)
+        if had_error:
             errors.append(f"syntax error in {path}")
             continue
-        visitor = _AssertPrintVisitor(allow_print_in_main=True)
-        visitor.visit(tree)
-        if visitor.violations:
+        if count:
             rel = path.relative_to(ROOT).as_posix()
-            per_file[rel] = per_file.get(rel, 0) + len(visitor.violations)
+            per_file[rel] = per_file.get(rel, 0) + count
+    if cache_path is not None:
+        try:
+            cache_path.write_text(json.dumps(new_cache, separators=(",", ":")))
+        except OSError:
+            pass
     return per_file, errors
 
 
