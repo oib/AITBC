@@ -1,9 +1,11 @@
 """Live edge probes — read-only regression checks against a deployed AITBC edge.
 
 These are NOT pytest tests: they issue real HTTP requests to a live target
-(default ``https://hub.example.net``, override with
-``AITBC_LIVE_BASE_URL``) and are meant for the nightly/ops tier, never the
-pre-commit or fast CI gate.
+(``AITBC_LIVE_BASE_URL``) and are meant for the nightly/ops tier, never the
+pre-commit or fast CI gate. With no ``AITBC_LIVE_BASE_URL`` configured the
+tier reports itself unconfigured and exits 0 — there is deliberately no
+placeholder default: probing a fake host produced 9/9 meaningless SKIPs on
+every nightly run (#4611).
 
 Safety contract:
 
@@ -45,7 +47,7 @@ from dataclasses import dataclass
 
 import httpx
 
-BASE_URL = os.environ.get("AITBC_LIVE_BASE_URL", "https://hub.example.net").rstrip("/")
+BASE_URL = os.environ.get("AITBC_LIVE_BASE_URL", "").rstrip("/")
 TIMEOUT = float(os.environ.get("AITBC_LIVE_PROBE_TIMEOUT", "10"))
 RATELIMIT_PROBE_COUNT = int(os.environ.get("AITBC_LIVE_RATELIMIT_PROBE_COUNT", "105"))
 RATELIMIT_PROBE_ENABLED = os.environ.get("AITBC_LIVE_PROBE_RATELIMIT", "1") == "1"
@@ -208,6 +210,9 @@ PROBES: list[Callable[[httpx.Client], ProbeResult]] = [
 
 
 def main() -> int:
+    if not BASE_URL:
+        print("live probes: SKIP — AITBC_LIVE_BASE_URL not set (no live edge target configured)")
+        return 0
     print(f"live probes against {BASE_URL} (timeout={TIMEOUT}s)")
     results = [_run(probe) for probe in PROBES]
     failures = 0
