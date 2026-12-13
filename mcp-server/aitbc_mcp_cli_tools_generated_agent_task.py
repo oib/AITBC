@@ -31,6 +31,7 @@ def aitbc_agent_task_attest(
     to_agent: Annotated[
         str | None, Field(description="Provider agent ID (default: sender of the task_result message)")
     ] = None,
+    from_agent: Annotated[str | None, Field(description="Buyer agent ID (default: $AGENT_ID or wallet-bound)")] = None,
     wallet_name: Annotated[str | None, Field(description="Buyer wallet that signed the escrow lock")] = None,
     password_file: Annotated[
         str | None, Field(description="Path to a file containing only the wallet password (mode 0600, owned by you)")
@@ -56,6 +57,7 @@ def aitbc_agent_task_attest(
         values={
             "task_id": "task-id",
             "to_agent": "to-agent",
+            "from_agent": "from-agent",
             "wallet_name": "wallet",
             "password_file": "password-file",
             "coordinator_url": "coordinator-url",

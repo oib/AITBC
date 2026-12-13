@@ -615,10 +615,15 @@ def _register_agent(agent_id: str, wallet: str, services: list[str]) -> bool:
     "identity_address", "chain_id", "nonce", "registered_at"}`` where ``nonce``
     is the one-time value from ``GET /v1/agents/nonce``.
     """
+    # #4624: advertise the served service types as capabilities too —
+    # discovery filters on `capabilities` only, so a record carrying just
+    # "paid_delegation" is invisible to `agent-comm discover --capabilities
+    # whisper` even though this executor serves whisper.
+    capabilities = list(dict.fromkeys(["paid_delegation", *services]))
     body: dict[str, Any] = {
         "agent_id": agent_id,
         "agent_type": "worker",
-        "capabilities": ["paid_delegation"],
+        "capabilities": capabilities,
         "services": services,
         "endpoints": {},
         "metadata": {"wallet": wallet, "role": "provider-executor"},

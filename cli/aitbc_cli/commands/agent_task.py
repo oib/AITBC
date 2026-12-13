@@ -884,7 +884,9 @@ def _maybe_attest_task_result(
     private_key: str | None,
     signing: tuple[str, str] | None,
     signing_key: str | None = None,
-) -> None:
+    verify_attempts: int = 1,
+    verify_retry_seconds: float = 10.0,
+) -> bool:
     """#3080 (CRIT-1): seal the buyer's software_job record and send
     ``task_attest`` for a successful result so the provider can release the
     on-chain escrow. Without a signing key there is nothing to attest with;
@@ -893,24 +895,40 @@ def _maybe_attest_task_result(
     #3138 (AUDIT-IPFS-1): attestation is the payment trigger, so it now
     requires the review it claims to prove — the result bytes are fetched
     and ``result_hash`` recomputed first. A provider that cannot produce
-    matching bytes does not get paid; the escrow refunds on expiry."""
+    matching bytes does not get paid; the escrow refunds on expiry.
+
+    #4624: returns True when the attestation went out. ``verify_attempts``
+    retries the fetch+hash check — the result CID can still be propagating
+    when ``task_result`` lands, and a one-shot check used to skip
+    attestation entirely (escrow stayed locked until a manual
+    ``agent-task attest``). Retries stop at the first verified fetch; the
+    seal itself still happens exactly once.
+    """
     if result.get("status") != "success" or not result.get("result_hash"):
-        return
+        return False
     if not private_key:
         warning(
             "No buyer signing key (--no-sign or wallet without key) — cannot attest the result; "
             "the escrow will refund on expiry instead of releasing payment"
         )
-        return
-    verified, reason = _result_verified_for_attestation(client, task_id, buyer_agent, signing_key, result)
+        return False
+    verified = False
+    reason = ""
+    for attempt in range(max(1, verify_attempts)):
+        verified, reason = _result_verified_for_attestation(client, task_id, buyer_agent, signing_key, result)
+        if verified:
+            break
+        if attempt + 1 < verify_attempts:
+            info(f"Result verification attempt {attempt + 1} failed ({reason}) — retrying in {verify_retry_seconds}s")
+            time.sleep(verify_retry_seconds)
     if not verified:
         warning(
             f"Result for task {task_id} failed verification ({reason}) — NOT attesting; "
             "the escrow will refund on expiry instead of releasing payment"
         )
-        return
+        return False
     attested_cost = str(accepted_price if accepted_price is not None else max_price_ait)
-    _attest_task_result(
+    return _attest_task_result(
         client,
         config,
         buyer_agent=buyer_agent,
@@ -977,7 +995,14 @@ def _wait_for_task_result(
             result = found["task_result"]
             paid = found.get("task_paid", {})
             success(f"Task {task_id} finished: {result.get('status')}")
-            _maybe_attest_task_result(
+            # #4624: the result CID can still be propagating when task_result
+            # lands — give the verify+attest step a bounded retry budget
+            # drawn from the remaining wait window instead of a one-shot
+            # check that silently skipped attestation and left the escrow
+            # locked.
+            remaining = max(0.0, deadline - time.time())
+            verify_attempts = 1 + min(9, int(remaining // 15))
+            attested = _maybe_attest_task_result(
                 client,
                 config,
                 buyer_agent=buyer_agent,
@@ -992,7 +1017,13 @@ def _wait_for_task_result(
                 private_key=private_key,
                 signing=signing,
                 signing_key=signing_key,
+                verify_attempts=verify_attempts,
             )
+            if result.get("status") == "success" and not attested:
+                warning(
+                    f"Attestation for {task_id} did not complete — the escrow stays locked until "
+                    f"`aitbc agent-task attest --task-id {task_id}` seals it (or it refunds on expiry)"
+                )
             # #2955: a failed task refunds through the provider-signed fail
             # path (or the timeout sweeper as a backstop) — surface the
             # escrow state so the buyer sees where the money is without a
@@ -1014,6 +1045,7 @@ def _wait_for_task_result(
                     "status": result.get("status"),
                     "result_ref": result.get("result_ref"),
                     "result_hash": result.get("result_hash"),
+                    "attested": attested,
                     "tx_hash": paid.get("tx_hash"),
                     **escrow_state,
                 },
@@ -1482,6 +1514,7 @@ def _attest_cost_and_payee(
 @agent_task.command()
 @click.option("--task-id", "task_id", required=True, help="Task identifier")
 @click.option("--to-agent", "to_agent", default=None, help="Provider agent ID (default: sender of the task_result message)")
+@click.option("--from-agent", "from_agent", default=None, help="Buyer agent ID (default: $AGENT_ID or wallet-bound)")
 @click.option("--wallet", "wallet_name", default=None, help="Buyer wallet that signed the escrow lock")
 @wallet_password_options
 @click.option("--sign/--no-sign", default=True, show_default=True, help="Sign the task_attest envelope")
@@ -1498,6 +1531,7 @@ def attest(
     ctx,
     task_id: str,
     to_agent: str | None,
+    from_agent: str | None,
     wallet_name: str | None,
     password: str | None,
     password_file: str | None,
@@ -1527,7 +1561,7 @@ def attest(
         error("Attestation requires the buyer wallet's private key (the escrow lock signer)")
         raise click.Abort()
     signing_key = private_key if sign else None
-    buyer_agent = _resolve_buyer_agent(client, None, buyer_address)
+    buyer_agent = _resolve_buyer_agent(client, from_agent, buyer_address)
 
     # Find the task_result (and task_quote for the accepted price) in the
     # buyer inbox; the result message's sender is the provider agent id.
