@@ -304,10 +304,12 @@ def _admin_signed_header_payload(
     contract (#4039). Stale admin/freshness fields on a fetched header are
     dropped before re-wrapping.
     """
-    payload = dict(header_fields)
+    payload = {k: v for k, v in header_fields.items() if v is not None}
     payload.pop("admin_signature", None)
     for stale in ("target_node_id", "target_chain_id"):
         payload.pop(stale, None)
+    payload.setdefault("confirmation_count", 0)
+    payload.setdefault("finality_confirmed", False)
     payload["admin_address"] = admin_address or _derive_address(admin_private_key)
     payload["issued_at"] = datetime.now(UTC).isoformat()
     payload["nonce"] = secrets.token_hex(16)
