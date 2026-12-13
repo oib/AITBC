@@ -498,9 +498,10 @@ def get_reputation_metrics(request: Request, session: Annotated[Session, Depends
         level_counts = {level.value: count for level, count in level_results}
 
         # Get top regions with a limit
+        region_label = func.coalesce(func.nullif(AgentReputation.geographic_region, ""), "Unknown")
         region_results = session.execute(
-            select(func.coalesce(AgentReputation.geographic_region, "Unknown"), func.count(AgentReputation.id))  # type: ignore[arg-type]
-            .group_by(func.coalesce(AgentReputation.geographic_region, "Unknown"))
+            select(region_label, func.count(AgentReputation.id))  # type: ignore[arg-type]
+            .group_by(region_label)
             .order_by(func.count(AgentReputation.id).desc())  # type: ignore[arg-type]
             .limit(10)
         ).all()

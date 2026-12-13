@@ -45,6 +45,16 @@ class TestReputationReads:
         resp = client.get(f"{BASE}/metrics")
         assert resp.status_code == 200
 
+    def test_metrics_regionless_profiles_group_under_unknown(self, client: TestClient, db_session: Session) -> None:
+        _seed_profile(db_session, "agent-reg-1", geographic_region="")
+        _seed_profile(db_session, "agent-reg-2", geographic_region="")
+        _seed_profile(db_session, "agent-reg-3", geographic_region="EU")
+        data = client.get(f"{BASE}/metrics").json()
+        regions = {r["region"]: r["count"] for r in data["top_regions"]}
+        assert "" not in regions
+        assert regions.get("Unknown") == 2
+        assert regions.get("EU") == 1
+
     def test_feedback_list_shape(self, client: TestClient) -> None:
         resp = client.get(f"{BASE}/feedback/{AGENT}")
         assert resp.status_code in (200, 404)
