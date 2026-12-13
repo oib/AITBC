@@ -379,6 +379,27 @@ def stop(ctx, workflow_name: str, execution_id: str):
         abort(None, f"Error stopping workflow: {e}")
 
 
+def _load_workflow_definition(steps_file: str, dependencies_file: str | None) -> tuple[dict[str, Any], dict[str, Any]]:
+    """Read and shape-check the ``--steps-file``/``--dependencies-file`` JSON pair."""
+    try:
+        with open(steps_file) as f:
+            steps = json.load(f)
+        dependencies: dict[str, Any] = {}
+        if dependencies_file:
+            with open(dependencies_file) as f:
+                raw_dependencies = json.load(f)
+            if not isinstance(raw_dependencies, dict):
+                abort(None, f"Dependencies file must contain a JSON object, got {type(raw_dependencies).__name__}")
+            dependencies = raw_dependencies
+    except json.JSONDecodeError as e:
+        abort(None, f"Invalid JSON in workflow definition file: {e}")
+    except OSError as e:
+        abort(None, f"Error reading workflow definition file: {e}")
+    if not isinstance(steps, dict):
+        abort(None, f"Steps file must contain a JSON object, got {type(steps).__name__}")
+    return steps, dependencies
+
+
 @workflow.command(
     epilog="""Examples:
 
@@ -437,24 +458,7 @@ def create(
     writes a different store (#4605).
     """
     fmt = resolve_output_format(ctx, format)
-    try:
-        import httpx
-
-        with open(steps_file) as f:
-            steps = json.load(f)
-        if not isinstance(steps, dict):
-            abort(None, f"Steps file must contain a JSON object, got {type(steps).__name__}")
-        dependencies: dict[str, Any] = {}
-        if dependencies_file:
-            with open(dependencies_file) as f:
-                raw_dependencies = json.load(f)
-            if not isinstance(raw_dependencies, dict):
-                abort(None, f"Dependencies file must contain a JSON object, got {type(raw_dependencies).__name__}")
-            dependencies = raw_dependencies
-    except json.JSONDecodeError as e:
-        abort(None, f"Invalid JSON in workflow definition file: {e}")
-    except OSError as e:
-        abort(None, f"Error reading workflow definition file: {e}")
+    steps, dependencies = _load_workflow_definition(steps_file, dependencies_file)
 
     config_obj = get_config()
     coordinator_url = _coordinator_url(config_obj)

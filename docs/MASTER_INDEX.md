@@ -2,7 +2,7 @@
 
 **Complete catalog of all documentation files and directories**
 
-**Last Updated**: 2026-12-10
+**Last Updated**: 2026-12-13
 
 ---
 
@@ -58,7 +58,7 @@ docs/
 ## Directory stats
 
 - **Top-level directories**: 36
-- **Markdown files under docs/**: 1495
+- **Markdown files under docs/**: 1496
 
 | Directory | Files | Description |
 |---|---|---|
@@ -73,7 +73,7 @@ docs/
 | [audit](audit/) | 1 | Documentation audit and refresh status |
 | [blockchain](blockchain/) | 16 | Blockchain node, consensus, networking |
 | [ci-cd](ci-cd/) | 1 | CI/CD pipeline and operations |
-| [cli](cli/) | 608 | Command-line interface reference |
+| [cli](cli/) | 609 | Command-line interface reference |
 | [contracts](contracts/) | 14 | Smart contract and ZK verification docs |
 | [database](database/) | 1 | Database schema, RLS, and migration docs |
 | [decisions](decisions/) | 3 | Decision log — dated choices with recorded reasons |
@@ -897,6 +897,7 @@ Inbound markdown links per document (top referrers).
 | [cli/commands/wallet-switch.md](cli/commands/wallet-switch.md) | [cli/commands/README.md](cli/commands/README.md) |
 | [cli/commands/wallet-transactions.md](cli/commands/wallet-transactions.md) | [cli/commands/README.md](cli/commands/README.md) |
 | [cli/commands/wallet-unstake.md](cli/commands/wallet-unstake.md) | [cli/commands/README.md](cli/commands/README.md) |
+| [cli/commands/workflow-create.md](cli/commands/workflow-create.md) | [cli/commands/README.md](cli/commands/README.md) |
 | [cli/commands/workflow-list.md](cli/commands/workflow-list.md) | [cli/commands/README.md](cli/commands/README.md) |
 | [cli/commands/workflow-run.md](cli/commands/workflow-run.md) | [cli/commands/README.md](cli/commands/README.md) |
 | [cli/commands/workflow-status.md](cli/commands/workflow-status.md) | [cli/commands/README.md](cli/commands/README.md) |
