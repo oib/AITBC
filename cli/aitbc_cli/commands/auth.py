@@ -120,7 +120,9 @@ def _key_from_file(private_key_file: str) -> str:
 @click.option(
     "--credential-name",
     default="client",
-    help="Name the credential is stored under (e.g. 'admin' for aitbc monitor sweepers)",
+    help=(
+        "Storage slot name only (e.g. 'admin' for sweepers); the coordinator decides the JWT role independently of the slot"
+    ),
 )
 @click.pass_context
 def login(
@@ -268,16 +270,24 @@ def _store_login_token(ctx, token: str, address: str, environment: str, credenti
     if manager.store_credential(credential_name, token, environment=environment):
         success(f"Logged in as {address}")
         masked = token[:8] + "..." + token[-4:] if len(token) > 12 else "******"
-        output(
-            {
-                "wallet": address,
-                "token": masked,
-                "backend": manager.backend_name,
-                "environment": environment,
-                "credential": credential_name,
-            },
-            ctx.obj.get("output_format", "table"),
-        )
+        claims = jwt_claims(token) or {}
+        fields = {
+            "wallet": address,
+            "token": masked,
+            "backend": manager.backend_name,
+            "environment": environment,
+            "credential": credential_name,
+        }
+        if claims.get("role"):
+            fields["role"] = str(claims["role"])
+        output(fields, ctx.obj.get("output_format", "table"))
+        role = claims.get("role")
+        if credential_name == "miner" and role and role != "miner":
+            warning(
+                "Credential slot 'miner' now holds a wallet-login JWT with role "
+                f"'{role}', not a miner credential. Miner-tier writes use the "
+                "miner service API key; do not rely on this login for them."
+            )
     else:
         abort(None, "Login succeeded but token could not be stored")
 

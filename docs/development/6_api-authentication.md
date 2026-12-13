@@ -16,8 +16,11 @@ AITBC has three authentication surfaces, depending on which service you call:
    issued and rotated.
 2. **Coordinator session JWT** — `aitbc auth login` performs a wallet-signed
    nonce challenge and stores a coordinator JWT, which the CLI then sends for
-   session endpoints. `aitbc auth status` shows the stored credential and
-   `aitbc auth logout` deletes it.
+   session endpoints. Wallet login currently mints only `admin` (operator
+   allowlist) or `client` roles; `--credential-name` is just the storage slot
+   and never requests a different role. Miner-tier writes use the miner
+   service `X-Api-Key` path below. `aitbc auth status` shows the stored
+   credential and `aitbc auth logout` deletes it.
 3. **Transaction signatures** — mutating chain routes (`/rpc/staking/*`,
    bridge confirm, escrow release) verify the wallet/staker/confirmer
    signature inside the signed payload itself rather than an HTTP credential.

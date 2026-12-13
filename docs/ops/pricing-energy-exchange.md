@@ -65,13 +65,14 @@ Set on node2: `NATIVE_COORDINATOR_URL=https://hub.aitbc.invalid/c/v1`.
 **Miner credential**: the coordinator's `MinerDep` accepts a `role: "miner"`
 JWT or an `X-Api-Key` present in `MINER_API_KEYS`/`miner_api_keys`. Wallet
 login only mints `client`/`admin` roles, so in practice the working credential
-is a miner API key. The CLI resolves it as `--api-key` > stored `miner`
-credential (`aitbc auth login --credential-name miner`) > `api_key` from
-config — which auto-loads the first `MINER_API_KEYS` entry from
-`/etc/aitbc/aitbc-coordinator-api.env`. The operator fleet shares one miner
-key, so node env files already satisfy hub auth; a stored *client* credential
-is deliberately skipped (a client-role JWT can never pass miner auth and would
-suppress the key).
+is a miner API key. The CLI resolves it as `--api-key` > a valid stored
+`miner` credential > the local miner env/unit key (`MINER_API_KEY`/`MINER_API_KEYS`,
+`MINER_AUTH_TOKEN`, or legacy `AITBC_API_KEY`) > `api_key` from config —
+which auto-loads the first `MINER_API_KEYS` entry from
+`/etc/aitbc/aitbc-coordinator-api.env` when that file is present. A wallet-login
+client JWT stored in the `miner` slot is deliberately skipped: the slot name
+does not change the server-issued role, and sending it would suppress the
+working miner key.
 
 `energy suggest` precedence: `--tbp-watts` > nvidia-smi `power.limit` > GPU
 catalog. Tariff: `--eur-per-kwh` > `ENERGY_EUR_PER_KWH` > `--region`/

@@ -63,8 +63,13 @@ energy floor tracks real cost instead of a static guess.
 - Reachability of the hub coordinator's `/v1/market/native-energy/*`
   endpoints — the canonical fleet rail (descoped EVM path would instead
   need `EVM_RPC_URL` + `energy_pricing_contract_address`)
-- A miner-tier credential for `provider register`/`rate --publish`
-  writes; client credential suffices for reads
+- The miner service API key for `provider register` writes and the admin
+  credential for `rate --publish`; a client credential suffices for reads.
+  On a miner/shop node the CLI resolves the miner key from the process
+  environment, `/etc/aitbc/aitbc-miner.env`, or the miner unit. Otherwise
+  pass it explicitly with the global `aitbc --api-key ...` option. Wallet
+  login mints only admin/client JWTs, so
+  `aitbc auth login --credential-name miner` is not a miner credential.
 - `ENERGY_OPERATOR_ADDRESS` configured for `operator info`/`verify`
 
 ---
@@ -165,8 +170,9 @@ aitbc energy provider rate
 
 ## Troubleshooting
 
-- `401/403` on native-energy writes — the write endpoints require a
-  miner-tier credential; reads work with the client credential.
+- `401/403` on native-energy profile writes — use the miner service API
+  key (or the local miner env), not a wallet-login client JWT. Rate
+  publication is admin-gated; reads work with the client credential.
 - `No operator address configured` — set `ENERGY_OPERATOR_ADDRESS` on the
   operator node.
 - (Descoped EVM path) `EVM RPC URL not configured` — the `IEnergyPricing`

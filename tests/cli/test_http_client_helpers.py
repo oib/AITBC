@@ -8,6 +8,8 @@ mount (``https://<hub>/c/v1``).
 
 from __future__ import annotations
 
+import base64
+import json
 from unittest.mock import patch
 
 import pytest
@@ -20,6 +22,12 @@ from aitbc_cli.utils.http_client import (
     origin_base_url,
     service_root_url,
 )
+
+
+def _jwt_with_role(role: str) -> str:
+    """Unsigned test JWT with the compact shape ``jwt_claims`` decodes."""
+    payload = base64.urlsafe_b64encode(json.dumps({"sub": "user-1", "role": role}).encode()).rstrip(b"=").decode()
+    return f"eyJhbGciOiJIUzI1NiJ9.{payload}.c2ln"
 
 
 class TestServiceRootUrl:
@@ -134,6 +142,66 @@ class TestAuthClientKwargs:
             kwargs = auth_client_kwargs(None, "cfg-key", use_store=False)
         mgr_cls.assert_not_called()
         assert kwargs == {"api_key": "cfg-key"}
+
+    def test_miner_slot_client_jwt_is_skipped_for_config_service_key(self):
+        """#4600: naming a client JWT 'miner' must not poison miner writes."""
+        with (
+            patch("aitbc_cli.auth.AuthManager") as mgr_cls,
+            patch("aitbc_cli.utils.miner_env.miner_api_key", return_value=None),
+        ):
+            mgr_cls.return_value.get_credential.return_value = _jwt_with_role("client")
+            kwargs = auth_client_kwargs(None, "cfg-miner-key", credential="miner")
+        assert kwargs == {"api_key": "cfg-miner-key"}
+
+    def test_miner_slot_miner_jwt_remains_bearer(self):
+        with (
+            patch("aitbc_cli.auth.AuthManager") as mgr_cls,
+            patch("aitbc_cli.utils.miner_env.miner_api_key", return_value="local-miner-key"),
+        ):
+            token = _jwt_with_role("miner")
+            mgr_cls.return_value.get_credential.return_value = token
+            kwargs = auth_client_kwargs(None, "cfg-key", credential="miner")
+        assert kwargs == {"headers": {"Authorization": f"Bearer {token}"}}
+
+    def test_miner_slot_plain_key_remains_eligible(self):
+        with (
+            patch("aitbc_cli.auth.AuthManager") as mgr_cls,
+            patch("aitbc_cli.utils.miner_env.miner_api_key", return_value="local-miner-key"),
+        ):
+            mgr_cls.return_value.get_credential.return_value = "stored-miner-api-key"
+            kwargs = auth_client_kwargs(None, "cfg-key", credential="miner")
+        assert kwargs == {"api_key": "stored-miner-api-key"}
+
+    def test_local_miner_env_key_beats_generic_config_key(self):
+        with (
+            patch("aitbc_cli.auth.AuthManager") as mgr_cls,
+            patch("aitbc_cli.utils.miner_env.miner_api_key", return_value="local-miner-key"),
+        ):
+            mgr_cls.return_value.get_credential.return_value = None
+            kwargs = auth_client_kwargs(None, "generic-key", credential="miner")
+        assert kwargs == {"api_key": "local-miner-key"}
+
+    def test_invalid_miner_slot_falls_through_to_client_slot_key(self):
+        def credential_for(name, environment="default", quiet=False):
+            return {"miner": _jwt_with_role("client"), "client": "plain-miner-service-key"}.get(name)
+
+        with (
+            patch("aitbc_cli.auth.AuthManager") as mgr_cls,
+            patch("aitbc_cli.utils.miner_env.miner_api_key", return_value="local-miner-key"),
+        ):
+            mgr_cls.return_value.get_credential.side_effect = credential_for
+            kwargs = auth_client_kwargs(None, "generic-key", credential="miner")
+        assert kwargs == {"api_key": "plain-miner-service-key"}
+
+    def test_renewed_miner_credential_is_revalidated(self):
+        with (
+            patch("aitbc_cli.auth.AuthManager") as mgr_cls,
+            patch("aitbc_cli.auth.relogin.renew_if_expired", return_value=_jwt_with_role("client")),
+            patch("aitbc_cli.utils.miner_env.miner_api_key", return_value="local-miner-key"),
+        ):
+            mgr_cls.return_value.get_credential.return_value = _jwt_with_role("miner")
+            kwargs = auth_client_kwargs(None, "generic-key", credential="miner")
+        assert kwargs == {"api_key": "local-miner-key"}
 
     def test_admin_credential_path(self):
         with patch("aitbc_cli.auth.AuthManager") as mgr_cls:
