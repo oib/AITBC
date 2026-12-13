@@ -68,7 +68,7 @@ class TestGenesisCommands:
 
         assert result.exit_code == 1, result.output
         assert "retired" in result.output
-        assert "scripts/ops/build-genesis.py" in result.output
+        assert "scripts/genesis/build-genesis.py" in result.output
         assert "bc2-consumers.md" in result.output
         mock_run.assert_not_called()
         assert list(tmp_path.iterdir()) == []

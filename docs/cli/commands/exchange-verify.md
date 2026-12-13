@@ -2,7 +2,7 @@
 
 # `aitbc exchange verify`
 
-Read-only exchange-book verifier (scripts/ops/exchange_verify.py). Re-derives the exchange DB's funding and settlement claims. Read-only by construction: DBs open ``mode=ro`` and ``--no-chain`` is passed unless an RPC endpoint is given explicitly. The script's output and exit code pass through unchanged (exit 1 when any check FAILs).
+Read-only exchange-book verifier (scripts/exchange/exchange_verify.py). Re-derives the exchange DB's funding and settlement claims. Read-only by construction: DBs open ``mode=ro`` and ``--no-chain`` is passed unless an RPC endpoint is given explicitly. The script's output and exit code pass through unchanged (exit 1 when any check FAILs).
 
 ## Usage
 

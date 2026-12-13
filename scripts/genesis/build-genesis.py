@@ -20,7 +20,7 @@ Modes
 
 Run from the repo venv so ``aitbc_chain`` is importable:
 
-    .venv/bin/python scripts/ops/build-genesis.py \
+    .venv/bin/python scripts/genesis/build-genesis.py \
         --manifest manifest.json --allocations allocs.json \
         --parameters params.json --bridge-validators validators.json \
         --data-dir /tmp/bc2-rehearsal/node-0

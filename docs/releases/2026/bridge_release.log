@@ -556,7 +556,7 @@ widens a remote-exec surface.
   included, `-` optional prefix handled, `/etc/aitbc/<unit>.env`
   fallback kept); unparsed lines report file+line number, never text;
   `--names` reports set/unset. `env-set` behaviour unchanged.
-- `aitbc exchange verify` — wraps `scripts/ops/exchange_verify.py`:
+- `aitbc exchange verify` — wraps `scripts/exchange/exchange_verify.py`:
   `sys.executable` argv exec (no shell), `--no-chain` default unless an
   RPC is given, `--db`/`--bridge-db` must be absolute existing regular
   files without `..` or symlinks, exit code and FAIL/WARN lines pass

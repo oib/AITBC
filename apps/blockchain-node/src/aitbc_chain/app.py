@@ -1216,7 +1216,7 @@ def _agent_genesis_document(chain_id: str | None) -> Response:
     return JSONResponse(content=document)
 
 
-# Same denylist scripts/ops/render-bootstrap-env.sh enforces before publishing
+# Same denylist scripts/genesis/render-bootstrap-env.sh enforces before publishing
 # /etc/aitbc/bootstrap.env — belt-and-braces so a mis-rendered file can never
 # be served even if the ops gate is bypassed (#2765).
 _BOOTSTRAP_ENV_DENYLIST = re.compile(r"PROPOSER_KEY|VALIDATOR_KEYS|SECRET_KEY|COORDINATOR_API_KEY|BLOCKCHAIN_RPC_API_KEY")
@@ -1224,7 +1224,7 @@ _BOOTSTRAP_ENV_DENYLIST = re.compile(r"PROPOSER_KEY|VALIDATOR_KEYS|SECRET_KEY|CO
 
 def _agent_bootstrap_env_document() -> Response:
     """Serve ``CONFIG_DIR/bootstrap.env`` — the sanitized file rendered by
-    ``scripts/ops/render-bootstrap-env.sh``.
+    ``scripts/genesis/render-bootstrap-env.sh``.
 
     ``/rpc/network-info`` and ``/rpc/join`` advertise
     ``{base}/agent/bootstrap.env`` and the join flow curls it into

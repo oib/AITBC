@@ -884,7 +884,7 @@ def aitbc_exchange_verify(
     host: Annotated[str | None, Field(description="Override the host for this call.")] = None,
     timeout: Annotated[int, Field(description="Timeout in seconds.", ge=5, le=600)] = 120,
 ) -> str:
-    """Read-only exchange-book verifier (scripts/ops/exchange_verify.py)."""
+    """Read-only exchange-book verifier (scripts/exchange/exchange_verify.py)."""
     options: dict[str, Any] = _collect_options(
         locals(),
         flags={"settlement": "settlement", "as_json": "json"},

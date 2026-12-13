@@ -358,7 +358,7 @@ sticky element, not a dismissible toast.
 | `apps/exchange/simple_exchange/handlers/__init__.py` | +30 | 1/2 — new GET routes + POST cancel |
 | `apps/wallet/…/bridge/` (ETH-7 monitor) | +60 | 3 — settle target override (escrow → buyer) + `EXCHANGE_DEPOSIT` funding class |
 | `cli/aitbc_cli/commands/` (`exchange` or `eth`) | +120 | 2 — `aitbc exchange order place/cancel/my` signing client |
-| `scripts/ops/exchange_verify.py` | ~120 new | 3 — SD-1-style rebuild/check tool |
+| `scripts/exchange/exchange_verify.py` | ~120 new | 3 — SD-1-style rebuild/check tool |
 | docs + scenario 59 addendum | +80 | each phase |
 
 **Post-settle (after 46,100 + ETH-2)**: phase 3 settlement itself is

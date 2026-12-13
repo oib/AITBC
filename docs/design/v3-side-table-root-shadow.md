@@ -9,7 +9,7 @@ committed set; it activates at `STATE_TRANSITION_V15_HEIGHT`. The code
 default is `None` (unarmed); on bc-2 the fleet pin is set — all hosts
 carry `STATE_TRANSITION_V15_HEIGHT=1732` — and v15 is armed and active
 (block 1732 sealed 2026-10-22 19:52:18; head is well past it).
-Executable reference: `scripts/ops/side-root-probe.py --canonical`
+Executable reference: `scripts/genesis/side-root-probe.py --canonical`
 (identical rules).
 
 ## Committed set

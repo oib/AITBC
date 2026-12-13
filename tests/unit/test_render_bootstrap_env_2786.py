@@ -11,7 +11,7 @@ from pathlib import Path
 import pytest
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
-SCRIPT = REPO_ROOT / "scripts" / "ops" / "render-bootstrap-env.sh"
+SCRIPT = REPO_ROOT / "scripts" / "genesis" / "render-bootstrap-env.sh"
 TEMPLATE = REPO_ROOT / "examples" / "blockchain.env.open-island"
 
 pytestmark = pytest.mark.skipif(shutil.which("bash") is None or not TEMPLATE.exists(), reason="needs bash + template")

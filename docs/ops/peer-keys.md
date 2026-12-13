@@ -33,10 +33,10 @@ control, settlement, contracts, GPU) — the two dependencies stay separate.
 ## Operator commands
 
 ```bash
-scripts/ops/manage-peer-keys.sh list           # active issued keys
-scripts/ops/manage-peer-keys.sh list --all     # include revoked
-scripts/ops/manage-peer-keys.sh show <node_id> # one node's record
-scripts/ops/manage-peer-keys.sh revoke <node_id>  # revoke; node can re-join
+scripts/genesis/manage-peer-keys.sh list           # active issued keys
+scripts/genesis/manage-peer-keys.sh list --all     # include revoked
+scripts/genesis/manage-peer-keys.sh show <node_id> # one node's record
+scripts/genesis/manage-peer-keys.sh revoke <node_id>  # revoke; node can re-join
 ```
 
 ## When to revoke

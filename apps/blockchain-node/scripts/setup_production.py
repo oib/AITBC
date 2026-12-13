@@ -17,10 +17,10 @@ from __future__ import annotations
 # This script cannot emit the loader-valid genesis document a bc-2 node would
 # accept (no canonical state_root / bridge-validator digest). The only builder
 # is apps/blockchain-node/src/aitbc_chain/genesis_builder.py (driven by
-# scripts/ops/build-genesis.py).
+# scripts/genesis/build-genesis.py).
 raise SystemExit(
     "do-not-use: this script is a stale genesis builder. "
-    "aitbc_chain/genesis_builder.py (via scripts/ops/build-genesis.py) "
+    "aitbc_chain/genesis_builder.py (via scripts/genesis/build-genesis.py) "
     "is the only builder (#290)"
 )
 

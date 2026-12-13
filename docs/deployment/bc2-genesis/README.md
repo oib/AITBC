@@ -12,7 +12,7 @@ only; documentation stays in the parent directory.
 Verify before any build:
 
 ```bash
-venv/bin/python scripts/ops/check-alloc-file.py \
+venv/bin/python scripts/genesis/check-alloc-file.py \
   --allocations docs/deployment/bc2-genesis/allocations.json \
   --classes docs/deployment/bc2-genesis/classes.json \
   --require-classes \

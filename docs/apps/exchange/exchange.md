@@ -245,7 +245,7 @@ done
 **Post-incident audit.** Before reopening the book after a crash or restore:
 
 ```bash
-venv/bin/python scripts/ops/exchange_verify.py --db /var/lib/aitbc/data/exchange/exchange.db \
+venv/bin/python scripts/exchange/exchange_verify.py --db /var/lib/aitbc/data/exchange/exchange.db \
     --bridge-db /var/lib/aitbc/data/bridge_deposits.db \
     --bridge-address "$BRIDGE_ETH_ADDRESS" \
     --ait-rpc "$BLOCKCHAIN_RPC_URL" --escrow-address "$AIT_SELL_ESCROW"

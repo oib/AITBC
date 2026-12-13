@@ -8,7 +8,7 @@ its own lease, never another node's. Keys configured through
 
 Only the SHA-256 hash of a key is stored; the plaintext is returned once at
 issuance and cannot be recovered. Re-issuing a node_id requires an operator
-revocation first (``scripts/ops/manage-peer-keys.sh``).
+revocation first (``scripts/genesis/manage-peer-keys.sh``).
 """
 
 from __future__ import annotations

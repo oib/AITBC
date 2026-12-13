@@ -39,7 +39,7 @@ The chain today is single-signature end to end:
   over account signer sets. The building block (`check_threshold`,
   per-signature `recover_address`) is reusable in shape.
 - **An unspendable address passes every genesis check**:
-  `genesis_builder.py:61–74` + `scripts/ops/check-alloc-file.py`
+  `genesis_builder.py:61–74` + `scripts/genesis/check-alloc-file.py`
   validate EIP-55 form only; a multisig-style derived address would be
   accepted into an allocation file today.
 - **The version-gate mechanism exists and already carries height into

@@ -5,7 +5,7 @@ release-candidate build and the runbook's C4 step consume. A pin failure
 means a byte changed since the pair was verified — update the pin only when
 the change is deliberate and the checker run is repeated on the new bytes:
 
-    venv/bin/python scripts/ops/check-alloc-file.py \
+    venv/bin/python scripts/genesis/check-alloc-file.py \
       --allocations docs/deployment/bc2-genesis/allocations.json \
       --classes docs/deployment/bc2-genesis/classes.json \
       --require-classes \

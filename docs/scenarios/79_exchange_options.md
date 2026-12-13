@@ -310,7 +310,7 @@ and resolve the deposit address.
 
 ### Step 5: Exchange verifier (read-only)
 
-`exchange verify` runs `scripts/ops/exchange_verify.py` read-only
+`exchange verify` runs `scripts/exchange/exchange_verify.py` read-only
 (SQLite `mode=ro`). Its `--db`/`--bridge-db` path guard demands an
 existing regular file under `/var/lib/aitbc/`:
 
@@ -360,7 +360,7 @@ FAIL — 1 failures, 0 warnings
 ```
 
 > **Resolved (21 Nov sweep):** the drift flagged during the original
-> play is fixed — `scripts/ops/exchange_verify.py` now guards the
+> play is fixed — `scripts/exchange/exchange_verify.py` now guards the
 > eth-chain and ait-chain legs with `sqlite3.OperationalError` catches,
 > so a DB without the exchange schema reports FAIL rows instead of an
 > unhandled traceback:

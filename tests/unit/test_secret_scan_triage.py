@@ -5,7 +5,7 @@ real credentials — 'localhost' anywhere on the line meant placeholder, and
 import sys
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts" / "ops"))
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts" / "dev"))
 import secret_scan
 
 

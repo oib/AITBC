@@ -1,4 +1,4 @@
-"""Tests for scripts/ops/check-alloc-file.py (RESET-ALLOC-FILE-1 #332).
+"""Tests for scripts/genesis/check-alloc-file.py (RESET-ALLOC-FILE-1 #332).
 
 Placeholder addresses only: every address is ``canonical_address`` over a
 fixed keccak seed — no wallet, keystore, or live address anywhere. The real
@@ -16,7 +16,7 @@ from pathlib import Path
 
 import pytest
 
-SCRIPT = Path(__file__).resolve().parents[2] / "scripts" / "ops" / "check-alloc-file.py"
+SCRIPT = Path(__file__).resolve().parents[2] / "scripts" / "genesis" / "check-alloc-file.py"
 spec = importlib.util.spec_from_file_location("check_alloc_file", SCRIPT)
 caf = importlib.util.module_from_spec(spec)
 sys.modules[spec.name] = caf

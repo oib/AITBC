@@ -707,7 +707,7 @@ def init_db():
     # that cannot be represented exactly at 8 decimals aborts startup —
     # serving a book that matches lexically is worse than not serving one.
     # Run the read-only preflight script
-    # (scripts/ops/exchange-ticks-preflight.py) before deploy.
+    # (scripts/exchange/exchange-ticks-preflight.py) before deploy.
     conn.commit()  # settle whatever implicit txn the migrations above opened
     try:
         conn.execute("BEGIN IMMEDIATE")

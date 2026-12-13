@@ -3,7 +3,7 @@
 After a block is sealed this hook computes the canonical digest of the
 13 apply-written tables (the V-3 committed set), stores the fingerprint in
 the node-local ``shadow_side_root`` table, logs it, and bumps observability
-counters. The rules are byte-identical to ``scripts/ops/side-root-probe.py
+counters. The rules are byte-identical to ``scripts/genesis/side-root-probe.py
 --canonical`` — the executable reference for
 ``docs/design/v3-side-table-root-shadow.md``.
 

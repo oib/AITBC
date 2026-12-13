@@ -36,7 +36,7 @@ the fee role is a defect the gates catch.
 ## Challenge string versioning
 
 The spendability-proof message is rendered by
-`scripts/ops/check-alloc-file.py`'s `TREASURY_CHALLENGE_TEMPLATE`:
+`scripts/genesis/check-alloc-file.py`'s `TREASURY_CHALLENGE_TEMPLATE`:
 
 ```
 AITBC {chain_id} genesis treasury spendability proof for {address}
@@ -77,7 +77,7 @@ Pre-cut (before the genesis build consumes the values):
    it skipped while `classes.json` was unminted.
 3. **Spendability proof** *(pending — operator item)*: the operator
    signs the printed bc-3 challenge off-fleet; verification is
-   `PYTHONPATH=. python scripts/ops/check-alloc-file.py <allocations.json>
+   `PYTHONPATH=. python scripts/genesis/check-alloc-file.py <allocations.json>
    --classes docs/deployment/bc3-genesis/classes.json --require-classes
    --treasury-proof <proof.json>` with `AITBC_CHAIN_ID=bc-3` — the proof
    file is `{address, message, signature}` and must recover to the SOT

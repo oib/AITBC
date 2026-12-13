@@ -2,7 +2,7 @@
 
 Snapshot from the OPTION-DOCS-1 census — a dated record kept as the
 row-citation source for scenario coverage rows. The live coverage tooling
-is `scripts/ops/option-coverage.py` (writes the staging progress report);
+is `scripts/dev/option-coverage.py` (writes the staging progress report);
 this file is not auto-regenerated.
 
 Legend: 🔒 = secret-value flag, intentionally unexercised.

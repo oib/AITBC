@@ -340,8 +340,8 @@ def test_insert_bridge_validator_route_parity(session_factory) -> None:
 
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
-CLI = REPO_ROOT / "scripts" / "ops" / "build-genesis.py"
-CHECKER = REPO_ROOT / "scripts" / "ops" / "verify-genesis-root.py"
+CLI = REPO_ROOT / "scripts" / "genesis" / "build-genesis.py"
+CHECKER = REPO_ROOT / "scripts" / "genesis" / "verify-genesis-root.py"
 
 
 def _script_main(path: Path):
