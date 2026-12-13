@@ -57,6 +57,11 @@ _HERMES_ALLOWED_PROVIDERS = [p.strip() for p in os.getenv("HERMES_ALLOWED_PROVID
 _HERMES_ALLOWED_TOOLSETS = [t.strip() for t in os.getenv("HERMES_ALLOWED_TOOLSETS", "").split(",") if t.strip()]
 _HERMES_MAX_TIME_DEFAULT = int(os.getenv("HERMES_MAX_TIME_DEFAULT", "300"))
 _HERMES_MAX_TIME_LIMIT = int(os.getenv("HERMES_MAX_TIME_LIMIT", "3600"))
+# #4610: startup discovery probes are subprocess calls with second-scale
+# timeouts — under cold-boot IO contention they can all fail at once and the
+# service then reports ready:false until restarted. The retry loop re-runs
+# discovery until the binary AND its python are found.
+_DISCOVERY_RETRY_SECONDS = float(os.getenv("HERMES_DISCOVERY_RETRY_SECONDS", "30"))
 # HERMES-RUN-SERVICE-HARDENING-1 (#808): /run answers with no credential today; when
 # HERMES_RUN_API_KEY is set every /run request must carry it in X-API-Key, the toolset
 # fallthrough below stops leaking the full profile, and a semaphore caps parallel runs.
@@ -306,6 +311,29 @@ async def _discover_python() -> str | None:
     return None
 
 
+async def _rediscover_hermes() -> None:
+    """Retry startup discovery while any piece is missing (#4610).
+
+    Runs as a lifespan task: returns as soon as ``_HERMES_PATH`` and
+    ``_HERMES_PYTHON`` are both set, otherwise sleeps and re-probes. This is
+    what lets a cold-boot probe timeout self-heal instead of pinning
+    ``ready:false`` until the next restart.
+    """
+    global _HERMES_PATH, _HERMES_PYTHON, _HERMES_VERSION
+    while _HERMES_PATH is None or _HERMES_PYTHON is None:
+        await asyncio.sleep(_DISCOVERY_RETRY_SECONDS)
+        if _HERMES_PATH is None:
+            _HERMES_PATH = _find_hermes()
+        if _HERMES_PATH is None:
+            continue
+        if _HERMES_VERSION is None:
+            _HERMES_VERSION = await _discover_version()
+        if _HERMES_PYTHON is None:
+            _HERMES_PYTHON = await _discover_python()
+        if _HERMES_PATH and _HERMES_PYTHON:
+            logger.info("Hermes agent service ready: %s", _HERMES_VERSION or _HERMES_PATH)
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     """Lifespan: locate hermes and pre-discover version if possible."""
@@ -319,8 +347,14 @@ async def lifespan(app: FastAPI):
             logger.error("no python interpreter with hermes_cli found — /run will refuse")
     else:
         logger.error("hermes binary not found in PATH")
+    discovery_task = asyncio.create_task(_rediscover_hermes())
     _sweep_stale_run_cgroups()
     yield
+    discovery_task.cancel()
+    try:
+        await discovery_task
+    except asyncio.CancelledError:
+        pass
     _HERMES_PATH = None
     _HERMES_PYTHON = None
     _HERMES_VERSION = None
