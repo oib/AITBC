@@ -50,13 +50,21 @@ def _sweep_job(http_client: _ai.AITBCHTTPClient, job: dict[str, Any], reason: st
 
   aitbc ai refund --job-id job-123 --reason 'job failed'
 
-  aitbc ai refund --job-id job-123 --reason timeout"""
+  aitbc ai refund --job-id job-123 --reason timeout
+
+  aitbc ai refund --job-id job-123 --payment-id pay-456"""
 )
 @click.option("--job-id", required=True, help="Job ID to refund")
+@click.option(
+    "--payment-id",
+    "payment_id",
+    default=None,
+    help="Payment ID — skips the client-owned job lookup so an admin credential can refund another client's payment (#4634)",
+)
 @click.option("--reason", default="buyer_requested", help="Reason for refund")
 @click.option("--coordinator-url", help="Coordinator URL")
 @click.pass_context
-def refund(ctx, job_id, reason, coordinator_url):
+def refund(ctx, job_id, payment_id, reason, coordinator_url):
     """Refund an escrowed payment for a failed or cancelled AI job."""
     _ai.get_config()
 
@@ -69,22 +77,27 @@ def refund(ctx, job_id, reason, coordinator_url):
 
         http_client = _ai.AITBCHTTPClient(base_url=coord_url, timeout=30, headers=headers)
 
-        # Lookup payment_id for this job.
-        job = http_client.get(f"/v1/jobs/{job_id}")
-        payment_status = job.get("payment_status")
-        if payment_status == "failed":
-            # #2358: a failed payment never locked funds — there is nothing to
-            # refund and the refund endpoint rightly 400s. Say so up front.
-            reason = job.get("payment_error") or "the escrow lock did not secure"
-            _ai.abort(
-                ctx,
-                f"Job {job_id} payment failed ({reason}) — nothing was escrowed, so there is "
-                f"nothing to refund. Close the job with 'aitbc ai cancel --job-id {job_id}' "
-                f"or retry payment with 'aitbc ai pay --job-id {job_id}'",
-            )
-        payment_id = job.get("payment_id")
-        if not payment_id:
-            _ai.abort(ctx, f"Job {job_id} has no payment to refund")
+        if payment_id is None:
+            # Lookup payment_id for this job. #4634: an admin refunding a
+            # client-owned job cannot pass this lookup (the jobs route is
+            # ownership-scoped), so --payment-id skips it and goes straight
+            # to the refund POST — the service still validates
+            # payment.job_id == job_id and enforces ownership for non-admins.
+            job = http_client.get(f"/v1/jobs/{job_id}")
+            payment_status = job.get("payment_status")
+            if payment_status == "failed":
+                # #2358: a failed payment never locked funds — there is nothing to
+                # refund and the refund endpoint rightly 400s. Say so up front.
+                reason = job.get("payment_error") or "the escrow lock did not secure"
+                _ai.abort(
+                    ctx,
+                    f"Job {job_id} payment failed ({reason}) — nothing was escrowed, so there is "
+                    f"nothing to refund. Close the job with 'aitbc ai cancel --job-id {job_id}' "
+                    f"or retry payment with 'aitbc ai pay --job-id {job_id}'",
+                )
+            payment_id = job.get("payment_id")
+            if not payment_id:
+                _ai.abort(ctx, f"Job {job_id} has no payment to refund")
 
         result = _ai._post_idempotent(
             http_client,
