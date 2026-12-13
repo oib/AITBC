@@ -156,7 +156,7 @@ def aitbc_energy_provider_profile(
 
 @mcp.tool(annotations=ToolAnnotations(destructive_hint=True, open_world_hint=False))
 def aitbc_energy_provider_rate(
-    publish: Annotated[bool | None, Field(description="Publish a new rate (requires wallet)")] = None,
+    publish: Annotated[bool | None, Field(description="Publish a new rate (EVM: wallet; native: admin credential)")] = None,
     ait_per_eur: Annotated[float | None, Field(description="AIT per EUR rate to publish")] = None,
     observed_at: Annotated[int | None, Field(description="Unix timestamp when the rate was observed")] = None,
     source_kind: Annotated[str | None, Field(description="Rate source kind")] = None,
