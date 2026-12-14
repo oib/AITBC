@@ -11,6 +11,10 @@ from ._group import ai
 
 def _job_row(job: dict[str, Any]) -> dict[str, Any]:
     """Flatten one JobView into the columns the table renderer needs (#2453)."""
+    # #4695 (S25-CURRENCY-DROP-DECISION-1): an unpaid job has no committed
+    # payment terms, so payment_amount/payment_token come back null and the
+    # payment cell renders blank. That is the deliberate contract — currency
+    # only exists attached to an amount; do not fabricate a default token.
     payment = job.get("payment_amount")
     if payment is not None:
         payment = f"{payment} {job.get('payment_token') or ''}".strip()

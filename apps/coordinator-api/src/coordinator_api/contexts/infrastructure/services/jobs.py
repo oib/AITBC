@@ -573,6 +573,12 @@ class JobService:
 
     @staticmethod
     def _apply_payment_terms(job: Job, req: JobCreate, payment_hold: bool) -> None:
+        # S25-CURRENCY-DROP-DECISION-1 (#4695): payment terms — amount, token,
+        # and status — persist only with a committed amount. An unpaid job
+        # deliberately carries no currency: JobCreate.payment_currency always
+        # has a schema default, but persisting it without an amount would
+        # display a currency for a job that settles nothing. A later
+        # POST /v1/payments backfills amount+token (test_payments_refund).
         if req.payment_amount and req.payment_amount > 0:
             job.payment_amount = req.payment_amount
             job.payment_token = req.payment_currency
