@@ -83,6 +83,16 @@ aitbc edge gpu get-gpu --gpu-id gpu-1
 aitbc edge gpu gpu-metrics --gpu-id gpu-1 --limit 20
 ```
 
+> **Writes need an admin token:** edge write routes (`scan-gpus`,
+> `metrics record/delete`, `database init-db/sync-db/delete-db`)
+> require an admin-role JWT — a client-tier api_key gets **403**
+> (replayed 14 Dec). Log in with an admin wallet, e.g.
+> `aitbc auth login --wallet treasury --credential-name admin` on the hub
+> (treasury is the coordinator `ADMIN_WALLET_ADDRESSES` entry), and point
+> the CLI at the shop's edge with
+> `aitbc config set --key edge_api_host --value http://<shop>:8111` — the
+> shop node's own CLI only holds a client credential.
+
 **Not played:** `aitbc edge gpu remove-gpu --gpu-id <id>` deregisters a GPU
 from the edge inventory — destructive; needs the operator's line.
 
@@ -144,9 +154,23 @@ aitbc edge serve get-result  --request-id <request-id>
 
 `--job-id` links the request to a paid marketplace job; the live edge server
 enforces escrow verification — a submit without a locked-escrow `--job-id`
-(or legacy `--escrow-id`) is refused with 402. There is no "test edge server"
-omit-path on the production service; `list-requests`/`get-request`/
-`get-result` are owner-scoped reads.
+(or legacy `--escrow-id`) is refused with 402, and the first submit right
+after escrow creation can still 402 until the lock seals (~20 s on the
+sandbox). There is no "test edge server" omit-path on the production
+service.
+
+The placeholder ids above must be real on a live play: a real GPU id (e.g.
+`gpu_aitbc-test-shop-miner_0`), a real model name, and a **locked escrow
+job** — create it hub-side with
+`aitbc market escrow create --job-id <job> --buyer <buyer> --provider
+<shop-miner-wallet> --amount <n> --wallet <hub-wallet>` (the shop's CLI
+cannot create escrows: its `/health` answers without `node_wallet`).
+
+`list-requests`/`get-request`/`get-result` are **owner-scoped**: reads must
+use the identity that submitted the request (its wallet-bound agent token)
+or an admin login — the shop's client token gets 404/empty for hub-created
+requests (replayed 14 Dec). `submit-request` itself wants the *client*
+credential plus the escrowed job — admin tokens are refused there.
 
 **Not played:** `aitbc edge serve cancel-request --request-id <id>` aborts a
 queued request — only cancel requests you own.

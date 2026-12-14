@@ -26,9 +26,13 @@ breadcrumb: Home > Scenarios > Script Runner
 
 ## Scenario Overview
 
-> **Arbitrary execution:** `aitbc script run` executes any script file with
+> **Allowlisted execution:** `aitbc script run` executes script files with
 > `subprocess` and captures stdout/stderr — it is a convenience wrapper,
-> not a sandbox. Only run scripts you have read.
+> not a sandbox. It only accepts paths under the allowed prefixes
+> `/opt/aitbc/scripts/`, `/opt/aitbc/monitoring/`, `/opt/aitbc/cluster/`
+> (resolved path must stay inside them; metacharacters are rejected) —
+> anything else fails `script path not allowed: <path>` with rc 1. Only
+> run scripts you have read.
 
 This scenario covers `aitbc script`: listing the scripts directory and
 running a script with optional arguments.
@@ -68,11 +72,9 @@ Errors out if the directory does not exist.
 ### 2. Run a read-only script
 
 ```bash
-# fleet-config-check.sh requires the fleet domain up front (deliberate — the
-# domain is not hardcoded in the repo): export it for the play first.
-export AITBC_FLEET_DOMAIN=<your-fleet-domain>
-aitbc script run --script-path /opt/aitbc-ops/scripts/monitoring/fleet-config-check.sh
-aitbc script run --script-path /path/to/script.sh --args '--verbose'
+# health_check.sh is read-only and lives under the allowed prefix
+aitbc script run --script-path /opt/aitbc/scripts/monitoring/health_check.sh
+aitbc script run --script-path /opt/aitbc/scripts/maintenance/<script>.sh --args '--verbose'
 ```
 
 **Expected output:** `{stdout, stderr, returncode}` for the script.
