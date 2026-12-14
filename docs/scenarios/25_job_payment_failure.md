@@ -100,6 +100,16 @@ aitbc --output json ai submit \
 
 **Expected output:** `payment_status` `none` (or omitted), no payment id.
 
+> **Contract note (2026-12-14, #4695 `S25-CURRENCY-DROP-DECISION-1`):** an
+> unpaid job deliberately carries **no currency**. `JobCreate.payment_currency`
+> always has a schema default, but the coordinator persists
+> `payment_amount`/`payment_token`/`payment_status` only when an amount is
+> committed (`JobService._apply_payment_terms`); an unpriced job settles
+> nothing, so there is no currency to display. `aitbc ai jobs` therefore
+> renders a blank payment cell for unpaid rows — that is the contract, not a
+> rendering bug. When a payment is later attached (`POST /v1/payments` /
+> `aitbc ai pay`), amount and token backfill onto the job row.
+
 ---
 
 ## Coordinator inflight cap (429)

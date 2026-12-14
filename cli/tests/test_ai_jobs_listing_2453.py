@@ -139,3 +139,30 @@ def test_ai_jobs_inflight_table_shows_field_value(runner):
     assert result.exit_code == 0, result.output
     assert "inflight" in result.output and "cap" in result.output
     assert "3" in result.output and "50" in result.output
+
+
+def test_ai_jobs_unpaid_renders_blank_payment(runner):
+    """#4695 (S25-CURRENCY-DROP-DECISION-1): an unpaid job carries no payment
+    terms — the payment cell must render blank, never a fabricated currency."""
+    unpaid = {
+        "items": [
+            {
+                "job_id": "unpaid-1",
+                "state": "QUEUED",
+                "requested_at": "2026-12-14T10:00:00Z",
+                "payment_amount": None,
+                "payment_token": None,
+                "payment_status": None,
+                "assigned_miner_id": None,
+            }
+        ],
+        "total": 1,
+        "has_more": False,
+        "limit": 10,
+        "offset": 0,
+    }
+    client, config = _mock_client(_get_router(unpaid))
+    result = _invoke(runner, ["jobs", "--format", "table"], client, config, output_format="table")
+    assert result.exit_code == 0, result.output
+    row = next(line for line in result.output.splitlines() if "unpaid-1" in line)
+    assert "AITBC" not in row and "ETH" not in row and "USDT" not in row
