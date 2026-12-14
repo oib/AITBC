@@ -58,7 +58,7 @@ An agent needs to transfer tokens from one chain to another — either via a cro
 ### Setup Required
 
 - A running blockchain node reachable at `http://localhost:8202` (RPC)
-- A file wallet with a funded account on the source chain — `crosschain swap` and `crosschain bridge` sign the lock request with the wallet's private key (the same signing convention as `aitbc transactions send`)
+- A file wallet with a funded account on the source chain — `crosschain swap` and `crosschain bridge` sign the lock request with the wallet's private key (the same signing convention as `aitbc transactions send`). Sandbox: `user1` on `aitbc-test-hub` (`/root/.aitbc/wallets/user1.json`) is funded on `aitbc-test-1` — pass `--wallet user1`; `test-wallet` exists but is unfunded (#4684).
 - For SDK atomic swaps: a deployed `CrossChainAtomicSwap` contract and the `ContractConfig` set up
 
 ### Security Model for This Scenario
@@ -308,7 +308,7 @@ aitbc crosschain stats
 
 ### Step 8: Manage the Blockchain Event Bridge
 
-The `aitbc bridge` command group manages the blockchain event bridge service, which relays events between chains. It communicates with the blockchain RPC at `http://localhost:8202` by default. `bridge start/stop` wrap `systemctl` on the **`aitbc-blockchain-event-bridge`** unit — that service is not provisioned on the sandbox meshes, so start/stop only work on nodes that run it.
+The `aitbc bridge` command group manages the blockchain event bridge service, which relays events between chains. It communicates with the blockchain RPC at `http://localhost:8202` by default. `bridge start/stop` wrap `systemctl` on the **`aitbc-blockchain-event-bridge`** unit — provisioned on the sandbox hub by `event-bridge-provision.sh` (#4684, uvicorn on 127.0.0.1:8205, subscribes to `blocks.<chain_id>` gossip); on nodes without it, start/stop fail honestly.
 
 ```bash
 # Start the bridge service
