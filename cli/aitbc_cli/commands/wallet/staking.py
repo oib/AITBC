@@ -469,21 +469,22 @@ def stake(
         # The node no longer debits the balance in the request. It queues a
         # STAKE_LOCK transfer that is applied when the next block includes it,
         # so there is no post-stake balance to report here -- show the
-        # transaction to follow instead.
-        remaining = result.get("remaining_balance") or 0
-        output(
-            {
-                "wallet": wallet_name,
-                "stake_id": result.get("stake_id"),
-                "amount": str(amount),
-                "remaining_balance": str(units_to_ait(remaining)),
-                "duration_days": duration,
-                "locked_until": result.get("locked_until"),
-                "transaction_hash": result.get("transaction_hash"),
-                "chain_id": chain_id,
-            },
-            ctx.obj.get("output_format", "table"),
-        )
+        # transaction to follow instead. The key is emitted only when the
+        # node returns one: ``or 0`` used to fabricate remaining_balance
+        # "0" and read as a drained wallet (#4658).
+        out = {
+            "wallet": wallet_name,
+            "stake_id": result.get("stake_id"),
+            "amount": str(amount),
+            "duration_days": duration,
+            "locked_until": result.get("locked_until"),
+            "transaction_hash": result.get("transaction_hash"),
+            "chain_id": chain_id,
+        }
+        remaining = result.get("remaining_balance")
+        if remaining is not None:
+            out["remaining_balance"] = str(units_to_ait(remaining))
+        output(out, ctx.obj.get("output_format", "table"))
     except Exception as e:
         retired = retired_surface_message(e)
         if retired is not None:
