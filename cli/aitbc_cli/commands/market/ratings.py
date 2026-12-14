@@ -13,7 +13,14 @@ from aitbc.market.job_request_signature import jobs_request_message
 
 from ...config import _resolve_market_api_key, get_config
 from ...utils import error, info, output, success, warning
-from ...utils.http_client import AITBCHTTPClient, NetworkError, get_logger, http_response_status
+from ...utils.http_client import (
+    AITBCHTTPClient,
+    NetworkError,
+    get_logger,
+    http_error_detail,
+    http_response_status,
+    server_answered_status,
+)
 
 # Initialize logger
 logger = get_logger(__name__)
@@ -131,6 +138,8 @@ def rate(ctx, service_id: str, rating: float, comment: str, market_url: str):
         # that it answered 200 and wrote a rating nothing would ever read.
         if http_response_status(e) == 404:
             error(f"No such service: {service_id}")
+        elif server_answered_status(e) is not None:
+            error(f"Market service refused the request (HTTP {server_answered_status(e)}): {http_error_detail(e) or e}")
         else:
             error(f"Market service not reachable: {e}")
             error(f"Ensure market-service is reachable at {_market_base_url(market_url)}")
@@ -179,6 +188,8 @@ def ratings(ctx, service_id: str, limit: int, offset: int, market_url: str):
         # with zeros; since V23-81 it answers 404 and the two cases can be told apart.
         if http_response_status(e) == 404:
             error(f"No such service: {service_id}")
+        elif server_answered_status(e) is not None:
+            error(f"Market service refused the request (HTTP {server_answered_status(e)}): {http_error_detail(e) or e}")
         else:
             error(f"Market service not reachable: {e}")
             error(f"Ensure market-service is reachable at {_market_base_url(market_url)}")
@@ -271,7 +282,11 @@ def sync_ratings(ctx, remote_url: str, limit: int):
         info("Rating sync complete")
 
     except NetworkError as e:
-        error(f"Network error during sync: {e}")
+        status = server_answered_status(e)
+        if status is not None:
+            error(f"Market service refused the request (HTTP {status}): {http_error_detail(e) or e}")
+        else:
+            error(f"Network error during sync: {e}")
         raise click.Abort() from e
     except Exception as e:
         error(f"Error syncing ratings: {e}")

@@ -18,12 +18,31 @@ except ImportError:
     from aitbc_cli.utils import error, info, output, success, warning
 
 try:
-    from aitbc_cli.utils.http_client import AITBCHTTPClient, NetworkError
+    from aitbc_cli.utils.http_client import (
+        AITBCHTTPClient,
+        NetworkError,
+        http_error_detail,
+        server_answered_status,
+    )
 except ImportError:
-    from aitbc_cli.utils.http_client import AITBCHTTPClient, NetworkError
+    from aitbc_cli.utils.http_client import (
+        AITBCHTTPClient,
+        NetworkError,
+        http_error_detail,
+        server_answered_status,
+    )
 
 from aitbc_cli.utils.error_handling import CLIError
 from aitbc.config.hub import normalize_hub_base
+
+
+def _node_rpc_error(node_url: str, e: NetworkError, unreachable: str = "Cannot reach node") -> str:
+    """An HTTP answer is a refusal, not an outage; only transport failures
+    keep the unreachable wording (#4694 — same class as #4680/#4687)."""
+    status = server_answered_status(e)
+    if status is not None:
+        return f"Node at {node_url} refused the request (HTTP {status}): {http_error_detail(e) or e}"
+    return f"{unreachable} at {node_url}: {e}"
 
 
 def _resolve_join_rpc_url(hub: str, rpc_url: str | None) -> str:
@@ -117,7 +136,7 @@ def create_island_command(ctx, island_id, island_name, chain_id, node_url="http:
     except (CLIError, click.Abort):
         raise
     except NetworkError as e:
-        error(f"Cannot reach node at {node_url}: {e}")
+        error(_node_rpc_error(node_url, e))
         raise click.Abort() from e
     except Exception as e:
         error(f"Error creating island: {str(e)}")
@@ -298,7 +317,7 @@ def leave_island_command(ctx, island_id, node_url="http://127.0.0.1:8202"):
             json={"island_id": island_id},
         )
     except NetworkError as e:
-        error(f"Cannot reach node at {node_url}: {e}")
+        error(_node_rpc_error(node_url, e))
         raise click.Abort() from e
 
     if isinstance(response, dict) and response.get("success"):
@@ -326,7 +345,7 @@ def list_islands_command(ctx, node_url="http://127.0.0.1:8202"):
     try:
         result = client.get("/rpc/islands")
     except NetworkError as e:
-        error(f"Cannot connect to node at {node_url}: {e}")
+        error(_node_rpc_error(node_url, e, "Cannot connect to node"))
         raise click.Abort() from e
     finally:
         client.close()
@@ -369,7 +388,7 @@ def island_info_command(ctx, island_id, node_url="http://127.0.0.1:8202"):
     try:
         result = client.get(f"/rpc/islands/{island_id}")
     except NetworkError as e:
-        error(f"Cannot connect to node at {node_url}: {e}")
+        error(_node_rpc_error(node_url, e, "Cannot connect to node"))
         raise click.Abort() from e
     finally:
         client.close()
@@ -411,7 +430,7 @@ def health_command(ctx, node_url="http://127.0.0.1:8202", show_all=False):
     try:
         result = client.get("/rpc/islands")
     except NetworkError as e:
-        error(f"Cannot connect to node at {node_url}: {e}")
+        error(_node_rpc_error(node_url, e, "Cannot connect to node"))
         raise click.Abort() from e
     finally:
         client.close()

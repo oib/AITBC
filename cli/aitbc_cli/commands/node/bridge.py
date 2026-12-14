@@ -16,7 +16,12 @@ import click
 from aitbc.bridge import BridgeClient, BridgeConfig
 
 from aitbc_cli.utils import error, output
-from aitbc_cli.utils.http_client import AITBCHTTPClient, NetworkError
+from aitbc_cli.utils.http_client import (
+    AITBCHTTPClient,
+    NetworkError,
+    http_error_detail,
+    server_answered_status,
+)
 
 
 def _get_rpc_url(ctx) -> str:
@@ -32,6 +37,15 @@ def _rpc_client(rpc_url: str) -> AITBCHTTPClient:
     return AITBCHTTPClient(base_url=rpc_url, timeout=10, api_key=get_config().blockchain_rpc_api_key)
 
 
+def _node_connect_error(rpc_url: str, e: NetworkError) -> str:
+    """An HTTP answer is a refusal, not an outage; only transport failures
+    are 'cannot connect' (#4694 — same class as #4680/#4687)."""
+    status = server_answered_status(e)
+    if status is not None:
+        return f"Node at {rpc_url} refused the request (HTTP {status}): {http_error_detail(e) or e}"
+    return f"Cannot connect to blockchain node at {rpc_url}: {e}"
+
+
 def request_bridge_command(ctx, target_island_id):
     """Request a bridge to another island"""
     rpc_url = _get_rpc_url(ctx)
@@ -40,7 +54,7 @@ def request_bridge_command(ctx, target_island_id):
         result = http_client.post("/rpc/islands/bridge", json={"target_island_id": target_island_id})
         output(result, ctx.obj.get("output", "table"), title="Bridge Request")
     except NetworkError as e:
-        error(f"Cannot connect to blockchain node at {rpc_url}: {e}")
+        error(_node_connect_error(rpc_url, e))
         raise click.Abort() from e
     except Exception as e:
         error(f"Error requesting bridge: {e}")

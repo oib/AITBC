@@ -20,7 +20,14 @@ from aitbc.utils.units import DEFAULT_TX_FEE_UNITS
 
 from ...config import _resolve_market_api_key, get_config
 from ...utils import DECIMAL, OUTPUT_FORMAT_OPTION, error, info, output, resolve_output_format, success, warning
-from ...utils.http_client import AITBCHTTPClient, NetworkError, get_logger, normalize_base_url, server_answered_status
+from ...utils.http_client import (
+    AITBCHTTPClient,
+    NetworkError,
+    get_logger,
+    http_error_detail,
+    normalize_base_url,
+    server_answered_status,
+)
 from aitbc.crypto.crypto import sign_transaction_data
 from aitbc.market.offer_registration import offer_body_hash, registration_message
 from aitbc.market.offer_spec import (
@@ -275,7 +282,7 @@ def list_offers(
 
         abort(
             ctx,
-            "No market data source answered (market API, hub RPC and blockchain RPC all unreachable)",
+            "No market data source returned data (market API, hub RPC and blockchain RPC all unreachable or refused)",
         )
 
     except CLIError:
@@ -870,7 +877,11 @@ def _verify_ollama(model_or_variant: str) -> None:
             raise click.Abort()
         info(f"Verified Ollama model: {model_or_variant}")
     except NetworkError as e:
-        error(f"Ollama not reachable at localhost:11434: {e}")
+        status = server_answered_status(e)
+        if status is not None:
+            error(f"Ollama refused the request at localhost:11434 (HTTP {status}): {http_error_detail(e) or e}")
+        else:
+            error(f"Ollama not reachable at localhost:11434: {e}")
         raise click.Abort() from e
 
 
@@ -890,8 +901,12 @@ def _verify_whisper(model_or_variant: str) -> None:
             raise click.Abort()
         info(f"Verified Whisper service: model={loaded} device={health.get('device')}")
     except NetworkError as e:
-        error(f"Whisper service not reachable at localhost:8110: {e}")
-        error("Start it with: systemctl start aitbc-whisper")
+        status = server_answered_status(e)
+        if status is not None:
+            error(f"Whisper service refused the request at localhost:8110 (HTTP {status}): {http_error_detail(e) or e}")
+        else:
+            error(f"Whisper service not reachable at localhost:8110: {e}")
+            error("Start it with: systemctl start aitbc-whisper")
         raise click.Abort() from e
 
 
@@ -904,8 +919,12 @@ def _verify_ffmpeg(model_or_variant: str) -> None:
             raise click.Abort()
         info("Verified FFmpeg service")
     except NetworkError as e:
-        error(f"FFmpeg service not reachable at localhost:8230: {e}")
-        error("Start it with: systemctl start aitbc-ffmpeg")
+        status = server_answered_status(e)
+        if status is not None:
+            error(f"FFmpeg service refused the request at localhost:8230 (HTTP {status}): {http_error_detail(e) or e}")
+        else:
+            error(f"FFmpeg service not reachable at localhost:8230: {e}")
+            error("Start it with: systemctl start aitbc-ffmpeg")
         raise click.Abort() from e
 
 
@@ -918,8 +937,12 @@ def _verify_hermes(model_or_variant: str) -> None:
             raise click.Abort()
         info(f"Verified Hermes Agent service: {health.get('version', 'unknown')}")
     except NetworkError as e:
-        error(f"Hermes Agent service not reachable at localhost:8270: {e}")
-        error("Start it with: systemctl start aitbc-hermes-agent")
+        status = server_answered_status(e)
+        if status is not None:
+            error(f"Hermes Agent service refused the request at localhost:8270 (HTTP {status}): {http_error_detail(e) or e}")
+        else:
+            error(f"Hermes Agent service not reachable at localhost:8270: {e}")
+            error("Start it with: systemctl start aitbc-hermes-agent")
         raise click.Abort() from e
 
 
@@ -970,6 +993,7 @@ def _probe_ipfs() -> tuple[int, str]:
     """Find the IPFS API port (island 5002, default 5001) and peer's public multiaddr."""
     ipfs_port = 0
     ipfs_client = None
+    refused = False
     for candidate_port in (5002, 5001):
         try:
             client = AITBCHTTPClient(base_url=f"http://localhost:{candidate_port}", timeout=5)
@@ -978,11 +1002,16 @@ def _probe_ipfs() -> tuple[int, str]:
                 ipfs_client = client
                 info(f"Verified IPFS daemon on localhost:{ipfs_port}")
                 break
-        except NetworkError:
+        except NetworkError as e:
+            if server_answered_status(e) is not None:
+                refused = True
             continue
     if not ipfs_port or ipfs_client is None:
-        error("IPFS daemon not reachable at localhost:5001 or localhost:5002")
-        error("Start it with: systemctl start aitbc-island-ipfs")
+        if refused:
+            error("IPFS daemon answered but refused the version probe on localhost:5001 or localhost:5002")
+        else:
+            error("IPFS daemon not reachable at localhost:5001 or localhost:5002")
+            error("Start it with: systemctl start aitbc-island-ipfs")
         raise click.Abort()
     try:
         identity = ipfs_client.post("/api/v0/id")
@@ -1384,7 +1413,7 @@ def providers(ctx, output_format: str):
 
         if not offers:
             if not answered:
-                error("Market endpoints unavailable on hub and local service")
+                error("Market endpoints did not answer on hub or local service (unreachable or refused)")
                 raise click.Abort()
             info("No providers are listing offers right now.")
             return

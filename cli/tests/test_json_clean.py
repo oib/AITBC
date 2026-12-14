@@ -519,7 +519,7 @@ def test_market_list_all_sources_fail_table_prints_error_once(monkeypatch, capsy
     out = capsys.readouterr()
     combined = out.out + out.err
     assert rc != 0
-    assert combined.count("No market data source answered") == 1
+    assert combined.count("No market data source returned data") == 1
     assert "Error listing GPU market" not in combined
     assert "Aborted!" not in combined
 

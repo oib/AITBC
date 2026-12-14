@@ -24,7 +24,13 @@ from ..config import _resolve_wallet_api_key, get_config
 from ..utils import output, success, warning, OUTPUT_FORMAT_OPTION
 from ..utils.error_handling import CLIError, abort
 from ..utils.address import to_canonical
-from ..utils.http_client import AITBCHTTPClient, NetworkError, get_logger
+from ..utils.http_client import (
+    AITBCHTTPClient,
+    NetworkError,
+    get_logger,
+    http_error_detail,
+    server_answered_status,
+)
 from ..utils.output import resolve_output_format
 
 # Expected failure surface for the status/config fallbacks below (#1860):
@@ -229,6 +235,11 @@ def _check_http_health(host: str, port: int, path: str, method: str, timeout: in
         status = resp.get("status", "ok") if isinstance(resp, dict) else "ok"
         return True, f"{status}"
     except NetworkError as e:
+        # An HTTP answer means the service responded — refused, not down
+        # (#4694). Only transport failures are 'not reachable'.
+        status = server_answered_status(e)
+        if status is not None:
+            return False, f"refused (HTTP {status}): {http_error_detail(e) or e}"
         return False, f"not reachable: {e}"
     # health probe reports any failure as unreachable
     except Exception as e:  # noqa: BLE001

@@ -25,7 +25,14 @@ from ..config import get_config
 from ..utils import DECIMAL, error, info, success, warning
 from ..utils.error_handling import CLIError, abort
 from ..utils.fee_guard import ALLOW_HIGH_FEE_OPTION, validate_tx_fee
-from ..utils.http_client import AITBCHTTPClient, NetworkError, get_logger, http_response_status
+from ..utils.http_client import (
+    AITBCHTTPClient,
+    NetworkError,
+    get_logger,
+    http_error_detail,
+    http_response_status,
+    server_answered_status,
+)
 from ..utils.wallet import decrypt_private_key
 from ..utils.wallet_paths import (
     WalletSearchResult,
@@ -56,6 +63,22 @@ _TRANSACTION_ERRORS = (
     AttributeError,
     RuntimeError,
 )
+
+
+def _explorer_failure_message(e: NetworkError) -> str:
+    """An HTTP answer is a refusal, not an outage; only transport failures
+    are 'unavailable' (#4694 — same class as #4680/#4687)."""
+    status = server_answered_status(e)
+    if status is not None:
+        return f"Explorer API refused the request (HTTP {status}): {http_error_detail(e) or e}"
+    return f"Explorer API unavailable: {e}"
+
+
+def _rpc_failure_message(e: NetworkError) -> str:
+    status = server_answered_status(e)
+    if status is not None:
+        return f"RPC refused the request (HTTP {status}): {http_error_detail(e) or e}"
+    return f"RPC unavailable: {e}"
 
 
 def _pending_tx_hash(tx: dict[str, Any]) -> str:
@@ -872,7 +895,7 @@ def _check_explorer_status(tx_hash: str | None, use_explorer: bool, *, quiet: bo
         if http_response_status(e) == 404:
             error(f"Transaction {tx_hash} not found")
         else:
-            error(f"Explorer API unavailable: {e}")
+            error(_explorer_failure_message(e))
     except _TRANSACTION_ERRORS as e:
         abort(None, f"Error checking status via Explorer: {e}")
     return None
@@ -1135,7 +1158,7 @@ def status(tx_hash: str, rpc_url: str | None, use_explorer: bool):
             if http_response_status(e) == 404:
                 abort(None, f"Transaction {tx_hash} not found", from_exception=e)
             else:
-                abort(None, f"Explorer API unavailable: {e}", from_exception=e)
+                abort(None, _explorer_failure_message(e), from_exception=e)
         except _TRANSACTION_ERRORS as e:
             abort(None, f"Error: {e}", from_exception=e)
     else:
@@ -1261,7 +1284,7 @@ def _search_via_explorer(address: str, limit: int) -> None:
         success(f"Found {len(transactions)} transactions for {address} (via Explorer)", err=True)
         click.echo(json.dumps(transactions, indent=2))
     except NetworkError as e:
-        abort(None, f"Explorer API unavailable: {e}")
+        abort(None, _explorer_failure_message(e))
     # CLI boundary — unexpected failure reports cleanly
     except Exception as e:  # noqa: BLE001
         abort(None, f"Error searching transactions: {e}")
@@ -1343,7 +1366,7 @@ def _search_via_rpc(filters: dict, sender: str | None, recipient: str | None, li
     except CLIError:
         raise
     except NetworkError as e:
-        abort(None, f"RPC unavailable: {e}")
+        abort(None, _rpc_failure_message(e))
     # CLI boundary — unexpected failure reports cleanly
     except Exception as e:  # noqa: BLE001
         abort(None, f"Error searching transactions: {e}")

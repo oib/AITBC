@@ -142,6 +142,11 @@ def _chain_head(ctx) -> int:
     try:
         head = client.get("/head")
     except NetworkError as e:
+        status = server_answered_status(e)
+        if status is not None:
+            abort(
+                ctx, f"Local blockchain RPC refused the request (HTTP {status}): {http_error_detail(e) or e}", from_exception=e
+            )
         abort(ctx, f"Cannot reach local blockchain RPC for chain head: {e}", from_exception=e)
         return 0
     height = head.get("height") if isinstance(head, dict) else None

@@ -14,7 +14,12 @@ from ..config import get_config
 from ..utils import info, output, success, warning
 from ..utils.error_handling import CLIError, abort
 from ..utils.wallet_secret import resolve_wallet_password, wallet_password_options
-from ..utils.http_client import AITBCHTTPClient, NetworkError
+from ..utils.http_client import (
+    AITBCHTTPClient,
+    NetworkError,
+    http_error_detail,
+    server_answered_status,
+)
 from ..utils.wallet import decrypt_private_key
 from ..utils.wallet_paths import find_wallet_file, is_service_wallet_path
 
@@ -229,6 +234,13 @@ def _fetch_login_nonce(ctx, client: AITBCHTTPClient, address: str) -> str:
             raise AssertionError("unreachable: abort always raises")
         return nonce
     except NetworkError as e:
+        status = server_answered_status(e)
+        if status is not None:
+            abort(
+                ctx,
+                f"Coordinator auth endpoint refused the request (HTTP {status}): {http_error_detail(e) or e}",
+                from_exception=e,
+            )
         abort(ctx, f"Cannot reach coordinator auth endpoint: {e}", from_exception=e)
         raise AssertionError("unreachable: abort always raises") from e
 

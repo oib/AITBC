@@ -139,6 +139,9 @@ def _event_bridge_status() -> dict[str, str]:
         data = resp.json()
         return {"status": data.get("status", "unknown"), "bridge_status": "active"}
     except _OPS_ERRORS as e:
+        # An HTTP answer is a refusal, not an outage (#4694).
+        if isinstance(e, httpx.HTTPStatusError):
+            return {"status": f"refused (HTTP {e.response.status_code})", "bridge_status": "inactive"}
         return {"status": f"unreachable ({e})", "bridge_status": "inactive"}
 
 
