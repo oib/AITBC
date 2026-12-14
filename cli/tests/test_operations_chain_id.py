@@ -48,7 +48,12 @@ def _ops_patches(prober):
         patch("aitbc_cli.commands.operations.get_config", return_value=config),
         patch("aitbc_cli.commands.operations.AITBCHTTPClient", return_value=client),
         patch("aitbc_cli.commands.operations.find_wallet_file", return_value=Path("/tmp/w.json")),
-        patch("aitbc_cli.commands.operations._load_wallet", return_value={"address": ACCOUNT}),
+        # governance vote/proposal attach an actor signature (#2773/#1091) —
+        # the mock wallet must carry a signing key or the write aborts early.
+        patch(
+            "aitbc_cli.commands.operations._load_wallet",
+            return_value={"address": ACCOUNT, "private_key": "ab" * 32},
+        ),
         prober,
         client,
     )
