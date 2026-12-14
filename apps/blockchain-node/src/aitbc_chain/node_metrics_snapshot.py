@@ -21,6 +21,16 @@ merges by *series*, not by name (#2504): every snapshot sample is tagged
 process's own same-named series, and the snapshot's ``# TYPE``/``# HELP``
 lines for families the RPC render already declares are dropped — one
 declaration per family, no duplicate samples.
+
+The snapshot file is scoped by ``settings.chain_id`` (#4701): hosts run
+several chains as separate ``aitbc_chain.main`` processes sharing one
+``DATA_DIR`` (e.g. bc-2 plus a bc-2-island-1 companion), and an unscoped
+``node_metrics.prom`` let them overwrite each other every interval — the
+RPC ``/metrics`` ``process="node"`` series then flapped between chains'
+values and ``increase()``-based alerts (SyncReorgCompleted et al.)
+false-fired. A process with no ``chain_id`` keeps the legacy filename.
+The writer still mirrors to the legacy path so a not-yet-updated RPC
+keeps serving node metrics during a rolling deploy.
 """
 
 from __future__ import annotations
@@ -44,8 +54,28 @@ _STALE_INTERVALS = 6.0
 _PID_PREFIX = "# aitbc-node-metrics-snapshot pid="
 
 
+def _chain_tag() -> str:
+    """Filename-safe tag for this process's chain, or ``""`` when unset."""
+    return re.sub(r"[^A-Za-z0-9._-]", "_", (settings.chain_id or "").strip())
+
+
 def snapshot_path() -> Path:
+    tag = _chain_tag()
+    name = f"node_metrics.{tag}.prom" if tag else "node_metrics.prom"
+    return Path(DATA_DIR) / name
+
+
+def _legacy_snapshot_path() -> Path:
     return Path(DATA_DIR) / "node_metrics.prom"
+
+
+def _snapshot_targets() -> list[Path]:
+    """Files the snapshot loop refreshes: the chain-scoped path, plus the
+    legacy unscoped path when it differs so pre-#4701 RPC readers keep
+    working through a rolling deploy."""
+    target = snapshot_path()
+    legacy = _legacy_snapshot_path()
+    return [target] if legacy == target else [target, legacy]
 
 
 def _sweep_stale_tmps(target: Path) -> None:
@@ -67,22 +97,30 @@ def _sweep_stale_tmps(target: Path) -> None:
         pass
 
 
-def write_snapshot(path: Path | None = None) -> None:
-    """Atomically write this process's rendered registry.
-
-    The tmp name carries the pid (#3123): during a restart the old and
-    new node processes overlap, and a shared ``*.tmp`` name let one's
-    ``os.replace`` consume the other's tmp mid-write.
-    """
-    target = path or snapshot_path()
+def _write_one(target: Path, body: str) -> None:
     _sweep_stale_tmps(target)
-    body = f"{_PID_PREFIX}{os.getpid()} ts={time.time():.0f}\n{metrics_registry.render_prometheus()}"
     tmp = target.with_name(f"{target.name}.{os.getpid()}.tmp")
     try:
         tmp.write_text(body, encoding="utf-8")
         os.replace(tmp, target)
     finally:
         tmp.unlink(missing_ok=True)
+
+
+def write_snapshot(path: Path | None = None) -> None:
+    """Atomically write this process's rendered registry.
+
+    The tmp name carries the pid (#3123): during a restart the old and
+    new node processes overlap, and a shared ``*.tmp`` name let one's
+    ``os.replace`` consume the other's tmp mid-write.
+
+    Writes exactly ``path`` (or ``snapshot_path()``). The legacy-mirror
+    write lives in ``snapshot_loop`` so direct ``write_snapshot(path)``
+    callers — tests included — never touch the shared legacy file.
+    """
+    target = path or snapshot_path()
+    body = f"{_PID_PREFIX}{os.getpid()} ts={time.time():.0f}\n{metrics_registry.render_prometheus()}"
+    _write_one(target, body)
 
 
 def read_snapshot(path: Path | None = None, max_age: float | None = None) -> str:
@@ -187,7 +225,8 @@ async def snapshot_loop() -> None:
     interval = max(1.0, float(getattr(settings, "node_metrics_snapshot_interval_seconds", 5.0)))
     while True:
         try:
-            await asyncio.to_thread(write_snapshot)
+            for target in _snapshot_targets():
+                await asyncio.to_thread(write_snapshot, target)
         except OSError as exc:
             logger.warning("node metrics snapshot write failed: %s", exc)
         await asyncio.sleep(interval)
