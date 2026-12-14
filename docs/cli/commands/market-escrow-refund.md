@@ -15,7 +15,7 @@ aitbc market escrow refund [OPTIONS]
 | Option | Type | Default | Required | Description |
 |---|---|---|---|---|
 | `--job-id` | text | — | yes | Coordinator job ID. |
-| `--reason` | text | `buyer_requested` | no | Reason for refund |
+| `--reason` | choice | `buyer_requested` | no | Reason for refund (must match the coordinator relay's enum) |
 
 ## Examples
 

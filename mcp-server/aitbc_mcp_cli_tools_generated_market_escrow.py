@@ -6,7 +6,7 @@
 
 from __future__ import annotations
 
-from typing import Annotated, Any
+from typing import Annotated, Any, Literal
 
 from mcp.types import ToolAnnotations
 from pydantic import Field
@@ -102,7 +102,10 @@ def aitbc_market_escrow_create(
 @mcp.tool(annotations=ToolAnnotations(destructive_hint=True, open_world_hint=False))
 def aitbc_market_escrow_refund(
     job_id: Annotated[str, Field(description="Coordinator job ID.")],
-    reason: Annotated[str | None, Field(description="Reason for refund")] = None,
+    reason: Annotated[
+        Literal["buyer_requested", "job_failed", "timeout", "expired"] | None,
+        Field(description="Reason for refund (must match the coordinator relay's enum)"),
+    ] = None,
     market_wallet: Annotated[str | None, Field(description="Wallet name for market payments")] = None,
     market_wallet_path: Annotated[str | None, Field(description="Direct wallet file path (overrides --wallet)")] = None,
     password_file: Annotated[
