@@ -21,6 +21,7 @@ from aitbc.market.job_request_signature import jobs_request_message
 from ...config import get_config
 from ...utils import OUTPUT_FORMAT_OPTION, error, info, output, success, warning
 from ...utils.address import to_canonical
+from ...utils.job_id import job_kind
 from ...utils.error_handling import CLIError
 from ...utils.http_client import AITBCHTTPClient, NetworkError, get_logger
 from ...utils.output import resolve_output_format as _resolve_output_format
@@ -1648,6 +1649,10 @@ def jobs(
         # GET /v1/market/jobs returns a bare JSON array; get() narrows via
         # expect_object and raises TypeError on non-object bodies.
         result = _market_client().get_json("/v1/market/jobs", params=params)
+        # #4696: surface the id's minting subsystem so market-minted
+        # (sw_job_) rows read differently from coordinator/job- ids.
+        if isinstance(result, list):
+            result = [{**job, "job_kind": job_kind(job.get("job_id"))} if isinstance(job, dict) else job for job in result]
         output(redact_secrets(result), output_format, title="Market Jobs")
     except NetworkError as e:
         error(f"Could not list market jobs: {e}")

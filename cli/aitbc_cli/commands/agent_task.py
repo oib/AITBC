@@ -50,6 +50,7 @@ from ..utils.http_client import (
     http_response_status,
     origin_base_url,
 )
+from ..utils.job_id import job_kind
 from ..utils.wallet_loader import load_wallet_for_payment
 from .ipfs import _daemon_available, _ipfs_add_file, _is_cid
 from .market.escrow import _get_blockchain_rpc_url
@@ -1372,6 +1373,7 @@ def status(
     output(
         {
             "task_id": task_id,
+            "task_kind": job_kind(task_id),
             "escrow": escrow,
             "negotiation": dict(found.items()),
         },
