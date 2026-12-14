@@ -371,6 +371,35 @@ def test_orders_open_excludes_cancelled_orders(mock_credentials_file, runner):
     assert "ord_dead" not in result.output
 
 
+def test_orders_cancelled_lists_cancelled_orders(mock_credentials_file, runner):
+    """status=cancelled must fetch the order rows too — a status-filtered
+    fetch returns only cancel action rows, which _apply_cancels drops
+    (#4656)."""
+    from aitbc_cli.commands.exchange_island import exchange_island
+
+    with patch("aitbc_cli.commands.exchange_island.AITBCHTTPClient", _CancelAwareHTTPClient):
+        result = runner.invoke(exchange_island, ["orders", "--status", "cancelled"], obj={"output_format": "table"})
+
+    assert result.exit_code == 0
+    assert "ord_dead" in result.output
+    assert "ord_live" not in result.output
+
+
+def test_orders_cancelled_with_pair_still_sees_cancels(mock_credentials_file, runner):
+    """--pair keeps the pair filter on order rows but cancel rows carry no
+    pair — the merge must still deliver them (#4656)."""
+    from aitbc_cli.commands.exchange_island import exchange_island
+
+    with patch("aitbc_cli.commands.exchange_island.AITBCHTTPClient", _CancelAwareHTTPClient):
+        result = runner.invoke(
+            exchange_island, ["orders", "--status", "cancelled", "--pair", "AIT/ETH"], obj={"output_format": "table"}
+        )
+
+    assert result.exit_code == 0
+    assert "ord_dead" in result.output
+    assert "ord_live" not in result.output
+
+
 def test_orderbook_excludes_cancelled_orders(mock_credentials_file, runner):
     from aitbc_cli.commands.exchange_island import exchange_island
 
