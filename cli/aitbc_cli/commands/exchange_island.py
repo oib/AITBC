@@ -566,7 +566,27 @@ def _fetch_exchange_transactions(http_client: AITBCHTTPClient, params: dict[str,
     excludes cancel action rows entirely — ``_apply_cancels`` would then see
     no cancels and cancelled orders would read as open forever. Fetch the
     cancelled rows too so cancel correlation works (#2338).
+
+    #4656: ``status=cancelled`` is the mirror image — the RPC returns only
+    cancel action rows, which ``_apply_cancels`` then drops, leaving nothing
+    to flip. Fetch without the status filter so the order rows are present
+    for correlation; a pair-filtered fetch still needs the cancel merge
+    because cancel rows carry no ``pair``.
     """
+    if params.get("status") == "cancelled":
+        wide = {k: v for k, v in params.items() if k != "status"}
+        rows = _transaction_rows(http_client.get_json(TX_QUERY_PATH, params=wide))
+        if "pair" in wide:
+            cancel_params = {k: v for k, v in wide.items() if k != "pair"}
+            cancel_params["status"] = "cancelled"
+            seen = {r.get("transaction_id") or r.get("tx_hash") for r in rows}
+            for extra in _transaction_rows(http_client.get_json(TX_QUERY_PATH, params=cancel_params)):
+                key = extra.get("transaction_id") or extra.get("tx_hash")
+                if key not in seen:
+                    seen.add(key)
+                    rows.append(extra)
+        return [r for r in rows if _row_is_sealed(r)]
+
     rows = _transaction_rows(http_client.get_json(TX_QUERY_PATH, params=params))
     if params.get("status") == "open":
         # Cancel payloads carry action/order_id/user_id/status/island_id but
