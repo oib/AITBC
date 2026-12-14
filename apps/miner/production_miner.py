@@ -110,6 +110,13 @@ _last_capacity_warn = 0.0
 # poll cadence backs off while failures persist.
 POLL_RETRY_MAX_SECONDS = 30.0
 POLL_FAILURE_WARN_EVERY = 10
+# #4690: the #2315 reconcile listing does not need per-cycle freshness —
+# lost-job recovery tolerates heartbeat-rate latency and #2317's
+# rental-expiry extension refreshes fine at 15s. Decoupled from the 3s
+# poll so an idle miner stops paying ~28.8k GETs/day for it. The first
+# cycle after boot always reconciles: restart recovery is the main use.
+RECONCILE_INTERVAL_SECONDS = 15.0
+_last_reconcile_at = 0.0
 _poll_failures = 0
 MAX_RETRIES = 10
 RETRY_DELAY = 30
@@ -1421,6 +1428,7 @@ def _poll_and_dispatch(models: list, max_concurrent_jobs: int) -> None:
     must keep retrying through coordinator outages instead of letting one
     bad cycle kill the main loop while heartbeats keep flowing.
     """
+    global _last_reconcile_at
     # Only poll if we have capacity; the coordinator also checks
     # inflight, but a local guard avoids thundering-herd polls and
     # reflects the actual thread count.
@@ -1428,7 +1436,10 @@ def _poll_and_dispatch(models: list, max_concurrent_jobs: int) -> None:
         _warn_at_capacity(max_concurrent_jobs)
         return
     try:
-        _reconcile_running_jobs(models, max_concurrent_jobs)
+        now = time.time()
+        if now - _last_reconcile_at >= RECONCILE_INTERVAL_SECONDS:
+            _reconcile_running_jobs(models, max_concurrent_jobs)
+            _last_reconcile_at = now
         # Reconcile may have filled every slot; polling now would claim a job
         # server-side that cannot be dispatched locally until next cycle.
         if len(ACTIVE_JOB_IDS) >= max_concurrent_jobs:
