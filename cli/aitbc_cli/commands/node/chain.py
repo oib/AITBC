@@ -5,7 +5,12 @@ Multi-chain management commands for parallel chains.
 import click
 
 from aitbc_cli.utils import error, output, success
-from aitbc_cli.utils.http_client import NetworkError, http_error_detail
+from aitbc_cli.utils.http_client import (
+    NetworkError,
+    http_error_detail,
+    http_response_status,
+    server_answered_status,
+)
 
 
 def _rpc_client_for(ctx, node_url):
@@ -21,6 +26,24 @@ def _rpc_client_for(ctx, node_url):
     return rpc_url, _rpc_client(rpc_url)
 
 
+def _chain_rpc_abort(rpc_url: str, e: NetworkError) -> None:
+    """Abort distinguishing a node refusal (HTTP answer) from an outage.
+
+    ``AITBCHTTPClient`` wraps ``raise_for_status`` HTTPError into
+    ``NetworkError`` for 4xx/5xx too, so a 409 'already exists' or 404
+    'Unknown chain' used to print 'Cannot reach node' — reading as a down
+    node (aitbc#4687, same class as #4680). Only transport failures (no
+    response in the chain) keep the 'Cannot reach' wording.
+    """
+    status = http_response_status(e) or server_answered_status(e)
+    detail = http_error_detail(e) or str(e)
+    if status is not None:
+        error(f"Node refused at {rpc_url}: {detail} (HTTP {status})")
+    else:
+        error(f"Cannot reach node at {rpc_url}: {detail}")
+    raise click.Abort() from e
+
+
 def start_chain_command(ctx, chain_id, chain_type, node_url=None):
     """Start a secondary chain via the node's ``POST /rpc/chains/start``.
 
@@ -31,8 +54,7 @@ def start_chain_command(ctx, chain_id, chain_type, node_url=None):
     try:
         result = client.post("/rpc/chains/start", json={"chain_id": chain_id, "chain_type": chain_type})
     except NetworkError as e:
-        error(f"Cannot reach node at {rpc_url}: {http_error_detail(e) or e}")
-        raise click.Abort() from e
+        _chain_rpc_abort(rpc_url, e)
     finally:
         client.close()
 
@@ -49,8 +71,7 @@ def stop_chain_command(ctx, chain_id, node_url=None):
     try:
         result = client.post("/rpc/chains/stop", json={"chain_id": chain_id})
     except NetworkError as e:
-        error(f"Cannot reach node at {rpc_url}: {http_error_detail(e) or e}")
-        raise click.Abort() from e
+        _chain_rpc_abort(rpc_url, e)
     finally:
         client.close()
 
