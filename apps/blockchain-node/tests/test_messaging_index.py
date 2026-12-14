@@ -481,6 +481,10 @@ class TestAdmissionCoverage:
             # already admitted once, and add() re-runs the full admission
             # checks (fee, size, sealed, nonce slot, conflicts) regardless.
             "consensus/poa.py": (1, "internal abort requeue; add() re-runs admission"),
+            # #4659: the requeue outbox retry is the same abort-requeue tx
+            # deferred — the content was admitted once before the drain, and
+            # add() re-runs full admission (sealed, nonce slot, conflicts).
+            "mempool_db_requeue.py": (1, "internal abort requeue; add() re-runs admission"),
         }
         assert site_counts == {k: v[0] for k, v in expected.items()}, (
             "mempool.add call-site set changed — classify the new path "
