@@ -316,14 +316,16 @@ class TestLedgerBackedStatus:
             fetch.reset_mock()
             list_resp = client.get("/cross-chain/swaps")
             assert list_resp.status_code == 200
-            assert fetch.call_count == 0
+            # #4689: the list view applies the same ledger overlay — one
+            # fetch per non-terminal swap.
+            assert fetch.call_count == 1
 
         expected_hash = "a" * 64 if expected_status == "completed" else None
         assert swap_body["status"] == expected_status
         assert swap_body["to_tx_hash"] == expected_hash
         assert bridge_body["status"] == expected_status
         assert bridge_body["target_tx_hash"] == expected_hash
-        assert list_resp.json()["swaps"][0]["status"] == "pending"
+        assert list_resp.json()["swaps"][0]["status"] == expected_status
         if expected_status == "completed":
             # Naive ledger timestamps are read as UTC.
             assert swap_body["completed_at"] == "2026-12-14T13:49:39+00:00"
@@ -364,6 +366,39 @@ class TestLedgerBackedStatus:
             swap = session.get(CrossChainSwap, swap_id)
             assert swap is not None
             assert swap.status == "refunded"
+
+    def test_list_and_stats_count_ledger_completed_swap(self, client: TestClient, engine, sender_account) -> None:
+        """#4689: a swap the detail views call completed must list and count
+        completed — the same ledger overlay, still without local writes."""
+        body = self._create_swap(client, engine, sender_account)
+        swap_id = body["swap_id"]
+        transfer_id = body["transfer_id"]
+        row = {
+            "transfer_id": transfer_id,
+            "source_chain": "chain-a",
+            "target_chain": "chain-b",
+            "status": "completed",
+            "target_tx_hash": "b" * 64,
+            "confirm_time": "2026-12-14T14:00:00",
+        }
+        with patch("aitbc_chain.cross_chain.bridge_ledger.fetch_transfer", return_value=row):
+            list_resp = client.get("/cross-chain/swaps")
+            assert list_resp.status_code == 200
+            assert list_resp.json()["swaps"][0]["status"] == "completed"
+
+            stats_resp = client.get("/cross-chain/stats")
+            assert stats_resp.status_code == 200
+        stats = stats_resp.json()
+        swap_stats = {s["status"]: s for s in stats["swap_stats"]}
+        bridge_stats = {s["status"]: s for s in stats["bridge_stats"]}
+        assert swap_stats["completed"]["count"] == 1
+        assert "pending" not in swap_stats
+        assert bridge_stats["completed"]["count"] == 1
+        assert "pending" not in bridge_stats
+        # The remote view never rewrites local rows.
+        with Session(engine) as session:
+            assert session.get(CrossChainSwap, swap_id).status == "pending"  # type: ignore[union-attr]
+            assert session.get(CrossChainTransfer, transfer_id).status == "pending"  # type: ignore[union-attr]
 
 
 class TestCrossChainBridgeEndpoint:
