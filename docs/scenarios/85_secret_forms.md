@@ -37,7 +37,7 @@ breadcrumb: Home > Scenarios > Secret-Form Coverage
 
 ```bash
 # Setup — throwaway encrypted wallet for the password-gate plays
-printf 'sp85-pw\n' > /tmp/sp85.pw && chmod 600 /tmp/sp85.pw
+printf 'sp85-pw-01\n' > /tmp/sp85.pw && chmod 600 /tmp/sp85.pw
 aitbc wallet create --name sp85-a --password-file /tmp/sp85.pw
 
 # Form A — resolvable wallet + nonexistent password file
@@ -53,8 +53,12 @@ aitbc <leaf> --wallet sp85-a --password-stdin </dev/null
 
 **Expected refusals:** Form A `Cannot read password file
 '/tmp/sp85-nosuch.pw'` once the wallet resolves; Form B' `No password on
-stdin`; Form A'/B `Wallet 'nosuch85' not found` — the wallet gate fires
-first everywhere. Wallet/file refusals exit 2 (`NotFoundError`), the
+stdin`; Form A'/B the wallet gate fires first everywhere — the exact
+wording varies by leaf (`Wallet 'nosuch85' not found` on the staking
+leaves, `Wallet not found: nosuch85` via `auth._resolve_private_key`
+e.g. `bond create`, `Wallet 'nosuch85' not found as a file wallet` on
+others) but it always names the wallet and precedes the password-source
+refusal. Wallet/file refusals exit 2 (`NotFoundError`), the
 empty-stdin refusal exits 1; every refusal emits a JSON error object
 under `--output json`, before the command's write path.
 
