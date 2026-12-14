@@ -588,7 +588,10 @@ def list_cross_chain_swaps(
                     if record.swap_id in seen:
                         continue
                     seen.add(record.swap_id)
-                    results.append(_swap_status_payload(record, bridge))
+                    # #4689: same ledger-backed overlay as the detail view —
+                    # a swap the status endpoint calls completed must not
+                    # list as pending here.
+                    results.append(_swap_status_payload(record, bridge, read_ledger=True))
         except (SQLAlchemyError, OSError, ValueError, TypeError, RuntimeError, AttributeError, LookupError) as exc:
             _logger.warning("swap list: chain %s query failed: %s", chain_id, exc)
             continue
@@ -702,6 +705,58 @@ def get_cross_chain_pools(request: Request) -> dict[str, Any]:
     }
 
 
+def _move_stat_bucket(stats: dict[str, dict[str, Any]], stored: str, effective: str, count: int, volume: int) -> None:
+    """Recount one row from its stored-status bucket into the effective one."""
+    if stored == effective:
+        return
+    src = stats.get(stored)
+    if src is not None:
+        src["count"] -= count
+        src["volume"] -= volume
+    dst = stats.setdefault(effective, {"status": effective, "count": 0, "volume": 0})
+    dst["count"] += count
+    dst["volume"] += volume
+
+
+def _apply_ledger_status_corrections(
+    bridge: Any,
+    swap_stats: dict[str, dict[str, Any]],
+    bridge_stats: dict[str, dict[str, Any]],
+    pending_swaps: list[tuple[Any, ...]],
+    pending_transfers: list[tuple[Any, ...]],
+) -> None:
+    """#4689: recount non-terminal rows the shared ledger reports completed.
+
+    The stats aggregates group by the stored ``status`` column, which stays
+    stale until something persists a terminal state — the detail views mask
+    that with the ledger overlay, so stats disagreed with them. Re-resolve
+    each non-terminal row through the same overlay and move its count and
+    volume between buckets. View-layer only: nothing is written back.
+    """
+    for _swap_id, transfer_id, chain_id, stored_status, amount_units in pending_swaps:
+        try:
+            transfer = bridge.get_transfer(transfer_id, chain_id=chain_id)
+            if transfer is None:
+                continue
+            if stored_status not in _TERMINAL_STATES:
+                transfer = _with_ledger_completion(transfer)
+            _move_stat_bucket(swap_stats, stored_status, transfer.status.value, 1, int(amount_units))
+        except (SQLAlchemyError, OSError, ValueError, TypeError, RuntimeError, AttributeError, LookupError) as exc:
+            _logger.debug("stats correction: swap %s skipped: %s", _swap_id, exc)
+    for transfer_id, stored_status, amount in pending_transfers:
+        try:
+            transfer = _find_transfer(bridge, transfer_id)
+            if transfer is None:
+                continue
+            effective = _with_ledger_completion(transfer).status.value
+            _move_stat_bucket(bridge_stats, stored_status, effective, 1, int(amount))
+        except (SQLAlchemyError, OSError, ValueError, TypeError, RuntimeError, AttributeError, LookupError) as exc:
+            _logger.debug("stats correction: transfer %s skipped: %s", transfer_id, exc)
+    for stats in (swap_stats, bridge_stats):
+        for status in [s for s, entry in stats.items() if entry["count"] <= 0]:
+            del stats[status]
+
+
 @router.get("/cross-chain/stats", summary="Show cross-chain trading statistics")
 @rate_limit(rate=50, per=60)
 def get_cross_chain_stats(request: Request) -> dict[str, Any]:
@@ -717,6 +772,13 @@ def get_cross_chain_stats(request: Request) -> dict[str, Any]:
     # fallback); keying on the session bind URL reproduces that exactly —
     # one aggregate pass per distinct store, never per chain id.
     seen_stores: set[str] = set()
+    # #4689: the SQL aggregates below read stored status only, so a swap or
+    # transfer the shared ledger reports completed still counts pending.
+    # Collect the non-terminal rows per store and re-resolve them through
+    # the same ledger overlay the detail views use — a presentation fix,
+    # no local writes.
+    pending_swaps: list[tuple[Any, ...]] = []
+    pending_transfers: list[tuple[Any, ...]] = []
     for chain_id in bridge._known_chains():
         if not bridge._chain_db_ready(chain_id):
             continue
@@ -747,9 +809,20 @@ def get_cross_chain_stats(request: Request) -> dict[str, Any]:
                     entry = bridge_stats.setdefault(status, {"status": status, "count": 0, "volume": 0})
                     entry["count"] += int(count)
                     entry["volume"] += int(volume)
+                for record in session.exec(
+                    select(CrossChainSwap).where(col(CrossChainSwap.status).not_in(_TERMINAL_STATES))
+                ).all():
+                    pending_swaps.append(
+                        (record.swap_id, record.transfer_id, record.chain_id, record.status, record.amount_units)
+                    )
+                for record in session.exec(
+                    select(CrossChainTransfer).where(col(CrossChainTransfer.status).not_in(_TERMINAL_STATES))
+                ).all():
+                    pending_transfers.append((record.transfer_id, record.status, record.amount))
         except (SQLAlchemyError, OSError, ValueError, TypeError, RuntimeError, AttributeError, LookupError) as exc:
             _logger.warning("bridge stats: chain %s query failed: %s", chain_id, exc)
             continue
+    _apply_ledger_status_corrections(bridge, swap_stats, bridge_stats, pending_swaps, pending_transfers)
     return {
         "total_volume": str(Decimal(total_volume_units) / Decimal(36_000_000)),
         "total_volume_units": total_volume_units,
