@@ -10,6 +10,8 @@ sibling modules (pure code motion; every name stays importable here):
   ``add``/``batch_add`` admission and read paths
 - ``mempool_db_reservations`` — ``_DbReservationMixin``: removal, the #1300
   reservation lifecycle and the remaining ``DatabaseMempool`` paths
+- ``mempool_db_requeue`` — ``_DbRequeueMixin``: the #4659 abort-requeue
+  outbox (record/retry for failed ``mempool.add`` requeues)
 """
 
 from __future__ import annotations
@@ -78,6 +80,7 @@ from .mempool_db_helpers import (
     _slot_lock_key_str as _slot_lock_key_str,
 )
 from .mempool_db_reservations import _DbReservationMixin as _DbReservationMixin
+from .mempool_db_requeue import _DbRequeueMixin as _DbRequeueMixin
 from .metrics import (
     mempool_pending_count,
     mempool_pending_size_bytes,
@@ -480,7 +483,7 @@ class InMemoryMempool:
         return removed
 
 
-class DatabaseMempool(_DbAdmissionMixin, _DbReservationMixin):
+class DatabaseMempool(_DbAdmissionMixin, _DbReservationMixin, _DbRequeueMixin):
     """PostgreSQL-backed mempool for persistence and cross-service sharing."""
 
     # Shared per-database admission lock: two pool objects on one database
@@ -587,6 +590,29 @@ class DatabaseMempool(_DbAdmissionMixin, _DbReservationMixin):
                     text(
                         "CREATE INDEX IF NOT EXISTS idx_mempool_reservation_live "
                         "ON mempool_reservation(chain_id, state, expires_at)"
+                    )
+                )  # type: ignore[call-overload]
+                # #4659: durable fallback for abort-requeue failures — a tx
+                # whose mempool.add() raised on the #4607 requeue path is
+                # parked here and retried through full admission at the next
+                # proposal selection instead of vanishing.
+                session.exec(
+                    text("""
+                    CREATE TABLE IF NOT EXISTS mempool_requeue_outbox (
+                        chain_id TEXT NOT NULL,
+                        tx_hash TEXT NOT NULL,
+                        content TEXT NOT NULL,
+                        created_at DOUBLE PRECISION NOT NULL,
+                        attempts INTEGER NOT NULL DEFAULT 0,
+                        last_error TEXT,
+                        PRIMARY KEY (chain_id, tx_hash)
+                    )
+                """)
+                )  # type: ignore[call-overload]
+                session.exec(
+                    text(
+                        "CREATE INDEX IF NOT EXISTS idx_mempool_requeue_outbox_age "
+                        "ON mempool_requeue_outbox(chain_id, created_at)"
                     )
                 )  # type: ignore[call-overload]
                 session.commit()

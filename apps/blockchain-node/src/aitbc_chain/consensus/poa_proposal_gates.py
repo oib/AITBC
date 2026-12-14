@@ -1272,6 +1272,15 @@ class _ProposalGatesMixin(_PoaBaseMixin):
             ).all()
             if sealed_rows:
                 mempool.reconcile_sealed(self._config.chain_id, sealed_rows)
+        # #4659: retry abort-requeue outbox rows before selecting so a tx
+        # parked by a failed requeue gets another admission attempt this
+        # round. getattr keeps the in-memory pool and test doubles working.
+        retry_requeues = getattr(mempool, "retry_requeue_outbox", None)
+        if retry_requeues is not None:
+            try:
+                retry_requeues(self._config.chain_id)
+            except Exception as exc:  # noqa: BLE001
+                self._logger.warning("[PROPOSE] requeue outbox retry failed on %s: %s", self._config.chain_id, exc)
         if settings.mempool_reservation_enabled and reservation_owner and reservation_height is not None:
             from ..mempool import DatabaseMempool
 

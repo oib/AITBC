@@ -232,6 +232,13 @@ class NodeConfig(BaseModel):
     # broadcast reconcile bound); this is only the fallback when a caller
     # does not supply one.
     mempool_reservation_ttl_seconds: int = 120
+    # #4659: durable fallback for txs whose proposal-abort requeue
+    # mempool.add() raised (#4607 residual). Failed requeues park in
+    # mempool_requeue_outbox and retry through full admission at each
+    # proposal selection; rows drop after this many failed retries, or
+    # after the TTL (0 disables the TTL bound).
+    mempool_requeue_outbox_max_attempts: int = 25
+    mempool_requeue_outbox_ttl_seconds: int = 3600
 
     # Circuit breaker
     circuit_breaker_threshold: int = 5  # failures before opening
