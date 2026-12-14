@@ -410,6 +410,21 @@ def _requeue_unsealed_txs(
             requeued += 1
         except Exception as exc:  # noqa: BLE001
             logger.warning("[PROPOSE] failed to requeue unsealed tx %s on %s: %s", tx_hash, chain_id, exc)
+            # #4659: park the tx in the durable requeue outbox so a transient
+            # store error cannot silently lose a drained transaction; the next
+            # proposal selection retries it through full admission. Pools
+            # without the hook (in-memory, test doubles) keep warn-only.
+            record_failure = getattr(mempool, "record_requeue_failure", None)
+            if record_failure is not None:
+                try:
+                    record_failure(chain_id, tx_hash, content, str(exc))
+                except Exception as record_exc:  # noqa: BLE001
+                    logger.error(
+                        "[PROPOSE] could not persist requeue failure for %s on %s: %s",
+                        tx_hash,
+                        chain_id,
+                        record_exc,
+                    )
     if requeued:
         logger.info("[PROPOSE] requeued %s unsealed txs on %s after proposal abort", requeued, chain_id)
     return requeued

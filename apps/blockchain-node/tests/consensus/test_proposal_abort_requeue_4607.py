@@ -40,6 +40,7 @@ class _FakeMempool:
     def __init__(self) -> None:
         self.added: list[str] = []
         self.removed: list[str] = []
+        self.parked: list[tuple[str, str]] = []
 
     def add(self, tx, chain_id=None, tx_hash=None):
         self.added.append(tx_hash)
@@ -48,6 +49,17 @@ class _FakeMempool:
     def batch_remove(self, hashes, chain_id=None):
         self.removed.extend(hashes)
         return len(hashes)
+
+
+class _StoreDownMempool(_FakeMempool):
+    """#4659: ``add`` raises (transient store error); failures must park in
+    the durable outbox via ``record_requeue_failure`` instead of vanishing."""
+
+    def add(self, tx, chain_id=None, tx_hash=None):
+        raise RuntimeError("simulated store error")
+
+    def record_requeue_failure(self, chain_id, tx_hash, content, error):
+        self.parked.append((tx_hash, error))
 
 
 def _tx(tx_hash: str, *, nonce: int = 0) -> SimpleNamespace:
@@ -214,3 +226,56 @@ async def test_successful_proposal_does_not_requeue(monkeypatch):
 
     assert result is True
     assert mempool.added == []
+
+
+@pytest.mark.asyncio
+async def test_failed_requeue_parks_tx_in_outbox(monkeypatch):
+    """#4659 storage-failure injection: when ``mempool.add`` raises on the
+    requeue path, the tx must be recorded for durable recovery — the audit's
+    missing 'requeue storage failure' case."""
+    mempool = _StoreDownMempool()
+    proposer = _proposer(monkeypatch, mempool)
+
+    ok_tx = _tx("0x" + "aa" * 32, nonce=1)
+    pending = [ok_tx]
+
+    monkeypatch.setattr(proposer, "_collect_proposal_txs", _collect_returning(pending, {ok_tx.tx_hash}))
+
+    async def _gates_failed(*_a, **_k):
+        return "gates_failed"
+
+    monkeypatch.setattr(proposer, "_process_proposal_txs", lambda *_a, **_k: ([ok_tx], set(), True))
+    monkeypatch.setattr(proposer, "_reject_if_all_invalid", lambda *_: False)
+    monkeypatch.setattr(proposer, "_assemble_proposal_block", lambda *_: (proposer._test_block, b"hash"))
+    monkeypatch.setattr(proposer, "_run_gates_released", _gates_failed)
+
+    result = await proposer._propose_block()
+
+    assert result is False
+    # add() raised for every attempt — nothing requeued inline, but the tx
+    # was parked for the outbox retry instead of being silently lost.
+    assert mempool.added == []
+    assert [h for h, _ in mempool.parked] == [ok_tx.tx_hash]
+
+
+def test_select_mempool_txs_retries_outbox_before_selecting(monkeypatch):
+    """#4659: proposal selection retries parked requeue rows first, so a tx
+    recovered from the outbox can be drained/reserved in the same round."""
+    proposer = _proposer(monkeypatch, _FakeMempool())
+    retried: list[str] = []
+
+    class _OutboxMempool:
+        def pending_tx_hashes(self, chain_id):
+            return set()
+
+        def retry_requeue_outbox(self, chain_id):
+            retried.append(chain_id)
+            return 0
+
+        def drain(self, max_count, max_bytes, chain_id=None):
+            return []
+
+    pending, _mempool_hashes = proposer._select_mempool_txs(None, _OutboxMempool(), 10, 1000)
+
+    assert pending == []
+    assert retried == [CHAIN]
