@@ -108,9 +108,10 @@ def test_reconcile_respects_capacity(mock_execute, mock_fetch):
 @patch("production_miner.poll_for_jobs")
 @patch("production_miner.fetch_running_jobs")
 @patch("production_miner.execute_job")
-def test_poll_cycle_skips_poll_when_reconcile_fills_capacity(mock_execute, mock_fetch, mock_poll):
+def test_poll_cycle_skips_poll_when_reconcile_fills_capacity(mock_execute, mock_fetch, mock_poll, monkeypatch):
     """If reconcile fills every slot, the cycle must not poll — a claimed
     job could not be dispatched locally until next cycle anyway."""
+    monkeypatch.setattr(production_miner, "_last_reconcile_at", 0.0)
     production_miner.ACTIVE_JOB_IDS.add("held")
     try:
         mock_fetch.return_value = [{"job_id": "lost-1", "payload": {}}]
@@ -133,7 +134,8 @@ def test_poll_cycle_skips_poll_when_reconcile_fills_capacity(mock_execute, mock_
 @patch("production_miner.poll_for_jobs")
 @patch("production_miner.fetch_running_jobs")
 @patch("production_miner.execute_job")
-def test_poll_cycle_dispatches_fresh_job_after_empty_reconcile(mock_execute, mock_fetch, mock_poll):
+def test_poll_cycle_dispatches_fresh_job_after_empty_reconcile(mock_execute, mock_fetch, mock_poll, monkeypatch):
+    monkeypatch.setattr(production_miner, "_last_reconcile_at", 0.0)
     mock_fetch.return_value = []
     mock_poll.return_value = {"job_id": "fresh", "payload": {"type": "inference"}}
 
@@ -145,3 +147,49 @@ def test_poll_cycle_dispatches_fresh_job_after_empty_reconcile(mock_execute, moc
     dispatched = [c.args[0]["job_id"] for c in mock_execute.call_args_list]
     assert dispatched == ["fresh"]
     production_miner.ACTIVE_JOB_IDS.discard("fresh")
+
+
+@pytest.mark.unit
+@patch("production_miner.poll_for_jobs")
+@patch("production_miner.fetch_running_jobs")
+@patch("production_miner.execute_job")
+def test_poll_cycle_reconcile_gated_by_interval(mock_execute, mock_fetch, mock_poll, monkeypatch):
+    """#4690: reconcile runs at most once per RECONCILE_INTERVAL_SECONDS —
+    poll cycles inside the window skip the GET entirely while the job
+    poll itself keeps its 3s cadence."""
+    import time as _time
+
+    monkeypatch.setattr(production_miner, "_last_reconcile_at", _time.time())
+    mock_fetch.return_value = [{"job_id": "lost-1", "payload": {}}]
+    mock_poll.return_value = None
+
+    production_miner._poll_and_dispatch(models=[], max_concurrent_jobs=2)
+
+    mock_fetch.assert_not_called()
+    mock_poll.assert_called_once()
+    assert "lost-1" not in production_miner.ACTIVE_JOB_IDS
+
+
+@pytest.mark.unit
+@patch("production_miner.poll_for_jobs")
+@patch("production_miner.fetch_running_jobs")
+@patch("production_miner.execute_job")
+def test_poll_cycle_reconcile_runs_after_interval(mock_execute, mock_fetch, mock_poll, monkeypatch):
+    """#4690: once the interval has elapsed the next cycle reconciles
+    again — and the first cycle after boot (timestamp 0.0) always does."""
+    import time as _time
+
+    monkeypatch.setattr(production_miner, "_last_reconcile_at", _time.time() - production_miner.RECONCILE_INTERVAL_SECONDS - 1)
+    mock_fetch.return_value = [{"job_id": "lost-1", "payload": {}}]
+    mock_poll.return_value = None
+
+    async def _run():
+        production_miner._poll_and_dispatch(models=[], max_concurrent_jobs=2)
+        await asyncio.sleep(0.05)
+
+    asyncio.run(_run())
+
+    mock_fetch.assert_called_once()
+    dispatched = [c.args[0]["job_id"] for c in mock_execute.call_args_list]
+    assert dispatched == ["lost-1"]
+    production_miner.ACTIVE_JOB_IDS.discard("lost-1")
