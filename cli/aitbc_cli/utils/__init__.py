@@ -16,7 +16,7 @@ from .output import (
 )
 
 # Core helper modules (error_handling is safe once output symbols are exported)
-from . import address, chain_id, escrow, island_credentials, wallet, wallet_loader
+from . import address, chain_id, escrow, island_credentials, job_id, wallet, wallet_loader
 from .address import is_canonical, to_canonical
 from .escrow import (
     build_escrow_lock_tx,
@@ -42,6 +42,7 @@ __all__ = [
     "encode_value",
     "decode_value",
     "setup_logging",
+    "job_id",
     "wallet",
     "chain_id",
     "island_credentials",

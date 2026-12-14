@@ -18,6 +18,7 @@ from ...utils.wallet_secret import wallet_password_options
 from ...config import _resolve_market_api_key, get_config
 from ...utils import error, info, output, success, warning
 from ...utils.http_client import AITBCHTTPClient, auth_client_kwargs, get_logger, http_error_detail, http_response_status
+from ...utils.job_id import job_kind
 from ...utils.error_handling import CLIError, abort
 from ...utils.money import DECIMAL
 
@@ -1101,7 +1102,7 @@ def escrow_status(ctx, job_id: str):
                 detail = http_error_detail(exc) or str(exc)
                 failures.append(f"{base}: HTTP {status} {detail}" if status is not None else f"{base}: {exc}")
         if result:
-            output(result, ctx.obj.get("output_format", "table"), title=f"Escrow: {job_id}")
+            output(result, ctx.obj.get("output_format", "table"), title=f"Escrow: {job_id} ({job_kind(job_id)})")
         elif failures:
             # Surface the actual failure — the old code folded every error into
             # "No escrow found", so a missing RPC API key (403) read exactly

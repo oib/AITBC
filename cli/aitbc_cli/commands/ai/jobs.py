@@ -5,6 +5,7 @@ from typing import Any
 import click
 
 import aitbc_cli.commands.ai as _ai
+from aitbc_cli.utils.job_id import job_kind
 
 from ._group import ai
 
@@ -20,6 +21,7 @@ def _job_row(job: dict[str, Any]) -> dict[str, Any]:
         payment = f"{payment} {job.get('payment_token') or ''}".strip()
     return {
         "job_id": job.get("job_id"),
+        "kind": job_kind(job.get("job_id")),
         "state": job.get("state"),
         "requested_at": job.get("requested_at"),
         "payment": payment,
@@ -117,6 +119,8 @@ def status(ctx, job_id, coordinator_url, format):
         headers = _ai._auth_headers(ctx)
         http_client = _ai.AITBCHTTPClient(base_url=coord_url, timeout=30, headers=headers)
         result = http_client.get(f"/v1/jobs/{job_id}")
+        if isinstance(result, dict):
+            result["job_kind"] = job_kind(job_id)
 
         _ai.output(result, _ai.resolve_output_format(ctx, format), title=f"Job Status: {job_id}")
 
