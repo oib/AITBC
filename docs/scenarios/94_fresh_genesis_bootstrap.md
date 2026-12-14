@@ -225,7 +225,9 @@ finding, not noise.
 
 - Every break → Gitea issue (`kind/bug` or `kind/gap`, `mark/sandbox`,
   `mark/scenario`), citing S94 and the evidence file.
-- **Optional destructive leg** (only with operator sign-off): full
+- **Optional destructive leg** (sandbox operator role — the 14 Dec
+  2026 operator word grants the player lane operator permissions inside
+  sandbox meshes; production targets stay gated): full
   drill2 rebuild via `drill2/provision.sh` to verify provisioning
   repeatability end-to-end. This wipes chain.db — it is the nuclear
   option and doubles as the ultimate freshness proof (height returns to
