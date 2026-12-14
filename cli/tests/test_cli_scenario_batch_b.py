@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from types import SimpleNamespace as NS
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -396,20 +397,21 @@ def test_island_join_refuses_null_credentials(runner, tmp_path, monkeypatch):
 
 
 def test_list_chains_uses_live_inventory(runner):
+    """#4686: list-chains reports the node's live /rpc/chains instances —
+    including chains started via `node chain start` that never enter the
+    /health supported_chains list collect_hosted_chains reads."""
     import importlib
 
     chain_mod = importlib.import_module("aitbc_cli.commands.node.chain")
 
-    fake_chain = MagicMock()
-    fake_chain.id = "bc-2"
-    fake_chain.name = "AITBC Bc 2 Chain"
-    fake_chain.status.value = "active"
-    fake_chain.block_height = 28700
-
-    from unittest.mock import AsyncMock
-
-    fake_client = AsyncMock()
-    fake_client.get_hosted_chains = AsyncMock(return_value=[fake_chain])
+    instance = {
+        "chain_id": "s61-side-1",
+        "chain_type": "micro",
+        "status": "running",
+        "rpc_port": 8203,
+        "p2p_port": 8201,
+        "error_message": None,
+    }
 
     node_cfg = MagicMock()
     config = MagicMock()
@@ -420,9 +422,50 @@ def test_list_chains_uses_live_inventory(runner):
 
     with (
         patch("aitbc_cli.core.config.load_multichain_config", return_value=config),
-        patch("aitbc_cli.core.node_client.NodeClient", return_value=fake_client),
+        patch.object(chain_mod, "_collect_chain_instances", return_value=([("n1", instance)], [], 1)),
     ):
         chain_mod.list_chains_command(ctx)
+
+
+def test_collect_chain_instances_queries_rpc_chains():
+    """#4686: _collect_chain_instances GETs {endpoint}/rpc/chains with the
+    configured RPC key, tolerating /rpc-suffixed endpoints and per-node
+    failures."""
+    import importlib
+
+    chain_mod = importlib.import_module("aitbc_cli.commands.node.chain")
+
+    calls = []
+
+    class FakeClient:
+        def __init__(self, base_url, timeout, api_key):
+            calls.append((base_url, api_key))
+            self.base = base_url
+
+        def get(self, path):
+            if "bad" in self.base:
+                raise RuntimeError("refused")
+            return {"chains": [{"chain_id": "s61-side-1", "chain_type": "micro", "status": "running"}]}
+
+        def close(self):
+            pass
+
+    nodes = {
+        "ok": NS(endpoint="http://n1:8202"),
+        "ok-rpc": NS(endpoint="http://n2:8202/rpc/"),
+        "bad": NS(endpoint="http://bad:8202"),
+    }
+    with (
+        patch("aitbc_cli.config.get_config", return_value=NS(blockchain_rpc_api_key="k")),
+        patch("aitbc_cli.utils.http_client.AITBCHTTPClient", FakeClient),
+    ):
+        rows, failures, answered = chain_mod._collect_chain_instances(nodes)
+
+    assert calls[0] == ("http://n1:8202/rpc", "k")
+    assert calls[1] == ("http://n2:8202/rpc", "k")
+    assert answered == 2
+    assert [nid for nid, _ in failures] == ["bad"]
+    assert sorted(r["chain_id"] for _, r in rows) == ["s61-side-1", "s61-side-1"]
 
 
 # --- #2097 wallet info shows live chain balance ------------------------------
