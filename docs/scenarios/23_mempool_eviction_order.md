@@ -118,10 +118,19 @@ for name, ts in [('tx_oldest', 100.0), ('tx_middle', 200.0), ('tx_newest', 300.0
     chain_txs[name] = PendingTransaction(tx_hash=name, fee=1, received_at=ts, content={'hash': name})
 for name in ['tx_fill1', 'tx_fill2']:
     chain_txs[name] = PendingTransaction(tx_hash=name, fee=100, received_at=400.0, content={'hash': name})
-mp._evict_lowest_fee('test')
+# Pool is now at max_size=5. _evict_for_capacity only makes room for a
+# strictly better bid: fee 2 evicts the lowest pending (tx_oldest, fee 1);
+# an equal-fee bid raises ValueError instead of evicting.
+mp._evict_for_capacity('test', chain_txs, 2)
 remaining = set(chain_txs.keys())
 assert 'tx_oldest' not in remaining
 assert 'tx_newest' in remaining
+try:
+    mp._evict_for_capacity('test', chain_txs, 1)
+except ValueError as e:
+    assert 'does not beat lowest pending fee' in str(e)
+else:
+    raise AssertionError('equal-fee bid must be refused on a full pool')
 print('PASS: B15 eviction order verified')
 "
 ```

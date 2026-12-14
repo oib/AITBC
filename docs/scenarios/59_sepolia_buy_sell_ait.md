@@ -391,6 +391,19 @@ Verify with `aitbc wallet bridge sell status --id …` or
 > `--exchange-url http://<hub>:8106`). The discovery-derived default is the
 > bare `https://<hub>` origin — the signed-order routes publish at their
 > natural `/api/*` paths; `/exchange/` is the wallet service's mount.
+>
+> Sandbox notes (replayed 14 Dec): `node register` only *claims a seeded
+> label* — wallets without one (`sepolia`, `operator`) are refused;
+> `user1`/`default` and `user2` are seeded as `sandbox-user1`/`sandbox-user2`
+> and user2's wallet lives in `/root/.aitbc/wallets`
+> (`AITBC_WALLET_DIR`). Order prices must sit inside the hub's oracle band
+> (`exchange order place` refuses `Price outside oracle band`; the sandbox
+> band was 0.000084–0.000103 ETH/AIT, so the 0.000083/0.001 examples below
+> need in-band prices there). Sell quote/lock/status calls need a
+> wallet-service key (`WALLET_API_KEY`) — the sandbox nginx does not inject
+> one. `exchange order cancel` takes the ORDER_ID **positionally** (no
+> `--order-id` flag). The `/api/trades/recent` tape can stay `[]` after
+> fills — verify settlement through `exchange verify`, not the tape.
 
 ### D.1 — place and cross signed orders
 
@@ -445,6 +458,14 @@ reusing a consumed nonce is 409 — that is the replay guard, not a bug.
 > outcome is also observable: a refused order never burns `account_nonce`.
 
 ### E.1 Buyer prepay (node0)
+
+Prerequisite on the sandbox: the node's registry row needs a payout
+address first — `aitbc exchange node set-payout --eth-address <own
+sepolia address>` — otherwise `prepay deposit --send` is refused
+(`registry payout eth_address None does not match the sending wallet`),
+and the prepay account needs Sepolia-side ETH on anvil before funding:
+`aitbc wallet eth-send --wallet sepolia --to <prepay-addr> --amount-eth
+0.01 --chain-id 11155111 --confirm`.
 
 ```bash
 aitbc exchange order place --side BUY --amount 1 --price 0.001 \

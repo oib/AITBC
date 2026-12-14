@@ -62,6 +62,15 @@ An operator or customer CLI must not be able to submit a malformed lock. Structu
 
 The CLI default `--rpc-url` is `http://localhost:8202/rpc`. Override it when talking to a remote hub RPC.
 
+> **Replay-guard note:** the `bridge lock` examples below pass `--signature`
+> without `--issued-at`/`--nonce` (the legacy six-field form). The CLI prints
+> an "old-form signed body" warning before submitting; nodes running with
+> `BRIDGE_LOCK_REQUIRE_REPLAY_GUARD=true` refuse that form with HTTP 400.
+> For a replay-guard-safe lock, sign the eight-field dict
+> (`source_chain`, `target_chain`, `sender`, `recipient`, `amount`,
+> `asset`, `issued_at`, `nonce`) and pass `--issued-at`/`--nonce`
+> together — or use `--wallet-name`, which generates both fields itself.
+
 ### Step 1: Health
 
 ```bash
@@ -131,13 +140,18 @@ aitbc bridge lock   --target-chain chain2   --sender 0xabc   --recipient 0xdef  
 
 ### Step 7: Refund delay
 
-After a successful lock, an immediate refund is rejected if the node has `bridge_refund_delay_seconds > 0`:
+After a successful lock, an immediate refund is rejected while the lock is
+still unsealed — HTTP 400 `Lock ... not yet sealed (height unsealed) -
+refund refused; retry after the lock seals` (~1 minute on the sandbox).
+Once sealed, a *further* immediate refund is rejected only when the node
+has `bridge_refund_delay_seconds > 0` (the sandbox runs with `0`, so the
+delay error below does not appear there):
 
 ```bash
 aitbc bridge unlock   --transfer-id <transfer-id>   --sender 0xabc   --signature 0x123
 ```
 
-**Expected output:** HTTP 400 with `Refund not allowed yet: ...s since lock, minimum delay is ...s`.
+**Expected output (delay configured):** HTTP 400 with `Refund not allowed yet: ...s since lock, minimum delay is ...s`. **Expected output (delay = 0, lock sealed):** the unlock is accepted and the transfer is refunded.
 
 ### Step 8: List pending transfers (valid read path)
 

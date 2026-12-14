@@ -73,10 +73,18 @@ aitbc config get --global         # global file only
 ### 2. Write and remove keys
 
 ```bash
-aitbc config set --key output_format --value table   # played in 07/25/34
-aitbc config unset --key output_format          # remove a key
+aitbc config set --key coordinator_api_url --value http://hub:8203
+aitbc config set --key edge_api_host --value http://10.0.0.5   # keys must be in CONFIG_FILE_KEYS (or api_key)
+aitbc config unset --key coordinator_api_url              # remove a key
 aitbc config edit                               # open the file in $EDITOR
 ```
+
+`config set` only accepts keys from `CONFIG_FILE_KEYS` (service URLs,
+`chain_id`, `edge_api_host`, `wallet_api_key`, …) plus `api_key` —
+`output_format` is a per-command flag (`--output`), not a config key, and
+`config set --key output_format` fails `Unknown configuration key`
+(replayed 14 Dec; the "played in 07/25/34" note referred to older CLI
+versions).
 
 `unset`/`edit`/`reset` mutate the local config. `aitbc config reset`
 (optionally `--global`) restores
@@ -93,7 +101,11 @@ aitbc config import-config --file-path ./config-backup.yaml --merge --global
 ```
 
 Without `--merge`, `import-config` replaces the target config — take the
-`export` snapshot first.
+`export` snapshot first. The target is `--global`'s
+`~/.config/aitbc/config.yaml` when passed, otherwise the *local* config:
+`AITBC_CONFIG_FILE`, then `./.aitbc.yaml` when that file already exists in
+the current directory, else `~/.aitbc.yaml` — so run it from the directory
+you intend to write (replayed 14 Dec: it wrote `./.aitbc.yaml`).
 
 ### 4. Environments and validation
 

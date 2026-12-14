@@ -308,7 +308,7 @@ aitbc crosschain stats
 
 ### Step 8: Manage the Blockchain Event Bridge
 
-The `aitbc bridge` command group manages the blockchain event bridge service, which relays events between chains. It communicates with the blockchain RPC at `http://localhost:8202` by default.
+The `aitbc bridge` command group manages the blockchain event bridge service, which relays events between chains. It communicates with the blockchain RPC at `http://localhost:8202` by default. `bridge start/stop` wrap `systemctl` on the **`aitbc-blockchain-event-bridge`** unit — that service is not provisioned on the sandbox meshes, so start/stop only work on nodes that run it.
 
 ```bash
 # Start the bridge service

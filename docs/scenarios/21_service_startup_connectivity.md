@@ -206,7 +206,7 @@ aitbc health --host node2.example.net --role shop   # probe only shop-role servi
 aitbc update --check
 ```
 
-**Expected output:** current commit, upstream commit, ahead/behind counts. `aitbc update` without `--check` runs `scripts/deployment/update.sh` (git pull + deploy) — env mutation.
+**Expected output:** current commit, upstream commit, ahead/behind counts. `aitbc update` without `--check` runs `scripts/deployment/update.sh` (git pull + deploy) — env mutation. On sandbox nodes `/opt/aitbc` is a **tarball deploy, not a git repository**, so `--check` reports it cannot read git state there — run this leg on a git checkout (production nodes, dev clones).
 
 ### Step 14c: Stop / restart dry-run
 

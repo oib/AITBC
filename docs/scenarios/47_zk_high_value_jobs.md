@@ -74,6 +74,7 @@ aitbc ai submit \
   --prompt "ZK high-value job validation" \
   --payment 5 \
   --zk-proof-required \
+  --model linear-1 \
   --wallet genesis \
   --buyer-address "$CUSTOMER" \
   --provider-address "$PROVIDER" \
@@ -81,6 +82,11 @@ aitbc ai submit \
   --wait \
   --timeout 240
 ```
+
+`--model` is required here: the coordinator only runs the ZK circuit for a
+circuit-registered model (`linear-1` on the sandbox), and omitting it returns
+422. Replayed 14 Dec: with `--model linear-1` the job completes with
+`zk_status: verified` and payment released.
 
 Expected result:
 

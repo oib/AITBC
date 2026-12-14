@@ -91,15 +91,18 @@ aitbc node chains --show-private      # include private-visibility chains
 aitbc node chain list-chains          # active instances on this node
 ```
 
-**Not played (starts/stops services — needs the operator's line):**
+**Not available (parallel-chain lifecycle is unimplemented):**
 
 ```bash
 aitbc node chain start --chain-id side-1 --chain-type micro
 aitbc node chain stop  --chain-id side-1
 ```
 
-Starting or stopping a parallel chain instance changes the node's running
-set; do not run on a validator node mid-era.
+Both answer `not implemented: no node endpoint exists … (parallel-chain
+lifecycle is not supported by any deployed node)` — replayed 14 Dec on the
+sandbox shop; `list-chains` is unchanged before/after. There is no
+operator-gated path to play here yet; the commands exist in the CLI but no
+deployed node serves them.
 
 ### 4. Island health
 

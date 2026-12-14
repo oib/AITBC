@@ -133,9 +133,13 @@ After completing this scenario, you should be able to:
 
 ## Validation
 
+The submit is refused at validation time (422 before any job row exists —
+the 15 Sep contract), so there is no payment-creation log line to grep.
+Confirm the refusal instead:
+
 ```bash
-# Coordinator log should mention payment creation failed / proceeding without
-journalctl -u aitbc-coordinator-api --since "5 min ago" --no-pager | grep -i "Payment creation failed" || true
+# The CLI surfaces the 422 and returns no job_id; verify nothing queued:
+aitbc ai jobs --limit 5
 ```
 
 ---

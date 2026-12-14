@@ -138,6 +138,12 @@ If the original seed or private key is **not** found, the funds controlled by th
    aitbc wallet backup --name fresh-wallet --destination /secure/backup/path/fresh-wallet.json
    ```
 
+   `wallet backup` accepts only `--name`/`--destination` — it copies the
+   wallet file verbatim (encryption state preserved). `--password-file` /
+   `--password-stdin` exist on `wallet restore` (and the signing verbs),
+   not on `backup` or `import-wallet` (replayed 14 Dec:
+   `backup --password-file` is an unknown option).
+
 2. Derive or copy the new address into the relevant config (`ESCROW_RELEASE_ADDRESS`, coordinator wallet, etc.).
 3. Fund the new wallet and update services to use it.
 4. Mark the old, mismatched wallet as deprecated in your runbook.
