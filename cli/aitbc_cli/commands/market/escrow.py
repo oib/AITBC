@@ -24,6 +24,12 @@ from ...utils.money import DECIMAL
 # Initialize logger
 logger = get_logger(__name__)
 
+# Mirrors the coordinator relay's reason Literal (EscrowRefundRelayRequest)
+# — the relay 422s on anything else before the chain is reached, and the
+# chain RPC accepts the same set, so the CLI contract is the relay's enum
+# (#4674).
+ESCROW_REFUND_REASONS = ("buyer_requested", "job_failed", "timeout", "expired")
+
 # Expected failure surface for the escrow CLI paths below (#1860): filesystem/JSON
 # and Decimal errors, data-shape builtins, runtime failures, and the aitbc/CLI
 # error hierarchies. click.Abort and click.ClickException keep their own handling.
@@ -1033,7 +1039,9 @@ def refund_escrow(ctx: click.Context, job_id: str, reason: str) -> dict[str, Any
     except click.Abort:
         raise
     except _ESCROW_CLI_ERRORS as e:
-        error(f"Error refunding escrow: {e}")
+        # Surface the server's detail (FastAPI 422 field errors included) —
+        # the wrapped NetworkError's str() drops the response body (#4674).
+        error(f"Error refunding escrow: {http_error_detail(e) or e}")
         raise click.Abort() from e
 
 
@@ -1046,7 +1054,13 @@ def refund_escrow(ctx: click.Context, job_id: str, reason: str) -> dict[str, Any
   aitbc market escrow refund --job-id job-123 --reason 'job_failed'""",
 )
 @click.option("--job-id", "job_id", required=True, help="Coordinator job ID.")
-@click.option("--reason", default="buyer_requested", help="Reason for refund")
+@click.option(
+    "--reason",
+    type=click.Choice(ESCROW_REFUND_REASONS),
+    default="buyer_requested",
+    show_default=True,
+    help="Reason for refund (must match the coordinator relay's enum)",
+)
 @click.pass_context
 def escrow_refund(ctx, job_id: str, reason: str):
     """Refund escrow back to the buyer."""
