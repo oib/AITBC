@@ -110,25 +110,34 @@ S95 produces that evidence on disposable meshes.
 ### Step 1: Version inventory baseline
 
 Record what every container is actually running — "uniform" is a claim
-to verify, not assume. Every mesh-code-sync / repo-ify run stamps two
-markers (aitbc#4644): `.deployed-sha` (the target commit) and
-`.deployed-tree` (a content hash of the real tree, computed by
-`aitbc-sandbox/test/aitbc-tree-sync.py`). The tree hash is the
-discriminating signal — `.deployed-sha` alone was forged by a tar
-overlay in the S95 first run (marker said `9f9881a02c`, trees ran
-~`160116e63d` content):
+to verify, not assume. Every mesh-code-sync / repo-ify run stamps three
+markers (aitbc#4644, extended by aitbc#4660): `.deployed-sha` (the
+target commit), `.deployed-tree` (a content hash of the real tree), and
+`.deployed-expected` (the hash the canonical sha's own content produces
+— tar members for overlay syncs, `git archive <sha>` for git checkouts,
+both computed by `aitbc-sandbox/test/aitbc-tree-sync.py`). Identical
+`.deployed-tree` values prove the mesh is *consistent*; `.deployed-tree`
+equal to `.deployed-expected` proves each node is *correct* — the tree on
+disk is the tree the canonical sha declares. The tree-sync helper exits
+non-zero on a mismatch, so a bad extract fails the sync instead of
+stamping it. `.deployed-sha` alone was forged by a tar overlay in the
+S95 first run (marker said `9f9881a02c`, trees ran ~`160116e63d`
+content):
 
 ```bash
 for c in aitbc-drill2-hub aitbc-drill2-n1 aitbc-drill2-n2 aitbc-drill2-n3 aitbc-drill2-r1; do
   echo "== $c"; sudo -n incus exec $c -- bash -c \
-    'cat /opt/aitbc/.deployed-sha /opt/aitbc/.deployed-tree 2>/dev/null; \
+    'cat /opt/aitbc/.deployed-sha /opt/aitbc/.deployed-tree /opt/aitbc/.deployed-expected 2>/dev/null; \
      cd /opt/aitbc && git rev-parse --short HEAD 2>/dev/null || true'
 done
 ```
 
-All five `.deployed-tree` values must be **identical** before the drill
-starts (the 8 renderer-owned `website/` files are excluded from the
-hash, so hub branding does not skew it). If they differ, the mesh is
+All five `.deployed-tree` values must be **identical** AND equal to
+each node's `.deployed-expected` before the drill starts (the 8
+renderer-owned `website/` files are excluded from the hash, so hub
+branding does not skew it; `.deployed-expected` may read
+`unavailable` on meshes synced before aitbc#4660 — treat those nodes
+as consistency-verified only). If the trees differ, the mesh is
 already skewed — stop and heal before drilling.
 
 Cross-check with a discriminating module — pick a file that actually
@@ -145,10 +154,11 @@ for c in aitbc-drill2-hub aitbc-drill2-n1 aitbc-drill2-n2 aitbc-drill2-n3 aitbc-
 done
 ```
 
-(Drill containers are tar-provisioned, not git checkouts — there is no
-`git rev-parse`; the two marker files are the version source of truth.
-On meshes synced before aitbc#4644, `.deployed-tree` may be absent —
-re-run the tree-sync helper or treat the inventory as unverified.)
+(Drill containers may be tar-provisioned or git checkouts — the marker
+files are the version source of truth either way. On meshes synced
+before aitbc#4644, `.deployed-tree` may be absent; before aitbc#4660,
+`.deployed-expected` may be absent — re-run the tree-sync helper or
+treat the inventory as unverified/consistency-only.)
 
 ### Step 2: Choose and validate the skew pair
 
@@ -242,7 +252,7 @@ Record exactly what the alert surface shows during the window.
 - Restore uniform code on all drill2 containers (re-run the mesh
   code-sync), restart, verify all heads converged, 0 failed units, and
   re-run the step-1 marker check — every `.deployed-tree` identical
-  again before powering down.
+  and equal to `.deployed-expected` again before powering down.
 - `sandbox-power.sh only test`; confirm test RUNNING, head advancing.
 
 ---
