@@ -360,17 +360,27 @@ Expected ledger trace on hub (`bridge_deposits.db`, read-only inspection):
 
 ```bash
 aitbc wallet bridge sell quote --amount 10 --eth-address <addr> --hub-url …
-# wait past SELL_QUOTE_EXPIRY_SECONDS (900 s), then lock anyway:
-aitbc wallet bridge sell lock --quote-id sellq_… --wallet-name <shop>
+# two distinct failure legs — see below; the naive "wait out the quote"
+# path is refused client-side.
 ```
 
-- Feed healthy: the expired quote re-quotes at the live rate
-  (`requoted=1` on the lock row) and releases — expiry alone never traps
-  funds.
-- Feed stale (older than `BRIDGE_PRICE_MAX_AGE`): the row parks
-  `stale_price` while still escrowed; on feed recovery it releases, and
-  if `SELL_RELEASE_DEADLINE` (1 h) passes first, the escrow→shop refund
-  fires — expect `status=refunded` with `refund_tx_hash`.
+- **Expired quote (corrected 14 Dec, replay on #2056):** once the quote row
+  flips to `expired` — `SELL_QUOTE_EXPIRY_SECONDS` is 900 s — `sell lock`
+  refuses before submitting: `Quote <id> is expired, not quotable for a
+  lock`. The `requoted=1` live-rate path still exists, but server-side and
+  only for a lock whose tx *seals* after `expires_at` while the quote row
+  still reads `quoted` — i.e. submit just before expiry and let
+  seal-depth/poll lag carry it over; there is no deliberate CLI way to
+  land it.
+- **Stale feed:** with the price feed older than `BRIDGE_PRICE_MAX_AGE`, a
+  lock parks `stale_price` while still escrowed; on feed recovery it
+  releases, and if `SELL_RELEASE_DEADLINE` (1 h) passes first, the
+  `sell_escrow_monitor` fires the escrow→shop refund automatically
+  (hub-custody escrow key) — expect `status=refunded` with
+  `refund_tx_hash`.
+- **Sandbox note (14 Dec replay):** the deadline-refund half needs a
+  hand-signed transfer to fund `AIT_SELL_ESCROW` first — no CLI path
+  (same custody class as Gaps #5). Not played on sandbox.
 
 Verify with `aitbc wallet bridge sell status --id …` or
 `GET /v1/bridge/sell/list` on the hub wallet service.
