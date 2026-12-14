@@ -79,10 +79,15 @@ class ExchangeQueriesMixin:
             """,
                 (limit,),
             )
+            # Fetch before _registry_labels: it runs another execute() on the
+            # same cursor, which discards this result set — deferring
+            # fetchall() until after it silently emptied the tape (present
+            # since ETH-11 phase 2 added the label lookup).
+            trade_rows = cursor.fetchall()
             labels = self._registry_labels(cursor)
 
             trades = []
-            for row in cursor.fetchall():
+            for row in trade_rows:
                 buyer_addr, seller_addr = row[5], row[6]
                 trades.append(
                     {
