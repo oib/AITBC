@@ -88,8 +88,26 @@ def test_chain_start_refusal_is_nonzero(runner, monkeypatch):
     assert "already exists" in result.output
 
 
+def _http_error(status: int, detail: str):
+    """NetworkError wrapping a requests.HTTPError, as AITBCHTTPClient raises."""
+    import requests
+
+    from aitbc_cli.utils.http_client import NetworkError
+
+    resp = requests.Response()
+    resp.status_code = status
+    resp._content = f'{{"detail": "{detail}"}}'.encode()
+    resp.headers["Content-Type"] = "application/json"
+    try:
+        raise NetworkError(f"POST request failed: {status} Client Error") from requests.HTTPError(
+            f"{status} Client Error", response=resp
+        )
+    except NetworkError as e:
+        return e
+
+
 def test_chain_start_unreachable_aborts(runner, monkeypatch):
-    """No node answering → non-zero, names the URL, no success text."""
+    """No node answering → non-zero, names the URL, 'Cannot reach' wording."""
     from aitbc_cli.commands.node import node
     from aitbc_cli.utils.http_client import NetworkError
 
@@ -102,4 +120,38 @@ def test_chain_start_unreachable_aborts(runner, monkeypatch):
     )
     assert result.exit_code != 0
     assert "started successfully" not in result.output
-    assert "127.0.0.1:1" in result.output
+    assert "Cannot reach node at http://127.0.0.1:1" in result.output
+
+
+def test_chain_start_http_refusal_is_not_unreachable(runner, monkeypatch):
+    """#4687: a 409/404 answer is a refusal, not an outage — 'Node refused'."""
+    from aitbc_cli.commands.node import node
+
+    client = _FakeClient(error=_http_error(409, "chain already exists"))
+    _patch_client(monkeypatch, client)
+    result = runner.invoke(
+        node,
+        ["chain", "start", "--chain-id", "side-1"],
+        obj={"output": "table", "rpc_url": "http://node.test:8202"},
+    )
+    assert result.exit_code != 0
+    assert "Cannot reach" not in result.output
+    assert "Node refused" in result.output
+    assert "chain already exists" in result.output
+    assert "HTTP 409" in result.output
+
+
+def test_chain_stop_http_404_refusal(runner, monkeypatch):
+    from aitbc_cli.commands.node import node
+
+    client = _FakeClient(error=_http_error(404, "Unknown chain"))
+    _patch_client(monkeypatch, client)
+    result = runner.invoke(
+        node,
+        ["chain", "stop", "--chain-id", "ghost"],
+        obj={"output": "table", "rpc_url": "http://node.test:8202"},
+    )
+    assert result.exit_code != 0
+    assert "Cannot reach" not in result.output
+    assert "Unknown chain" in result.output
+    assert "HTTP 404" in result.output
