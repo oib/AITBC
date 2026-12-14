@@ -36,7 +36,7 @@ iniconfig==2.3.1 ; python_full_version >= "3.13.5" and python_full_version != "3
 markdown-it-py==4.3.0 ; python_full_version >= "3.13.5" and python_full_version != "3.14.1" and python_version < "3.15"
 mdurl==0.1.2 ; python_full_version >= "3.13.5" and python_full_version != "3.14.1" and python_version < "3.15"
 packaging==26.3 ; python_full_version >= "3.13.5" and python_full_version != "3.14.1" and python_version < "3.15"
-parsimonious==0.10.0 ; python_full_version >= "3.13.5" and python_full_version != "3.14.1" and python_version < "3.15"
+parsimonious==0.11.0 ; python_full_version >= "3.13.5" and python_full_version != "3.14.1" and python_version < "3.15"
 pluggy==1.7.0 ; python_full_version >= "3.13.5" and python_full_version != "3.14.1" and python_version < "3.15"
 pycparser==3.12 ; python_full_version >= "3.13.5" and python_full_version != "3.14.1" and python_version < "3.15" and implementation_name != "PyPy"
 pycryptodome==3.23.0 ; python_full_version >= "3.13.5" and python_full_version != "3.14.1" and python_version < "3.15"
