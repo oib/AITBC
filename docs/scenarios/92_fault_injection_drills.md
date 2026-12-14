@@ -78,11 +78,11 @@ Read this before starting; every leg asserts against it.
 
 | # | Injection | Expected alert(s) | Severity | Rough time-to-fire |
 |---|-----------|-------------------|----------|--------------------|
-| 1 | `systemctl stop aitbc-market` on hub | `ServiceDown` (instance = market :8102) | critical | ~5 min |
-| 2 | `incus stop aitbc-drill-n3` | `ServiceDown` ×3 for n3 (rpc :8202, node :9009, node-exporter :9100) | critical | ~5 min |
-| 3 | Bad env value → crash-loop | `AitbcUnitCrashLooping` + likely `ServiceDown` + `AITBCJournalErrors` | critical/warning | ~10 min (5-min collector + 5-min `for:`) |
-| 4 | `systemctl stop aitbc-explorer` on hub | **none** — :8100 is not scraped (coverage boundary) | — | n/a |
-| 5 | Stop quorum-breaking validator count | `ServiceDown` per stopped node, then `ChainHeadStalled` once head freezes 15 min | critical | ~20 min |
+| 2 | `systemctl stop aitbc-market` on hub | `ServiceDown` (instance = market :8102) | critical | ~5 min |
+| 3 | `incus stop aitbc-drill-n3` | `ServiceDown` ×3 for n3 (rpc :8202, node :9009, node-exporter :9100) | critical | ~5 min |
+| 4 | Bad env value → crash-loop | `AitbcUnitCrashLooping` + likely `ServiceDown` + `AITBCJournalErrors` | critical/warning | ~10 min (5-min collector + 5-min `for:`) |
+| 5 | `systemctl stop aitbc-blockchain-explorer` on hub | **none** — :8100 is not scraped (coverage boundary) | — | n/a |
+| 6 | Stop quorum-breaking validator count | `ServiceDown` per stopped node, then `ChainHeadStalled` once head freezes 15 min | critical | ~20 min |
 
 Scrape interval is 15 s, evaluation 15 s. Journal-derived alerts
 (`AITBCJournal*`, `AitbcUnitCrashLooping`, `AitbcSystemdUnitFailed`)
@@ -133,6 +133,16 @@ print("firing:",[(a["alertname"],a.get("labels",{}).get("instance","")) for a in
 **Expected**: `ServiceDown` firing with `instance` containing `:8102`.
 The chain itself is unaffected — market is a service-plane app, not a
 validator.
+
+```bash
+# recovery — step 4's crash-loop leg needs market running, not leftover-down
+sudo -n incus exec aitbc-drill-hub -- systemctl start aitbc-market
+sudo -n incus exec aitbc-drill-hub -- systemctl is-active aitbc-market   # → active
+```
+
+`ServiceDown` resolves within one or two evaluation windows once the unit
+is healthy and scrapes resume; proceed when it has cleared (or note the
+lag and distinguish it from step 4's fresh alert).
 
 ### Step 3: Follower container stop (n3)
 
@@ -185,23 +195,33 @@ persists >10 min after a confirmed-active unit, the journal scan window
 ### Step 5: Coverage-boundary probe (negative leg)
 
 ```bash
-sudo -n incus exec aitbc-drill-hub -- systemctl stop aitbc-explorer
+sudo -n incus exec aitbc-drill-hub -- systemctl stop aitbc-blockchain-explorer
 # explorer serves :8100 — NOT in the prometheus scrape config
 sleep 360   # > ServiceDown's 5m for-duration
+
+# positive control: the service really is down (connection refused)
+sudo -n incus exec aitbc-drill-hub -- curl -s -o /dev/null -w '%{http_code}' \
+  --max-time 5 http://127.0.0.1:8100/explorer-api/api/alerts   # → 000
+
+# negative assertion on an INDEPENDENT surface — Prometheus itself on
+# :9090. Do NOT read :8100/explorer-api/api/alerts here: that endpoint is
+# served by the stopped service and can only fail, proving nothing.
 sudo -n incus exec aitbc-drill-hub -- curl -s \
-  http://127.0.0.1:8100/explorer-api/api/alerts | \
-  python3 -c 'import json,sys;d=json.load(sys.stdin);\
-print([a["alertname"] for a in d["firing"]+d["pending"]])'
-sudo -n incus exec aitbc-drill-hub -- systemctl start aitbc-explorer
+  http://127.0.0.1:9090/api/v1/alerts | \
+  python3 -c 'import json,sys;d=json.load(sys.stdin)["data"]["alerts"];\
+print([(a["labels"].get("alertname"),a["labels"].get("instance",""),a["state"]) for a in d])'
+
+sudo -n incus exec aitbc-drill-hub -- systemctl start aitbc-blockchain-explorer
 ```
 
-**Expected**: **no** `ServiceDown` for explorer — it is unscraped, so the
-alerts API cannot see it. This is the honest coverage boundary: the
-scraped set is rpc `:8202`, node `:9009`, hub services `:8102/8104/8105/8106`,
-coordinator-api `:8203`, node-exporter `:9100`. (The explorer's own
-alerts endpoint obviously dies with the service — check via the
-forwarder `http://127.0.0.1:18081/alerts.html` failing to load as the
-positive control that the service really is down.) Journal-derived
+**Expected**: `:8100` answers `000` (positive control — the service is
+genuinely down) while the Prometheus alerts list shows **no**
+`ServiceDown` for it — the explorer is unscraped, so nothing can alert on
+it. This is the honest coverage boundary: the scraped set is rpc `:8202`,
+node `:9009`, hub services `:8102/8104/8105/8106`, coordinator-api `:8203`,
+node-exporter `:9100`. (Reading the alerts *through* the explorer's own
+`:8100/explorer-api` endpoint would be circular — it dies with the
+service; Prometheus `:9090` is the independent surface.) Journal-derived
 alerts may still fire if the stop produces error lines — that is correct
 behavior, note which fired.
 
