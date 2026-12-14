@@ -27,7 +27,12 @@ breadcrumb: Home > Scenarios > Exchange CLI Options
 > Played on node0 against the live hub exchange at
 > `https://hub.example.net` (the exchange service itself is
 > loopback-bound on hub; nginx serves the public `/api/exchange/*`
-> reads). Every signed or money-moving command stops at a free refusal —
+> reads). **Sandbox substitution:** on the A2 test mesh use the hub's own
+> origin (e.g. `http://10.103.5.113`) — the sandbox path layout differs,
+> so the hub-exchange `node list` / `market stats` reads can return
+> "Not found" there; the local-file and refusal legs are unaffected.
+> `exchange monitor --real-time` never exits by design — scripted replays
+> need `timeout` (see Step 1). Every signed or money-moving command stops at a free refusal —
 > a nonexistent `--wallet nosuch-exchopts1`, a positivity guard, a
 > per-call cap, or a missing island-credentials file. Nothing is signed
 > by a real wallet, nothing is spent, no exchange order or chain

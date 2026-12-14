@@ -25,7 +25,11 @@ breadcrumb: Home > Scenarios > Wallet CLI Options
 > and `address --name`.
 >
 > Played on node0 against the live hub bridge mount at
-> `https://hub.example.net`. Every command that would sign a
+> `https://hub.example.net`. **Sandbox substitution:** on the A2 test
+> mesh use the hub's own origin (e.g. `http://10.103.5.113`) — the edge
+> injects the wallet service key for the public `float`/`settlements`/
+> `sell` reads there exactly like prod (#1204), so they stay keyless.
+> Every command that would sign a
 > transaction, move funds, or write a wallet file on success runs under
 > `aitbc wallet --wallet-name nosuch-walletopts1` (a wallet that does not
 > exist), a dead endpoint (`http://127.0.0.1:9`), or a guard argument
@@ -85,7 +89,8 @@ Wallet 'nosuch-walletopts1' not found as a file wallet.
 ### Step 2: Bridge float and settlements (live reads)
 
 `float` reads the bridge payout account float and the day-cap window —
-public through the hub's nginx bridge mount:
+public through the hub's nginx bridge mount (the edge injects the wallet
+service key for this route family, #1204 — no client key needed):
 
 ```bash
 aitbc wallet bridge float --hub-url https://hub.example.net

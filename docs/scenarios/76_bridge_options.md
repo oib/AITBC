@@ -29,6 +29,10 @@ breadcrumb: Home > Scenarios > Bridge CLI Options
 >
 > Played on node0 (checkout `59fcb78e1`) against the live bridge rpc on
 > `localhost:8202`; the node's real chain id is `bc-2`.
+>
+> **Sandbox substitution:** on the A2 test mesh the chain id is
+> `aitbc-test-1` (not `bc-2`) and the hub origin is the mesh hub's own
+> address (e.g. `http://10.103.5.113`), not `hub.example.net`.
 
 ### What You'll Learn
 
@@ -238,7 +242,12 @@ aitbc bridge sign-proof --proof-file ~/aitbc-scenarios/bo1-proof.json --private-
 `store-header`, `ingest-header` and `attest` all POST to
 `/rpc/bridge/block-headers`, which only accepts configured bridge
 admins/validators — a throwaway key is refused with 403 after signing,
-so every flag is exercised for free:
+so every flag is exercised for free. Since #4039 the store endpoint
+requires an **admin** signature unconditionally, so `ingest-header` and
+`attest` take `--admin-private-key` (or `--admin-private-key-file`,
+`$AITBC_BRIDGE_ADMIN_PRIVATE_KEY`, or the hidden prompt) in addition to
+the validator `--private-key`; the argv key flags print a deprecation
+warning pointing at the file/env/prompt forms:
 
 ```bash
 aitbc bridge store-header --proof-file $HOME/aitbc-scenarios/bo1-signed.json --admin-private-key $THROWAWAY_KEY --admin-address 0x0000000000000000000000000000000000000004 --rpc-url http://localhost:8202/rpc
@@ -247,30 +256,35 @@ aitbc bridge store-header --proof-file $HOME/aitbc-scenarios/bo1-signed.json --a
 **Expected output:** `Failed to store block header: Client error '403 Forbidden'`.
 
 ```bash
-aitbc bridge ingest-header --source-rpc http://localhost:8202/rpc --target-rpc http://localhost:8202/rpc --height 5 --chain-id bc-2 --proposer 0x0000000000000000000000000000000000000005 --output $HOME/aitbc-scenarios/bo1-hdr.json
+aitbc bridge ingest-header --source-rpc http://localhost:8202/rpc --target-rpc http://localhost:8202/rpc --height 5 --chain-id bc-2 --proposer 0x0000000000000000000000000000000000000005 --admin-private-key $THROWAWAY_KEY --output $HOME/aitbc-scenarios/bo1-hdr.json
 ```
 
 **Expected output:** `Failed to ingest block header: Client error '403 Forbidden'`.
 Note `--output` writes the fetched header *before* the store attempt, so
 `$HOME/aitbc-scenarios/bo1-hdr.json` exists even though the store was refused.
 
-`--re-sign` demands `--private-key`; without it the CLI aborts before any
-network call:
+`--re-sign` resolves the validator key through the shared bridge-key
+chain (`--private-key` → `--private-key-file` →
+`$AITBC_BRIDGE_PRIVATE_KEY` → hidden prompt). With none supplied it
+prompts `private-key private key:`; on non-interactive stdin (EOF) it
+aborts with exit 1 right after the prompt line, before any admin-key
+prompt or network call:
 
 ```bash
-aitbc bridge ingest-header --re-sign --source-rpc http://localhost:8202/rpc --target-rpc http://localhost:8202/rpc
+aitbc bridge ingest-header --re-sign --source-rpc http://localhost:8202/rpc --target-rpc http://localhost:8202/rpc < /dev/null
 ```
 
-**Expected output:** `--private-key is required when --re-sign is set` (exit 4).
+**Expected output:** the `private-key private key:` prompt, then exit 1
+with no error message.
 
 ```bash
-aitbc bridge attest --header-file $HOME/aitbc-scenarios/bo1-hdr.json --private-key $THROWAWAY_KEY --proposer 0x0000000000000000000000000000000000000005 --output $HOME/aitbc-scenarios/bo1-att.json --target-rpc http://localhost:8202/rpc
+aitbc bridge attest --header-file $HOME/aitbc-scenarios/bo1-hdr.json --private-key $THROWAWAY_KEY --admin-private-key $THROWAWAY_KEY --proposer 0x0000000000000000000000000000000000000005 --output $HOME/aitbc-scenarios/bo1-att.json --target-rpc http://localhost:8202/rpc
 ```
 
 **Expected output:** `Failed to attest block header: Client error '403 Forbidden'`.
 
 ```bash
-aitbc bridge attest --source-rpc http://localhost:8202/rpc --height 5 --chain-id bc-2 --private-key $THROWAWAY_KEY --target-rpc http://localhost:8202/rpc
+aitbc bridge attest --source-rpc http://localhost:8202/rpc --height 5 --chain-id bc-2 --private-key $THROWAWAY_KEY --admin-private-key $THROWAWAY_KEY --target-rpc http://localhost:8202/rpc
 ```
 
 **Expected output:** `Failed to attest block header: Client error '403 Forbidden'`.
@@ -293,7 +307,7 @@ aitbc bridge register-validator --chain-id bc-2 --address 0x00000000000000000000
 | exit class | options |
 |---|---|
 | ok | `balance`/`pending`/`oracle-status`/`security-status`/`status` `--rpc-url` family, `pending --chain-id`, `deposits --status`/`--repo-root`, `sign-proof --output` |
-| expected-refusal | `status --transfer-id` (404), `proof` anchor flags + `--rpc-url` (404), `deposits --tx-hash` (ledger rc 1), `lock --asset/--issued-at/--nonce` (422), `lock`/`unlock --wallet-name` (wallet not found, exit 1), `unlock --signature` (403), `confirm --rpc-url` (422), `ingest-header --re-sign` (CLI abort, exit 4), `store-header`/`ingest-header`/`attest`/`register-validator` store and admin flags (403) |
+| expected-refusal | `status --transfer-id` (404), `proof` anchor flags + `--rpc-url` (404), `deposits --tx-hash` (ledger rc 1), `lock --asset/--issued-at/--nonce` (422), `lock`/`unlock --wallet-name` (wallet not found, exit 1), `unlock --signature` (403), `confirm --rpc-url` (422), `ingest-header --re-sign` without a key (hidden prompt; EOF abort exit 1), `store-header`/`ingest-header`/`attest`/`register-validator` store and admin flags (403) |
 | 🔒 by design | `confirm --confirmer-private-key`, `lock`/`unlock --wallet-password`, `ingest-header --private-key`, `register-validator --admin-private-key` |
 | operator-only | `/opt/aitbc-ops/scripts/ops/bridge-admin.sh` `manual-payout` / `abandon-and-resign` / `write-off` — shell ops, not CLI options |
 
