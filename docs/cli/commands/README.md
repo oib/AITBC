@@ -586,8 +586,8 @@ Regenerate with `scripts/docs/gen_cli_command_docs.py`.
 - [`aitbc node bridge reject`](node-bridge-reject.md) — Reject a bridge request from another island.
 - [`aitbc node bridge request`](node-bridge-request.md) — Request a bridge to another island.
 - [`aitbc node chain list-chains`](node-chain-list-chains.md) — List all currently active chain instances.
-- [`aitbc node chain start`](node-chain-start.md) — Start a new parallel chain instance.
-- [`aitbc node chain stop`](node-chain-stop.md) — Stop a running parallel chain instance.
+- [`aitbc node chain start`](node-chain-start.md) — Start a new parallel chain instance on the node.
+- [`aitbc node chain stop`](node-chain-stop.md) — Stop a running parallel chain instance on the node.
 - [`aitbc node chains`](node-chains.md) — List chains hosted on all nodes or a specific node.
 - [`aitbc node hub list-hubs`](node-hub-list-hubs.md) — List all registered hubs from Redis.
 - [`aitbc node hub register`](node-hub-register.md) — Register this node as a hub.

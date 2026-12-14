@@ -323,6 +323,8 @@ association is keyword-based best-effort; `—` means unmatched.
 | `aitbc network subscribe` | `/rpc/subscribe` | `register_subscription_route` (subscription.py) | —
 | `aitbc network subscribers` | `/rpc/subscribers` | `subscribers_route` (subscription.py) | —
 | `aitbc node bridge request` | `/rpc/islands/bridge` | `request_bridge_route` (islands.py) | —
+| `aitbc node chain start` | `/rpc/chains/start` | `start_chain_route` (core.py) | —
+| `aitbc node chain stop` | `/rpc/chains/stop` | `stop_chain_route` (core.py) | —
 | `aitbc node island create` | `/rpc/islands/join` | `join_island_route` (islands.py) | —
 | `aitbc node island create` | `/rpc/proposer` | `get_proposer_route` (core.py) | —
 | `aitbc node island health` | `/rpc/islands` | `list_islands_route` (islands.py) | —

@@ -2,7 +2,7 @@
 
 # `aitbc node chain stop`
 
-Stop a running parallel chain instance.
+Stop a running parallel chain instance on the node.
 
 ## Usage
 
@@ -15,6 +15,7 @@ aitbc node chain stop [OPTIONS]
 | Option | Type | Default | Required | Description |
 |---|---|---|---|---|
 | `--chain-id` | text | — | yes | The Chain id. |
+| `--node-url` | text | — | no | Node RPC URL (default: context rpc_url or http://localhost:8202) |
 
 ## Examples
 
