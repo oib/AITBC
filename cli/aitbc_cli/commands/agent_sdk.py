@@ -609,6 +609,13 @@ def get_agent_status(
                 "Re-run with --wallet and --signing-agent-id (or set AGENT_ID and "
                 "AITBC_DEFAULT_WALLET) so the request is signed."
             )
+        elif status is not None:
+            # Any other answered HTTP status is a refusal, not an outage
+            # (#4694 — same class as #4680/#4687).
+            message = (
+                f"Agent coordinator refused the status request (HTTP {status}); "
+                "status is simulated until the backend is ready."
+            )
         else:
             message = "Agent coordinator not reachable; status is simulated until the backend is ready."
         return {
@@ -621,13 +628,19 @@ def get_agent_status(
         }
     except _OPS_ERRORS as e:
         logger.debug("Could not fetch agent status from coordinator: %s", e)
+        status = _http_status_code(e)
+        message = (
+            f"Agent coordinator refused the status request (HTTP {status}); status is simulated until the backend is ready."
+            if status is not None
+            else "Agent coordinator not reachable; status is simulated until the backend is ready."
+        )
         return {
             "agent_id": agent_id,
             "status": "unknown",
             "registered": False,
             "reputation_score": 0.0,
             "last_seen": "N/A",
-            "message": "Agent coordinator not reachable; status is simulated until the backend is ready.",
+            "message": message,
         }
 
 

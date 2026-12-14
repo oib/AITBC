@@ -37,7 +37,13 @@ from ..auth import ExpiredAdminToken
 from ..config import get_config
 from ..utils import output, resolve_output_format
 from ..utils.error_handling import CLIError, abort, is_unauthorized
-from ..utils.http_client import AITBCHTTPClient, NetworkError, auth_client_kwargs, http_error_detail
+from ..utils.http_client import (
+    AITBCHTTPClient,
+    NetworkError,
+    auth_client_kwargs,
+    http_error_detail,
+    server_answered_status,
+)
 from ..utils.wallet_loader import find_wallet_by_address, load_wallet_for_payment
 from ..utils.wallet_secret import wallet_password_options
 
@@ -200,6 +206,9 @@ def _resolve_dispute_chain_id(ctx, node_url: str | None) -> str:
     try:
         info = client.get("/rpc/info")
     except NetworkError as e:
+        status = server_answered_status(e)
+        if status is not None:
+            abort(ctx, f"Node refused GET /rpc/info (HTTP {status}): {http_error_detail(e) or e}", from_exception=e)
         abort(ctx, f"Cannot reach node for chain id (GET /rpc/info): {e}", from_exception=e)
     chain_id = info.get("chain_id") if isinstance(info, dict) else None
     if not isinstance(chain_id, str) or not chain_id:

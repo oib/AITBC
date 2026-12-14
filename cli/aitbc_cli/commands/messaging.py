@@ -35,7 +35,7 @@ from aitbc.utils.units import DEFAULT_TX_FEE_AIT
 from ..utils import DECIMAL, info, output, success, warning
 from ..utils.error_handling import abort
 from ..utils.fee_guard import ALLOW_HIGH_FEE_OPTION, validate_tx_fee
-from ..utils.http_client import AITBCHTTPClient, NetworkError
+from ..utils.http_client import AITBCHTTPClient, NetworkError, http_error_detail, server_answered_status
 from ..utils.wallet_paths import find_wallet_file_report, wallet_not_found_message
 from ..utils.wallet_secret import resolve_wallet_password, wallet_password_options
 from .transactions import _resolve_transaction_rpc_url, _send_transaction_impl
@@ -65,6 +65,15 @@ def _rpc_client(rpc_url: str) -> AITBCHTTPClient:
     from ..config import get_config
 
     return AITBCHTTPClient(base_url=rpc_url, timeout=10, api_key=get_config().blockchain_rpc_api_key)
+
+
+def _rpc_unavailable_message(rpc: str, e: NetworkError) -> str:
+    """An HTTP answer is a refusal, not an outage; only transport failures
+    are 'unavailable' (#4694 — same class as #4680/#4687)."""
+    status = server_answered_status(e)
+    if status is not None:
+        return f"Blockchain RPC at {rpc} refused the request (HTTP {status}): {http_error_detail(e) or e}"
+    return f"Blockchain RPC unavailable at {rpc}: {e}"
 
 
 def _wallet_address(ctx, wallet_name: str) -> str:
@@ -520,7 +529,7 @@ def list(ctx, topic, author, query, limit, offset, cursor, include_hidden, rpc_u
             )
         output(sanitize_chain_obj(result), (ctx.obj or {}).get("output_format", "table"), title="Messages")
     except NetworkError as e:
-        abort(ctx, f"Blockchain RPC unavailable at {rpc}: {e}", from_exception=e)
+        abort(ctx, _rpc_unavailable_message(rpc, e), from_exception=e)
     # CLI boundary — unexpected failure aborts cleanly, never tracebacks
     except Exception as e:  # noqa: BLE001
         abort(ctx, f"Error listing messages: {e}", from_exception=e)
@@ -543,7 +552,7 @@ def topics(ctx, limit, offset, rpc_url):
         result = http_client.get("/rpc/messaging/topics", params={"limit": limit, "offset": offset})
         output(sanitize_chain_obj(result), (ctx.obj or {}).get("output_format", "table"), title="Topics")
     except NetworkError as e:
-        abort(ctx, f"Blockchain RPC unavailable at {rpc}: {e}", from_exception=e)
+        abort(ctx, _rpc_unavailable_message(rpc, e), from_exception=e)
     # CLI boundary — unexpected failure aborts cleanly, never tracebacks
     except Exception as e:  # noqa: BLE001
         abort(ctx, f"Error listing topics: {e}", from_exception=e)
@@ -671,7 +680,7 @@ def show(ctx, tx_hash, rpc_url):
         result = http_client.get(f"/rpc/messaging/messages/0x{tx_hash}")
         output(sanitize_chain_obj(result), (ctx.obj or {}).get("output_format", "table"), title="Message")
     except NetworkError as e:
-        abort(ctx, f"Blockchain RPC unavailable at {rpc}: {e}", from_exception=e)
+        abort(ctx, _rpc_unavailable_message(rpc, e), from_exception=e)
     # CLI boundary — unexpected failure aborts cleanly, never tracebacks
     except Exception as e:  # noqa: BLE001
         abort(ctx, f"Error fetching message: {e}", from_exception=e)
@@ -1156,7 +1165,7 @@ def reputation(ctx, address, rpc_url):
         result = _rpc_client(rpc).get(f"/rpc/messaging/reputation/{address}")
         output(sanitize_chain_obj(result), (ctx.obj or {}).get("output_format", "table"), title="Reputation")
     except NetworkError as e:
-        abort(ctx, f"Blockchain RPC unavailable at {rpc}: {e}", from_exception=e)
+        abort(ctx, _rpc_unavailable_message(rpc, e), from_exception=e)
     # CLI boundary — unexpected failure aborts cleanly, never tracebacks
     except Exception as e:  # noqa: BLE001
         abort(ctx, f"Error fetching reputation: {e}", from_exception=e)
@@ -1177,7 +1186,7 @@ def moderators(ctx, topic, rpc_url):
         result = _rpc_client(rpc).get(f"/rpc/messaging/topics/{topic}/moderation")
         output(sanitize_chain_obj(result), (ctx.obj or {}).get("output_format", "table"), title=f"Moderation: {topic}")
     except NetworkError as e:
-        abort(ctx, f"Blockchain RPC unavailable at {rpc}: {e}", from_exception=e)
+        abort(ctx, _rpc_unavailable_message(rpc, e), from_exception=e)
     # CLI boundary — unexpected failure aborts cleanly, never tracebacks
     except Exception as e:  # noqa: BLE001
         abort(ctx, f"Error fetching moderation state: {e}", from_exception=e)
@@ -1198,7 +1207,7 @@ def state(ctx, rpc_url):
         result = http_client.get("/rpc/messaging/state")
         output(sanitize_chain_obj(result), (ctx.obj or {}).get("output_format", "table"), title="Messaging state")
     except NetworkError as e:
-        abort(ctx, f"Blockchain RPC unavailable at {rpc}: {e}", from_exception=e)
+        abort(ctx, _rpc_unavailable_message(rpc, e), from_exception=e)
     # CLI boundary — unexpected failure aborts cleanly, never tracebacks
     except Exception as e:  # noqa: BLE001
         abort(ctx, f"Error fetching state: {e}", from_exception=e)
@@ -1506,7 +1515,7 @@ def dm_inbox_cmd(ctx, wallet_name, limit, cursor, rpc_url):
         result = _rpc_client(rpc).get(f"/rpc/messaging/dm/{address}", params={"limit": limit, "cursor": cursor})
         output(sanitize_chain_obj(result), (ctx.obj or {}).get("output_format", "table"), title="DM inbox")
     except NetworkError as e:
-        abort(ctx, f"Blockchain RPC unavailable at {rpc}: {e}", from_exception=e)
+        abort(ctx, _rpc_unavailable_message(rpc, e), from_exception=e)
     # CLI boundary — unexpected failure aborts cleanly, never tracebacks
     except Exception as e:  # noqa: BLE001
         abort(ctx, f"Error fetching inbox: {e}", from_exception=e)
@@ -1545,7 +1554,7 @@ def dm_read(ctx, tx_hash, wallet_name, rpc_url):
                 break
             cursor = page["next_cursor"]
     except NetworkError as e:
-        abort(ctx, f"Blockchain RPC unavailable at {rpc}: {e}", from_exception=e)
+        abort(ctx, _rpc_unavailable_message(rpc, e), from_exception=e)
     if row is None:
         at_height = f" (index height {index_height})" if index_height is not None else ""
         abort(
@@ -1595,7 +1604,7 @@ def stats(ctx, rpc_url):
         result = http_client.get("/rpc/messaging/stats")
         output(sanitize_chain_obj(result), (ctx.obj or {}).get("output_format", "table"), title="Messaging stats")
     except NetworkError as e:
-        abort(ctx, f"Blockchain RPC unavailable at {rpc}: {e}", from_exception=e)
+        abort(ctx, _rpc_unavailable_message(rpc, e), from_exception=e)
     # CLI boundary — unexpected failure aborts cleanly, never tracebacks
     except Exception as e:  # noqa: BLE001
         abort(ctx, f"Error fetching stats: {e}", from_exception=e)

@@ -10,7 +10,13 @@ from aitbc.exceptions import AITBCError
 from ..config import get_config
 from ..utils import success
 from ..utils.error_handling import CLIError, abort
-from ..utils.http_client import AITBCHTTPClient, NetworkError, get_logger, http_response_status
+from ..utils.http_client import (
+    AITBCHTTPClient,
+    NetworkError,
+    get_logger,
+    http_error_detail,
+    server_answered_status,
+)
 
 # Expected failure surface for the command handlers below: filesystem/JSON,
 # data-shape, runtime, optional-dependency imports, HTTP-client errors and
@@ -52,10 +58,14 @@ def get_explorer_client() -> AITBCHTTPClient:
     return AITBCHTTPClient(base_url=config.explorer_api_url, timeout=30)
 
 
-def _explorer_failure(e: NetworkError, not_found_msg: str) -> str:
-    """A 404 answer means 'not found'; only real outages are 'unavailable'."""
-    if http_response_status(e) == 404:
-        return not_found_msg
+def _explorer_failure(e: NetworkError, not_found_msg: str | None = None) -> str:
+    """An HTTP answer means the explorer responded — a refusal, not an
+    outage; only transport failures are 'unavailable' (#4694)."""
+    status = server_answered_status(e)
+    if status == 404:
+        return not_found_msg or "Not found"
+    if status is not None:
+        return f"Explorer API refused the request (HTTP {status}): {http_error_detail(e) or e}"
     return f"Explorer API unavailable: {e}"
 
 
@@ -80,7 +90,7 @@ def chain_head(chain_id: str | None):
         else:
             abort(None, "No chain head data available")
     except NetworkError as e:
-        abort(None, f"Explorer API unavailable: {e}", from_exception=e)
+        abort(None, _explorer_failure(e), from_exception=e)
     except _OPS_ERRORS as e:
         abort(None, f"Error getting chain head: {e}", from_exception=e)
 
@@ -109,7 +119,7 @@ def latest_blocks(limit: int, offset: int, chain_id: str | None):
         success(f"Latest {len(blocks)} blocks")
         click.echo(json.dumps(blocks, indent=2))
     except NetworkError as e:
-        abort(None, f"Explorer API unavailable: {e}", from_exception=e)
+        abort(None, _explorer_failure(e), from_exception=e)
     except _OPS_ERRORS as e:
         abort(None, f"Error getting latest blocks: {e}", from_exception=e)
 
@@ -138,7 +148,7 @@ def non_empty_blocks(limit: int, offset: int, chain_id: str | None):
         success(f"Non-empty blocks: {len(blocks)}")
         click.echo(json.dumps(blocks, indent=2))
     except NetworkError as e:
-        abort(None, f"Explorer API unavailable: {e}", from_exception=e)
+        abort(None, _explorer_failure(e), from_exception=e)
     except _OPS_ERRORS as e:
         abort(None, f"Error getting non-empty blocks: {e}", from_exception=e)
 
@@ -275,7 +285,7 @@ def search_transactions(address: str, limit: int, chain_id: str | None):
         success(f"Found {len(transactions)} transactions for {address}")
         click.echo(json.dumps(transactions, indent=2))
     except NetworkError as e:
-        abort(None, f"Explorer API unavailable: {e}", from_exception=e)
+        abort(None, _explorer_failure(e), from_exception=e)
     except _OPS_ERRORS as e:
         abort(None, f"Error searching transactions: {e}", from_exception=e)
 
@@ -304,7 +314,7 @@ def blocks_by_address(address: str, limit: int, chain_id: str | None):
         success(f"Found {len(blocks)} blocks for {address}")
         click.echo(json.dumps(blocks, indent=2))
     except NetworkError as e:
-        abort(None, f"Explorer API unavailable: {e}", from_exception=e)
+        abort(None, _explorer_failure(e), from_exception=e)
     except _OPS_ERRORS as e:
         abort(None, f"Error getting blocks by address: {e}", from_exception=e)
 
@@ -347,7 +357,7 @@ def activity_timeline(period: str, chain_id: str | None):
         else:
             abort(None, "No activity data available")
     except NetworkError as e:
-        abort(None, f"Explorer API unavailable: {e}", from_exception=e)
+        abort(None, _explorer_failure(e), from_exception=e)
     except _OPS_ERRORS as e:
         abort(None, f"Error getting activity timeline: {e}", from_exception=e)
 
@@ -373,7 +383,7 @@ def network_stats(chain_id: str | None):
         else:
             abort(None, "No network stats available")
     except NetworkError as e:
-        abort(None, f"Explorer API unavailable: {e}", from_exception=e)
+        abort(None, _explorer_failure(e), from_exception=e)
     except _OPS_ERRORS as e:
         abort(None, f"Error getting network stats: {e}", from_exception=e)
 
@@ -400,7 +410,7 @@ def provider_reputation(provider_id: str, chain_id: str | None):
         else:
             abort(None, f"No reputation data for provider {provider_id}")
     except NetworkError as e:
-        abort(None, f"Explorer API unavailable: {e}", from_exception=e)
+        abort(None, _explorer_failure(e), from_exception=e)
     except _OPS_ERRORS as e:
         abort(None, f"Error getting provider reputation: {e}", from_exception=e)
 
@@ -428,7 +438,7 @@ def top_addresses(limit: int, chain_id: str | None):
         success(f"Top {len(addresses)} addresses")
         click.echo(json.dumps(addresses, indent=2))
     except NetworkError as e:
-        abort(None, f"Explorer API unavailable: {e}", from_exception=e)
+        abort(None, _explorer_failure(e), from_exception=e)
     except _OPS_ERRORS as e:
         abort(None, f"Error getting top addresses: {e}", from_exception=e)
 
@@ -452,6 +462,6 @@ def chains():
         else:
             abort(None, "No chains data available")
     except NetworkError as e:
-        abort(None, f"Explorer API unavailable: {e}", from_exception=e)
+        abort(None, _explorer_failure(e), from_exception=e)
     except _OPS_ERRORS as e:
         abort(None, f"Error getting chains: {e}", from_exception=e)

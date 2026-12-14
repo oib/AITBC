@@ -16,7 +16,13 @@ from ..models.chain import ChainType
 from ..utils import OUTPUT_FORMAT_OPTION, output, resolve_output_format, success
 from ..utils.chain_id import resolve_chain_id
 from ..utils.error_handling import CLIError, abort
-from ..utils.http_client import AITBCHTTPClient, NetworkError, get_logger
+from ..utils.http_client import (
+    AITBCHTTPClient,
+    NetworkError,
+    get_logger,
+    http_error_detail,
+    server_answered_status,
+)
 
 # Expected failure surface for the command handlers below: filesystem/JSON,
 # data-shape, runtime, optional-dependency imports, HTTP-client errors and
@@ -38,6 +44,15 @@ _OPS_ERRORS = (
 )
 
 logger = get_logger(__name__)
+
+
+def _node_connect_message(node_url: str, e: NetworkError) -> str:
+    """An HTTP answer is a refusal, not an outage; only transport failures
+    are 'cannot connect' (#4694 — same class as #4680/#4687)."""
+    status = server_answered_status(e)
+    if status is not None:
+        return f"Node at {node_url} refused the request (HTTP {status}): {http_error_detail(e) or e}"
+    return f"Cannot connect to node at {node_url}: {e}"
 
 
 def _load_chain_manager(node_urls: tuple[str, ...] = ()) -> ChainManager:
@@ -141,7 +156,7 @@ def list(ctx, chain_type, show_private, sort, island, node_url):
         try:
             result = client.get("/rpc/islands")
         except NetworkError as e:
-            abort(ctx, f"Cannot connect to node at {node_url}: {e}", from_exception=e)
+            abort(ctx, _node_connect_message(node_url, e), from_exception=e)
         finally:
             client.close()
 
@@ -847,7 +862,7 @@ def sync_status(ctx, node_url, all_chains, chain_id):
     try:
         network_info = client.get("/rpc/network-info")
     except NetworkError as e:
-        abort(ctx, f"Cannot connect to node at {node_url}: {e}", from_exception=e)
+        abort(ctx, _node_connect_message(node_url, e), from_exception=e)
     finally:
         client.close()
 
@@ -936,7 +951,7 @@ def start_cmd(ctx, chain_id, node_url, chain_type):
     try:
         result = client.post("/rpc/chains/start", json={"chain_id": chain_id, "chain_type": chain_type})
     except NetworkError as e:
-        abort(ctx, f"Cannot connect to node at {node_url}: {e}", from_exception=e)
+        abort(ctx, _node_connect_message(node_url, e), from_exception=e)
     finally:
         client.close()
 
@@ -968,7 +983,7 @@ def stop_cmd(ctx, chain_id, node_url):
     try:
         result = client.post("/rpc/chains/stop", json={"chain_id": chain_id, "chain_type": "micro"})
     except NetworkError as e:
-        abort(ctx, f"Cannot connect to node at {node_url}: {e}", from_exception=e)
+        abort(ctx, _node_connect_message(node_url, e), from_exception=e)
     finally:
         client.close()
 
@@ -1000,7 +1015,7 @@ def instances_cmd(ctx, node_url, island):
     try:
         result = client.get("/rpc/chains")
     except NetworkError as e:
-        abort(ctx, f"Cannot connect to node at {node_url}: {e}", from_exception=e)
+        abort(ctx, _node_connect_message(node_url, e), from_exception=e)
     finally:
         client.close()
 
@@ -1111,7 +1126,7 @@ def consensus_validators(ctx, node_url: str, chain_id: str | None, format: str):
             query = f"?chain_id={chain_id}" if chain_id else ""
             result = client.get(f"/rpc/consensus/validators{query}")
         except NetworkError as e:
-            abort(None, f"Cannot connect to node at {node_url}: {e}")
+            abort(None, _node_connect_message(node_url, e))
         finally:
             client.close()
 
@@ -1179,7 +1194,7 @@ def consensus_slashing_history(ctx, node_url: str, chain_id: str | None, format:
             query = f"?chain_id={chain_id}" if chain_id else ""
             result = client.get(f"/rpc/consensus/slashing-history{query}")
         except NetworkError as e:
-            abort(None, f"Cannot connect to node at {node_url}: {e}")
+            abort(None, _node_connect_message(node_url, e))
         finally:
             client.close()
 
@@ -1234,7 +1249,7 @@ def height(ctx, node_url: str, from_db: bool, output_format: str):
             result.setdefault("source", node_url)
         output(result, output_format, title="Blockchain Height")
     except NetworkError as e:
-        abort(None, f"Cannot connect to node at {node_url}: {e}")
+        abort(None, _node_connect_message(node_url, e))
     finally:
         client.close()
 
@@ -1260,6 +1275,6 @@ def block(ctx, block_height: int, node_url: str, output_format: str):
             result.setdefault("source", node_url)
         output(result, output_format, title=f"Block {block_height}")
     except NetworkError as e:
-        abort(None, f"Cannot connect to node at {node_url}: {e}")
+        abort(None, _node_connect_message(node_url, e))
     finally:
         client.close()

@@ -9,7 +9,12 @@ import click
 
 from aitbc_cli.utils import output, resolve_output_format
 from aitbc_cli.utils.error_handling import abort
-from aitbc_cli.utils.http_client import AITBCHTTPClient, NetworkError
+from aitbc_cli.utils.http_client import (
+    AITBCHTTPClient,
+    NetworkError,
+    http_error_detail,
+    server_answered_status,
+)
 
 
 @click.group(
@@ -219,7 +224,12 @@ def _query_sync_endpoints(ctx, client: AITBCHTTPClient, chain_id, node_url):
         except NetworkError:
             pass
     except NetworkError as e:
-        abort(ctx, f"Cannot connect to node at {node_url}", from_exception=e)
+        status = server_answered_status(e)
+        if status is not None:
+            abort(
+                ctx, f"Node at {node_url} refused the request (HTTP {status}): {http_error_detail(e) or e}", from_exception=e
+            )
+        abort(ctx, f"Cannot connect to node at {node_url}: {e}", from_exception=e)
     finally:
         client.close()
     return head, network_info, sync_config
@@ -293,12 +303,14 @@ def _hub_divergence_status(hub_url, chain_id, height, block_hash, gap_threshold:
     try:
         hub_head = hub_client.get("/rpc/head", params=head_params)
         hub_client.get("/rpc/network-info")
-    except NetworkError:
+    except NetworkError as e:
+        # An answered HTTP refusal is not an unreachable hub (#4694).
+        status = server_answered_status(e)
         return {
             "height": "N/A",
             "hash": "",
             "gap": "N/A",
-            "divergence": "HUB_UNREACHABLE",
+            "divergence": f"HUB_REFUSED (HTTP {status})" if status is not None else "HUB_UNREACHABLE",
         }
     else:
         hub_client.close()
