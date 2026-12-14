@@ -2,7 +2,7 @@
 
 # `aitbc node chain start`
 
-Start a new parallel chain instance.
+Start a new parallel chain instance on the node.
 
 ## Usage
 
@@ -16,6 +16,7 @@ aitbc node chain start [OPTIONS]
 |---|---|---|---|---|
 | `--chain-id` | text | — | yes | The Chain id. |
 | `--chain-type` | choice | `micro` | no | Chain type |
+| `--node-url` | text | — | no | Node RPC URL (default: context rpc_url or http://localhost:8202) |
 
 ## Examples
 

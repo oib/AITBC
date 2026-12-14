@@ -344,10 +344,11 @@ def chain():
 )
 @click.option("--chain-id", "chain_id", required=True, help="The Chain id.")
 @click.option("--chain-type", type=click.Choice(["bilateral", "micro"]), default="micro", help="Chain type")
+@click.option("--node-url", default=None, help="Node RPC URL (default: context rpc_url or http://localhost:8202)")
 @click.pass_context
-def start(ctx, chain_id, chain_type):
-    """Start a new parallel chain instance."""
-    start_chain_command(ctx, chain_id, chain_type)
+def start(ctx, chain_id, chain_type, node_url):
+    """Start a new parallel chain instance on the node."""
+    start_chain_command(ctx, chain_id, chain_type, node_url)
 
 
 @chain.command(
@@ -356,10 +357,11 @@ def start(ctx, chain_id, chain_type):
   aitbc node chain stop --chain-id side-1"""
 )
 @click.option("--chain-id", "chain_id", required=True, help="The Chain id.")
+@click.option("--node-url", default=None, help="Node RPC URL (default: context rpc_url or http://localhost:8202)")
 @click.pass_context
-def stop(ctx, chain_id):
-    """Stop a running parallel chain instance."""
-    stop_chain_command(ctx, chain_id)
+def stop(ctx, chain_id, node_url):
+    """Stop a running parallel chain instance on the node."""
+    stop_chain_command(ctx, chain_id, node_url)
 
 
 @chain.command(

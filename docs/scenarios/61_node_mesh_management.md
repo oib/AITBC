@@ -91,18 +91,20 @@ aitbc node chains --show-private      # include private-visibility chains
 aitbc node chain list-chains          # active instances on this node
 ```
 
-**Not available (parallel-chain lifecycle is unimplemented):**
+**Parallel-chain lifecycle (implemented, #4683):**
 
 ```bash
-aitbc node chain start --chain-id side-1 --chain-type micro
-aitbc node chain stop  --chain-id side-1
+aitbc node chain start --chain-id side-1 --chain-type micro [--node-url URL]
+aitbc node chain stop  --chain-id side-1 [--node-url URL]
 ```
 
-Both answer `not implemented: no node endpoint exists … (parallel-chain
-lifecycle is not supported by any deployed node)` — replayed 14 Dec on the
-sandbox shop; `list-chains` is unchanged before/after. There is no
-operator-gated path to play here yet; the commands exist in the CLI but no
-deployed node serves them.
+Both call the node's `POST /rpc/chains/start|stop` (MultiChainManager,
+v0.6.4 — API-key authed; `--node-url` defaults to the context `rpc_url` /
+`localhost:8202`, same surface as `aitbc blockchain start|stop`). The node
+answers 409 for the default chain / an already-live chain and 404 for an
+unknown stop target; `aitbc blockchain instances` lists what the manager
+hosts. Historically these commands were fail-clearly stubs (#2534) because
+the CLI predated the RPC surface — replayed 14 Dec on the sandbox shop.
 
 ### 4. Island health
 
