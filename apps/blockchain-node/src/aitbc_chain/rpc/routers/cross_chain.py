@@ -20,6 +20,7 @@ state.
 from __future__ import annotations
 
 import uuid
+from dataclasses import replace
 from datetime import UTC, datetime
 from decimal import Decimal, InvalidOperation
 from typing import Any, cast
@@ -31,7 +32,9 @@ from sqlalchemy.exc import SQLAlchemyError
 from aitbc.rate_limiting import rate_limit
 
 from ...config import settings
+from ...cross_chain import bridge_ledger
 from ...cross_chain.bridge_transfer_intake import _bridge_supported_targets
+from ...cross_chain.bridge_types import BridgeStatus, BridgeTransfer
 from ...logger import get_logger
 from ...models import CrossChainSwap, CrossChainTransfer, Transaction
 from ..utils import (
@@ -253,6 +256,32 @@ def _find_transfer(bridge: Any, transfer_id: str) -> Any | None:
     return None
 
 
+def _with_ledger_completion(transfer: BridgeTransfer) -> BridgeTransfer:
+    """Resolve a stale status view without changing the local bridge state."""
+    if transfer.status.value in _TERMINAL_STATES:
+        return transfer
+    row = bridge_ledger.fetch_transfer(transfer.transfer_id)
+    if row is None or row.get("status") != "completed":
+        return transfer
+    if (row.get("transfer_id"), row.get("source_chain"), row.get("target_chain")) != (
+        transfer.transfer_id,
+        transfer.source_chain,
+        transfer.target_chain,
+    ):
+        return transfer
+    target_hash = row.get("target_tx_hash")
+    if not isinstance(target_hash, str) or not target_hash.strip():
+        return transfer
+    confirm_time = row.get("confirm_time")
+    try:
+        completed_at = datetime.fromisoformat(confirm_time) if isinstance(confirm_time, str) else None
+    except ValueError:
+        completed_at = None
+    if completed_at is not None and completed_at.tzinfo is None:
+        completed_at = completed_at.replace(tzinfo=UTC)
+    return replace(transfer, status=BridgeStatus.completed, target_tx_hash=target_hash, confirm_time=completed_at)
+
+
 def _transfer_status_payload(transfer: Any, bridge: Any) -> dict[str, Any]:
     lock_height = _lock_block_height(bridge, transfer.source_chain, transfer.source_tx_hash)
     return {
@@ -274,7 +303,7 @@ def _transfer_status_payload(transfer: Any, bridge: Any) -> dict[str, Any]:
     }
 
 
-def _swap_status_payload(swap: CrossChainSwap, bridge: Any) -> dict[str, Any]:
+def _swap_status_payload(swap: CrossChainSwap, bridge: Any, *, read_ledger: bool = False) -> dict[str, Any]:
     """Merge the swap quote row with the live bridge transfer state."""
     transfer = bridge.get_transfer(swap.transfer_id, chain_id=swap.chain_id)
     status = swap.status
@@ -283,11 +312,16 @@ def _swap_status_payload(swap: CrossChainSwap, bridge: Any) -> dict[str, Any]:
     completed_at = swap.completed_at.isoformat() if swap.completed_at else None
     lock_height = None
     if transfer is not None:
+        local_transfer = transfer
+        if read_ledger and swap.status not in _TERMINAL_STATES:
+            transfer = _with_ledger_completion(transfer)
         status = transfer.status.value
         from_tx_hash = transfer.source_tx_hash or swap.transfer_id
         to_tx_hash = transfer.target_tx_hash
         lock_height = _lock_block_height(bridge, transfer.source_chain, transfer.source_tx_hash)
-        if status in _TERMINAL_STATES and swap.status != status:
+        if transfer is not local_transfer:
+            completed_at = transfer.confirm_time.isoformat() if transfer.confirm_time else None
+        elif status in _TERMINAL_STATES and swap.status != status:
             # Opportunistically persist the terminal state so list views stay correct.
             try:
                 with bridge._session_for(swap.chain_id) as session:
@@ -520,7 +554,7 @@ def get_cross_chain_swap(request: Request, swap_id: str) -> dict[str, Any]:
             break
     if swap is None:
         raise HTTPException(status_code=404, detail=f"Swap not found: {swap_id}")
-    return _swap_status_payload(swap, bridge)
+    return _swap_status_payload(swap, bridge, read_ledger=True)
 
 
 @router.get("/cross-chain/swaps", summary="List cross-chain swaps")
@@ -646,7 +680,7 @@ def get_cross_chain_bridge(request: Request, bridge_id: str) -> dict[str, Any]:
     transfer = _find_transfer(bridge, bridge_id)
     if transfer is None:
         raise HTTPException(status_code=404, detail=f"Bridge transfer not found: {bridge_id}")
-    payload = _transfer_status_payload(transfer, bridge)
+    payload = _transfer_status_payload(_with_ledger_completion(transfer), bridge)
     payload["bridge_id"] = transfer.transfer_id
     payload["recipient_address"] = transfer.recipient
     payload["created_at"] = payload.pop("lock_time")
