@@ -38,10 +38,24 @@ and refund operations are idempotent.
 
 ### Setup Required
 
-- A funded buyer wallet with enough balance for at least one escrow lock
+- **Sandbox meshes only** (`aitbc-test-*`, drill, drill2, fuzz) with sandbox
+  wallets — never fleet/production nodes or real-funds wallets. Paid
+  refund/settlement legs against live wallets are out of scope.
+- A funded buyer wallet with enough balance for the escrow locks below
 - A valid coordinator token (`aitbc auth login` with post-#4508 code —
   tokens provisioned before that fix carry no relogin metadata and cannot
   silently renew)
+
+### Spend and isolation
+
+- Lock amount per leg: **0.02 AIT** (the 13 Dec sandbox play's per-leg
+  figure, recorded in `scenarios/spend-table.md`). A whisper/ffmpeg hire
+  bills far less (~0.002–0.02 AIT metered); the lock is the exposure cap.
+- Every leg must stay on a sandbox mesh — check `aitbc node info` /
+  context before any paid command. Fleet and production plays need an
+  explicit operator go and a spend-table entry first.
+- Total scenario spend is bounded by the leg count: Steps 1–4 use at most
+  two locks (~0.04 AIT); Step 5's short-TTL probe adds one more (~0.02 AIT).
 
 ## Step-by-Step Workflow
 
@@ -89,10 +103,30 @@ Idempotent refusal is the correct shape.
 
 ### Step 5: Observe the expiry backstop
 
-For an escrow whose job never settles, wait out the escrow expiry. The
-market job sweeper detects the expiry within about a minute and the
-automatic refund seals roughly **six minutes** after the expiry timestamp —
-the grace window is deliberate, giving normal settlement handlers priority.
+For an escrow whose job never settles, the automatic refund fires after
+the job's `expires_at` passes: the market job sweeper detects the expiry
+within about a minute and the refund seals roughly **six minutes** after
+the expiry timestamp — the grace window is deliberate, giving normal
+settlement handlers priority.
+
+**The default hire window is ~30 days, so do not "wait out" a normal
+hire's expiry.** Two ways to play this leg:
+
+- **Playable (short TTL)**: create a probe job that locks a small escrow
+  with a minutes-scale expiry, then walk away and let the backstop fire:
+
+  ```bash
+  aitbc market job-probe --service-type whisper --ttl-seconds 300 --amount 0.02
+  ```
+
+  Confirm the escrow lock sealed — `aitbc market escrow status
+  --job-id <job-id>` should read locked/escrowed — before leaving it;
+  the backstop only refunds a locked escrow. With `--ttl-seconds 300` the expiry lands ~5
+  minutes after creation and the refund seals roughly 11 minutes in.
+- **Read-only observation**: on a mesh where a long-dated escrow already
+  exists unsettled (e.g. an earlier failed leg), note its `expires_at`
+  from `aitbc market job show` and record the expected refund timestamp —
+  do not block the play on it.
 
 **Expected**: full-lock refund on-chain without any operator action. Buyer
 money is never permanently trapped: the manual path covers early exit, the
