@@ -78,8 +78,19 @@ PY
     fi
 fi
 
+# `python -m bandit` loses the formatter entry points on this host's
+# Python 3.13.5 + bandit 1.9.4 combo (argparse sees `-f` choices as empty and
+# exits 2 before scanning), while the console script next to the interpreter
+# works. Prefer it; fall back to -m where no script exists.
+BANDIT_BIN="$(dirname "$PYTHON")/bandit"
+if [ -x "$BANDIT_BIN" ]; then
+    bandit_cmd=("$BANDIT_BIN")
+else
+    bandit_cmd=("$PYTHON" -m bandit)
+fi
+
 set +e
-"$PYTHON" -m bandit -c pyproject.toml "${scan_args[@]}" --severity-level medium -q -f txt \
+"${bandit_cmd[@]}" -c pyproject.toml "${scan_args[@]}" --severity-level medium -q -f txt \
     >"$findings" 2>"$warnings"
 status=$?
 set -e
