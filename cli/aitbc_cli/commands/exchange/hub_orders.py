@@ -95,6 +95,27 @@ def _exchange_client(ctx, override: str | None) -> AITBCHTTPClient:
     return AITBCHTTPClient(base_url=_exchange_base_url(ctx, override), timeout=15)
 
 
+def _exchange_unreachable(ctx, client: AITBCHTTPClient, e: NetworkError) -> None:
+    """Abort naming the resolved exchange URL.
+
+    ``Cannot reach exchange: Not found`` alone reads as an outage when the
+    real cause is a defaulted/mis-mounted URL (aitbc#4680): with no
+    ``HUB_EXCHANGE_URL`` the config resolves to the bare hub origin, where a
+    hub nginx without the OPS-4 ``/api/*`` exchange mount answers 404.
+    """
+    detail = http_error_detail(e) or str(e)
+    hint = ""
+    status = http_response_status(e) or server_answered_status(e)
+    if status == 404:
+        hint = (
+            f" — {client.base_url} answered 404; the exchange API is likely not "
+            "mounted at that base. Set HUB_EXCHANGE_URL (or "
+            "exchange_service_url) to the exchange service, e.g. "
+            "http://127.0.0.1:8106"
+        )
+    abort(ctx, f"Cannot reach exchange at {client.base_url}: {detail}{hint}", from_exception=e)
+
+
 def _get_orderbook(client: AITBCHTTPClient) -> dict[str, Any]:
     """Fetch the order book, falling back to the public nginx alias on 401.
 
@@ -165,7 +186,7 @@ def _node_state(client: AITBCHTTPClient, ctx, address: str) -> tuple[int, dict[s
     try:
         info_doc = client.get("/api/exchange/my-orders", params={"addr": address})
     except NetworkError as e:
-        abort(ctx, f"Cannot reach exchange: {http_error_detail(e) or e}", from_exception=e)
+        _exchange_unreachable(ctx, client, e)
         return 0, {}
     nonce = info_doc.get("next_nonce", 0)
     return (nonce if isinstance(nonce, int) else 0), info_doc
@@ -393,7 +414,7 @@ def order_book(ctx, exchange_url):
     try:
         book = _get_orderbook(client)
     except NetworkError as e:
-        abort(ctx, f"Cannot reach exchange: {http_error_detail(e) or e}", from_exception=e)
+        _exchange_unreachable(ctx, client, e)
         return
     output(book, resolve_output_format(ctx), title="Exchange order book")
 
@@ -670,7 +691,7 @@ def node_list(ctx, exchange_url):
     try:
         doc = client.get("/api/exchange/nodes")
     except NetworkError as e:
-        abort(ctx, f"Cannot reach exchange: {http_error_detail(e) or e}", from_exception=e)
+        _exchange_unreachable(ctx, client, e)
         return
     rows = doc.get("nodes") or []
     fmt = resolve_output_format(ctx)

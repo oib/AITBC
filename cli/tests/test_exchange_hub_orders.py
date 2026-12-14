@@ -165,6 +165,33 @@ class TestResolution:
             with pytest.raises(CLIError):
                 _exchange_base_url(ctx, None)
 
+    def test_unreachable_names_resolved_url(self):
+        """aitbc#4680: the abort must name the resolved exchange URL."""
+        from aitbc_cli.commands.exchange.hub_orders import _exchange_unreachable
+
+        ctx = MagicMock()
+        ctx.obj = {"output_format": "table"}
+        client = MagicMock()
+        client.base_url = "http://127.0.0.1"
+        with pytest.raises(CLIError) as excinfo:
+            _exchange_unreachable(ctx, client, NetworkError("connection refused"))
+        assert "http://127.0.0.1" in str(excinfo.value)
+
+    def test_unreachable_404_hints_exchange_mount(self):
+        """aitbc#4680: a 404 gets the HUB_EXCHANGE_URL hint."""
+        from aitbc_cli.commands.exchange.hub_orders import _exchange_unreachable
+
+        ctx = MagicMock()
+        ctx.obj = {"output_format": "table"}
+        client = MagicMock()
+        client.base_url = "http://127.0.0.1"
+        err = NetworkError("404 Client Error: Not Found for url: http://127.0.0.1/api/exchange/my-orders")
+        with pytest.raises(CLIError) as excinfo:
+            _exchange_unreachable(ctx, client, err)
+        msg = str(excinfo.value)
+        assert "http://127.0.0.1" in msg
+        assert "HUB_EXCHANGE_URL" in msg
+
     def test_chain_id_override_and_resolution(self, monkeypatch):
         from aitbc_cli.commands.exchange.hub_orders import _envelope_chain_id
 
