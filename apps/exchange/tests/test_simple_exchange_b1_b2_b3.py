@@ -437,6 +437,42 @@ class TestB3ConnectionCleanup:
 
         assert handler.send_json_response.called
 
+    def test_get_recent_trades_returns_rows(self, temp_db):
+        """#4698: the tape must actually return trades — _registry_labels runs
+        a second execute() on the same cursor, so rows fetched only after it
+        silently came back empty."""
+        import sqlite3
+
+        from apps.exchange.simple_exchange.handlers.exchange import ExchangeMixin
+
+        conn = sqlite3.connect(temp_db)
+        conn.execute(
+            "INSERT INTO trades (amount, price, total, created_at, buyer_address, seller_address, fee_ait)"
+            " VALUES ('1', '0.00009', '0.00009', '2026-12-14T10:47:24+00:00', '0xBUYER', '0xSELLER', '0.000000')"
+        )
+        conn.execute("INSERT INTO node_registry (address, label, status) VALUES ('0xBUYER', 'buyer-label', 'registered')")
+        conn.commit()
+        conn.close()
+
+        handler = MagicMock(spec=ExchangeMixin)
+        handler.send_json_response = MagicMock()
+        # Bind the REAL _registry_labels — the bug only reproduces when it
+        # executes a second query on the shared cursor; a mock would not
+        # reset the pending result set.
+        handler._registry_labels = ExchangeMixin._registry_labels.__get__(handler, ExchangeMixin)
+        handler.get_recent_trades = ExchangeMixin.get_recent_trades.__get__(handler, ExchangeMixin)
+
+        parsed = MagicMock()
+        parsed.query = "limit=5"
+
+        with patch("apps.exchange.simple_exchange.handlers.exchange.get_db_path", return_value=temp_db):
+            handler.get_recent_trades(parsed)
+
+        trades = handler.send_json_response.call_args[0][0]
+        assert len(trades) == 1
+        assert trades[0]["amount"] == "1"
+        assert trades[0]["buyer_label"] == "buyer-label"
+
 
 class TestEnvDecimalHardening:
     """#1608: env-sourced decimals feeding fee/price math must be finite,
