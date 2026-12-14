@@ -82,20 +82,60 @@ def stop_chain_command(ctx, chain_id, node_url=None):
         raise click.Abort()
 
 
-def list_chains_command(ctx):
-    """List all active chain instances — live inventory via the multichain
-    node configs, same source as ``aitbc node chains``."""
-    try:
-        import asyncio
+def _instances_base_url(endpoint: str) -> str:
+    """``/rpc`` base for a node endpoint — bare host or ``/rpc``-suffixed."""
+    base = endpoint.rstrip("/")
+    if base.endswith("/rpc"):
+        base = base[: -len("/rpc")]
+    return f"{base}/rpc"
 
+
+def _collect_chain_instances(nodes, node_id=None):
+    """``GET /rpc/chains`` on each configured node -> ``(rows, failures, answered)``.
+
+    Live MultiChainManager inventory (#4686): chains started via
+    ``node chain start`` register with the manager, never with the node's
+    ``supported_chains`` health list that ``collect_hosted_chains`` reads —
+    so the hosted-chains view cannot confirm a start. Same credential as
+    ``blockchain instances`` (``blockchain_rpc_api_key`` → ``X-API-Key``).
+    """
+    from aitbc_cli.config import get_config
+    from aitbc_cli.utils.http_client import AITBCHTTPClient
+
+    api_key = getattr(get_config(), "blockchain_rpc_api_key", None)
+    rows: list[tuple[str, dict]] = []
+    failures: list[tuple[str, str]] = []
+    answered = 0
+    for nid, nc in nodes.items():
+        if node_id is not None and nid != node_id:
+            continue
+        client = AITBCHTTPClient(base_url=_instances_base_url(getattr(nc, "endpoint", "") or ""), timeout=10, api_key=api_key)
+        try:
+            doc = client.get("/chains")
+            chains = doc.get("chains") if isinstance(doc, dict) else None
+            if not isinstance(chains, list):
+                raise ValueError("malformed /rpc/chains response")
+            answered += 1
+            rows.extend((nid, c) for c in chains if isinstance(c, dict))
+        except Exception as e:  # noqa: BLE001
+            # Per-node failures are collected, not echoed (#2563).
+            failures.append((nid, str(e)))
+        finally:
+            client.close()
+    return rows, failures, answered
+
+
+def list_chains_command(ctx):
+    """List all active chain instances — the nodes' live MultiChainManager
+    inventory via ``GET /rpc/chains`` (#4686)."""
+    try:
         from aitbc_cli.core.config import load_multichain_config
-        from aitbc_cli.core.node_client import collect_hosted_chains
 
         config = load_multichain_config()
 
         # #2563: per-node failures are collected (not echoed to stdout);
         # unreachable nodes are reported on stderr and named in JSON output.
-        all_chains, failures, answered = asyncio.run(collect_hosted_chains(config.nodes))
+        all_chains, failures, answered = _collect_chain_instances(config.nodes)
         unreachable = [nid for nid, _ in failures]
         for nid, err in failures:
             click.echo(f"Error getting chains from node {nid}: {err}", err=True)
@@ -116,10 +156,12 @@ def list_chains_command(ctx):
         chains_data = [
             {
                 "Node ID": nid,
-                "Chain ID": chain.id,
-                "Name": chain.name,
-                "Status": chain.status.value,
-                "Block Height": chain.block_height,
+                "Chain ID": chain.get("chain_id", ""),
+                "Type": chain.get("chain_type", ""),
+                "Status": chain.get("status", ""),
+                "RPC Port": chain.get("rpc_port", ""),
+                "P2P Port": chain.get("p2p_port", ""),
+                "Error": chain.get("error_message") or "",
             }
             for nid, chain in all_chains
         ]

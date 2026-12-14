@@ -40,9 +40,16 @@ def nodes(monkeypatch):
     monkeypatch.setattr(node_main, "load_multichain_config", lambda: NS(nodes={"n1": object(), "n2": object()}))
     monkeypatch.setattr(node_main, "collect_hosted_chains", fake_collect)
     monkeypatch.setattr(node_client_mod, "collect_hosted_chains", fake_collect)
+    import importlib
+
+    node_chain_mod = importlib.import_module("aitbc_cli.commands.node.chain")
     import aitbc_cli.core.config as core_config
 
     monkeypatch.setattr(core_config, "load_multichain_config", lambda: NS(nodes={"n1": object(), "n2": object()}))
+    # `node chain list-chains` reads live /rpc/chains instances (#4686),
+    # collected by the sync _collect_chain_instances rather than the async
+    # collect_hosted_chains.
+    monkeypatch.setattr(node_chain_mod, "_collect_chain_instances", lambda nodes_arg, node_id=None: scenario["result"])
     return scenario
 
 
