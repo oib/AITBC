@@ -261,6 +261,111 @@ class TestCrossChainSwap:
         assert resp.status_code == 404
 
 
+class TestLedgerBackedStatus:
+    """#4688: detail views may resolve a stale local transfer against the
+    shared ledger — a presentation overlay only, never a local write."""
+
+    @staticmethod
+    def _create_swap(client: TestClient, engine, sender_account) -> dict[str, Any]:
+        sender = sender_account.address.lower()
+        _fund(engine, "chain-a", sender, 10_000)
+        sign_data = _swap_sign_data(sender_account.address, sender, 1_000)
+        payload = dict(sign_data)
+        payload["signature"] = _sign_request(sender_account.key.hex(), sign_data)
+        resp = client.post("/swap", json=payload)
+        assert resp.status_code == 200, resp.text
+        return resp.json()
+
+    @pytest.mark.parametrize(
+        ("ledger_patch", "expected_status"),
+        [
+            ({}, "completed"),
+            ({"status": "pending"}, "pending"),
+            ({"target_tx_hash": None}, "pending"),
+            ({"target_chain": "other"}, "pending"),
+            (None, "pending"),
+        ],
+    )
+    def test_detail_status_prefers_complete_ledger_row(
+        self, client: TestClient, engine, sender_account, ledger_patch, expected_status
+    ) -> None:
+        body = self._create_swap(client, engine, sender_account)
+        swap_id = body["swap_id"]
+        transfer_id = body["transfer_id"]
+        if ledger_patch is None:
+            row = None
+        else:
+            row = {
+                "transfer_id": transfer_id,
+                "source_chain": "chain-a",
+                "target_chain": "chain-b",
+                "status": "completed",
+                "target_tx_hash": "a" * 64,
+                "confirm_time": "2026-12-14T13:49:39",
+                **ledger_patch,
+            }
+        with patch("aitbc_chain.cross_chain.bridge_ledger.fetch_transfer", return_value=row) as fetch:
+            swap_detail = client.get(f"/cross-chain/swap/{swap_id}")
+            assert swap_detail.status_code == 200
+            swap_body = swap_detail.json()
+            assert fetch.call_count == 1
+            bridge_detail = client.get(f"/cross-chain/bridge/{transfer_id}")
+            assert bridge_detail.status_code == 200
+            bridge_body = bridge_detail.json()
+            assert fetch.call_count == 2
+            fetch.reset_mock()
+            list_resp = client.get("/cross-chain/swaps")
+            assert list_resp.status_code == 200
+            assert fetch.call_count == 0
+
+        expected_hash = "a" * 64 if expected_status == "completed" else None
+        assert swap_body["status"] == expected_status
+        assert swap_body["to_tx_hash"] == expected_hash
+        assert bridge_body["status"] == expected_status
+        assert bridge_body["target_tx_hash"] == expected_hash
+        assert list_resp.json()["swaps"][0]["status"] == "pending"
+        if expected_status == "completed":
+            # Naive ledger timestamps are read as UTC.
+            assert swap_body["completed_at"] == "2026-12-14T13:49:39+00:00"
+            assert bridge_body["completed_at"] == "2026-12-14T13:49:39+00:00"
+        # The remote view never rewrites local rows.
+        with Session(engine) as session:
+            transfer = session.get(CrossChainTransfer, transfer_id)
+            assert transfer is not None
+            assert transfer.status == "pending"
+            swap = session.get(CrossChainSwap, swap_id)
+            assert swap is not None
+            assert swap.status == "pending"
+
+    def test_terminal_local_status_skips_ledger(self, client: TestClient, engine, sender_account) -> None:
+        """A locally-terminal transfer is authoritative — the ledger is not consulted."""
+        body = self._create_swap(client, engine, sender_account)
+        swap_id = body["swap_id"]
+        transfer_id = body["transfer_id"]
+        with Session(engine) as session:
+            record = session.get(CrossChainTransfer, transfer_id)
+            assert record is not None
+            record.status = "refunded"
+            session.add(record)
+            session.commit()
+
+        with patch("aitbc_chain.cross_chain.bridge_ledger.fetch_transfer") as fetch:
+            swap_detail = client.get(f"/cross-chain/swap/{swap_id}")
+            assert swap_detail.status_code == 200
+            assert swap_detail.json()["status"] == "refunded"
+            bridge_detail = client.get(f"/cross-chain/bridge/{transfer_id}")
+            assert bridge_detail.status_code == 200
+            assert bridge_detail.json()["status"] == "refunded"
+            fetch.assert_not_called()
+
+        # The existing opportunistic swap persistence still applies to a
+        # locally-terminal transfer.
+        with Session(engine) as session:
+            swap = session.get(CrossChainSwap, swap_id)
+            assert swap is not None
+            assert swap.status == "refunded"
+
+
 class TestCrossChainBridgeEndpoint:
     """POST /cross-chain/bridge must run a real signed bridge lock."""
 

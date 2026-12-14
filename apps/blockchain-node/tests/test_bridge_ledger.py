@@ -12,6 +12,7 @@ from __future__ import annotations
 from contextlib import contextmanager
 from datetime import UTC, datetime
 
+import httpx
 import pytest
 from fastapi import HTTPException
 from sqlalchemy.pool import StaticPool
@@ -417,3 +418,55 @@ class TestConfirmTimePropagation:
         stamp = datetime(2026, 11, 21, 22, 0, 0, tzinfo=UTC)
         bridge._ledger_writeback("0xt1", "completed", target_tx_hash="0xrel", confirm_time=stamp)
         assert calls["kwargs"]["confirm_time"] == stamp
+
+
+class TestFetchTransfer:
+    """Client contract for the single-row ledger read (#4688)."""
+
+    def test_fetch_transfer_returns_row_and_gets_path(self, monkeypatch):
+        row = {"transfer_id": "0xt1", "status": "completed", "target_tx_hash": "0x" + "a" * 64}
+        calls = []
+
+        def _fake_request(method, path, **kwargs):
+            calls.append((method, path))
+            return httpx.Response(200, json={"transfer": row})
+
+        monkeypatch.setattr(bridge_ledger, "_request", _fake_request)
+        assert bridge_ledger.fetch_transfer("0xt1") == row
+        assert calls == [("GET", "/rpc/bridge/ledger/0xt1")]
+
+        # The id is path-quoted — a '/' can never escape into the route shape.
+        calls.clear()
+        bridge_ledger.fetch_transfer("a/b")
+        assert calls == [("GET", "/rpc/bridge/ledger/a%2Fb")]
+
+    @pytest.mark.parametrize(
+        "response",
+        [
+            httpx.Response(200, json={"transfer": None}),
+            httpx.Response(200, json={"transfer": "not-a-dict"}),
+            httpx.Response(200, json={"other": 1}),
+            httpx.Response(200, content=b"not-json"),
+        ],
+    )
+    def test_fetch_transfer_bad_bodies_return_none(self, monkeypatch, response):
+        calls = []
+
+        def _fake_request(method, path, **kwargs):
+            calls.append((method, path))
+            return response
+
+        monkeypatch.setattr(bridge_ledger, "_request", _fake_request)
+        assert bridge_ledger.fetch_transfer("0xt1") is None
+        assert calls == [("GET", "/rpc/bridge/ledger/0xt1")]
+
+    def test_fetch_transfer_outage_returns_none(self, monkeypatch):
+        calls = []
+
+        def _fake_request(method, path, **kwargs):
+            calls.append((method, path))
+            return None
+
+        monkeypatch.setattr(bridge_ledger, "_request", _fake_request)
+        assert bridge_ledger.fetch_transfer("0xt1") is None
+        assert calls == [("GET", "/rpc/bridge/ledger/0xt1")]

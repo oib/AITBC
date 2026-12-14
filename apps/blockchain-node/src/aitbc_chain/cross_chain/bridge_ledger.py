@@ -19,6 +19,7 @@ from __future__ import annotations
 import os
 from datetime import datetime
 from typing import TYPE_CHECKING, Any
+from urllib.parse import quote
 
 import httpx
 
@@ -107,6 +108,20 @@ def fetch_pending(target_chain: str) -> list[dict[str, Any]] | None:
         logger.warning("Bridge ledger pending response missing 'transfers' list")
         return None
     return [r for r in rows if isinstance(r, dict)]
+
+
+def fetch_transfer(transfer_id: str) -> dict[str, Any] | None:
+    """Read one transfer from the shared ledger, if configured and reachable."""
+    response = _request("GET", f"/rpc/bridge/ledger/{quote(transfer_id, safe='')}")
+    if response is None:
+        return None
+    try:
+        data = response.json()
+    except ValueError:
+        logger.warning("Bridge ledger transfer response unreadable")
+        return None
+    row = data.get("transfer") if isinstance(data, dict) else None
+    return row if isinstance(row, dict) else None
 
 
 def write_status(
