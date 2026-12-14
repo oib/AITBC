@@ -177,12 +177,56 @@ changes (grep the log for `v9`, `signature`, `consensus`, `block_version`,
 bracket a known rule change — e.g. find the commit that introduced the
 v9 signature enforcement and skew across it.
 
+**Unit-drift pre-flight (required).** The `aitbc-*.service` units are
+symlinks into the checkout, so a `.service` change inside the window can
+strand an `ExecStart`/`ExecStartPre` path on one side of the skew —
+aitbc#4662: `dddfd2a4d3` (#4510) introduced
+`apps/blockchain-node/scripts/run-rpc.sh`, and pinning across it left
+`aitbc-blockchain-rpc` failing 203/EXEC for the whole drill window.
+Check the window before choosing `OLD`:
+
+```bash
+git diff --name-only $OLD..origin/main -- '*.service'
+```
+
+For every changed unit, confirm each absolute `ExecStart`/`ExecStartPre`
+target exists in **both** trees (`git show $OLD:<unit>` vs the working
+tree), or plan to re-pin/relink at the boundary per step 3. A window
+that only touches `.py` files is the safest drill.
+
 ### Step 3: Pin the follower
 
 Roll `OLD` onto `aitbc-drill2-n3` only, using the same mechanism the
 code-sync scripts use (git fetch+checkout inside the container, or the
-tar rollout — match how that container was provisioned). Restart
-`aitbc-blockchain-node` + `aitbc-blockchain-rpc` on n3.
+tar rollout — match how that container was provisioned).
+
+**Reload systemd before restarting — every pin, every direction.** The
+units are symlinks into `/opt/aitbc`, so a checkout that changes a
+`.service` file changes what the unit *says*, but systemd caches unit
+definitions until `daemon-reload`. Without it, systemd keeps executing
+the *previous* tree's `ExecStart` — which is how #4662's rpc unit stayed
+dead: the cached unit still named `run-rpc.sh`, a file the pinned tree
+did not contain. After checkout, before any restart:
+
+```bash
+sudo -n incus exec aitbc-drill2-n3 -- systemctl daemon-reload
+# fail fast if a unit's ExecStart target is absent from the pinned tree
+sudo -n incus exec aitbc-drill2-n3 -- bash -c '
+  systemctl list-unit-files "aitbc-*" --no-legend --plain | awk "{print \$1}" | \
+  while read -r u; do
+    systemctl cat "$u" | sed -n "s/^ExecStart[A-Za-z]*=//p" | \
+      awk "{print \$1}" | sed "s/^[-:@+!]//" | while read -r p; do
+        case "$p" in /*) [ -e "$p" ] || echo "MISSING: $u -> $p";; esac
+      done
+  done'
+```
+
+If the check prints `MISSING` lines, do not restart — re-pin to a
+commit whose units resolve, or (if the units are copies rather than
+symlinks — `AitbcUnitFileCopied` would be firing) re-run
+`scripts/utils/link-systemd.sh` inside the container so the links track
+the pinned tree, then `daemon-reload` again. Then restart
+`aitbc-blockchain-node` + `aitbc-blockchain-rpc` on n3:
 
 ```bash
 sudo -n incus exec aitbc-drill2-n3 -- systemctl restart \
@@ -224,7 +268,10 @@ produce — silent consensus divergence is the nightmare case.
 
 ### Step 6: Heal — roll the skew forward
 
-Restore n3 to `origin/main` code and restart. Verify:
+Restore n3 to `origin/main` code and restart — same pin procedure as
+step 3: checkout → `daemon-reload` → ExecStart-target check → restart
+(the restore changes `.service` files too, so the reload is not
+optional). Verify:
 
 - n3 reconverges to mesh head without manual sync-source repointing
   (if it wedged on unservable txs, that's #4289 live — apply the
@@ -245,14 +292,22 @@ Expected good outcome: followers reject, alerts fire, hub's invalid
 blocks never reach finality, mesh self-heals when hub is updated.
 Record exactly what the alert surface shows during the window.
 
+Use the step-3 pin procedure verbatim (checkout → `daemon-reload` →
+ExecStart-target check → restart). This is where aitbc#4662 happened:
+the hub's `aitbc-blockchain-rpc` stayed dead for the whole window
+because the pinned tree predated `run-rpc.sh` — run the step-2
+unit-drift pre-flight before choosing `OLD` here, since the proposer
+pin is the one most likely to cross a unit-file change.
+
 ### Step 8: Findings and restore
 
 - Every break → Gitea issue (`kind/bug`, `area/blockchain-node` or
   `area/monitoring`, `mark/sandbox`, `mark/scenario`), citing S95.
 - Restore uniform code on all drill2 containers (re-run the mesh
-  code-sync), restart, verify all heads converged, 0 failed units, and
-  re-run the step-1 marker check — every `.deployed-tree` identical
-  and equal to `.deployed-expected` again before powering down.
+  code-sync), `daemon-reload`, restart, verify all heads converged, 0
+  failed units, and re-run the step-1 marker check — every
+  `.deployed-tree` identical and equal to `.deployed-expected` again
+  before powering down.
 - `sandbox-power.sh only test`; confirm test RUNNING, head advancing.
 
 ---
