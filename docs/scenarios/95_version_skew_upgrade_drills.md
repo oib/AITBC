@@ -280,14 +280,17 @@ optional). Verify:
 - All skew alerts resolve within their evaluation windows
 - No residual journal errors on n3 post-heal
 
-### Step 7: Reverse skew — stale proposer (stretch, operator-gated)
+### Step 7: Reverse skew — stale proposer (stretch — sandbox operator role permitted)
 
 The dangerous direction: pin the **hub** (proposer) to `OLD` while
 followers run current. If the skew window includes a consensus-rule
 change, the stale proposer may seal blocks the new-code followers
 reject — a live fork attempt. This is the highest-value drill and the
-highest risk: run it only on drill2, only with operator sign-off, and
-be ready to restore hub code + force resync on all followers.
+highest risk: run it only on drill2 — the 14 Dec 2026 operator word
+grants the player lane operator role inside sandbox meshes, so the
+sign-off is satisfied for sandbox runs (production pins still need the
+operator) — and be ready to restore hub code + force resync on all
+followers.
 Expected good outcome: followers reject, alerts fire, hub's invalid
 blocks never reach finality, mesh self-heals when hub is updated.
 Record exactly what the alert surface shows during the window.
