@@ -16,6 +16,7 @@ aitbc operations agent register [OPTIONS]
 |---|---|---|---|---|
 | `--agent-id` | text | — | yes | Agent ID |
 | `--status` | choice | `active` | no | Agent status |
+| `--agent-type` | choice | `worker` | no | Agent type (agent-coordinator AgentType enum; registration always lands ACTIVE) |
 
 ## Examples
 
