@@ -226,6 +226,7 @@ def aitbc_market_escrow_release(
 @mcp.tool(annotations=ToolAnnotations(read_only_hint=True, open_world_hint=False))
 def aitbc_market_escrow_status(
     job_id: Annotated[str, Field(description="Coordinator job ID.")],
+    output_format: Annotated[Literal["table", "json", "yaml", "csv"] | None, Field(description="Output format")] = None,
     market_wallet: Annotated[str | None, Field(description="Wallet name for market payments")] = None,
     market_wallet_path: Annotated[str | None, Field(description="Direct wallet file path (overrides --wallet)")] = None,
     password_file: Annotated[
@@ -239,7 +240,7 @@ def aitbc_market_escrow_status(
     options: dict[str, Any] = _collect_options(
         locals(),
         flags={},
-        values={"job_id": "job-id"},
+        values={"job_id": "job-id", "output_format": "format"},
     )
     group_options: dict[str, Any] = _collect_options(
         locals(),

@@ -339,7 +339,11 @@ def test_hire_provider_reject_aborts(runner, tmp_path):
         ),
         patch("aitbc_cli.utils.escrow.create_signed_escrow_lock", return_value=({"type": "ESCROW_LOCK"}, "sig")),
         patch("aitbc_cli.commands.agent_task._get_blockchain_rpc_url", return_value="http://rpc.local:8202"),
-        patch("aitbc_cli.commands.agent_task.check_registry_binding", return_value=None),
+        patch("aitbc_cli.commands.agent_task._ensure_buyer_agent_binding", return_value=None),
+        patch(
+            "aitbc_cli.commands.agent_task._register_agent_task_shop_token",
+            return_value={"access_key": "k", "access_secret": "s", "access_job_id": "ataskmkt_x"},
+        ),
     ):
         result = runner.invoke(
             agent_task,
@@ -408,7 +412,11 @@ def test_hire_provider_reject_aborts_json(runner, tmp_path):
         ),
         patch("aitbc_cli.utils.escrow.create_signed_escrow_lock", return_value=({"type": "ESCROW_LOCK"}, "sig")),
         patch("aitbc_cli.commands.agent_task._get_blockchain_rpc_url", return_value="http://rpc.local:8202"),
-        patch("aitbc_cli.commands.agent_task.check_registry_binding", return_value=None),
+        patch("aitbc_cli.commands.agent_task._ensure_buyer_agent_binding", return_value=None),
+        patch(
+            "aitbc_cli.commands.agent_task._register_agent_task_shop_token",
+            return_value={"access_key": "k", "access_secret": "s", "access_job_id": "ataskmkt_x"},
+        ),
     ):
         result = runner.invoke(
             agent_task,

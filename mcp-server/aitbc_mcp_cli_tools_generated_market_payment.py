@@ -6,7 +6,7 @@
 
 from __future__ import annotations
 
-from typing import Annotated, Any
+from typing import Annotated, Any, Literal
 
 from mcp.types import ToolAnnotations
 from pydantic import Field
@@ -28,6 +28,7 @@ from aitbc_mcp_server import (
 def aitbc_market_payment(
     job_id: Annotated[str | None, Field(description="Coordinator or market-native (sw_job_*) job ID")] = None,
     payment_id: Annotated[str | None, Field(description="Payment record ID")] = None,
+    output_format: Annotated[Literal["table", "json", "yaml", "csv"] | None, Field(description="Output format")] = None,
     market_wallet: Annotated[str | None, Field(description="Wallet name for market payments")] = None,
     market_wallet_path: Annotated[str | None, Field(description="Direct wallet file path (overrides --wallet)")] = None,
     password_file: Annotated[
@@ -43,7 +44,7 @@ def aitbc_market_payment(
     options: dict[str, Any] = _collect_options(
         locals(),
         flags={},
-        values={"job_id": "job-id", "payment_id": "payment-id"},
+        values={"job_id": "job-id", "payment_id": "payment-id", "output_format": "format"},
     )
     group_options: dict[str, Any] = _collect_options(
         locals(),

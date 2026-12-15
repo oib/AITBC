@@ -56,6 +56,7 @@ READ_ONLY = {
     "aitbc_config_profiles_list",
     "aitbc_energy_provider_profile",
     "aitbc_exchange_island_rates",
+    "aitbc_market_hosting_status",
     "aitbc_market_match",
     "aitbc_messaging_subscribe",
     "aitbc_performance_benchmark",

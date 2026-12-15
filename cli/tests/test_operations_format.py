@@ -89,7 +89,11 @@ def test_proposal_json(monkeypatch):
     monkeypatch.setattr(ops, "AITBCHTTPClient", C)
     monkeypatch.setattr(ops, "get_config", _cfg)
     monkeypatch.setattr(ops, "find_wallet_file", lambda w: "/tmp/w.json")
-    monkeypatch.setattr(ops, "_load_wallet", lambda *a, **k: {"address": "0x0000000000000000000000000000000000000001"})
+    monkeypatch.setattr(
+        ops,
+        "_load_wallet",
+        lambda *a, **k: {"address": "0x0000000000000000000000000000000000000001", "private_key": "0x" + "11" * 32},
+    )
     import aitbc_cli.utils.chain_id as cid
 
     monkeypatch.setattr(cid, "resolve_chain_id", lambda *a, **k: "bc-2")
@@ -113,7 +117,11 @@ def test_vote_json(monkeypatch):
     monkeypatch.setattr(ops, "AITBCHTTPClient", C)
     monkeypatch.setattr(ops, "get_config", _cfg)
     monkeypatch.setattr(ops, "find_wallet_file", lambda w: "/tmp/w.json")
-    monkeypatch.setattr(ops, "_load_wallet", lambda *a, **k: {"address": "0x0000000000000000000000000000000000000001"})
+    monkeypatch.setattr(
+        ops,
+        "_load_wallet",
+        lambda *a, **k: {"address": "0x0000000000000000000000000000000000000001", "private_key": "0x" + "11" * 32},
+    )
     import aitbc_cli.utils.chain_id as cid
 
     monkeypatch.setattr(cid, "resolve_chain_id", lambda *a, **k: "bc-2")

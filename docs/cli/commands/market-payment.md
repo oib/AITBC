@@ -16,11 +16,14 @@ aitbc market payment [OPTIONS]
 |---|---|---|---|---|
 | `--job-id` | text | — | no | Coordinator or market-native (sw_job_*) job ID |
 | `--payment-id` | text | — | no | Payment record ID |
+| `--output` | choice | — | no | Output format (alias for --format) |
+| `--format` | choice | — | no | Output format |
 
 ## Examples
 
 ```bash
 aitbc market payment
+aitbc market payment --output json
 ```
 
 ## Related

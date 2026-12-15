@@ -15,11 +15,14 @@ aitbc market escrow status [OPTIONS]
 | Option | Type | Default | Required | Description |
 |---|---|---|---|---|
 | `--job-id` | text | — | yes | Coordinator job ID. |
+| `--output` | choice | — | no | Output format (alias for --format) |
+| `--format` | choice | — | no | Output format |
 
 ## Examples
 
 ```bash
 aitbc market escrow status --job-id <job_id>
+aitbc market escrow status --job-id <job_id> --output json
 ```
 
 ## Related
