@@ -92,3 +92,21 @@ def _reset_ambient_config_dedupe():
     _config_mod._AMBIENT_CONFIG_WARNED.clear()
     yield
     _config_mod._AMBIENT_CONFIG_WARNED.clear()
+
+
+@_pytest.fixture(autouse=True)
+def _isolated_credential_store(monkeypatch, tmp_path):
+    """Pin AuthManager's store away from the host's real credentials (#4758).
+
+    ``AuthManager()`` defaults to ``~/.aitbc/credentials.json`` (or the OS
+    keyring). On a fleet node or an operator workstation that file holds a
+    real — usually expired — admin JWT, so any command path that resolves
+    ``credential="admin"`` aborts with ExpiredAdminToken or leaks a
+    near-expiry warning into captured output. Tests that exercise the store
+    itself pass ``store_path=`` or patch ``_DEFAULT_STORE``/``_resolve_keyring``
+    themselves; their later monkeypatch wins over this fixture's.
+    """
+    from aitbc_cli import auth as _auth_mod
+
+    monkeypatch.setattr(_auth_mod, "_DEFAULT_STORE", tmp_path / "credentials.json")
+    monkeypatch.setattr(_auth_mod, "_resolve_keyring", lambda: None)

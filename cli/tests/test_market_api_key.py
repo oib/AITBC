@@ -18,6 +18,16 @@ def _trusted_hosts():
     set_trusted_api_key_hosts(None)
 
 
+@pytest.fixture(autouse=True)
+def _no_ambient_market_key_env(monkeypatch):
+    """MARKET_OPERATOR_API_KEY outranks every credential source in
+    ``_resolve_market_api_key`` — a host that exports it (fleet env files
+    do) must not leak into these pins (#4758). MARKET_API_KEY gets the same
+    baseline; tests that exercise it set it explicitly afterwards."""
+    monkeypatch.delenv("MARKET_OPERATOR_API_KEY", raising=False)
+    monkeypatch.delenv("MARKET_API_KEY", raising=False)
+
+
 def _cfg(api_key: str | None = None) -> CLIConfig:
     return CLIConfig(api_key=api_key, market_service_url="http://market.example:8102", _env_file=[])
 
@@ -30,7 +40,11 @@ def test_market_env_var_wins(monkeypatch):
 
 def test_generic_config_key_used_when_no_market_env(monkeypatch):
     monkeypatch.delenv("MARKET_API_KEY", raising=False)
-    assert _resolve_market_api_key(_cfg(api_key="generic")) == "generic"
+    # /etc/aitbc/aitbc-market.env exists on market nodes — its API_KEY would
+    # outrank config.api_key, so pin the env-file read empty like the
+    # nothing-configured sibling does (#4758).
+    with patch("aitbc_cli.config._parse_env_file", return_value={}):
+        assert _resolve_market_api_key(_cfg(api_key="generic")) == "generic"
 
 
 def test_falls_back_to_market_service_env_file(monkeypatch, tmp_path):
