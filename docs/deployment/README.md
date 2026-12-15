@@ -14,6 +14,7 @@ This directory contains production deployment guides and procedures for the AITB
 - [Script environment variables](script-environment.md) - the `AITBC_*` variables the operational scripts read
 - [SSL/TLS Configuration](../security/ssl-tls-configuration.md) - SSL/TLS configuration
 - [Health Checks](health-checks.md) - Service health monitoring
+- [Deploy manifests](deploy-manifest.md) - signed code-deploy attestation (`aitbc-deploy-manifest/v1`)
 - [Service Troubleshooting](../troubleshooting/service-management.md) - Common service issues
 
 ## Additional Deployment Documentation
