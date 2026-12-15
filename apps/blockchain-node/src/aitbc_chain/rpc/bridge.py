@@ -40,6 +40,26 @@ def _chain_not_served(chain_id: str | None) -> HTTPException:
     return HTTPException(status_code=404, detail=f"chain {chain_id or 'default'} is not served by this node")
 
 
+def _confirm_target_chain_hint(confirm_data: dict[str, Any], bridge: Any) -> str | None:
+    """Name the chain store ``confirm_transfer`` failed to open (#4744).
+
+    The target chain is resolved inside ``confirm_transfer`` — the proof's
+    ``target_chain`` field first, then the local transfer record — so the
+    handler mirrors just enough of that resolution to keep the 404 detail
+    honest when the store is missing.
+    """
+    proof = confirm_data.get("proof")
+    if isinstance(proof, dict):
+        target_chain = proof.get("target_chain")
+        if target_chain:
+            return cast(str, target_chain)
+    try:
+        record = bridge.get_transfer(confirm_data.get("transfer_id"))
+    except Exception:  # noqa: BLE001
+        return None
+    return getattr(record, "target_chain", None) if record is not None else None
+
+
 def _update_bridge_metrics(bridge: Any) -> None:
     """Set Prometheus bridge health gauges from the live bridge state."""
     if bridge is None:
@@ -202,6 +222,8 @@ def bridge_lock(request: Request, lock_data: dict[str, Any]) -> dict[str, Any]:
         raise HTTPException(status_code=400, detail=str(e)) from e
     except HTTPException:
         raise
+    except (ChainDbMissingError, ForeignChainDbError) as e:
+        raise _chain_not_served(lock_data.get("source_chain")) from e
     except Exception as e:
         _logger.error("Bridge lock failed: %s", e)
         _logger.exception("Unhandled exception")
@@ -270,6 +292,8 @@ def bridge_confirm(request: Request, confirm_data: dict[str, Any]) -> dict[str, 
         raise HTTPException(status_code=400, detail=str(e)) from e
     except HTTPException:
         raise
+    except (ChainDbMissingError, ForeignChainDbError) as e:
+        raise _chain_not_served(_confirm_target_chain_hint(confirm_data, bridge)) from e
     except Exception as e:
         _logger.error("Bridge confirm failed: %s", e)
         _logger.exception("Unhandled exception")
@@ -377,6 +401,8 @@ def get_bridge_proof(
         return {"success": True, "transfer_id": transfer_id, "proof": proof}
     except HTTPException:
         raise
+    except (ChainDbMissingError, ForeignChainDbError) as e:
+        raise _chain_not_served(source_chain) from e
     except Exception as e:
         _logger.error("Get bridge proof failed: %s", e)
         _logger.exception("Unhandled exception")
@@ -832,6 +858,8 @@ def register_validator(request: Request, reg_data: dict[str, Any]) -> dict[str, 
         raise HTTPException(status_code=400, detail=str(e)) from e
     except HTTPException:
         raise
+    except (ChainDbMissingError, ForeignChainDbError) as e:
+        raise _chain_not_served(reg_data.get("chain_id")) from e
     except Exception as e:
         _logger.error("Validator registration failed: %s", e)
         _logger.exception("Unhandled exception")
@@ -1033,6 +1061,8 @@ def store_block_header(request: Request, header_data: dict[str, Any]) -> dict[st
         raise HTTPException(status_code=400, detail=str(e)) from e
     except HTTPException:
         raise
+    except (ChainDbMissingError, ForeignChainDbError) as e:
+        raise _chain_not_served(header_data.get("chain_id")) from e
     except Exception as e:
         _logger.error("Store block header failed: %s", e)
         _logger.exception("Unhandled exception")
