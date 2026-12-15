@@ -635,13 +635,15 @@ async def test_stale_executing_not_landed_returns_to_pending(db_session, slash_e
     # #4207: the reclaim also probes the mempool for this row's in-flight
     # submit — empty here, so the row is safe to return to pending.
     # #4447: the sealed-tx scan runs first — empty list, no own/untagged tx.
+    # #4562: raw_window_truncated=False marks the window complete — without
+    # it the probe answers 'cannot tell' and the row stays executing.
     with patch(f"{SLASH_MODULE}.AITBCHTTPClient") as mock_client:
         client = mock_client.return_value
         client.get_json.return_value = []
 
         def _get(url, params=None, **_kw):
             if "/mempool" in url:
-                return {"transactions": []}
+                return {"transactions": [], "raw_window_truncated": False}
             return {"nonce": 0}
 
         client.get.side_effect = _get
@@ -1065,7 +1067,9 @@ async def test_reclaim_sibling_tagged_slash_does_not_execute_row(db_session, sla
 
         def _get(url, params=None, **_kw):
             if "/mempool" in url:
-                return {"transactions": []}
+                # #4562: complete-window marker — the probe must see the
+                # empty mempool as authoritative, not 'cannot tell'.
+                return {"transactions": [], "raw_window_truncated": False}
             return {"nonce": 0}
 
         client.get.side_effect = _get
@@ -1274,7 +1278,9 @@ async def test_reclaim_reverted_tagged_tx_does_not_execute_row(db_session, slash
 
         def _get(url, params=None, **_kw):
             if "/mempool" in url:
-                return {"transactions": []}
+                # #4562: complete-window marker — the probe must see the
+                # empty mempool as authoritative, not 'cannot tell'.
+                return {"transactions": [], "raw_window_truncated": False}
             return {"nonce": 0}
 
         client.get.side_effect = _get
