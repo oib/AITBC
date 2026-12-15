@@ -11,6 +11,7 @@ from typing import Any
 from aitbc.utils.env import is_production
 from sqlmodel import col, func, select
 
+from ..chain_isolation_metrics import record_bridge_request_chain_mismatch
 from ..config import settings
 from ..logger import get_logger
 from ..models import Account, Block, CrossChainTransfer, Transaction
@@ -374,6 +375,17 @@ class BridgeTransferIntakeMixin(BridgeBase):
                 c.strip() for c in (getattr(settings, "block_production_chains", "") or "").split(",") if c.strip()
             ]
             if source_chain not in local_chains:
+                # #4757: the request's source chain does not match the chains
+                # this node produces — a misrouted lock (it belongs on the
+                # source-chain producer). This is the bridge request-validation
+                # boundary every lock route funnels through, so the mismatch
+                # counter finally has an honest emitter for the
+                # BridgeRequestChainMismatch alert.
+                record_bridge_request_chain_mismatch(
+                    source_chain=source_chain,
+                    target_chain=target_chain,
+                    node=settings.chain_id,
+                )
                 raise ValueError(
                     f"Source chain {source_chain} is not produced by this node; initiate the lock on the source chain producer"
                 )
