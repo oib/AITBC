@@ -84,6 +84,7 @@ class _DbRequeueMixin:
                         )
                     session.commit()
             metrics_registry.increment(f"mempool_requeue_parked_total_{chain_id}")
+            self._refresh_outbox_pending_gauge(chain_id)
         except Exception as exc:  # noqa: BLE001
             logger.error(
                 "[MEMPOOL] failed to persist requeue outbox row for %s on %s: %s",
@@ -119,6 +120,24 @@ class _DbRequeueMixin:
                 chain_id,
                 exc,
             )
+
+    def _refresh_outbox_pending_gauge(self, chain_id: str) -> None:
+        """Publish the parked-row depth for backlog alerting (#4704).
+
+        Sampled on park and on each proposal-selection retry pass; nodes that
+        never touch the outbox emit no series, which correctly reads as "no
+        backlog". Best-effort: a gauge failure must not divert the retry or
+        park paths that call it.
+        """
+        try:
+            with Session(self._engine) as session:
+                pending = session.execute(
+                    text("SELECT COUNT(*) FROM mempool_requeue_outbox WHERE chain_id=:chain_id"),
+                    {"chain_id": chain_id},
+                ).scalar_one()
+            metrics_registry.set_gauge(f"mempool_requeue_outbox_pending_{chain_id}", float(pending))
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("[MEMPOOL] requeue outbox pending gauge refresh failed on %s: %s", chain_id, exc)
 
     def retry_requeue_outbox(self, chain_id: str | None = None) -> int:
         """Re-admit parked abort-requeue txs through full ``add`` admission.
@@ -167,6 +186,7 @@ class _DbRequeueMixin:
                     continue
                 self._drop_requeue_row(chain_id, tx_hash)
                 readmitted += 1
+            self._refresh_outbox_pending_gauge(chain_id)
         if readmitted:
             logger.info("[MEMPOOL] readmitted %s txs from requeue outbox on %s", readmitted, chain_id)
             metrics_registry.increment(f"mempool_requeue_readmitted_total_{chain_id}", float(readmitted))
