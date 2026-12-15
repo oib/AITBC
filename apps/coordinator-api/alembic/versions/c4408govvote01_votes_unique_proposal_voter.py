@@ -28,7 +28,7 @@ from __future__ import annotations
 from collections.abc import Sequence
 
 import sqlalchemy as sa
-from alembic import op
+from alembic import context, op
 
 # revision identifiers, used by Alembic.
 revision: str = "c4408govvote01"
@@ -40,11 +40,26 @@ _INDEX_NAME = "uq_votes_proposal_voter_ci"
 
 
 def _has_index(name: str) -> bool:
-    try:
-        return name in {i["name"] for i in sa.inspect(op.get_bind()).get_indexes("votes")}
-    except sa.exc.NoSuchTableError:
+    if context.is_offline_mode():
         # Offline (--sql) mode has no inspectable connection; emit the DDL
         # unconditionally — the online path keeps the idempotency guard.
+        return False
+    bind = op.get_bind()
+    if bind.dialect.name == "sqlite":
+        # The sqlite inspector silently skips expression-based indexes
+        # (SAWarning "Skipped unsupported reflection of expression-based
+        # index"), so get_indexes() never sees this functional index and
+        # _has_index() lied False forever: downgrade skipped the drop and
+        # the next upgrade died on "index already exists". sqlite_master
+        # sees every index regardless of expression columns.
+        row = bind.execute(
+            sa.text("SELECT 1 FROM sqlite_master WHERE type = 'index' AND name = :index_name"),
+            {"index_name": name},
+        ).first()
+        return row is not None
+    try:
+        return name in {i["name"] for i in sa.inspect(bind).get_indexes("votes")}
+    except sa.exc.NoSuchTableError:
         return False
 
 
