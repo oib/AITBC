@@ -252,7 +252,7 @@ def multisig_sign(ctx, wallet_name: str, tx_id: str, signer: str):
         # approval for manual follow-up and must NOT fake a balance move —
         # the old local debit read as a settlement that never happened
         # (#2196).
-        ms_data["transactions"].append(
+        ms_data.setdefault("transactions", []).append(
             {
                 "type": "multisig_approved",
                 "amount": tx["amount"],

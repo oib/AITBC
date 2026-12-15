@@ -923,7 +923,7 @@ def earn(
         "timestamp": datetime.now().isoformat(),
     }
 
-    wallet_data["transactions"].append(transaction)
+    wallet_data.setdefault("transactions", []).append(transaction)
     # _wallet_ledger_balance unwraps legacy unit-scale values, so the re-saved
     # balance is always canonical AIT (#2730).
     wallet_data["balance"] = str(
@@ -990,7 +990,7 @@ def spend(ctx, amount: Decimal, description: str, password: str | None, password
         "timestamp": datetime.now().isoformat(),
     }
 
-    wallet_data["transactions"].append(transaction)
+    wallet_data.setdefault("transactions", []).append(transaction)
     wallet_data["balance"] = str(balance - amount)
 
     # Save wallet with encryption
