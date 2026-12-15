@@ -11,6 +11,10 @@ from click.testing import CliRunner
 
 from aitbc.exceptions import NetworkError
 
+# A real secp256k1 key so the signing path in _load_signing_wallet's callers
+# stays exercised; the value itself is never verified here (client is mocked).
+_TEST_PRIVATE_KEY = "11" * 32
+
 
 @pytest.fixture
 def runner():
@@ -40,7 +44,11 @@ def _invoke(runner, argv, fmt="table", get_exc=None, post_exc=None, result=None)
         client.post.return_value = result
     with (
         patch("aitbc_cli.commands.mining._client", return_value=client),
-        patch("aitbc_cli.commands.mining._load_wallet_address", return_value="0x" + "ab" * 20),
+        patch(
+            "aitbc_cli.commands.mining._load_signing_wallet",
+            return_value=("0x" + "ab" * 20, _TEST_PRIVATE_KEY),
+        ),
+        patch("aitbc_cli.commands.mining._chain_id", return_value="test-chain"),
         patch("aitbc_cli.commands.mining._default_wallet_name", return_value="wallet-1"),
     ):
         return runner.invoke(mining, argv, obj={"output_format": fmt})
@@ -158,7 +166,7 @@ def test_missing_wallet_aborts(runner):
     with (
         patch("aitbc_cli.commands.mining._client", return_value=MagicMock()),
         patch(
-            "aitbc_cli.commands.mining._load_wallet_address",
+            "aitbc_cli.commands.mining._load_signing_wallet",
             side_effect=FileNotFoundError("Wallet 'nosuch' not found"),
         ),
     ):
