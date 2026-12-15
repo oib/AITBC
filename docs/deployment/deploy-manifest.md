@@ -98,4 +98,7 @@ printed NOTE — scope manifests deliberately when host binding matters.
   `AITBC_DEPLOY_MANIFEST` runs the verifier after fetch and before merge
   under `AITBC_DEPLOY_MANIFEST_MODE=off|warn|require` (default `warn`).
   This layers on top of the #4094 commit-signature guard
-  (`git-update-guard.sh`); it does not replace it.
+  (`git-update-guard.sh`); it does not replace it. Optional pins:
+  `AITBC_DEPLOY_MANIFEST_SIGNER` (trusted-signer override),
+  `AITBC_DEPLOY_MANIFEST_ARTIFACT` (re-hash a file artifact),
+  `AITBC_DEPLOY_MANIFEST_TARGET` (require `target.scope`).

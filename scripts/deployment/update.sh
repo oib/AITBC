@@ -37,6 +37,22 @@
 #                                                            # cannot complete
 #   sudo /opt/aitbc/scripts/deployment/update.sh --gitea       # pull from the canonical Gitea repo
 #   sudo /opt/aitbc/scripts/deployment/update.sh --remote URL  # override git remote
+#   sudo /opt/aitbc/scripts/deployment/update.sh --deploy-manifest MANIFEST.json
+#                                                            # require a signed
+#                                                            # aitbc-deploy-manifest/v1
+#                                                            # for the incoming commit
+#
+# Deploy manifest (aitbc#4711 DEPLOY-MANIFEST-SIGN-1):
+#   --deploy-manifest <path> or AITBC_DEPLOY_MANIFEST points at a signed
+#   aitbc-deploy-manifest/v1 JSON. The gate verifies it against FETCH_HEAD
+#   before merge: --commit binds the manifest to the incoming sha, --host to
+#   this node (unscoped manifests pass with a NOTE). Mode via
+#   AITBC_DEPLOY_MANIFEST_MODE=off|warn|require (default warn — annotate,
+#   never block; require fails closed). Optional pins:
+#   AITBC_DEPLOY_MANIFEST_SIGNER (trusted signer override),
+#   AITBC_DEPLOY_MANIFEST_ARTIFACT (re-hash a file artifact),
+#   AITBC_DEPLOY_MANIFEST_TARGET (require target.scope). Unset manifest =
+#   previous behaviour exactly.
 #
 # Prerequisites:
 #   - Node already set up via setup.sh
@@ -91,6 +107,11 @@ GITEA_REMOTE="${AITBC_GITEA_REMOTE:-}"
 # <name|url>, or AITBC_GIT_REMOTE.
 GIT_REMOTE="${AITBC_GIT_REMOTE:-origin}"
 GITEA_REMOTE_ARG=""
+
+# Signed deploy-manifest gate (aitbc#4711): --deploy-manifest overrides
+# AITBC_DEPLOY_MANIFEST; mode defaults to warn.
+DEPLOY_MANIFEST_PATH="${AITBC_DEPLOY_MANIFEST:-}"
+DEPLOY_MANIFEST_MODE="${AITBC_DEPLOY_MANIFEST_MODE:-warn}"
 
 # Flags
 DO_PULL=true
@@ -190,6 +211,7 @@ parse_args() {
             --skip-backup) DO_BACKUP=false; shift ;;
             --require-backup) REQUIRE_BACKUP=true; shift ;;
             --remote)     GIT_REMOTE="$2"; shift 2 ;;
+            --deploy-manifest) DEPLOY_MANIFEST_PATH="$2"; shift 2 ;;
             --gitea)
                 use_gitea=true
                 if [ $# -gt 1 ] && [[ "$2" != --* ]]; then
@@ -420,6 +442,52 @@ run_pre_update_backup() {
 }
 
 # ----------------------------------------------------------------------------
+# Signed deploy-manifest gate (aitbc#4711 DEPLOY-MANIFEST-SIGN-1)
+#
+# When DEPLOY_MANIFEST_PATH is set the incoming FETCH_HEAD must be attested
+# by a signed aitbc-deploy-manifest/v1 before merge. The verifier is the
+# repo's own scripts/deployment/verify-deploy-manifest.py — already-deployed
+# trusted code, never the incoming tree — run under the node venv (eth_account
+# lives there) with python3 fallback. warn annotates and continues; require
+# fails closed; off or an unset manifest path skips entirely.
+# ----------------------------------------------------------------------------
+verify_deploy_manifest() {
+    local commit="$1"
+    [ "$DEPLOY_MANIFEST_MODE" = "off" ] && return 0
+    [ -z "$DEPLOY_MANIFEST_PATH" ] && return 0
+    case "$DEPLOY_MANIFEST_MODE" in
+        warn|require) ;;
+        *)
+            warning "AITBC_DEPLOY_MANIFEST_MODE must be off|warn|require (got '$DEPLOY_MANIFEST_MODE') — treating as warn"
+            DEPLOY_MANIFEST_MODE=warn
+            ;;
+    esac
+
+    local verifier="$AITBC_ROOT/scripts/deployment/verify-deploy-manifest.py"
+    local py=""
+    [ -x "$VENV_DIR/bin/python" ] && py="$VENV_DIR/bin/python"
+    [ -z "$py" ] && py="python3"
+
+    local -a margs=(--commit "$commit" --host "$(hostname -s 2>/dev/null || hostname)")
+    [ -n "${AITBC_DEPLOY_MANIFEST_ARTIFACT:-}" ] && margs+=(--artifact "$AITBC_DEPLOY_MANIFEST_ARTIFACT")
+    [ -n "${AITBC_DEPLOY_MANIFEST_TARGET:-}" ] && margs+=(--target "$AITBC_DEPLOY_MANIFEST_TARGET")
+    [ -n "${AITBC_DEPLOY_MANIFEST_SIGNER:-}" ] && margs+=(--trusted-address "$AITBC_DEPLOY_MANIFEST_SIGNER")
+
+    local vrc=0
+    "$py" "$verifier" "$DEPLOY_MANIFEST_PATH" "${margs[@]}" || vrc=$?
+    if [ "$vrc" -eq 0 ]; then
+        success "deploy manifest verified for ${commit:0:12}"
+        return 0
+    fi
+    if [ "$DEPLOY_MANIFEST_MODE" = "require" ]; then
+        error "deploy manifest verification failed (rc=$vrc) — aborting update"
+        return 1
+    fi
+    warning "deploy manifest verification failed (rc=$vrc) — continuing (warn mode)"
+    return 0
+}
+
+# ----------------------------------------------------------------------------
 # Step 1: git pull (with stash safety)
 # ----------------------------------------------------------------------------
 do_git_pull() {
@@ -452,6 +520,18 @@ do_git_pull() {
     # warn (default) annotates unsigned/untrusted heads; require fails closed.
     if ! aitbc_git_verify_range "$AITBC_ROOT" "$prev_head" FETCH_HEAD "product update"; then
         error "incoming commits failed signature verification (AITBC_UPDATE_SIGVERIFY=require)"
+        if [ "${stashed:-}" = "true" ]; then
+            warning "Your stashed changes are preserved: git stash list"
+        fi
+        return 1
+    fi
+
+    # aitbc#4711: signed deploy-manifest gate — the manifest must attest
+    # this exact incoming commit before it is merged. warn annotates,
+    # require aborts; no manifest configured = previous behaviour.
+    local incoming_head
+    incoming_head=$(git rev-parse FETCH_HEAD)
+    if ! verify_deploy_manifest "$incoming_head"; then
         if [ "${stashed:-}" = "true" ]; then
             warning "Your stashed changes are preserved: git stash list"
         fi
