@@ -312,7 +312,28 @@ def get_bridge_transfer(request: Request, transfer_id: str) -> dict[str, Any]:
             raise HTTPException(status_code=503, detail="Cross-chain bridge not initialized")
         transfer = bridge.get_transfer(transfer_id)
         if not transfer:
-            raise HTTPException(status_code=404, detail=f"Transfer {transfer_id} not found")
+            # #4754: store-less follower — the shared ledger may still hold
+            # the row even though no local chain store does.
+            from ..cross_chain import bridge_ledger
+
+            row = bridge_ledger.fetch_transfer(transfer_id)
+            if row is None:
+                raise HTTPException(status_code=404, detail=f"Transfer {transfer_id} not found")
+            return {
+                "success": True,
+                "transfer_id": row.get("transfer_id"),
+                "status": row.get("status"),
+                "source_chain": row.get("source_chain"),
+                "target_chain": row.get("target_chain"),
+                "sender": row.get("sender"),
+                "recipient": row.get("recipient"),
+                "amount": row.get("amount"),
+                "asset": row.get("asset") or "native",
+                "source_tx_hash": row.get("source_tx_hash"),
+                "target_tx_hash": row.get("target_tx_hash"),
+                "lock_time": row.get("lock_time"),
+                "confirm_time": row.get("confirm_time"),
+            }
         return {
             "success": True,
             "transfer_id": transfer.transfer_id,

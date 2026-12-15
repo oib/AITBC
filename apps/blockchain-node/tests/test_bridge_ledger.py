@@ -18,7 +18,7 @@ from fastapi import HTTPException
 from sqlalchemy.pool import StaticPool
 from sqlmodel import Session, create_engine, select
 
-from aitbc_chain.base_models import CrossChainTransfer
+from aitbc_chain.base_models import CrossChainSwap, CrossChainTransfer
 from aitbc_chain.config import settings
 from aitbc_chain.cross_chain import bridge_ledger
 from aitbc_chain.cross_chain.bridge import CrossChainBridge
@@ -27,10 +27,13 @@ from aitbc_chain.models import Account
 from aitbc_chain.rpc.routers.bridge_ledger import (
     LedgerRegisterRequest,
     LedgerStatusRequest,
+    LedgerSwapRegisterRequest,
     ledger_pending_route,
     ledger_read_route,
     ledger_register_route,
     ledger_status_route,
+    ledger_swap_read_route,
+    ledger_swap_register_route,
 )
 
 
@@ -470,3 +473,146 @@ class TestFetchTransfer:
         monkeypatch.setattr(bridge_ledger, "_request", _fake_request)
         assert bridge_ledger.fetch_transfer("0xt1") is None
         assert calls == [("GET", "/rpc/bridge/ledger/0xt1")]
+
+
+def _swap_body(sid: str = "swap_abc", tid: str = "0xabc") -> LedgerSwapRegisterRequest:
+    return LedgerSwapRegisterRequest(
+        swap_id=sid,
+        transfer_id=tid,
+        chain_id="bc-2",
+        from_chain="bc-2",
+        to_chain="island-1",
+        from_token="AIT",
+        to_token="AIT",
+        amount="0.001",
+        amount_units=36_000,
+        expected_amount="0.001",
+        min_amount="0",
+        rate=1.0,
+        total_fees="0.000001",
+        slippage_tolerance=0.01,
+        user_address="0xUSER",
+        recipient="0xUSER",
+        status="pending",
+        created_at=datetime(2026, 12, 15, tzinfo=UTC),
+    )
+
+
+class TestLedgerSwapContract:
+    """#4754: swap quote rows ride the shared ledger so swap ids resolve on
+    store-less follower nodes — the local lookup's swap_id|transfer_id
+    semantics are mirrored."""
+
+    def test_swap_register_read_roundtrip(self, ledger_db):
+        result = ledger_swap_register_route(None, _swap_body())
+        assert result["created"] is True
+        assert result["swap"]["swap_id"] == "swap_abc"
+        assert result["swap"]["amount_units"] == 36_000
+
+        row = ledger_swap_read_route(None, "swap_abc")
+        assert row["swap"]["transfer_id"] == "0xabc"
+        assert row["swap"]["to_chain"] == "island-1"
+
+    def test_swap_register_is_idempotent(self, ledger_db):
+        first = ledger_swap_register_route(None, _swap_body())
+        assert first["created"] is True
+        again = ledger_swap_register_route(None, _swap_body())
+        assert again["created"] is False
+        assert again["swap"]["swap_id"] == "swap_abc"
+
+    def test_swap_read_matches_transfer_id(self, ledger_db):
+        (ledger_swap_register_route(None, _swap_body()))
+        row = ledger_swap_read_route(None, "0xabc")
+        assert row["swap"]["swap_id"] == "swap_abc"
+
+    def test_swap_read_unknown_404(self, ledger_db):
+        with pytest.raises(HTTPException) as exc:
+            ledger_swap_read_route(None, "swap_missing")
+        assert exc.value.status_code == 404
+
+
+class TestSwapLedgerClient:
+    """Client contract for swap register/fetch (#4754)."""
+
+    def _record(self) -> CrossChainSwap:
+        return CrossChainSwap(
+            swap_id="swap_abc",
+            transfer_id="0xabc",
+            chain_id="bc-2",
+            from_chain="bc-2",
+            to_chain="island-1",
+            from_token="AIT",
+            to_token="AIT",
+            amount="0.001",
+            amount_units=36_000,
+            expected_amount="0.001",
+            min_amount="0",
+            rate=1.0,
+            total_fees="0.000001",
+            slippage_tolerance=0.01,
+            user_address="0xUSER",
+            recipient="0xUSER",
+            status="pending",
+            created_at=datetime(2026, 12, 15, tzinfo=UTC),
+        )
+
+    def test_register_swap_posts_payload(self, monkeypatch):
+        calls = []
+
+        def _fake_request(method, path, **kwargs):
+            calls.append((method, path, kwargs))
+            return object()
+
+        monkeypatch.setattr(bridge_ledger, "_request", _fake_request)
+        assert bridge_ledger.register_swap(self._record()) is True
+        assert len(calls) == 1
+        method, path, kwargs = calls[0]
+        assert method == "POST"
+        assert path == "/rpc/bridge/ledger/swap/register"
+        payload = kwargs["json"]
+        assert payload["swap_id"] == "swap_abc"
+        assert payload["transfer_id"] == "0xabc"
+        assert payload["amount_units"] == 36_000
+        assert payload["created_at"] == "2026-12-15T00:00:00+00:00"
+
+    def test_register_swap_inert_when_unset(self, monkeypatch):
+        # Real _request short-circuits on an empty ledger URL before any
+        # HTTP client is built — the call returns False with no request.
+        monkeypatch.setattr(settings, "bridge_ledger_url", "")
+        assert bridge_ledger.register_swap(self._record()) is False
+
+    def test_fetch_swap_returns_row(self, monkeypatch):
+        row = {"swap_id": "swap_abc", "transfer_id": "0xabc", "status": "pending"}
+        calls = []
+
+        def _fake_request(method, path, **kwargs):
+            calls.append((method, path))
+            return httpx.Response(200, json={"swap": row})
+
+        monkeypatch.setattr(bridge_ledger, "_request", _fake_request)
+        assert bridge_ledger.fetch_swap("swap_abc") == row
+        assert calls == [("GET", "/rpc/bridge/ledger/swap/swap_abc")]
+
+        calls.clear()
+        bridge_ledger.fetch_swap("a/b")
+        assert calls == [("GET", "/rpc/bridge/ledger/swap/a%2Fb")]
+
+    @pytest.mark.parametrize(
+        "response",
+        [
+            httpx.Response(200, json={"swap": None}),
+            httpx.Response(200, json={"swap": "not-a-dict"}),
+            httpx.Response(200, json={"other": 1}),
+            httpx.Response(200, content=b"not-json"),
+        ],
+    )
+    def test_fetch_swap_bad_bodies_return_none(self, monkeypatch, response):
+        def _fake_request(method, path, **kwargs):
+            return response
+
+        monkeypatch.setattr(bridge_ledger, "_request", _fake_request)
+        assert bridge_ledger.fetch_swap("swap_abc") is None
+
+    def test_fetch_swap_outage_returns_none(self, monkeypatch):
+        monkeypatch.setattr(bridge_ledger, "_request", lambda *a, **k: None)
+        assert bridge_ledger.fetch_swap("swap_abc") is None

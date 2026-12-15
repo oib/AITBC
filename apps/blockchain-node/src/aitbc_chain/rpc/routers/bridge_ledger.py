@@ -85,6 +85,36 @@ class LedgerStatusRequest(BaseModel):
     confirm_time: datetime | None = None
 
 
+class LedgerSwapRegisterRequest(BaseModel):
+    """Swap quote upsert — the CrossChainSwap record fields (#4754).
+
+    The ledger copy carries quote metadata only; readers derive live status
+    from the linked ``cross_chain_transfer`` row, so ``status`` here is the
+    intake-time value and never the answer.
+    """
+
+    swap_id: str = Field(..., min_length=1)
+    transfer_id: str = Field(..., min_length=1)
+    chain_id: str = Field(..., min_length=1)
+    from_chain: str = Field(..., min_length=1)
+    to_chain: str = Field(..., min_length=1)
+    from_token: str = Field(..., min_length=1)
+    to_token: str = Field(..., min_length=1)
+    amount: str = "0"
+    amount_units: int = Field(default=0, ge=0)
+    expected_amount: str | None = None
+    min_amount: str | None = None
+    rate: float = 1.0
+    total_fees: str = "0"
+    slippage_tolerance: float = 0.01
+    user_address: str = Field(..., min_length=1)
+    recipient: str = Field(..., min_length=1)
+    status: str = Field(default="pending")
+    error: str | None = None
+    created_at: datetime | None = None
+    completed_at: datetime | None = None
+
+
 def _row(record: Any) -> dict[str, Any]:
     return {
         "transfer_id": record.transfer_id,
@@ -243,6 +273,31 @@ def ledger_status_route(request: Request, transfer_id: str, body: LedgerStatusRe
         raise HTTPException(status_code=503, detail="Ledger store unavailable") from e
 
 
+def _swap_row(record: Any) -> dict[str, Any]:
+    return {
+        "swap_id": record.swap_id,
+        "transfer_id": record.transfer_id,
+        "chain_id": record.chain_id,
+        "from_chain": record.from_chain,
+        "to_chain": record.to_chain,
+        "from_token": record.from_token,
+        "to_token": record.to_token,
+        "amount": record.amount,
+        "amount_units": record.amount_units,
+        "expected_amount": record.expected_amount,
+        "min_amount": record.min_amount,
+        "rate": record.rate,
+        "total_fees": record.total_fees,
+        "slippage_tolerance": record.slippage_tolerance,
+        "user_address": record.user_address,
+        "recipient": record.recipient,
+        "status": record.status,
+        "error": record.error,
+        "created_at": record.created_at.isoformat() if record.created_at else None,
+        "completed_at": record.completed_at.isoformat() if record.completed_at else None,
+    }
+
+
 @router.get("/{transfer_id}", summary="Read a single transfer row")
 @rate_limit(rate=120, per=60)
 def ledger_read_route(request: Request, transfer_id: str) -> dict[str, Any]:
@@ -260,4 +315,79 @@ def ledger_read_route(request: Request, transfer_id: str) -> dict[str, Any]:
         raise
     except Exception as e:
         _logger.exception("Ledger read failed for %s: %s", transfer_id, e)
+        raise HTTPException(status_code=503, detail="Ledger store unavailable") from e
+
+
+@router.post("/swap/register", summary="Register a swap quote row (idempotent upsert)")
+@rate_limit(rate=60, per=60)
+def ledger_swap_register_route(request: Request, body: LedgerSwapRegisterRequest) -> dict[str, Any]:
+    """Upsert the intake swap row keyed on ``swap_id`` (#4754).
+
+    Same write-through semantics as ``/register``: a re-register returns the
+    stored row unchanged — quote fields are immutable and live status is
+    always re-derived from the linked transfer, never from this row.
+    """
+    try:
+        from ...base_models import CrossChainSwap
+        from ...database import session_scope
+
+        with session_scope() as session:
+            record = session.get(CrossChainSwap, body.swap_id)
+            created = False
+            if record is None:
+                record = CrossChainSwap(
+                    swap_id=body.swap_id,
+                    transfer_id=body.transfer_id,
+                    chain_id=body.chain_id,
+                    from_chain=body.from_chain,
+                    to_chain=body.to_chain,
+                    from_token=body.from_token,
+                    to_token=body.to_token,
+                    amount=body.amount,
+                    amount_units=body.amount_units,
+                    expected_amount=body.expected_amount,
+                    min_amount=body.min_amount,
+                    rate=body.rate,
+                    total_fees=body.total_fees,
+                    slippage_tolerance=body.slippage_tolerance,
+                    user_address=body.user_address,
+                    recipient=body.recipient,
+                    status=body.status or "pending",
+                    error=body.error,
+                    created_at=body.created_at,
+                    completed_at=body.completed_at,
+                )
+                session.add(record)
+                session.commit()
+                session.refresh(record)
+                created = True
+            return {"swap": _swap_row(record), "created": created}
+    except HTTPException:
+        raise
+    except Exception as e:
+        _logger.exception("Ledger swap register failed for %s: %s", body.swap_id, e)
+        raise HTTPException(status_code=503, detail="Ledger store unavailable") from e
+
+
+@router.get("/swap/{swap_id}", summary="Read a single swap row")
+@rate_limit(rate=120, per=60)
+def ledger_swap_read_route(request: Request, swap_id: str) -> dict[str, Any]:
+    """Single-row read — matches ``swap_id`` OR ``transfer_id`` like the local lookup."""
+    try:
+        from sqlmodel import or_, select
+
+        from ...base_models import CrossChainSwap
+        from ...database import session_scope
+
+        with session_scope() as session:
+            record = session.exec(
+                select(CrossChainSwap).where(or_(CrossChainSwap.swap_id == swap_id, CrossChainSwap.transfer_id == swap_id))
+            ).first()
+        if record is None:
+            raise HTTPException(status_code=404, detail=f"Swap not found: {swap_id}")
+        return {"swap": _swap_row(record)}
+    except HTTPException:
+        raise
+    except Exception as e:
+        _logger.exception("Ledger swap read failed for %s: %s", swap_id, e)
         raise HTTPException(status_code=503, detail="Ledger store unavailable") from e

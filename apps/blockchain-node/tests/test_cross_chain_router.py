@@ -19,7 +19,7 @@ import pytest
 from eth_account import Account as EthAccount
 from eth_keys import keys
 from eth_utils import keccak
-from fastapi import FastAPI
+from fastapi import FastAPI, HTTPException
 from fastapi.testclient import TestClient
 from sqlalchemy.pool import StaticPool
 from sqlmodel import Session, create_engine, select
@@ -399,6 +399,167 @@ class TestLedgerBackedStatus:
         with Session(engine) as session:
             assert session.get(CrossChainSwap, swap_id).status == "pending"  # type: ignore[union-attr]
             assert session.get(CrossChainTransfer, transfer_id).status == "pending"  # type: ignore[union-attr]
+
+
+class TestStorelessLedgerFallback:
+    """#4754: a node holding no local swap/transfer row resolves status from
+    the shared ledger instead of 404ing — store-less followers see the same
+    answer as the intake node."""
+
+    @staticmethod
+    def _ledger_swap_row(swap_id: str = "swap_remote", transfer_id: str = "0xremote") -> dict[str, Any]:
+        return {
+            "swap_id": swap_id,
+            "transfer_id": transfer_id,
+            "chain_id": "chain-a",
+            "from_chain": "chain-a",
+            "to_chain": "chain-b",
+            "from_token": "AIT",
+            "to_token": "AIT",
+            "amount": "0.000027",
+            "amount_units": 1000,
+            "expected_amount": "0.000027",
+            "min_amount": "0",
+            "rate": 1.0,
+            "total_fees": "0.000000",
+            "slippage_tolerance": 0.01,
+            "user_address": "0xuser",
+            "recipient": "0xuser",
+            "status": "pending",
+            "error": None,
+            "created_at": "2026-12-15T10:00:00+00:00",
+            "completed_at": None,
+        }
+
+    @staticmethod
+    def _ledger_transfer_row(transfer_id: str = "0xremote", status: str = "completed") -> dict[str, Any]:
+        return {
+            "transfer_id": transfer_id,
+            "source_chain": "chain-a",
+            "target_chain": "chain-b",
+            "sender": "0xuser",
+            "recipient": "0xuser",
+            "amount": 1000,
+            "asset": "native",
+            "status": status,
+            "source_tx_hash": transfer_id,
+            "target_tx_hash": "b" * 64,
+            "lock_time": "2026-12-15T10:00:00+00:00",
+            "confirm_time": "2026-12-15T10:05:00+00:00",
+        }
+
+    def test_swap_detail_resolves_from_ledger_when_storeless(self, client: TestClient) -> None:
+        with (
+            patch("aitbc_chain.cross_chain.bridge_ledger.fetch_swap", return_value=self._ledger_swap_row()) as fs,
+            patch(
+                "aitbc_chain.cross_chain.bridge_ledger.fetch_transfer",
+                return_value=self._ledger_transfer_row(),
+            ) as ft,
+        ):
+            resp = client.get("/cross-chain/swap/swap_remote")
+        assert resp.status_code == 200
+        body = resp.json()
+        assert body["swap_id"] == "swap_remote"
+        assert body["status"] == "completed"
+        assert body["to_tx_hash"] == "b" * 64
+        assert body["actual_amount"] == "0.000027"
+        fs.assert_called_once_with("swap_remote")
+        ft.assert_called_once_with("0xremote")
+
+    def test_swap_detail_404_when_ledger_misses(self, client: TestClient) -> None:
+        with patch("aitbc_chain.cross_chain.bridge_ledger.fetch_swap", return_value=None):
+            resp = client.get("/cross-chain/swap/swap_remote")
+        assert resp.status_code == 404
+
+    def test_swap_detail_by_transfer_id_resolves(self, client: TestClient) -> None:
+        # The ledger swap read mirrors the local swap_id|transfer_id lookup.
+        with (
+            patch("aitbc_chain.cross_chain.bridge_ledger.fetch_swap", return_value=self._ledger_swap_row()),
+            patch(
+                "aitbc_chain.cross_chain.bridge_ledger.fetch_transfer",
+                return_value=self._ledger_transfer_row(status="pending"),
+            ),
+        ):
+            resp = client.get("/cross-chain/swap/0xremote")
+        assert resp.status_code == 200
+        body = resp.json()
+        assert body["swap_id"] == "swap_remote"
+        assert body["status"] == "pending"
+        assert body["actual_amount"] is None
+
+    def test_swap_detail_pending_transfer_stays_pending(self, client: TestClient) -> None:
+        """A non-terminal ledger transfer never upgrades the swap to completed."""
+        with (
+            patch("aitbc_chain.cross_chain.bridge_ledger.fetch_swap", return_value=self._ledger_swap_row()),
+            patch(
+                "aitbc_chain.cross_chain.bridge_ledger.fetch_transfer",
+                return_value=self._ledger_transfer_row(status="confirmed"),
+            ),
+        ):
+            resp = client.get("/cross-chain/swap/swap_remote")
+        assert resp.status_code == 200
+        assert resp.json()["status"] == "confirmed"
+
+    def test_bridge_detail_resolves_from_ledger_when_storeless(self, client: TestClient) -> None:
+        with patch(
+            "aitbc_chain.cross_chain.bridge_ledger.fetch_transfer",
+            return_value=self._ledger_transfer_row(),
+        ) as ft:
+            resp = client.get("/cross-chain/bridge/0xremote")
+        assert resp.status_code == 200
+        body = resp.json()
+        assert body["status"] == "completed"
+        assert body["target_tx_hash"] == "b" * 64
+        assert body["bridge_id"] == "0xremote"
+        assert body["recipient_address"] == "0xuser"
+        ft.assert_called_once_with("0xremote")
+
+    def test_bridge_detail_404_when_ledger_misses(self, client: TestClient) -> None:
+        with patch("aitbc_chain.cross_chain.bridge_ledger.fetch_transfer", return_value=None):
+            resp = client.get("/cross-chain/bridge/0xremote")
+        assert resp.status_code == 404
+
+    def test_bridge_transfer_route_resolves_from_ledger(self) -> None:
+        from aitbc_chain.rpc.bridge import get_bridge_transfer
+
+        with patch(
+            "aitbc_chain.cross_chain.bridge_ledger.fetch_transfer",
+            return_value=self._ledger_transfer_row(),
+        ):
+            body = get_bridge_transfer(None, "0xremote")
+        assert body["status"] == "completed"
+        assert body["transfer_id"] == "0xremote"
+        assert body["target_tx_hash"] == "b" * 64
+
+    def test_bridge_transfer_route_404_when_ledger_misses(self) -> None:
+        from aitbc_chain.rpc.bridge import get_bridge_transfer
+
+        with (
+            patch("aitbc_chain.cross_chain.bridge_ledger.fetch_transfer", return_value=None),
+            pytest.raises(HTTPException) as exc,
+        ):
+            get_bridge_transfer(None, "0xremote")
+        assert exc.value.status_code == 404
+
+    def test_swap_create_registers_quote_with_ledger(self, client: TestClient, engine, sender_account) -> None:
+        sender = sender_account.address.lower()
+        _fund(engine, "chain-a", sender, 10_000)
+        sign_data = _swap_sign_data(sender_account.address, sender, 1_000)
+        payload = dict(sign_data)
+        payload["signature"] = _sign_request(sender_account.key.hex(), sign_data)
+        calls = []
+        with (
+            patch("aitbc_chain.cross_chain.bridge_ledger.ledger_enabled", return_value=True),
+            patch(
+                "aitbc_chain.cross_chain.bridge_ledger.register_swap",
+                side_effect=lambda rec: calls.append(rec) or True,
+            ),
+        ):
+            resp = client.post("/swap", json=payload)
+        assert resp.status_code == 200, resp.text
+        assert len(calls) == 1
+        assert calls[0].swap_id == resp.json()["swap_id"]
+        assert calls[0].transfer_id == resp.json()["transfer_id"]
 
 
 class TestCrossChainBridgeEndpoint:

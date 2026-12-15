@@ -364,6 +364,90 @@ def _swap_status_payload(swap: CrossChainSwap, bridge: Any, *, read_ledger: bool
     }
 
 
+def _ledger_transfer_status_payload(row: dict[str, Any], bridge: Any) -> dict[str, Any]:
+    """Transfer status built purely from a shared-ledger row (#4754).
+
+    Used when this node holds no local ``cross_chain_transfer`` row — the
+    ledger is the only place the status exists. ``lock_block_height`` is
+    still probed against the local source-chain store and honestly reports
+    ``None`` when this node does not host it.
+    """
+    source_tx_hash = row.get("source_tx_hash")
+    lock_height = (
+        _lock_block_height(bridge, str(row.get("source_chain") or ""), source_tx_hash)
+        if isinstance(source_tx_hash, str) and source_tx_hash
+        else None
+    )
+    return {
+        "success": True,
+        "transfer_id": row.get("transfer_id"),
+        "status": row.get("status"),
+        "source_chain": row.get("source_chain"),
+        "target_chain": row.get("target_chain"),
+        "sender": row.get("sender"),
+        "recipient": row.get("recipient"),
+        "amount": row.get("amount"),
+        "asset": row.get("asset") or "native",
+        "source_tx_hash": source_tx_hash,
+        "target_tx_hash": row.get("target_tx_hash"),
+        "lock_time": row.get("lock_time"),
+        "confirm_time": row.get("confirm_time"),
+        "lock_block_height": lock_height,
+        "lock_sealed": lock_height is not None,
+    }
+
+
+def _ledger_swap_status_payload(swap_row: dict[str, Any], transfer_row: dict[str, Any] | None, bridge: Any) -> dict[str, Any]:
+    """Swap status from ledger rows — quote fields from the swap row, live
+    lifecycle state re-derived from the linked transfer row (#4754)."""
+    transfer_id = str(swap_row.get("transfer_id") or "")
+    status = str(swap_row.get("status") or "pending")
+    from_tx_hash = transfer_id
+    to_tx_hash = None
+    completed_at = swap_row.get("completed_at")
+    source_tx_hash = None
+    if transfer_row is not None:
+        status = str(transfer_row.get("status") or status)
+        source_tx_hash = transfer_row.get("source_tx_hash")
+        from_tx_hash = source_tx_hash or transfer_id
+        to_tx_hash = transfer_row.get("target_tx_hash")
+        if status in _TERMINAL_STATES:
+            completed_at = transfer_row.get("confirm_time") or completed_at
+    expected = swap_row.get("expected_amount")
+    lock_height = (
+        _lock_block_height(bridge, str(swap_row.get("from_chain") or ""), source_tx_hash)
+        if isinstance(source_tx_hash, str) and source_tx_hash
+        else None
+    )
+    return {
+        "success": True,
+        "swap_id": swap_row.get("swap_id"),
+        "transfer_id": transfer_id,
+        "from_chain": swap_row.get("from_chain"),
+        "to_chain": swap_row.get("to_chain"),
+        "from_token": swap_row.get("from_token"),
+        "to_token": swap_row.get("to_token"),
+        "amount": swap_row.get("amount"),
+        "amount_units": swap_row.get("amount_units"),
+        "expected_amount": expected,
+        "actual_amount": expected if status == "completed" else None,
+        "min_amount": swap_row.get("min_amount"),
+        "rate": swap_row.get("rate"),
+        "total_fees": swap_row.get("total_fees"),
+        "slippage_tolerance": swap_row.get("slippage_tolerance"),
+        "user_address": swap_row.get("user_address"),
+        "recipient": swap_row.get("recipient"),
+        "status": status,
+        "error": swap_row.get("error"),
+        "from_tx_hash": from_tx_hash,
+        "to_tx_hash": to_tx_hash,
+        "lock_block_height": lock_height,
+        "lock_sealed": lock_height is not None,
+        "created_at": swap_row.get("created_at"),
+        "completed_at": completed_at,
+    }
+
+
 @router.get("/cross-chain/rates", summary="Get cross-chain exchange rates")
 @rate_limit(rate=50, per=60)
 def get_cross_chain_rates(request: Request, from_chain: str | None = None, to_chain: str | None = None) -> dict[str, Any]:
@@ -457,30 +541,33 @@ def create_cross_chain_swap(request: Request, swap_data: dict[str, Any]) -> dict
     bridge = _get_bridge()
     fee_units = amount_units * getattr(bridge, "BRIDGE_FEE_BASIS_POINTS", 10) // 10000
     swap_id = f"swap_{uuid.uuid4().hex[:12]}"
+    swap_record: CrossChainSwap | None = None
     try:
         with bridge._session_for(str(from_chain)) as session:
-            session.add(
-                CrossChainSwap(
-                    swap_id=swap_id,
-                    transfer_id=transfer.transfer_id,
-                    chain_id=str(from_chain),
-                    from_chain=str(from_chain),
-                    to_chain=str(to_chain),
-                    from_token=str(from_token),
-                    to_token=str(to_token),
-                    amount=str(Decimal(amount_units) / Decimal(36_000_000)),
-                    amount_units=amount_units,
-                    expected_amount=str(Decimal(expected_units) / Decimal(36_000_000)),
-                    min_amount=str(Decimal(min_amount_units) / Decimal(36_000_000)),
-                    rate=rate,
-                    total_fees=str(Decimal(fee_units) / Decimal(36_000_000)),
-                    slippage_tolerance=slippage,
-                    user_address=cast(str, sender),
-                    recipient=cast(str, recipient),
-                    status="pending",
-                )
+            swap_record = CrossChainSwap(
+                swap_id=swap_id,
+                transfer_id=transfer.transfer_id,
+                chain_id=str(from_chain),
+                from_chain=str(from_chain),
+                to_chain=str(to_chain),
+                from_token=str(from_token),
+                to_token=str(to_token),
+                amount=str(Decimal(amount_units) / Decimal(36_000_000)),
+                amount_units=amount_units,
+                expected_amount=str(Decimal(expected_units) / Decimal(36_000_000)),
+                min_amount=str(Decimal(min_amount_units) / Decimal(36_000_000)),
+                rate=rate,
+                total_fees=str(Decimal(fee_units) / Decimal(36_000_000)),
+                slippage_tolerance=slippage,
+                user_address=cast(str, sender),
+                recipient=cast(str, recipient),
+                status="pending",
             )
+            session.add(swap_record)
             session.commit()
+            # commit() expires every attribute; reload while the session is
+            # still open so the detached record can feed register_swap().
+            session.refresh(swap_record)
     except Exception as e:
         # The lock already happened — never pretend it did not. The caller
         # still needs the transfer id to reconcile it. The caught exception
@@ -499,6 +586,15 @@ def create_cross_chain_swap(request: Request, swap_data: dict[str, Any]) -> dict
             detail="Swap locked on-chain but the swap record could not be stored; reconcile using the X-Transfer-Id header",
             headers={"X-Transfer-Id": transfer.transfer_id},
         ) from e
+
+    # #4754: write-through the swap quote to the shared ledger so the swap
+    # id resolves on nodes that never saw the intake — best-effort like the
+    # transfer register inside initiate_transfer.
+    if swap_record is not None and bridge_ledger.ledger_enabled():
+        try:
+            bridge_ledger.register_swap(swap_record)
+        except Exception:  # noqa: BLE001
+            _logger.exception("Swap ledger register failed for %s", swap_id)
 
     release_available, release_reason = bridge.release_availability(str(from_chain))
 
@@ -553,7 +649,15 @@ def get_cross_chain_swap(request: Request, swap_id: str) -> dict[str, Any]:
             swap = record
             break
     if swap is None:
-        raise HTTPException(status_code=404, detail=f"Swap not found: {swap_id}")
+        # #4754: the swap row is node-local service state — a store-less
+        # follower 404s here even though the shared ledger holds the quote.
+        # Resolve it (and the live status via the linked transfer) instead.
+        swap_row = bridge_ledger.fetch_swap(swap_id)
+        if swap_row is None:
+            raise HTTPException(status_code=404, detail=f"Swap not found: {swap_id}")
+        linked = swap_row.get("transfer_id")
+        transfer_row = bridge_ledger.fetch_transfer(linked) if isinstance(linked, str) and linked else None
+        return _ledger_swap_status_payload(swap_row, transfer_row, bridge)
     return _swap_status_payload(swap, bridge, read_ledger=True)
 
 
@@ -681,11 +785,18 @@ def get_cross_chain_bridge(request: Request, bridge_id: str) -> dict[str, Any]:
     """
     bridge = _get_bridge()
     transfer = _find_transfer(bridge, bridge_id)
-    if transfer is None:
-        raise HTTPException(status_code=404, detail=f"Bridge transfer not found: {bridge_id}")
-    payload = _transfer_status_payload(_with_ledger_completion(transfer), bridge)
-    payload["bridge_id"] = transfer.transfer_id
-    payload["recipient_address"] = transfer.recipient
+    if transfer is not None:
+        payload = _transfer_status_payload(_with_ledger_completion(transfer), bridge)
+        payload["bridge_id"] = transfer.transfer_id
+        payload["recipient_address"] = transfer.recipient
+    else:
+        # #4754: no local row — the shared ledger may still hold the status.
+        row = bridge_ledger.fetch_transfer(bridge_id)
+        if row is None:
+            raise HTTPException(status_code=404, detail=f"Bridge transfer not found: {bridge_id}")
+        payload = _ledger_transfer_status_payload(row, bridge)
+        payload["bridge_id"] = row.get("transfer_id") or bridge_id
+        payload["recipient_address"] = row.get("recipient")
     payload["created_at"] = payload.pop("lock_time")
     payload["completed_at"] = payload.pop("confirm_time")
     return payload

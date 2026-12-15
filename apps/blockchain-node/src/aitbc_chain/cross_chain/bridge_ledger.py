@@ -27,7 +27,7 @@ from ..config import settings
 from ..logger import get_logger
 
 if TYPE_CHECKING:
-    from ..models import CrossChainTransfer
+    from ..models import CrossChainSwap, CrossChainTransfer
 
 logger = get_logger(__name__)
 
@@ -108,6 +108,59 @@ def fetch_pending(target_chain: str) -> list[dict[str, Any]] | None:
         logger.warning("Bridge ledger pending response missing 'transfers' list")
         return None
     return [r for r in rows if isinstance(r, dict)]
+
+
+def register_swap(record: CrossChainSwap) -> bool:
+    """Idempotent upsert of a swap quote row into the shared ledger.
+
+    Swap rows are node-local service state like transfers — without this
+    write-through a ``swap_<id>`` resolves only on the intake node and 404s
+    everywhere else (#4754). The ledger copy carries the quote fields; live
+    status is always re-derived from the linked transfer row, so nothing
+    here ever claims a terminal state the bridge did not reach.
+    """
+    payload = {
+        "swap_id": record.swap_id,
+        "transfer_id": record.transfer_id,
+        "chain_id": record.chain_id,
+        "from_chain": record.from_chain,
+        "to_chain": record.to_chain,
+        "from_token": record.from_token,
+        "to_token": record.to_token,
+        "amount": record.amount,
+        "amount_units": record.amount_units,
+        "expected_amount": record.expected_amount,
+        "min_amount": record.min_amount,
+        "rate": record.rate,
+        "total_fees": record.total_fees,
+        "slippage_tolerance": record.slippage_tolerance,
+        "user_address": record.user_address,
+        "recipient": record.recipient,
+        "status": record.status,
+        "error": record.error,
+        "created_at": record.created_at.isoformat() if record.created_at else None,
+        "completed_at": record.completed_at.isoformat() if record.completed_at else None,
+    }
+    return _request("POST", "/rpc/bridge/ledger/swap/register", json=payload) is not None
+
+
+def fetch_swap(swap_id: str) -> dict[str, Any] | None:
+    """Read one swap row from the shared ledger, if configured and reachable.
+
+    Mirrors the local swap lookup: ``swap_id`` matches the primary key OR
+    ``transfer_id``, so a caller holding only the transfer id still resolves
+    the swap quote.
+    """
+    response = _request("GET", f"/rpc/bridge/ledger/swap/{quote(swap_id, safe='')}")
+    if response is None:
+        return None
+    try:
+        data = response.json()
+    except ValueError:
+        logger.warning("Bridge ledger swap response unreadable")
+        return None
+    row = data.get("swap") if isinstance(data, dict) else None
+    return row if isinstance(row, dict) else None
 
 
 def fetch_transfer(transfer_id: str) -> dict[str, Any] | None:
