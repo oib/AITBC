@@ -83,6 +83,19 @@ def _config_key_denied(name: str) -> bool:
     return _field_name_denied(name, deny_conn_strings=False)
 
 
+_REDACTED = "***REDACTED***"
+
+
+def _secret_config_key(name: str) -> bool:
+    """Secret-class config key names for export/import redaction (#4729).
+
+    Same shared rules as ``config get``/``system env-set`` — api_key,
+    wallet_api_key, *_private_key, credential-shaped names — minus the
+    connection-string class so documented ``*_url`` values stay visible.
+    """
+    return _config_key_denied(str(name))
+
+
 # Success messages for the keys that already had one; every other accepted
 # key gets the generic ``{key} set to: {value}`` line.
 _SET_MESSAGES = {
@@ -120,7 +133,7 @@ def show(ctx):
     config_dict = {
         "coordinator_api_url": config.coordinator_api_url,
         "agent_coordinator_url": config.agent_coordinator_url,
-        "api_key": "***REDACTED***" if config.api_key else None,
+        "api_key": _REDACTED if config.api_key else None,
         "timeout": getattr(config, "timeout", 30),
         "config_file": getattr(config, "config_file", None),
     }
@@ -359,9 +372,13 @@ def export(ctx, output_format: str, global_config: bool):
     with open(config_file) as f:
         config_data = yaml.safe_load(f) or {}
 
-    # Redact sensitive data
-    if "api_key" in config_data:
-        config_data["api_key"] = "***REDACTED***"
+    # Redact secret-class keys via the shared deny list — api_key alone let
+    # wallet_api_key and friends print in clear (#4729). Connection-string
+    # names (*_url) stay visible, same as `config get`.
+    if isinstance(config_data, dict):
+        for key in config_data:
+            if _secret_config_key(key):
+                config_data[key] = _REDACTED
 
     if output_format == "json":
         click.echo(json.dumps(config_data, indent=2))
@@ -401,6 +418,16 @@ def import_config(ctx, file_path: str, merge: bool, global_config: bool):
     except (OSError, ValueError, yaml.YAMLError) as e:
         error(f"Failed to parse file: {e}")
         ctx.exit(1)
+
+    # An export writes the redaction placeholder for secret-class keys;
+    # importing it back would silently overwrite real credentials with the
+    # literal string — skip placeholders instead (#4729).
+    if isinstance(import_data, dict):
+        skipped = sorted(k for k, v in import_data.items() if isinstance(v, str) and v == _REDACTED)
+        for key in skipped:
+            import_data.pop(key)
+        if skipped:
+            warning(f"Skipped redacted placeholder(s): {', '.join(skipped)}")
 
     # Determine target config file
     config_file = _global_config_path(create=True) if global_config else _local_config_path()
@@ -494,8 +521,8 @@ def environments(ctx):
     for var in env_vars:
         value = os.getenv(var)
         if value:
-            if "API_KEY" in var:
-                value = "***REDACTED***"
+            if _secret_config_key(var):
+                value = _REDACTED
             env_data[var] = value
 
     output(
