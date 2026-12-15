@@ -2,12 +2,12 @@
 
 # MCP tool inventory
 
-**818 tools** across 142 modules.
+**819 tools** across 142 modules.
 
 | Kind | Tools |
 |---|---|
 | cli | 136 |
-| generated | 558 |
+| generated | 559 |
 | other | 8 |
 | rpc | 116 |
 
@@ -23,7 +23,7 @@
 | mcp-server/aitbc_mcp_cli_tools_generated_agent_staking.py | 8 |
 | mcp-server/aitbc_mcp_cli_tools_generated_agent_task.py | 5 |
 | mcp-server/aitbc_mcp_cli_tools_generated_agent_wallet.py | 3 |
-| mcp-server/aitbc_mcp_cli_tools_generated_ai.py | 11 |
+| mcp-server/aitbc_mcp_cli_tools_generated_ai.py | 12 |
 | mcp-server/aitbc_mcp_cli_tools_generated_analytics.py | 4 |
 | mcp-server/aitbc_mcp_cli_tools_generated_auth.py | 3 |
 | mcp-server/aitbc_mcp_cli_tools_generated_blockchain.py | 18 |
@@ -330,6 +330,7 @@
 | `aitbc_ai_pay` | mcp-server/aitbc_mcp_cli_tools_generated_ai.py | generated | `aitbc ai pay` |
 | `aitbc_ai_refund` | mcp-server/aitbc_mcp_cli_tools_generated_ai.py | generated | `aitbc ai refund` |
 | `aitbc_ai_refund_sweep` | mcp-server/aitbc_mcp_cli_tools_generated_ai.py | generated | `aitbc ai refund-sweep` |
+| `aitbc_ai_reject` | mcp-server/aitbc_mcp_cli_tools_generated_ai.py | generated | `aitbc ai reject` |
 | `aitbc_ai_results` | mcp-server/aitbc_mcp_cli_tools_generated_ai.py | generated | `aitbc ai results` |
 | `aitbc_ai_service_test` | mcp-server/aitbc_mcp_cli_tools_generated_ai.py | generated | `aitbc ai service test` |
 | `aitbc_ai_stats` | mcp-server/aitbc_mcp_cli_tools_generated_ai.py | generated | `aitbc ai stats` |

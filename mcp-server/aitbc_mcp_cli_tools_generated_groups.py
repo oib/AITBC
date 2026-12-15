@@ -319,6 +319,7 @@ GENERATED_DESTRUCTIVE_AITBC_PATHS = frozenset(
         "ai pay",
         "ai refund",
         "ai refund-sweep",
+        "ai reject",
         "ai service test",
         "ai submit",
         "analytics optimize",

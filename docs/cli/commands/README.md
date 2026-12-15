@@ -89,6 +89,7 @@ Regenerate with `scripts/docs/gen_cli_command_docs.py`.
 - [`aitbc ai pay`](ai-pay.md) — Create an escrow payment for an existing AI job.
 - [`aitbc ai refund`](ai-refund.md) — Refund an escrowed payment for a failed or cancelled AI job.
 - [`aitbc ai refund-sweep`](ai-refund-sweep.md) — Refund all client-owned AI jobs stuck in an incomplete state.
+- [`aitbc ai reject`](ai-reject.md) — Reject a delivered AI job result and open a dispute on its payment.
 - [`aitbc ai results`](ai-results.md) — Show the results of a completed AI job by job ID.
 - [`aitbc ai service list`](ai-service-list.md) — List available AI services registered with the coordinator.
 - [`aitbc ai service service-status`](ai-service-service-status.md) — Show the status of a named AI service.

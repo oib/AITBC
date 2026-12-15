@@ -20,7 +20,7 @@ aitbc --help
 | `agent-msg` | Agent messaging commands (ping, send, receive, peers, request-coins). | `peers`, `ping`, `receive`, `request-coins`, `send` |
 | `agent-task` | Paid agent-to-agent task delegation (negotiation + escrow). | `attest`, `hire`, `result`, `resume`, `status` |
 | `agent-wallet` | Agent-owned wallet, staking, and rebalancing commands. | `balance`, `rebalance`, `stake` |
-| `ai` | AI job submission and inspection | `accept`, `cancel`, `distribution-stats`, `jobs`, `pay`, `refund`, `refund-sweep`, `results`, `service`, `stats`, `status`, `submit` |
+| `ai` | AI job submission and inspection | `accept`, `cancel`, `distribution-stats`, `jobs`, `pay`, `refund`, `refund-sweep`, `reject`, `results`, `service`, `stats`, `status`, `submit` |
 | `analytics` | Chain analytics and monitoring commands | `alerts`, `dashboard`, `monitor`, `optimize`, `predict`, `summary` |
 | `blockchain` | Multi-chain management commands | `add`, `backup`, `block`, `consensus`, `create`, `delete`, `height`, `info`, `instances`, `list`, `migrate`, `monitor`, `remove`, `restore`, `start`, `status`, `stop`, `sync-status` |
 | `bond` | Provider performance bond lifecycle commands. | `appeal`, `challenge`, `create`, `lock`, `lock-onchain`, `release`, `resolve-appeal`, `slash`, `status`, `suspend`, `top-up` |

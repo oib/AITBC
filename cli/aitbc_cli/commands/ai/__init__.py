@@ -457,7 +457,7 @@ from ._group import ai
 # unchanged; names are re-bound to the click Command objects they decorate.
 from .submit import submit
 from .pay import pay
-from .jobs import accept, jobs, status
+from .jobs import accept, jobs, reject, status
 from .refunds import refund, refund_sweep
 from .service import service
 from .results import cancel, results
