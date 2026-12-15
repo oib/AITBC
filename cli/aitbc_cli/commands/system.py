@@ -955,9 +955,6 @@ _FIELD_DENY_TOKENS = frozenset(
         "privkey",
         "seedphrase",
         "salt",
-        # AUDIT-EDGE-MCP-SHOW-SECRETS (#2880): JWTs are bearer credentials —
-        # AITBC_JWT-style names carry tokens, not config.
-        "jwt",
     }
 )
 # A separator-less name still ends in a deny word: "pgpassword" ends in
@@ -1051,6 +1048,12 @@ def _field_name_denied(name: str, *, deny_conn_strings: bool = True) -> bool:
         or normalized in _FIELD_DENY_NORMALIZED
         or (deny_conn_strings and lowered.endswith(_FIELD_DENY_TAIL))
         or _deny_token_hit(tokens, deny_conn_strings)
+        # AUDIT-EDGE-MCP-SHOW-SECRETS (#2880): a *terminal* jwt token names the
+        # bearer credential itself (AITBC_JWT, EDGE_JWT, bare JWT). Leading
+        # positions are config, not secrets — JWT_ALGORITHM/JWT_NO_EXPIRATION
+        # are fleet env names — and JWT_<denyword> forms still refuse via the
+        # word's own token (JWT_SECRET via "secret", etc.).
+        or (bool(tokens) and tokens[-1] == "jwt")
         or (normalized.endswith("key") and normalized[:-3] in _FIELD_DENY_KEY_PREFIXES)
         or (len(tokens) == 1 and normalized.endswith(_FIELD_DENY_SUFFIXES))
     )

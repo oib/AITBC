@@ -14,7 +14,7 @@ from typing import Any
 import click
 
 from ...config import get_config
-from ...utils import error, output
+from ...utils import OUTPUT_FORMAT_OPTION, error, output, resolve_output_format
 from ...utils.http_client import AITBCHTTPClient, http_error_detail, http_response_status
 
 from ._group import market
@@ -72,8 +72,9 @@ def _chain_payment_view(job_id: str, row: dict[str, Any]) -> dict[str, Any]:
 )
 @click.option("--job-id", "job_id", default=None, help="Coordinator or market-native (sw_job_*) job ID")
 @click.option("--payment-id", "payment_id", default=None, help="Payment record ID")
+@OUTPUT_FORMAT_OPTION
 @click.pass_context
-def payment(ctx, job_id: str | None, payment_id: str | None):
+def payment(ctx, job_id: str | None, payment_id: str | None, output_format: str):
     """Show the payment record for a job or payment ID.
 
     Read-only view of the coordinator's ``job_payments`` ledger. The API
@@ -85,6 +86,7 @@ def payment(ctx, job_id: str | None, payment_id: str | None):
     """
     if bool(job_id) == bool(payment_id):
         raise click.ClickException("Pass exactly one of --job-id or --payment-id")
+    output_format = resolve_output_format(ctx, output_format)
     auth_kwargs = _client_auth_kwargs(ctx)
     if not auth_kwargs:
         error("No client token — run `aitbc auth login --wallet <name>` first (admin or the job's client).")
@@ -109,7 +111,7 @@ def payment(ctx, job_id: str | None, payment_id: str | None):
             if row:
                 output(
                     _chain_payment_view(job_id, row),
-                    ctx.obj.get("output_format", "table"),
+                    output_format,
                     title=f"Payment: {job_id}",
                 )
                 return
@@ -129,4 +131,4 @@ def payment(ctx, job_id: str | None, payment_id: str | None):
         raise click.Abort() from exc
     finally:
         client.close()
-    output(result, ctx.obj.get("output_format", "table"), title=f"Payment: {job_id or payment_id}")
+    output(result, output_format, title=f"Payment: {job_id or payment_id}")

@@ -75,7 +75,7 @@ aitbc ai submit --wallet my-wallet --prompt "Hello world" --payment 10
 aitbc ai jobs
 aitbc ai status --job-id <job-id>
 aitbc ai results --job-id <job-id>
-aitbc ai cancel --job-id <job-id> --wallet my-wallet
+aitbc ai cancel --job-id <job-id>
 ```
 
 ## Market / GPU

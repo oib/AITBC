@@ -460,36 +460,61 @@ GUARD = {
 }
 
 
+def _next_exits_nonzero(stmts, i):
+    """True when the statement after ``stmts[i]`` exits non-zero — a ``raise``
+    or an ``abort()`` call — so an ``error()`` ending a nested block is
+    reported-then-aborted, not swallowed."""
+    if i + 1 >= len(stmts):
+        return False
+    nxt = stmts[i + 1]
+    if isinstance(nxt, ast.Raise):
+        return True
+    return isinstance(nxt, ast.Expr) and isinstance(nxt.value, ast.Call) and getattr(nxt.value.func, "id", "") == "abort"
+
+
 def _error_calls_followed_by_return(tree, allow_funcs=()):
     """Lines where ``error(...)`` is the last statement of a block or is
     immediately followed by a bare ``return`` — the swallowed-error shape.
     ``allow_funcs`` names functions whose error+return is intentional: the
     caller converts the sentinel into a non-zero exit, so the error is
-    reported, not swallowed."""
+    reported, not swallowed.
+
+    ``tail_raises`` tracks whether the statement list's tail escapes non-zero:
+    an ``error()`` last in a branch is fine when the parent statement list
+    continues with ``raise``/``abort()`` — the #4694 refusal-vs-outage split
+    prints ``error()`` per branch then ``raise click.Abort()``, which exits 1.
+    Loop bodies never inherit it (each iteration continues), and ``finally``
+    runs on every path including ``return``/``raise``, so its tail is the
+    pending completion, not the statement after the ``try``."""
     bad = []
 
-    def visit(stmts, func=""):
+    def visit(stmts, func="", tail_raises=False):
         for i, st in enumerate(stmts):
             if isinstance(st, (ast.FunctionDef, ast.AsyncFunctionDef)):
                 visit(st.body, st.name)
                 continue
+            last = i + 1 == len(stmts)
+            escapes = tail_raises if last else _next_exits_nonzero(stmts, i)
             if (
                 isinstance(st, ast.Expr)
                 and isinstance(st.value, ast.Call)
                 and getattr(st.value.func, "id", "") == "error"
                 and func not in allow_funcs
-                and (i + 1 == len(stmts) or isinstance(stmts[i + 1], ast.Return))
+                and ((not last and isinstance(stmts[i + 1], ast.Return)) or (last and not escapes))
             ):
                 bad.append(st.lineno)
-            for child in ast.iter_child_nodes(st):
-                if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef)):
-                    visit(child.body, child.name)
-                    continue
-                for attr in ("body", "orelse", "finalbody"):
-                    if isinstance(getattr(child, attr, None), list):
-                        visit(getattr(child, attr), func)
-                for h in getattr(child, "handlers", []):
-                    visit(h.body, func)
+            for attr in ("body", "orelse"):
+                sub = getattr(st, attr, None)
+                if isinstance(sub, list):
+                    tail = escapes and not (isinstance(st, (ast.For, ast.AsyncFor, ast.While)) and attr == "body")
+                    visit(sub, func, tail)
+            finalbody = getattr(st, "finalbody", None)
+            if isinstance(finalbody, list):
+                visit(finalbody, func, False)
+            for h in getattr(st, "handlers", []):
+                visit(h.body, func, escapes)
+            for case in getattr(st, "cases", []):
+                visit(case.body, func, escapes)
 
     visit(tree.body)
     return bad
@@ -502,7 +527,7 @@ def _error_calls_followed_by_return(tree, allow_funcs=()):
 _ALLOW_ERROR_RETURN = {
     "eth.py": {"_wallet_report"},
     "genesis.py": {"_verify_genesis_config"},
-    "transactions.py": {"_validate_send_amount", "_resolve_sender_keystore", "_process_batch_entry"},
+    "transactions.py": {"_validate_send_amount", "_resolve_sender_keystore", "_process_batch_entry", "_check_explorer_status"},
 }
 
 
@@ -517,10 +542,21 @@ def test_converted_messages_use_abort():
     for fname, needles in GUARD.items():
         tree = ast.parse((COMMANDS_DIR / fname).read_text())
         abort_args = []
+        helper_returns = {}
         for n in ast.walk(tree):
+            if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                helper_returns[n.name] = " ".join(
+                    ast.dump(r.value) for r in ast.walk(n) if isinstance(r, ast.Return) and r.value is not None
+                )
             if isinstance(n, ast.Call) and getattr(n.func, "id", "") == "abort" and len(n.args) > 1:
                 abort_args.append(ast.dump(n.args[1]))
         joined = " ".join(abort_args)
+        # Message-builder helpers called from abort() args carry the text too —
+        # explorer routes every failure through ``_explorer_failure(e)`` (#4694).
+        for arg in abort_args:
+            for name, rets in helper_returns.items():
+                if f"id='{name}'" in arg:
+                    joined += " " + rets
         for needle in needles:
             assert needle in joined, f"{fname}: '{needle}' not inside an abort() call"
 

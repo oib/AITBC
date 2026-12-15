@@ -16,7 +16,7 @@ from aitbc.utils.units import units_to_ait
 
 from ...utils.wallet_secret import wallet_password_options
 from ...config import _resolve_market_api_key, get_config
-from ...utils import error, info, output, success, warning
+from ...utils import OUTPUT_FORMAT_OPTION, error, info, output, resolve_output_format, success, warning
 from ...utils.http_client import AITBCHTTPClient, auth_client_kwargs, get_logger, http_error_detail, http_response_status
 from ...utils.job_id import job_kind
 from ...utils.error_handling import CLIError, abort
@@ -1077,9 +1077,11 @@ def escrow_refund(ctx, job_id: str, reason: str):
   aitbc market escrow status --job-id job-123 --output json""",
 )
 @click.option("--job-id", "job_id", required=True, help="Coordinator job ID.")
+@OUTPUT_FORMAT_OPTION
 @click.pass_context
-def escrow_status(ctx, job_id: str):
+def escrow_status(ctx, job_id: str, output_format: str):
     """Check the on-chain escrow state for a job."""
+    output_format = resolve_output_format(ctx, output_format)
     try:
         config = get_config()
         rpc_url = _get_blockchain_rpc_url(config)
@@ -1102,7 +1104,7 @@ def escrow_status(ctx, job_id: str):
                 detail = http_error_detail(exc) or str(exc)
                 failures.append(f"{base}: HTTP {status} {detail}" if status is not None else f"{base}: {exc}")
         if result:
-            output(result, ctx.obj.get("output_format", "table"), title=f"Escrow: {job_id} ({job_kind(job_id)})")
+            output(result, output_format, title=f"Escrow: {job_id} ({job_kind(job_id)})")
         elif failures:
             # Surface the actual failure — the old code folded every error into
             # "No escrow found", so a missing RPC API key (403) read exactly

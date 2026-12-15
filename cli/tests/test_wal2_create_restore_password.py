@@ -106,8 +106,10 @@ class TestNewPasswordSources:
             resolve_new_wallet_password("w", password="", interactive_ok=False)
 
     def test_empty_password_env_refused(self, monkeypatch):
+        # Set-but-empty is treated as unset (#2570), not as the password —
+        # resolution falls through to the no-source refusal.
         monkeypatch.setenv(ENV_PASSWORD, "")
-        with pytest.raises(CLIError, match="empty wallet password"):
+        with pytest.raises(CLIError, match="No wallet password available"):
             resolve_new_wallet_password("w", interactive_ok=False)
 
     def test_two_flag_sources_fail(self, tmp_path):

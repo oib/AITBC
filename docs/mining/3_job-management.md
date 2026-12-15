@@ -62,7 +62,7 @@ aitbc ai results --job-id <JOB_ID>
 ### Cancel a Job
 
 ```bash
-aitbc ai cancel --job-id <JOB_ID> --wallet my-miner-wallet
+aitbc ai cancel --job-id <JOB_ID>
 ```
 
 ### Refund an Escrowed Payment
