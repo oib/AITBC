@@ -1,10 +1,10 @@
 # AITBC Agent Scenarios
 
-**Levels**: Beginner (01–20), Intermediate (21–36), Advanced/operator (40–89)
+**Levels**: Beginner (01–20), Intermediate (21–36), Advanced/operator (40–96)
 **Prerequisites**: AITBC CLI (`aitbc`) installed and on `$PATH`
 **Estimated Time**: 10–30 minutes per scenario
-**Last Updated**: 2026-12-05
-**Version**: 1.9
+**Last Updated**: 2026-12-15
+**Version**: 1.10
 
 ## Navigation Path
 
@@ -16,7 +16,7 @@ breadcrumb: Home > Scenarios > Overview
 
 ## What's in this directory
 
-79 live numbered plays plus this index, [PLAYER.md](./PLAYER.md) and [_TEMPLATE.md](./_TEMPLATE.md) — **82 markdown files** in `docs/scenarios/`. Each documents **the AITBC software as it actually runs** on the public island (`<hub-node>` ↔ shop `<node2>`). Plays are driven by the real `aitbc` CLI. Python SDK examples are optional extras. Curl, `journalctl`, and `pytest` appear only as **validation** after a CLI step.
+85 live numbered plays plus this index, [PLAYER.md](./PLAYER.md) and [_TEMPLATE.md](./_TEMPLATE.md) — **88 markdown files** in `docs/scenarios/`. Each documents **the AITBC software as it actually runs** on the public island (`<hub-node>` ↔ shop `<node2>`). Plays are driven by the real `aitbc` CLI. Python SDK examples are optional extras. Curl, `journalctl`, and `pytest` appear only as **validation** after a CLI step.
 
 The closed economic loop these plays sit on (tokens → job → GPU → escrow → reputation) is documented in [DESIGN_CYCLE.md](../DESIGN_CYCLE.md). Features that are CLI shells or roadmap items are **not** given scenarios until they join that loop.
 
@@ -83,7 +83,7 @@ These are operator hardening plays (21–35). The A/B task ids in each play are 
 
 ## How to Use These Scenarios
 
-1. **Install the AITBC CLI** — `aitbc` on `$PATH` (entry point: `aitbc_cli.core.main:main`). Version on the live nodes is `0.25.9`.
+1. **Install the AITBC CLI** — `aitbc` on `$PATH` (entry point: `aitbc_cli.core.main:main`). Version on the live nodes is `2026.0.0`.
 2. **Prefer CLI over HTTP.** If a step cannot be done with `aitbc`, that is a CLI gap: fix the CLI, then keep the scenario in sync.
 3. **Know which node you are on.** Hub services (coordinator 8203, exchange 8106, agent-coordinator 8107) often bind `127.0.0.1`. Shop/customer CLIs reach them through nginx (`https://hub.example.net/…`) or an SSH tunnel, not raw LAN ports. See scenario 34.
 4. **Run a node** — blockchain RPC `8202`, coordinator `8203`, wallet `8108`. Authoritative ports: [Service Ports Reference](../reference/SERVICE_PORTS.md).
@@ -154,8 +154,8 @@ Live validation of the product path (paid job + `ESCROW_RELEASE` + shop offer) i
 
 ---
 
-*Last updated: 2026-12-03 (S58 economics live-vs-simulated correction)*
-*Version: 1.9*
+*Last updated: 2026-12-15 (post-audit index reconciliation — counts, version, coverage table)*
+*Version: 1.10*
 
 ### Advanced Scenarios (Product-Feature End-to-End)
 
@@ -243,27 +243,34 @@ The **sealed on bc-2** column is the running 32-type ledger — append as seals 
 | `STAKE_LOCK` / `STAKE_RELEASE` | `aitbc stake` / `aitbc unstake` (wallet-signed) → revived staking RPC; coordinator-api `/stake` lifecycle (operator `payload.auth`) | 01 steps 26–27, 17, **87**; 83 — client-side wallet-gate refusals; gated live at v17+ (`STATE_TRANSITION_V17_HEIGHT`, 410 while unarmed); **blocked** — consensus `/v1/staking/*` path unsealable at v17 (single-node committed-row defect, Refs #649, pending v18 — [card-6](../decisions/README.md), [v14-aux-root-nondeterminism](../design/v14-aux-root-nondeterminism.md)); agent-staking `/v1/agent-staking/*` path (scenario 87) remains exercisable | LOCK 8912 `0x4a18e3f3` (agent-staking lane, ×25 through 12347); RELEASE 10356 (×9 through 12691 — unbond→complete lifecycle incl. stress-3) |
 | `BOND_LOCK` / `BOND_RELEASE` / `BOND_SLASH` | `aitbc bond` | 48 | LOCK 9816 (+9822); RELEASE 9820; SLASH 9825 (+12856 — bonded-job failure path) |
 | `BOUNTY_LOCK` / `BOUNTY_PAYOUT` / `BOUNTY_REFUND` | protocol escrow via revived bounty surface — coordinator-api `/bounties` lifecycle signs operator `payload.auth` server-side | **86** — deploy→submit→verify (`PAYOUT`) + deploy→expire (`REFUND`), gated live at v17+; `PAYOUT`/`REFUND` were unsealable unsigned under v9–v16 | LOCK 8904 `0x49dc1b37` (+8908 `0xa3a804f3`); PAYOUT 8908 `0x693ef99a`; REFUND 8912 `0xf8c98983` |
-| `BRIDGE_LOCK` / `BRIDGE_WITHDRAW` | `aitbc wallet bridge`, `aitbc bridge` | 20, 59, 76; **88** — first live bc-2 → bc-2-island-1 lock at both finality tiers (pending the island deploy — [card-1](../decisions/README.md), [card-11](../decisions/README.md)) | LOCK 8932 `0xfb2bb32c…` + 9004 `0x1dc9a5d8…`; WITHDRAW 8723 `0x74301648…a3656` |
-| `BRIDGE_RELEASE` / `BRIDGE_REFUND` | bridge monitor (authority-issued credits) | 59 end-to-end; **88** — the live `BRIDGE_RELEASE` exercise reserved per V-1 (pending the island deploy) — governing runbook: bridge-release-exercise (`aitbc-ops:docs/ops/bridge-release-exercise.md`) | RELEASE island @156 `b13a6cdc…` + @198 `0aca483b…` **and bc-2 @9349 ×2** (reverse direction — island locks @532/@558, recipient `0x08aB…` → 1,115,390) — sealed on both chains; REFUND 9116 (lock @9111 `pending`→`refunded`, +5000 net of 5 fee) |
+| `BRIDGE_LOCK` / `BRIDGE_WITHDRAW` | `aitbc wallet bridge`, `aitbc bridge` | 20, 59, 76; **88** — first live bc-2 → bc-2-island-1 lock at both finality tiers, exercised (island deploy landed; decision cards [card-1](../decisions/README.md), [card-11](../decisions/README.md)) | LOCK 8932 `0xfb2bb32c…` + 9004 `0x1dc9a5d8…`; WITHDRAW 8723 `0x74301648…a3656` |
+| `BRIDGE_RELEASE` / `BRIDGE_REFUND` | bridge monitor (authority-issued credits) | 59 end-to-end; **88** — the live `BRIDGE_RELEASE` exercise per V-1, exercised (island-side RELEASE sealed @156/@198) — governing runbook: bridge-release-exercise (`aitbc-ops:docs/ops/bridge-release-exercise.md`) | RELEASE island @156 `b13a6cdc…` + @198 `0aca483b…` **and bc-2 @9349 ×2** (reverse direction — island locks @532/@558, recipient `0x08aB…` → 1,115,390) — sealed on both chains; REFUND 9116 (lock @9111 `pending`→`refunded`, +5000 net of 5 fee) |
 | `GOVERNANCE_PROPOSE` / `GOVERNANCE_VOTE` / `GOVERNANCE_EXECUTE` | `aitbc governance` (client-signed, relayed) | 17 | PROPOSE 8708 `0xee997ce3…282c`; VOTE 8716 `0xdfe148c9…dcd6`; EXECUTE 9278 (executor `0xD9CC189c`, `governance_sweep_marker=bc-2-live-exercise` applied — #issuecomment-5226; [card-5](../decisions/README.md)) |
 | `LIQUIDITY_DEPOSIT` / `LIQUIDITY_WITHDRAW` / `LIQUIDITY_CLAIM` | `aitbc wallet liquidity-stake` / `liquidity-unstake` / `liquidity-claim` | 01; 83 (refusals only) | DEPOSIT 9799 (×10 through 12536); WITHDRAW 9813 (×5 through 12384); CLAIM 9802 (×5 through 12396) |
 | `RECEIPT_CLAIM` | settlement RPC — emitted by the node at escrow release when the coordinator hands over the signed receipt of record (#687); the claim carries the issuance record so apply materialises the row | no scenario — replay suite only | 10055 (×4 through 11195; live emitter wired #687) |
 | `IPFS_SUBSCRIPTION` | `aitbc ipfs` | 11 | 9040 |
-| `EXCHANGE` | `aitbc exchange` trading order anchors (buy/sell/cancel) | — | 5564, 5565 |
+| `EXCHANGE` | `aitbc exchange` trading order anchors (buy/sell/cancel); `aitbc exchange-island` steps trade through a signed chain `EXCHANGE` transaction | 33 | 5564, 5565 |
 
-### Why four types have no play
+### Why two types have no play
 
 `ESCROW_FEE_SWEEP` and `RECEIPT_CLAIM` are emitted by the node
-or the settlement authority — a wallet cannot submit them — and
-`BRIDGE_RELEASE`/`BRIDGE_REFUND` are reserved internal issuance. (`BOUNTY_*`
+or the settlement authority — a wallet cannot submit them. (`BOUNTY_*`
 is no longer replay-only: scenario 86 plays the operator-signed lifecycle
-once v17 is armed.) Per
+once v17 is armed. `BRIDGE_RELEASE`/`BRIDGE_REFUND` are exercised
+end-to-end by scenarios 59 and 88 — see the coverage table.) Per
 operator decision
 [V-1](../decisions/v1-v9-live-exercise-waivers.md), live exercise of the
 types that never sealed under v9 is waived in favor of
 `test_v9_type_coverage_replay.py::test_v9_type_replayed[<TYPE>]`
 (fixture-signed blocks replayed twice asserting identical state). That
 suite — not this directory — is the canonical per-type coverage.
+
+Coverage evidence comes in three complementary forms: **operational**
+(a real transaction executed and sealed on-chain), **protocol** (the
+replay suite establishing deterministic application), and **monitoring**
+(alerts/observability correctly reporting the resulting state). A type
+can be covered by any combination; the table's scenario column records
+the operational play where one exists.
 
 Post-v17 note (28 Oct): under v9–v16 the protocol-emitted
 `STAKE_*`/`BOUNTY_*` transfers were *unsealable* (unsigned top level,
