@@ -74,10 +74,18 @@ aitbc operations agent list --status active --format json
 **Writes — need the operator's line:**
 
 ```bash
-aitbc operations agent register   --agent-id agent-1 --status active
+aitbc agent-comm register --agent-id agent-1 --name 'Agent One' --chain-id <chain-id> \
+    --endpoint http://<node>:<port> --agent-type worker --wallet <wallet>
 aitbc operations agent deregister --agent-id agent-1
 aitbc operations agent message    --agent 0x<agent-address> --message 'hello' --wallet default
 ```
+
+`operations agent register` is a dead leaf: it cannot send the
+`agent_type` the registry schema requires (fixed CLI-side in #4739, but
+the route additionally demands `identity_address`+`identity_proof` under
+the default `AGENT_MSG_SIGNATURE_MODE=enforce`, and this command has no
+signing path). Use `aitbc agent-comm register` — it binds the wallet
+identity and lands the agent `active`. `agent-comm list` shows it.
 
 `agent message` signs and submits an on-chain message — a real transaction.
 Modern replacement: `aitbc agent` / `aitbc agent-msg`.

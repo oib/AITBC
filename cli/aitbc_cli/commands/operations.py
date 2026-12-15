@@ -142,14 +142,24 @@ def agent():
 
   aitbc operations agent register --agent-id agent-1
 
-  aitbc operations agent register --agent-id agent-1 --status active"""
+  aitbc operations agent register --agent-id agent-1 --status active
+
+  aitbc operations agent register --agent-id agent-1 --agent-type specialist"""
 )
 @click.option("--agent-id", required=True, help="Agent ID")
 @click.option("--status", type=click.Choice(["active", "inactive", "busy", "offline"]), default="active", help="Agent status")
-def register(agent_id: str, status: str):
+@click.option(
+    "--agent-type",
+    type=click.Choice(
+        ["coordinator", "worker", "specialist", "monitor", "gateway", "orchestrator", "inference", "training", "processing"]
+    ),
+    default="worker",
+    help="Agent type (agent-coordinator AgentType enum; registration always lands ACTIVE)",
+)
+def register(agent_id: str, status: str, agent_type: str):
     """Register an agent with a status."""
     try:
-        agent_config = {"agent_id": agent_id, "status": status}
+        agent_config = {"agent_id": agent_id, "status": status, "agent_type": agent_type}
 
         http_client = AITBCHTTPClient(base_url=_agent_coordinator_url(), timeout=30)
         _ = http_client.post("/v1/agents/register", json=agent_config)
