@@ -486,9 +486,7 @@ def run(ctx, scenario: str, params: str | None, async_run: bool):
 @simulate.command(
     epilog="""Examples:
 
-  aitbc simulate status --simulation-id sim-123
-
-  aitbc simulate status --simulation-id sim-123 --output json"""
+  aitbc simulate status --simulation-id sim-123"""
 )
 @click.option("--simulation-id", "simulation_id", required=True, help="The Simulation id.")
 @click.pass_context
@@ -503,9 +501,7 @@ def status(ctx, simulation_id: str):
 @simulate.command(
     epilog="""Examples:
 
-  aitbc simulate result --simulation-id sim-123
-
-  aitbc simulate result --simulation-id sim-123 --output json"""
+  aitbc simulate result --simulation-id sim-123"""
 )
 @click.option("--simulation-id", "simulation_id", required=True, help="The Simulation id.")
 @click.pass_context

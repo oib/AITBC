@@ -16,7 +16,7 @@ logger = get_logger(__name__.rpartition(".")[0])
 
   aitbc ai results --job-id job-123
 
-  aitbc ai results --job-id job-123 --output json"""
+  aitbc ai results --job-id job-123 --format json"""
 )
 @click.option("--job-id", help="Job ID")
 @click.option("--coordinator-url", help="Coordinator URL")

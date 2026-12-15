@@ -203,9 +203,7 @@ def ratings(ctx, service_id: str, limit: int, offset: int, market_url: str):
     name="sync-ratings",
     epilog="""Examples:
 
-  aitbc market sync-ratings
-
-  aitbc market sync-ratings --output json""",
+  aitbc market sync-ratings""",
 )
 # The default used to name one island's market host, which sent every
 # other deployment's ratings to a stranger. There is no sensible default, so

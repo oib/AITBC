@@ -44,7 +44,7 @@ def cluster():
 
   aitbc cluster status
 
-  aitbc cluster status --output json"""
+  aitbc --output json cluster status"""
 )
 @click.pass_context
 def status(ctx):
@@ -72,9 +72,7 @@ def status(ctx):
 @cluster.command(
     epilog="""Examples:
 
-  aitbc cluster sync
-
-  aitbc cluster sync --output json"""
+  aitbc cluster sync"""
 )
 @click.pass_context
 def sync(ctx):
@@ -87,9 +85,7 @@ def sync(ctx):
 @cluster.command(
     epilog="""Examples:
 
-  aitbc cluster balance
-
-  aitbc cluster balance --output json"""
+  aitbc cluster balance"""
 )
 @click.pass_context
 def balance(ctx):

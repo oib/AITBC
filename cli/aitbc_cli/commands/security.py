@@ -378,7 +378,7 @@ def security():
 
   aitbc security audit
 
-  aitbc security audit --output json"""
+  aitbc --output json security audit"""
 )
 @click.pass_context
 def audit(ctx):
@@ -400,7 +400,7 @@ def audit(ctx):
 
   aitbc security scan
 
-  aitbc security scan --output json"""
+  aitbc --output json security scan"""
 )
 @click.pass_context
 def scan(ctx):
@@ -432,7 +432,7 @@ def scan(ctx):
 
   aitbc security patch
 
-  aitbc security patch --output json"""
+  aitbc --output json security patch"""
 )
 @click.pass_context
 def patch(ctx):

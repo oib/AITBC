@@ -146,7 +146,7 @@ def register_onchain(
 
   aitbc gpu-onchain query --gpu-id gpu-1
 
-  aitbc gpu-onchain query --gpu-id gpu-1 --output json""",
+  aitbc gpu-onchain query --gpu-id gpu-1 --format json""",
 )
 @click.option("--gpu-id", "gpu_id", required=True, help="The Gpu id.")
 @click.option("--format", type=click.Choice(["table", "json"]), default=None, help="Output format")
@@ -465,7 +465,7 @@ def release_allocation(
 
   aitbc gpu-onchain allocations --gpu-id gpu-1
 
-  aitbc gpu-onchain allocations --gpu-id gpu-1 --output json""",
+  aitbc gpu-onchain allocations --gpu-id gpu-1 --format json""",
 )
 @click.option("--gpu-id", "gpu_id", required=True, help="The Gpu id.")
 @click.option("--format", type=click.Choice(["table", "json"]), default=None, help="Output format")

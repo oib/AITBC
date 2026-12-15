@@ -789,7 +789,7 @@ def orderbook(ctx, pair: str, limit: int):
 
   aitbc exchange-island rates
 
-  aitbc exchange-island rates --output json"""
+  aitbc --output json exchange-island rates"""
 )
 @click.pass_context
 def rates(ctx):
@@ -936,9 +936,7 @@ def orders(ctx, user: str | None, status: str | None, pair: str | None):
 @exchange_island.command(
     epilog="""Examples:
 
-  aitbc exchange-island cancel --order-id order-123 --wallet wallet-1
-
-  aitbc exchange-island cancel --order-id order-123 --wallet wallet-1 --output json"""
+  aitbc exchange-island cancel --order-id order-123 --wallet wallet-1"""
 )
 @click.option("--order-id", "order_id", required=True, help="The Order id.")
 @click.option("--wallet", default=None, help="Wallet name or file path for signing")

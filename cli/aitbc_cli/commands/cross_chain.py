@@ -418,7 +418,7 @@ def swap(
 
   aitbc crosschain status --swap-id swap-123
 
-  aitbc crosschain status --swap-id swap-123 --output json"""
+  aitbc --output json crosschain status --swap-id swap-123"""
 )
 @click.option("--swap-id", "swap_id", required=True, help="The swap ID (or transfer ID).")
 @click.option("--rpc-url", help="Blockchain RPC URL")
@@ -623,7 +623,7 @@ def bridge(
 
   aitbc crosschain bridge-status --bridge-id 0x...
 
-  aitbc crosschain bridge-status --bridge-id 0x... --output json"""
+  aitbc --output json crosschain bridge-status --bridge-id 0x..."""
 )
 @click.option("--bridge-id", "--transfer-id", "bridge_id", required=True, help="The bridge/transfer ID.")
 @click.option("--rpc-url", help="Blockchain RPC URL")
@@ -735,7 +735,7 @@ def confirm(
 
   aitbc crosschain pools
 
-  aitbc crosschain pools --output json"""
+  aitbc --output json crosschain pools"""
 )
 @click.option("--rpc-url", help="Blockchain RPC URL")
 @click.pass_context
@@ -782,7 +782,7 @@ def pools(ctx, rpc_url: str | None):
 
   aitbc crosschain stats
 
-  aitbc crosschain stats --output json"""
+  aitbc --output json crosschain stats"""
 )
 @click.option("--rpc-url", help="Blockchain RPC URL")
 @click.pass_context

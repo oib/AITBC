@@ -265,7 +265,7 @@ logger = get_logger(__name__)
 
   aitbc list
 
-  aitbc list --output json""",
+  aitbc --output json list""",
 )
 @click.pass_context
 def list_wallets(ctx):

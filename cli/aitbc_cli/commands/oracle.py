@@ -119,9 +119,7 @@ def store(ctx, cid: str, price: str, description: str):
 @oracle.command(
     epilog="""Examples:
 
-  aitbc oracle listings
-
-  aitbc oracle listings --output json"""
+  aitbc oracle listings"""
 )
 @click.pass_context
 def listings(ctx):

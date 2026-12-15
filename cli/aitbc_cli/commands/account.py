@@ -94,7 +94,7 @@ def get(ctx, address, rpc_url, chain_id):
 
   aitbc account list --limit 500 --cursor <next_cursor>
 
-  aitbc account list --output json"""
+  aitbc --output json account list"""
 )
 @click.option("--rpc-url", default="http://localhost:8202", help="Blockchain RPC URL")
 @click.option("--chain-id", help="Chain ID for multichain operations")

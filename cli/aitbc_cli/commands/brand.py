@@ -85,7 +85,7 @@ def brand():
 
   aitbc brand show
 
-  aitbc brand show --output json""",
+  aitbc --output json brand show""",
 )
 @click.pass_context
 def show_brand(ctx):
@@ -104,7 +104,7 @@ def show_brand(ctx):
 
   aitbc brand list
 
-  aitbc brand list --output json""",
+  aitbc --output json brand list""",
 )
 @click.pass_context
 def list_plugins(ctx):

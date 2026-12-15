@@ -98,7 +98,7 @@ def jobs(ctx, limit, status, inflight, coordinator_url, format):
 
   aitbc ai status --job-id job-123
 
-  aitbc ai status --job-id job-123 --output json"""
+  aitbc ai status --job-id job-123 --format json"""
 )
 @click.option("--job-id", help="Job ID")
 @click.option("--coordinator-url", help="Coordinator URL")
@@ -172,7 +172,7 @@ def accept(ctx, job_id, coordinator_url, format):
 
   aitbc ai reject --job-id job-123 --reason 'result does not match the prompt'
 
-  aitbc ai reject --job-id job-123 --reason 'output is truncated' --output json"""
+  aitbc ai reject --job-id job-123 --reason 'output is truncated' --format json"""
 )
 @click.option("--job-id", required=True, help="Job ID to reject")
 @click.option("--reason", required=True, help="Why the result is being refused (1-500 chars, recorded on the dispute)")

@@ -90,7 +90,7 @@ def edge():
 
   aitbc edge status
 
-  aitbc edge status --output json"""
+  aitbc --output json edge status"""
 )
 @click.pass_context
 def status(ctx):
@@ -115,7 +115,7 @@ def status(ctx):
 
   aitbc edge balance
 
-  aitbc edge balance --output json"""
+  aitbc --output json edge balance"""
 )
 @click.pass_context
 def balance(ctx):
@@ -406,7 +406,7 @@ def leave(ctx, island_id: str):
 
   aitbc edge island list
 
-  aitbc edge island list --output json""",
+  aitbc --output json edge island list""",
 )
 @click.pass_context
 def list_islands(ctx):
@@ -431,7 +431,7 @@ def list_islands(ctx):
 
   aitbc edge island get --island-id island-1
 
-  aitbc edge island get --island-id island-1 --output json"""
+  aitbc --output json edge island get --island-id island-1"""
 )
 @click.option("--island-id", "island_id", required=True, help="The Island id.")
 @click.pass_context
@@ -452,7 +452,7 @@ def get(ctx, island_id: str):
 
   aitbc edge island bridge --target-island-id island-2
 
-  aitbc edge island bridge --target-island-id island-2 --output json"""
+  aitbc --output json edge island bridge --target-island-id island-2"""
 )
 @click.option("--target-island-id", "target_island_id", required=True, help="The Target island id.")
 @click.pass_context
@@ -531,7 +531,7 @@ def list_gpus(ctx, architecture: str | None, edge_optimized: bool, min_memory_gb
 
   aitbc edge gpu get-gpu --gpu-id gpu-1
 
-  aitbc edge gpu get-gpu --gpu-id gpu-1 --output json"""
+  aitbc --output json edge gpu get-gpu --gpu-id gpu-1"""
 )
 @click.option("--gpu-id", "gpu_id", required=True, help="The Gpu id.")
 @click.pass_context
@@ -570,7 +570,7 @@ def remove_gpu(gpu_id: str):
 
   aitbc edge gpu scan-gpus --miner-id miner-1
 
-  aitbc edge gpu scan-gpus --miner-id miner-1 --output json"""
+  aitbc --output json edge gpu scan-gpus --miner-id miner-1"""
 )
 @click.option("--miner-id", "miner_id", required=True, help="The Miner id.")
 @click.pass_context
@@ -689,7 +689,7 @@ def list_dbs(ctx, island_id: str | None):
 
   aitbc edge database get-db --database-id db-1
 
-  aitbc edge database get-db --database-id db-1 --output json"""
+  aitbc --output json edge database get-db --database-id db-1"""
 )
 @click.option("--database-id", "database_id", required=True, help="The Database id.")
 @click.pass_context
@@ -884,7 +884,7 @@ def list_requests(ctx, gpu_id: str | None, status: str | None):
 
   aitbc edge serve get-request --request-id req-123
 
-  aitbc edge serve get-request --request-id req-123 --output json"""
+  aitbc --output json edge serve get-request --request-id req-123"""
 )
 @click.option("--request-id", "request_id", required=True, help="The Request id.")
 @click.pass_context
@@ -923,7 +923,7 @@ def cancel_request(request_id: str):
 
   aitbc edge serve get-result --request-id req-123
 
-  aitbc edge serve get-result --request-id req-123 --output json"""
+  aitbc --output json edge serve get-result --request-id req-123"""
 )
 @click.option("--request-id", "request_id", required=True, help="The Request id.")
 @click.pass_context
@@ -1018,7 +1018,7 @@ def list_metrics(ctx, gpu_id: str | None, limit: int):
 
   aitbc edge metrics get-metric --metric-id metric-123
 
-  aitbc edge metrics get-metric --metric-id metric-123 --output json"""
+  aitbc --output json edge metrics get-metric --metric-id metric-123"""
 )
 @click.option("--metric-id", "metric_id", required=True, help="The Metric id.")
 @click.pass_context

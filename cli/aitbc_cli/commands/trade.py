@@ -206,7 +206,7 @@ def list(ctx, status, source_chain, dest_chain, limit, format):
 
   aitbc trade chains
 
-  aitbc trade chains --output json"""
+  aitbc trade chains --format json"""
 )
 @click.option("--format", type=click.Choice(["table", "json"]), default=None, help="Output format")
 @click.pass_context
@@ -227,7 +227,7 @@ def chains(ctx, format):
 
   aitbc trade get --trade-id trade-123
 
-  aitbc trade get --trade-id trade-123 --output json"""
+  aitbc trade get --trade-id trade-123 --format json"""
 )
 @click.argument("trade_id")
 @click.option("--format", type=click.Choice(["table", "json"]), default=None, help="Output format")
@@ -249,7 +249,7 @@ def get(ctx, trade_id, format):
 
   aitbc trade status --trade-id trade-123
 
-  aitbc trade status --trade-id trade-123 --output json"""
+  aitbc trade status --trade-id trade-123 --format json"""
 )
 @click.option("--trade-id", required=True, help="Trade ID")
 @click.option("--format", type=click.Choice(["table", "json"]), default=None, help="Output format")
@@ -271,7 +271,7 @@ def status(ctx, trade_id, format):
 
   aitbc trade register-chain --chain-id ait-side --endpoint http://localhost:8202
 
-  aitbc trade register-chain --chain-id ait-side --endpoint http://localhost:8202 --output json"""
+  aitbc trade register-chain --chain-id ait-side --endpoint http://localhost:8202 --format json"""
 )
 @click.option("--chain-id", required=True, help="Chain ID to register")
 @click.option("--endpoint", required=True, help="Blockchain node RPC URL for the chain")
@@ -346,7 +346,7 @@ def history(ctx, source_chain, dest_chain, limit, format):
 
   aitbc trade match --trade-id trade-123
 
-  aitbc trade match --trade-id trade-123 --output json"""
+  aitbc trade match --trade-id trade-123 --format json"""
 )
 @click.argument("trade_id")
 @click.option("--format", type=click.Choice(["table", "json"]), default=None, help="Output format")
@@ -368,7 +368,7 @@ def match(ctx, trade_id, format):
 
   aitbc trade match-all
 
-  aitbc trade match-all --output json"""
+  aitbc trade match-all --format json"""
 )
 @click.option("--format", type=click.Choice(["table", "json"]), default=None, help="Output format")
 @click.pass_context
@@ -474,7 +474,7 @@ def sync(ctx, chain_id, service_type, force, format):
 
   aitbc trade sync-status
 
-  aitbc trade sync-status --output json""",
+  aitbc trade sync-status --format json""",
 )
 @click.option("--format", type=click.Choice(["table", "json"]), default=None, help="Output format")
 @click.pass_context
@@ -569,7 +569,7 @@ def watch(ctx, chain_id, service_type, min_price, max_price, region, gpu_model, 
 
   aitbc trade subscription-status
 
-  aitbc trade subscription-status --output json""",
+  aitbc trade subscription-status --format json""",
 )
 @click.option("--format", type=click.Choice(["table", "json"]), default=None, help="Output format")
 @click.pass_context
