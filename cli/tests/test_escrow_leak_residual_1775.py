@@ -308,3 +308,79 @@ def test_offer_minimum_helper_only_raises_below_floor() -> None:
     offer = _offer("ollama", price="0.001", price_unit="per_1k_tokens")
     assert jobs_mod._lock_amount_respecting_offer_minimum(offer, jobs_mod.Decimal("0.000512")) == jobs_mod.Decimal("0.001")
     assert jobs_mod._lock_amount_respecting_offer_minimum(offer, jobs_mod.Decimal("0.002")) == jobs_mod.Decimal("0.002")
+
+
+# --- MARKET-TRANSCRIBE-FFPROBE-SILENT-ZERO-1 (#4737): a failed duration
+# probe must warn and fall back honestly, never print a silent 0.00 min ---
+
+
+def _write_wav(path: Any, seconds: float = 1.0, rate: int = 8000) -> None:
+    import wave as _wave
+
+    with _wave.open(str(path), "wb") as wav:
+        wav.setnchannels(1)
+        wav.setsampwidth(2)
+        wav.setframerate(rate)
+        wav.writeframes(b"\x00\x00" * int(seconds * rate))
+
+
+def _ffprobe_missing(monkeypatch: pytest.MonkeyPatch) -> None:
+    def _gone(*a: Any, **kw: Any) -> Any:
+        raise FileNotFoundError("ffprobe")
+
+    monkeypatch.setattr(jobs_mod.subprocess, "run", _gone)
+
+
+def test_audio_duration_ffprobe_missing_falls_back_to_wave(tmp_path: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    """ffprobe absent + PCM wav -> the stdlib wave reader still prices the job."""
+    _ffprobe_missing(monkeypatch)
+    audio = tmp_path / "a.wav"
+    _write_wav(audio, seconds=30.0, rate=8000)
+    assert jobs_mod._audio_duration_seconds(str(audio)) == pytest.approx(30.0)
+
+
+def test_audio_duration_both_probes_fail_returns_none(tmp_path: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    _ffprobe_missing(monkeypatch)
+    audio = tmp_path / "a.mp3"
+    audio.write_bytes(b"ID3\x04\x00not really audio")
+    assert jobs_mod._audio_duration_seconds(str(audio)) is None
+
+
+def test_audio_duration_ffprobe_success_unchanged(tmp_path: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    class _Probe:
+        stdout = "42.5\n"
+
+    monkeypatch.setattr(jobs_mod.subprocess, "run", lambda *a, **kw: _Probe())
+    audio = tmp_path / "a.bin"
+    audio.write_bytes(b"whatever")
+    assert jobs_mod._audio_duration_seconds(str(audio)) == pytest.approx(42.5)
+
+
+def test_whisper_missing_ffprobe_warns_and_locks_offer_minimum(
+    escrow_spy: tuple[list[Any], list[Any]],
+    tmp_path: Any,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture,
+) -> None:
+    """ffprobe absent + file wave can't read -> warn once, estimate 0, and the
+    lock still rises to the offer minimum — never a silent ``0.00 min``."""
+    creates, refunds = escrow_spy
+    _ffprobe_missing(monkeypatch)
+    audio = tmp_path / "a.mp3"
+    audio.write_bytes(b"ID3\x04\x00not really audio")
+
+    def _resp(req: Any, timeout: int = 0) -> Any:
+        return _FakeResp({"text": "hi", "duration_minutes": 0.5})
+
+    monkeypatch.setattr(urllib.request, "urlopen", _resp)
+    offer = _offer("whisper", price="0.02", price_unit="per_audio_min")
+    jobs_mod._run_whisper(_ctx(), offer, str(audio), "0xB", "dead", None, "transcribe", "text", "json")
+    # No live click context in the harness -> status lines (warning/info)
+    # land on stdout rather than stderr.
+    out = capsys.readouterr().out
+    assert "Could not probe audio duration" in out
+    assert "Audio duration: unknown min" in out
+    assert "Audio duration: 0.00 min" not in out
+    assert len(creates) == 1
+    assert creates[0][0][4] == jobs_mod.Decimal("0.02")
+    assert refunds == []
