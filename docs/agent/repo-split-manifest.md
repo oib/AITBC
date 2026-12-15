@@ -3,6 +3,18 @@
 Source issue: #2958 (REPO-SPLIT-CLASSIFY-1), parent epic #2956. Static analysis only; no live fleet probing.
 Base commit: `ae618255e9`. Generated inventory count: **420 tracked path entries under `scripts/` (419 regular files + 1 symlink); 420 manifest lines**.
 
+> **Point-in-time record.** This manifest classifies the tree *at the base
+> commit above*, before the carve-out executed. Paths written as
+> `aitbc-ops:scripts/…` already name the ops repo; every other `scripts/…`
+> token in this file is a **product-repo path at that commit**, not a live
+> lookup key. Post-carve-out, all **OPS**-classified files live in the
+> private `aitbc-ops` repo at the same relative path (an OPS row's
+> product-side `scripts/…` token maps to that same path inside
+> `aitbc-ops`), while PRODUCT and DEV-INFRA rows
+> remain in this repository. Bare `scripts/…` refs below that no longer
+> resolve here are therefore expected — they are the classification
+> record, not broken instructions (Refs #4707).
+
 ## Classification key
 
 - **PRODUCT** — public `aitbc` repo: needed by a stranger operating a node/island, or referenced from product runtime/tests/hooks in a way that must remain available.
