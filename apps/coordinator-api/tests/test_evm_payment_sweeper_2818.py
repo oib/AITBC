@@ -206,7 +206,7 @@ def test_non_evm_and_hashless_payments_are_not_candidates(sweep_session) -> None
     )
     hashless = JobPayment(
         id="pay-hashless",
-        job_id="job-evm",
+        job_id="job-hashless",
         client_id="client-1",
         amount=Decimal("0.001"),
         currency="AITBC",
@@ -218,10 +218,9 @@ def test_non_evm_and_hashless_payments_are_not_candidates(sweep_session) -> None
     sweep_session.add(job2)
     sweep_session.add(plain)
     sweep_session.add(hashless)
-    sweep_session.commit()
-    # The hashless row shares job-evm's payment_id slot? No — job.payment_id
-    # points at pay-evm only; the hashless row simply has no join. Give it its
-    # own job to exercise the meta filter instead.
+    # The hashless row gets its own job so the sweeper's job join sees it and
+    # the meta filter — not the join — is what excludes it. (Post-#4521 the
+    # row cannot even transiently share job-evm: UNIQUE(job_id) rejects it.)
     job3 = Job(
         id="job-hashless",
         client_id="client-1",
@@ -233,7 +232,6 @@ def test_non_evm_and_hashless_payments_are_not_candidates(sweep_session) -> None
         requested_at=datetime.now(UTC),
         expires_at=datetime.now(UTC) + timedelta(seconds=600),
     )
-    hashless.job_id = "job-hashless"
     sweep_session.add(job3)
     sweep_session.commit()
 
