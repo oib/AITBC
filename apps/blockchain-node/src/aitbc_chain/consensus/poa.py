@@ -419,6 +419,7 @@ def _requeue_unsealed_txs(
                 try:
                     record_failure(chain_id, tx_hash, content, str(exc))
                 except Exception as record_exc:  # noqa: BLE001
+                    metrics_registry.increment("mempool_requeue_persist_failed_total")
                     logger.error(
                         "[PROPOSE] could not persist requeue failure for %s on %s: %s",
                         tx_hash,

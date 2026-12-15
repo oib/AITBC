@@ -25,6 +25,7 @@ import pytest
 
 from aitbc_chain.config import ProposerConfig
 from aitbc_chain.consensus.poa import PoAProposer
+from aitbc_chain.metrics import metrics_registry
 
 CHAIN = "requeue-fixture"
 
@@ -60,6 +61,14 @@ class _StoreDownMempool(_FakeMempool):
 
     def record_requeue_failure(self, chain_id, tx_hash, content, error):
         self.parked.append((tx_hash, error))
+
+
+class _PersistDownMempool(_StoreDownMempool):
+    """Both ``add`` and ``record_requeue_failure`` fail — must increment
+    ``mempool_requeue_persist_failed_total`` (#4659 double-failure)."""
+
+    def record_requeue_failure(self, chain_id, tx_hash, content, error):
+        raise RuntimeError("outbox write failed")
 
 
 def _tx(tx_hash: str, *, nonce: int = 0) -> SimpleNamespace:
@@ -256,6 +265,34 @@ async def test_failed_requeue_parks_tx_in_outbox(monkeypatch):
     # was parked for the outbox retry instead of being silently lost.
     assert mempool.added == []
     assert [h for h, _ in mempool.parked] == [ok_tx.tx_hash]
+
+
+@pytest.mark.asyncio
+async def test_failed_requeue_double_failure_increments_persist_metric(monkeypatch):
+    """When ``add`` and ``record_requeue_failure`` both fail, operators need a
+    counter — not only an error log — to catch silent tx loss."""
+    before = metrics_registry._counters.get("mempool_requeue_persist_failed_total", 0.0)  # noqa: SLF001
+    mempool = _PersistDownMempool()
+    proposer = _proposer(monkeypatch, mempool)
+
+    ok_tx = _tx("0x" + "bb" * 32, nonce=1)
+    pending = [ok_tx]
+
+    monkeypatch.setattr(proposer, "_collect_proposal_txs", _collect_returning(pending, {ok_tx.tx_hash}))
+
+    async def _gates_failed(*_a, **_k):
+        return "gates_failed"
+
+    monkeypatch.setattr(proposer, "_process_proposal_txs", lambda *_a, **_k: ([ok_tx], set(), True))
+    monkeypatch.setattr(proposer, "_reject_if_all_invalid", lambda *_: False)
+    monkeypatch.setattr(proposer, "_assemble_proposal_block", lambda *_: (proposer._test_block, b"hash"))
+    monkeypatch.setattr(proposer, "_run_gates_released", _gates_failed)
+
+    result = await proposer._propose_block()
+
+    assert result is False
+    assert mempool.parked == []
+    assert metrics_registry._counters.get("mempool_requeue_persist_failed_total") == before + 1  # noqa: SLF001
 
 
 def test_select_mempool_txs_retries_outbox_before_selecting(monkeypatch):
