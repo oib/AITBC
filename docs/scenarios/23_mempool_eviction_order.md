@@ -125,6 +125,10 @@ mp._evict_for_capacity('test', chain_txs, 2)
 remaining = set(chain_txs.keys())
 assert 'tx_oldest' not in remaining
 assert 'tx_newest' in remaining
+# _evict_for_capacity only evicts — the caller inserts the winning bid
+# afterwards (mempool.py add path). Refill the freed slot so the pool is
+# full again, otherwise the next call returns early and never raises.
+chain_txs['tx_bid2'] = PendingTransaction(tx_hash='tx_bid2', fee=2, received_at=500.0, content={'hash': 'tx_bid2'})
 try:
     mp._evict_for_capacity('test', chain_txs, 1)
 except ValueError as e:
