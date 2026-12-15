@@ -1758,12 +1758,16 @@ def test_delete_gpu_force_allowed_with_pending_payment(client, miner_token, admi
 
 
 @pytest.mark.unit
-def test_purchase_sibling_bookings_do_not_share_payment(
+def test_purchase_sibling_bookings_share_the_job_payment(
     client, client_token, miner_token, db_session, native_pricing, pricing_engine_override, monkeypatch
 ):
-    """#1231: two purchase bookings bound to ONE prepared job_id — the funded
-    payment on booking A must not keep unpaid sibling booking B alive past
-    the TTL. The paid-check keys on GPUBooking.payment_id, not job_id."""
+    """#1231 post-F2 (#4521): two purchase bookings bound to ONE prepared
+    job_id can only ever share the job's single JobPayment row —
+    UNIQUE(job_id) makes a second payment unrepresentable and
+    ``create_payment`` returns the live row to the sibling purchase. The
+    paid-check keys on ``GPUBooking.payment_id``, so siblings judge
+    identically by construction: a live payment shields both holds, a
+    terminal no-money payment expires both."""
     from datetime import timedelta
 
     from coordinator_api.contexts.market.domain.gpu_market import GPUBooking
@@ -1788,37 +1792,28 @@ def test_purchase_sibling_bookings_do_not_share_payment(
     quote = quote_resp.json()
     job_id = quote["job_id"]
 
-    payments = iter(
-        [
-            JobPayment(
-                id="pay_sib_a",
+    shared: dict[str, JobPayment] = {}
+
+    async def fake_create_payment(self, client_id: str, job_id: str, payment_data) -> JobPayment:
+        # Post-F2 shape: UNIQUE(job_id) — the first purchase creates the
+        # job's sole row; the sibling purchase gets that same row back
+        # (live_payment_for_job / _payment_row_for_new_attempt), so both
+        # bookings bind the same payment_id. Persist like the real service
+        # does — the expiry check reads the job_payments table.
+        row = shared.get("row")
+        if row is None:
+            row = JobPayment(
+                id="pay_sib",
                 job_id=job_id,
-                amount=Decimal("1.0"),
+                amount=payment_data.amount,
                 status="escrowed",
                 currency="AITBC",
                 payment_method="aitbc_token",
-            ),
-            JobPayment(
-                id="pay_sib_b",
-                job_id=job_id,
-                amount=Decimal("1.0"),
-                # Created pending so the purchase path accepts it; flipped to
-                # a terminal no-money status below — #1930 made "pending"
-                # shield a hold (receipt in flight can still land money).
-                status="pending",
-                currency="AITBC",
-                payment_method="aitbc_token",
-            ),
-        ]
-    )
-
-    async def fake_create_payment(self, client_id: str, job_id: str, payment_data) -> JobPayment:
-        payment = next(payments)
-        # Persist like the real service does — the expiry check reads the
-        # job_payments table, not the returned object.
-        self.session.add(payment)
-        self.session.commit()
-        return payment
+            )
+            self.session.add(row)
+            self.session.commit()
+            shared["row"] = row
+        return row
 
     monkeypatch.setattr(PaymentService, "create_payment", fake_create_payment)
 
@@ -1841,31 +1836,37 @@ def test_purchase_sibling_bookings_do_not_share_payment(
 
     bookings = {b.gpu_id: b for b in db_session.exec(select(GPUBooking).where(GPUBooking.job_id == job_id)).all()}
     assert set(bookings) == {gpu_a, gpu_b}
-    assert bookings[gpu_a].payment_id == "pay_sib_a"
-    assert bookings[gpu_b].payment_id == "pay_sib_b"
+    # F2: siblings can only share the one payment row — the divergent
+    # paid/unpaid pair the #1231 test pinned is no longer representable.
+    assert bookings[gpu_a].payment_id == bookings[gpu_b].payment_id == "pay_sib"
 
-    # Age both holds past the TTL. Sibling B's payment resolves to a terminal
-    # no-money state ("refunded" — money returned, nothing live) so its hold
-    # is genuinely unpaid; "pending" would not shield it either (#1974).
-    unpaid = db_session.get(JobPayment, "pay_sib_b")
-    unpaid.status = "refunded"
-    db_session.add(unpaid)
+    # Age both holds past the TTL. The shared payment is escrowed (live
+    # money covering the job's gpu_count) -> BOTH holds survive.
     for b in bookings.values():
         b.created_at = datetime.now(UTC) - timedelta(hours=1)
         db_session.add(b)
     db_session.commit()
 
-    # GPU-B's own payment has no live money → its hold expires and frees the GPU.
     resp_b = _book_with_job(client, miner_token, gpu_b)
-    assert resp_b.status_code == 201, resp_b.text
+    assert resp_b.status_code == 409
+    db_session.refresh(bookings[gpu_b])
+    assert bookings[gpu_b].status == "active"
+
+    # Payment goes terminal with no money left -> BOTH holds now expire.
+    unpaid = db_session.get(JobPayment, "pay_sib")
+    unpaid.status = "refunded"
+    db_session.add(unpaid)
+    db_session.commit()
+
+    resp_b2 = _book_with_job(client, miner_token, gpu_b)
+    assert resp_b2.status_code == 201, resp_b2.text
     db_session.refresh(bookings[gpu_b])
     assert bookings[gpu_b].status == "expired"
 
-    # GPU-A's own payment is escrowed → its hold survives.
-    resp_a = _book_with_job(client, miner_token, gpu_a)
-    assert resp_a.status_code == 409
+    resp_a2 = _book_with_job(client, miner_token, gpu_a)
+    assert resp_a2.status_code == 201, resp_a2.text
     db_session.refresh(bookings[gpu_a])
-    assert bookings[gpu_a].status == "active"
+    assert bookings[gpu_a].status == "expired"
 
 
 @pytest.mark.unit
