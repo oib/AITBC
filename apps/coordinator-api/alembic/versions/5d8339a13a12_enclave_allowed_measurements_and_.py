@@ -67,6 +67,25 @@ def upgrade() -> None:
 
 
 def downgrade() -> None:
-    """Remove the new columns."""
-    op.drop_column("tee_attestation", "registered")
-    op.drop_column("enclave_identity", "allowed_measurements")
+    """Remove the new columns.
+
+    ``b2375tee0drop`` (#2375) drops both tables and its downgrade is an
+    intentional no-op, so on a downgrade-to-base walk the tables are already
+    gone by the time this revision runs. Guard on table/column presence —
+    same inspect-based tolerance the upgrade path already uses.
+    """
+    from alembic import context
+
+    if context.is_offline_mode():
+        op.drop_column("tee_attestation", "registered")
+        op.drop_column("enclave_identity", "allowed_measurements")
+        return
+
+    bind = op.get_bind()
+    insp = inspect(bind)
+    tee_cols = {c["name"] for c in insp.get_columns("tee_attestation")} if insp.has_table("tee_attestation") else set()
+    enclave_cols = {c["name"] for c in insp.get_columns("enclave_identity")} if insp.has_table("enclave_identity") else set()
+    if "registered" in tee_cols:
+        op.drop_column("tee_attestation", "registered")
+    if "allowed_measurements" in enclave_cols:
+        op.drop_column("enclave_identity", "allowed_measurements")

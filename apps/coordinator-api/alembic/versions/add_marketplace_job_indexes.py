@@ -13,7 +13,8 @@ Create Date: 2026-07-06 00:00:04.000000
 
 """
 
-from alembic import op
+from alembic import context, op
+import sqlalchemy as sa
 
 # revision identifiers, used by Alembic.
 revision = "add_marketplace_job_indexes"
@@ -31,8 +32,14 @@ _INDEXES: list[tuple[str, str, str]] = [
 
 
 def upgrade() -> None:
+    # marketplace_bid is dead schema dropped at head by f6a7b8c9d0e1, whose
+    # downgrade is an intentional no-op — absent on a downgrade-to-base +
+    # re-upgrade walk. ``if_not_exists`` guards the index name, not the table
+    # (#4756).
+    _existing = None if context.is_offline_mode() else set(sa.inspect(op.get_bind()).get_table_names())
     for table, column, index_name in _INDEXES:
-        op.create_index(index_name, table, [column], if_not_exists=True)
+        if _existing is None or table in _existing:
+            op.create_index(index_name, table, [column], if_not_exists=True)
 
 
 def downgrade() -> None:
