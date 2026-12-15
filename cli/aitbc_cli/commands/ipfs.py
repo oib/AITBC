@@ -221,8 +221,14 @@ def _ipfs_is_pinned(ipfs_api: str, cid: str) -> bool:
         return True
 
 
-def _ipfs_unpin_cid(ipfs_api: str, cid: str) -> bool:
-    """Unpin a CID on an IPFS API."""
+def _ipfs_unpin_cid(ipfs_api: str, cid: str) -> bool | None:
+    """Unpin a CID on an IPFS API.
+
+    Returns ``True`` when the daemon removed the pin, ``None`` when the
+    daemon confirms the CID is not pinned — Kubo answers ``pin/rm`` on an
+    unpinned CID with a raw HTTP 500, which is a user-state answer, not a
+    daemon failure (#4762) — and ``False`` on transport/daemon errors.
+    """
     try:
         response = requests.post(
             f"{ipfs_api.rstrip('/')}/api/v0/pin/rm",
@@ -231,6 +237,14 @@ def _ipfs_unpin_cid(ipfs_api: str, cid: str) -> bool:
         )
         response.raise_for_status()
         return True
+    except requests.HTTPError as e:
+        # Confirm via pin/ls before downgrading the failure: only a CID the
+        # daemon positively reports absent earns the clean not-pinned path;
+        # a still-pinned CID means rm genuinely failed.
+        if e.response is not None and not _ipfs_is_pinned(ipfs_api, cid):
+            return None
+        warning(f"IPFS unpin failed: {e}")
+        return False
     except _IPFS_API_ERRORS as e:
         warning(f"IPFS unpin failed: {e}")
         return False
@@ -330,7 +344,11 @@ def upload(ctx, file: str, pin: bool, name: str | None):
             response.raise_for_status()
             result = response.json()
             cid = result.get("Hash") or result.get("cid")
-            size = int(result.get("Size", len(data)))
+            # Kubo's ``Size`` is the dag cumulative size — UnixFS framing adds
+            # ~8 bytes on small files, so it does not match the stored bytes
+            # (36-byte file reported 44, #4762). Report the file size like
+            # download and the filesystem fallback do.
+            size = len(data)
             click.echo(
                 json.dumps(
                     {
@@ -513,11 +531,18 @@ def pin(ctx, cid: str):
 def unpin(ctx, cid: str):
     """Unpin content by CID on the local Kubo daemon or filesystem index."""
     ipfs_api = resolve_ipfs_api()
+    daemon_not_pinned = False
     if ipfs_api:
-        if _ipfs_unpin_cid(ipfs_api, cid):
+        unpin_result = _ipfs_unpin_cid(ipfs_api, cid)
+        if unpin_result is True:
             click.echo(json.dumps({"success": True, "data": {"pinned": False, "cid": cid}}))
             return
-        click.echo(json.dumps({"success": False, "warning": "Kubo unpin failed; using filesystem index"}), err=True)
+        if unpin_result is False:
+            click.echo(json.dumps({"success": False, "warning": "Kubo unpin failed; using filesystem index"}), err=True)
+        else:
+            # Daemon positively reports the CID is not pinned — a clean
+            # user-state answer, not a failure worth a warning (#4762).
+            daemon_not_pinned = True
 
     _ensure_ipfs_dir()
     items = _load_index()
@@ -527,7 +552,8 @@ def unpin(ctx, cid: str):
             item["pinned"] = False
             found = True
     if not found:
-        click.echo(json.dumps({"success": False, "error": f"CID not found: {cid}"}))
+        detail = f"CID is not pinned: {cid}" if daemon_not_pinned else f"CID not found: {cid}"
+        click.echo(json.dumps({"success": False, "error": detail}))
         raise click.Abort()
     _save_index(items)
 
