@@ -285,6 +285,51 @@ class TestWalletCommands:
         assert result.exit_code != 0
         assert "Insufficient balance" in result.output
 
+    @pytest.fixture
+    def minimal_wallet(self):
+        """Wallet file without a `transactions` key — imported/hand-staged shape (#4725)."""
+        with tempfile.NamedTemporaryFile(mode="w", suffix=".json", delete=False) as f:
+            json.dump(
+                {
+                    "name": "user1",
+                    "address": "0xDb5247d03cA2e40f3995A583b2C097Ab703efD4d",
+                    "private_key": "a" * 64,
+                    "balance": 100.0,
+                },
+                f,
+            )
+            temp_path = f.name
+        yield temp_path
+        os.unlink(temp_path)
+
+    def test_earn_minimal_wallet_no_transactions_key(self, runner, minimal_wallet, mock_config):
+        """earn on a wallet file lacking `transactions` records the entry, no KeyError (#4725)."""
+        result = runner.invoke(
+            wallet,
+            ["--wallet-path", minimal_wallet, "earn", "--amount", "1.0", "--job-id", "job-001", "--desc", "x"],
+            obj={"config": mock_config, "output": "json", "output_format": "json"},
+        )
+
+        assert result.exit_code == 0
+        with open(minimal_wallet) as f:
+            wallet_data = json.load(f)
+        assert len(wallet_data["transactions"]) == 1
+        assert wallet_data["transactions"][0]["type"] == "earn"
+
+    def test_spend_minimal_wallet_no_transactions_key(self, runner, minimal_wallet, mock_config):
+        """spend on a wallet file lacking `transactions` records the entry, no KeyError (#4725)."""
+        result = runner.invoke(
+            wallet,
+            ["--wallet-path", minimal_wallet, "spend", "--amount", "1.0", "--description", "x"],
+            obj={"config": mock_config, "output": "json", "output_format": "json"},
+        )
+
+        assert result.exit_code == 0
+        with open(minimal_wallet) as f:
+            wallet_data = json.load(f)
+        assert len(wallet_data["transactions"]) == 1
+        assert wallet_data["transactions"][0]["type"] == "spend"
+
     def test_history_command(self, runner, mock_config):
         """Test transaction history"""
         result = runner.invoke(
