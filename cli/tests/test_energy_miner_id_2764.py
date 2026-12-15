@@ -13,6 +13,7 @@ from click.testing import CliRunner
 
 from aitbc_cli.commands import energy as energy_mod
 from aitbc_cli.commands.energy import _native_energy_request, _resolve_miner_id, energy
+from aitbc_cli.utils.http_client import NetworkError
 
 
 class _FakeClient:
@@ -139,3 +140,66 @@ class TestProviderRegister:
         assert result.exit_code == 0, result.output
         assert "miner_<hash>" in result.output
         assert "X-Miner-ID" not in _FakeClient.instances[0].headers
+
+
+class TestAuthRejectionHint:
+    """#4735: a 401 on a native-energy write must name the credential class
+    the rail accepts — the bare 'Invalid API key' sent the S56 replay hunting
+    through wallet logins that can never satisfy miner auth."""
+
+    @staticmethod
+    def _rejecting_post(self, path, json=None, **_kw):
+        raise NetworkError(
+            "POST request failed: 401 Client Error: Unauthorized for url: "
+            "http://127.0.0.1/c/v1/market/native-energy/profile: Invalid API key"
+        )
+
+    def test_miner_write_401_names_the_miner_service_key(self, monkeypatch, native_cfg):
+        monkeypatch.setattr(_FakeClient, "post", self._rejecting_post)
+        with pytest.raises(NetworkError) as ei:
+            _native_energy_request(None, "post", "/v1/market/native-energy/profile", miner=True, json_body={})
+        assert "miner service credential" in str(ei.value)
+
+    def test_admin_write_401_names_the_admin_credential(self, monkeypatch, native_cfg):
+        monkeypatch.setattr(_FakeClient, "post", self._rejecting_post)
+        with pytest.raises(NetworkError) as ei:
+            _native_energy_request(None, "post", "/v1/market/native-energy/rate", credential="admin", json_body={})
+        assert "admin service credential" in str(ei.value)
+
+    def test_non_auth_failure_gets_no_hint(self, monkeypatch, native_cfg):
+        def _boom(self, path, json=None, **_kw):
+            raise NetworkError("connection refused")
+
+        monkeypatch.setattr(_FakeClient, "post", _boom)
+        with pytest.raises(NetworkError) as ei:
+            _native_energy_request(None, "post", "/v1/market/native-energy/profile", miner=True, json_body={})
+        assert "auth rejected" not in str(ei.value)
+
+
+class TestClientCredentialFallback:
+    """#4735: with no miner/admin credential resolvable, native-energy calls
+    fall back to the client credential — GET /rate sits at AuthLevel.ANY, so
+    a wallet-login JWT satisfies it; before the fallback the CLI sent nothing
+    and ate a bare 401 on a host without /etc/aitbc/aitbc-miner.env."""
+
+    def test_miner_request_falls_back_to_client_jwt(self, monkeypatch, native_cfg):
+        def _kwargs(explicit, config_key, *, credential="client", **_kw):
+            if credential == "miner":
+                return {}
+            return {"headers": {"Authorization": "Bearer client-jwt"}}
+
+        monkeypatch.setattr(energy_mod, "auth_client_kwargs", _kwargs)
+        _native_energy_request(None, "get", "/v1/market/native-energy/rate", miner=True)
+        assert _FakeClient.instances[0].headers["Authorization"] == "Bearer client-jwt"
+
+    def test_resolvable_miner_key_skips_fallback(self, monkeypatch, native_cfg):
+        calls = []
+
+        def _kwargs(explicit, config_key, *, credential="client", **_kw):
+            calls.append(credential)
+            return {"api_key": "miner-key"}
+
+        monkeypatch.setattr(energy_mod, "auth_client_kwargs", _kwargs)
+        _native_energy_request(None, "get", "/v1/market/native-energy/rate", miner=True)
+        assert calls == ["miner"]
+        assert _FakeClient.instances[0].headers["X-API-Key"] == "miner-key"

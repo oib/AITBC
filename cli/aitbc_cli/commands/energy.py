@@ -148,12 +148,10 @@ def _native_energy_request(
         if base and base not in bases:
             bases.append(base)
 
+    kwargs = _native_energy_kwargs(ctx, credential, miner)
+
     last: Exception | None = None
     for base in bases:
-        explicit = (getattr(ctx, "obj", None) or {}).get("api_key")
-        kwargs = auth_client_kwargs(
-            explicit, getattr(get_config(), "api_key", None), credential=credential or ("miner" if miner else "client")
-        )
         client_kwargs = dict(kwargs)
         merged_headers = dict(client_kwargs.pop("headers", None) or {})
         if miner_id:
@@ -171,7 +169,43 @@ def _native_energy_request(
         except NetworkError as e:
             last = e
             logger.debug("native-energy %s %s via %s failed: %s", method, path, base, e)
+    if last is not None and _is_auth_rejection(last):
+        last = NetworkError(f"{last} — {_auth_rejection_hint(credential, miner)}")
     raise last or NetworkError("no coordinator reachable")
+
+
+def _native_energy_kwargs(ctx, credential: str | None, miner: bool) -> dict:
+    """Resolve ``AITBCHTTPClient`` kwargs for a native-energy call.
+
+    #4735: native-energy reads sit at ``AuthLevel.ANY`` and writes at
+    MINER/ADMIN — but a host with only a wallet login (no miner env, no
+    admin token) resolved *no* credential at all and ate a bare 401. Any
+    authenticated role satisfies the read floor, so fall back to the
+    client credential rather than send nothing; writes still fail closed
+    at the MINER/ADMIN gates.
+    """
+    explicit = (getattr(ctx, "obj", None) or {}).get("api_key")
+    effective = credential or ("miner" if miner else "client")
+    kwargs = auth_client_kwargs(explicit, getattr(get_config(), "api_key", None), credential=effective)
+    if not kwargs and effective != "client":
+        kwargs = auth_client_kwargs(explicit, getattr(get_config(), "api_key", None), credential="client")
+    return kwargs
+
+
+def _is_auth_rejection(exc: Exception) -> bool:
+    """True when the failure carries a 401/403 — credential, not route, is wrong."""
+    text = str(exc)
+    return "401" in text or "403" in text or "Unauthorized" in text or "Forbidden" in text
+
+
+def _auth_rejection_hint(credential: str | None, miner: bool) -> str:
+    """Name the credential class the native-energy rail actually accepts (#4735)."""
+    role = "miner" if miner or credential == "miner" else (credential or "client")
+    return (
+        f"auth rejected — this endpoint needs the {role} service credential "
+        "(pass --api-key, set the matching env var, or use the service env on "
+        "a miner/shop node); a wallet-login JWT mints client/admin roles only"
+    )
 
 
 @click.group()

@@ -70,6 +70,10 @@ energy floor tracks real cost instead of a static guess.
   pass it explicitly with the global `aitbc --api-key ...` option. Wallet
   login mints only admin/client JWTs, so
   `aitbc auth login --credential-name miner` is not a miner credential.
+  On the A2 sandbox mesh the key is `MINER_API_KEY` in the shop container's
+  `/etc/aitbc/aitbc-miner.env` (same value as `MINER_API_KEYS[0]` in
+  `aitbc-test/env/service-keys.env`) — export it or pass `--api-key` when
+  running the CLI on the hub or another node without the miner env.
 - `ENERGY_OPERATOR_ADDRESS` configured for `operator info`/`verify`
 
 ---
