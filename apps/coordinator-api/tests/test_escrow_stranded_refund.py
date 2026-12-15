@@ -18,6 +18,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import httpx
 import pytest
+from sqlalchemy.exc import IntegrityError
 from sqlmodel import Session, select
 
 from aitbc.exceptions import NetworkError
@@ -36,6 +37,7 @@ from coordinator_api.contexts.payments.services.stuck_escrow_sweeper import (
     _escrow_record_is_refunded,
     _escrow_record_is_stranded,
     _is_unreachable_stranded_refund,
+    _job_has_live_payment,
     stranded_escrow_refund_sweeper_enabled,
 )
 
@@ -372,22 +374,19 @@ class TestStrandedEscrowRefundSweeper:
 
         assert counts["refunded"] == 1
 
-    def test_failed_payment_with_live_retry_payment_is_skipped(self, sweep_session):
-        """#4210 headline: an older failed payment must not refund the escrow
-        a funded retry on the same job_id actually owns."""
-        _make_failed_payment(sweep_session, "job-retry", "pay-retry-old")
-        retry = JobPayment(
-            id="pay-retry-new",
-            job_id="job-retry",
-            client_id="client-1",
-            amount=Decimal("0.1"),
-            currency="AITBC",
-            status="escrowed",
-            payment_method="aitbc_token",
-            escrowed_at=datetime.now(UTC) - timedelta(hours=2),
-            updated_at=datetime.now(UTC) - timedelta(hours=2),
-        )
-        sweep_session.add(retry)
+    def test_retried_payment_row_is_not_a_stranded_candidate(self, sweep_session):
+        """#4210 post-F2: a retry reuses the job's single payment row
+        (#4521 UNIQUE(job_id)), so the 'old failed + live retry' pair cannot
+        exist — the re-armed row simply leaves the failed/settlement_failed
+        candidate set and its escrow is never refunded underneath it."""
+        _make_failed_payment(sweep_session, "job-retry", "pay-retry")
+        payment = sweep_session.get(JobPayment, "pay-retry")
+        # The retry path (_reinit_payment_row_for_create) flips the SAME row
+        # back to a live status; simulate that re-arm directly.
+        payment.status = "escrowed"
+        payment.escrowed_at = datetime.now(UTC) - timedelta(hours=2)
+        payment.updated_at = datetime.now(UTC) - timedelta(hours=2)
+        sweep_session.add(payment)
         sweep_session.commit()
 
         client = _chain_client(record=_locked_record("job-retry"))
@@ -395,69 +394,90 @@ class TestStrandedEscrowRefundSweeper:
 
         counts = _run(sweeper, client)
 
-        assert counts["skipped"] == 1
+        assert counts["candidates"] == 0
         assert counts["refunded"] == 0
-        assert counts["stranded"] == 0
         client.post.assert_not_awaited()
         sweep_session.expire_all()
-        assert sweep_session.get(JobPayment, "pay-retry-old").status == "failed"
-        assert sweep_session.get(JobPayment, "pay-retry-new").status == "escrowed"
+        assert sweep_session.get(JobPayment, "pay-retry").status == "escrowed"
 
     @pytest.mark.parametrize(
         "live_status", ["pending", "escrowed", "pending_acceptance", "disputed", "settlement_failed", "confirmed"]
     )
-    def test_any_live_sibling_status_blocks_the_refund(self, sweep_session, live_status):
-        """#4210: the live-payment guard is not limited to escrowed rows —
-        any non-terminal sibling may still come to own the lock."""
-        _make_failed_payment(sweep_session, "job-live-status", "pay-live-status-old")
-        sibling = JobPayment(
-            id="pay-live-status-new",
-            job_id="job-live-status",
-            client_id="client-1",
-            amount=Decimal("0.1"),
-            currency="AITBC",
-            status=live_status,
-            payment_method="aitbc_token",
-            updated_at=datetime.now(UTC) - timedelta(hours=2),
-        )
-        sweep_session.add(sibling)
-        sweep_session.commit()
+    def test_live_payment_statuses_are_not_stranded_candidates(self, sweep_session, live_status):
+        """#4210 post-F2: with one payment row per job there is no sibling to
+        block on — instead every live/held status must keep the row out of
+        the stranded candidate set entirely (``settlement_failed`` only
+        joins via the #3031 unreachable-stranded flag, absent here)."""
+        _make_failed_payment(sweep_session, f"job-live-{live_status}", f"pay-live-{live_status}", payment_status=live_status)
 
-        client = _chain_client(record=_locked_record("job-live-status"))
+        client = _chain_client(record=_locked_record(f"job-live-{live_status}"))
         sweeper = StrandedEscrowRefundSweeper(session_factory=lambda: sweep_session, grace_seconds=0)
 
         counts = _run(sweeper, client)
 
-        assert counts["skipped"] == 1
+        assert counts["candidates"] == 0
         assert counts["refunded"] == 0
         client.post.assert_not_awaited()
 
     @pytest.mark.parametrize("terminal_status", ["refunded", "released", "completed", "skipped"])
-    def test_terminal_sibling_does_not_block_the_refund(self, sweep_session, terminal_status):
-        """#4210: only LIVE siblings block — a job whose other attempts are
-        all terminal still gets its stranded lock refunded. (``failed`` is
-        excluded: a failed sibling is itself a stranded candidate.)"""
-        _make_failed_payment(sweep_session, "job-terminal", "pay-terminal-old")
-        sibling = JobPayment(
-            id="pay-terminal-new",
-            job_id="job-terminal",
-            client_id="client-1",
-            amount=Decimal("0.1"),
-            currency="AITBC",
-            status=terminal_status,
-            payment_method="aitbc_token",
-            updated_at=datetime.now(UTC) - timedelta(hours=2),
+    def test_terminal_payment_statuses_are_not_stranded_candidates(self, sweep_session, terminal_status):
+        """#4210 post-F2: terminal rows leave the candidate set for good —
+        the sweeper must never re-refund a payment that already settled."""
+        _make_failed_payment(
+            sweep_session, f"job-terminal-{terminal_status}", f"pay-terminal-{terminal_status}", payment_status=terminal_status
         )
-        sweep_session.add(sibling)
-        sweep_session.commit()
 
-        client = _chain_client(record=_locked_record("job-terminal"))
+        client = _chain_client(record=_locked_record(f"job-terminal-{terminal_status}"))
         sweeper = StrandedEscrowRefundSweeper(session_factory=lambda: sweep_session, grace_seconds=0)
 
         counts = _run(sweeper, client)
 
-        assert counts["refunded"] == 1
-        client.post.assert_awaited_once()
+        assert counts["candidates"] == 0
+        assert counts["refunded"] == 0
+        client.post.assert_not_awaited()
+
+    def test_f2_unique_constraint_forbids_sibling_payment_rows(self, sweep_session):
+        """#4521 made ``job_payments.job_id`` UNIQUE: the pre-F2 'live
+        sibling' shape the #4210 guard defended against can now only exist
+        in upgraded legacy databases — new sibling inserts are rejected."""
+        _make_failed_payment(sweep_session, "job-f2uniq", "pay-f2uniq")
+        sweep_session.add(
+            JobPayment(
+                id="pay-f2uniq-2",
+                job_id="job-f2uniq",
+                client_id="client-1",
+                amount=Decimal("0.1"),
+                currency="AITBC",
+                status="escrowed",
+                payment_method="aitbc_token",
+            )
+        )
+        with pytest.raises(IntegrityError):
+            sweep_session.commit()
+        sweep_session.rollback()
+
+    def test_job_has_live_payment_guard_contract(self):
+        """#4210: the live-sibling guard still protects upgraded databases
+        that carry pre-F2 sibling rows — pin its contract directly since a
+        fresh schema can no longer create the sibling via ORM."""
+        payment = JobPayment(id="pay-guard", job_id="job-guard")
+
+        class _Result:
+            def __init__(self, row):
+                self._row = row
+
+            def first(self):
+                return self._row
+
+        class _Session:
+            def __init__(self, row):
+                self._row = row
+
+            def execute(self, _stmt):
+                return _Result(self._row)
+
+        assert _job_has_live_payment(_Session(object()), payment) is True
+        assert _job_has_live_payment(_Session(None), payment) is False
 
     def test_record_lock_hash_mismatch_is_skipped(self, sweep_session):
         """#4210: the payment recorded a different lock hash than the live
@@ -734,23 +754,11 @@ class TestStrandedRefundRequeueLifecycle:
         assert job.payment_status == "refunded"
 
     def test_requeued_refund_with_displaced_job_attachment_still_recovers(self, db_engine, sweep_session):
-        """job.payment_id points at a newer terminal payment: the stranded
-        sweep must refund by job_id without touching the other payment.
-        (``completed`` — not ``failed`` — so the sibling is not itself a
-        stranded candidate.)"""
+        """job.payment_id points away from the stranded payment: the sweep
+        must refund by job_id without rewriting the displaced attachment.
+        Post-F2 there is no second payment row to point at, so the
+        attachment is simply dangling (#3031 drift shape)."""
         _settlement_failed_stranded_payment(sweep_session, "job-disp", "pay-disp", job_payment_id="pay-newer")
-        newer = JobPayment(
-            id="pay-newer",
-            job_id="job-disp",
-            client_id="client-1",
-            amount=Decimal("0.1"),
-            currency="AITBC",
-            status="completed",
-            payment_method="aitbc_token",
-            escrowed_at=datetime.now(UTC) - timedelta(hours=2),
-            updated_at=datetime.now(UTC) - timedelta(hours=2),
-        )
-        sweep_session.add(newer)
         job = sweep_session.get(Job, "job-disp")
         job.payment_status = "completed"
         sweep_session.add(job)
@@ -763,40 +771,11 @@ class TestStrandedRefundRequeueLifecycle:
         assert counts["refunded"] == 1
         sweep_session.expire_all()
         assert sweep_session.get(JobPayment, "pay-disp").status == "refunded"
-        # The newer payment and the job attachment are untouched.
-        assert sweep_session.get(JobPayment, "pay-newer").status == "completed"
+        # The displaced attachment is untouched: the sweep never overwrites
+        # a job.payment_id that does not name this payment (#3031).
         job = sweep_session.get(Job, "job-disp")
         assert job.payment_id == "pay-newer"
         assert job.payment_status == "completed"
-
-    def test_requeued_refund_with_live_sibling_payment_is_skipped(self, db_engine, sweep_session):
-        """#4210: a live sibling payment may own the job's escrow — the
-        stranded sweep must not refund underneath it."""
-        _settlement_failed_stranded_payment(sweep_session, "job-live", "pay-live-old", job_payment_id="pay-live-new")
-        newer = JobPayment(
-            id="pay-live-new",
-            job_id="job-live",
-            client_id="client-1",
-            amount=Decimal("0.1"),
-            currency="AITBC",
-            status="escrowed",
-            payment_method="aitbc_token",
-            escrowed_at=datetime.now(UTC) - timedelta(hours=2),
-            updated_at=datetime.now(UTC) - timedelta(hours=2),
-        )
-        sweep_session.add(newer)
-        sweep_session.commit()
-
-        client = _chain_client(record=_locked_record("job-live"))
-        sweeper = StrandedEscrowRefundSweeper(session_factory=lambda: sweep_session, grace_seconds=0)
-        counts = _run(sweeper, client)
-
-        assert counts["skipped"] == 1
-        assert counts["refunded"] == 0
-        client.post.assert_not_awaited()
-        sweep_session.expire_all()
-        assert sweep_session.get(JobPayment, "pay-live-old").status == "settlement_failed"
-        assert sweep_session.get(JobPayment, "pay-live-new").status == "escrowed"
 
     def test_requeued_refund_already_on_chain_is_adopted_not_resubmitted(self, sweep_session):
         """The 'dead' refund sealed after the audit's miss: adopt the chain

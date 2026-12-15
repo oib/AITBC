@@ -5,7 +5,8 @@ from __future__ import annotations
 from decimal import Decimal
 
 import pytest
-from sqlmodel import Session
+from sqlalchemy import create_engine
+from sqlmodel import Session, SQLModel
 
 from aitbc_shared import JobPayment
 
@@ -17,14 +18,28 @@ from coordinator_api.contexts.payments.services.orphan_payment_pruner import (
 )
 
 
-@pytest.fixture(autouse=True)
-def _pre_f2_duplicate_job_payments_allowed():
-    """Pruner tests model pre-F2 hub rows (siblings per job_id). F2 enforces UNIQUE."""
-    col = JobPayment.__table__.c.job_id
-    was_unique = col.unique
+@pytest.fixture
+def db_engine(tmp_path):
+    """Pre-F2 schema: pruner tests model sibling job_payments rows per
+    job_id, which #4521's UNIQUE(job_id) now forbids. Flip both uniqueness
+    sources — the column flag and the ix_job_payments_job_id Index — only
+    for this engine's create_all, then restore so other suites keep F2."""
+    table = JobPayment.__table__
+    col = table.c.job_id
+    idx = next(i for i in table.indexes if i.name == "ix_job_payments_job_id")
+    saved = (col.unique, idx.unique)
     col.unique = False
-    yield
-    col.unique = was_unique
+    idx.unique = False
+    try:
+        engine = create_engine(
+            f"sqlite:///{tmp_path}/test.db",
+            connect_args={"check_same_thread": False},
+        )
+        SQLModel.metadata.create_all(engine)
+    finally:
+        col.unique, idx.unique = saved
+    yield engine
+    engine.dispose()
 
 
 def _job(session: Session, job_id: str, payment_id: str) -> Job:
