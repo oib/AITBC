@@ -16,7 +16,7 @@ from __future__ import annotations
 from collections.abc import Sequence
 
 import sqlalchemy as sa
-from alembic import op
+from alembic import context, op
 
 revision: str = "b6f2payuniq001"
 down_revision: str | Sequence[str] | None = "c4408govvote01"
@@ -29,8 +29,21 @@ _UNIQUE_INDEX = "uq_job_payments_job_id"
 
 
 def _has_index(name: str) -> bool:
+    if context.is_offline_mode():
+        # Offline (--sql) mode has no inspectable connection; emit the DDL
+        # unconditionally — the online path keeps the idempotency guard.
+        return False
+    bind = op.get_bind()
+    if bind.dialect.name == "sqlite":
+        # sqlite_master sees every index; the ORM inspector is only a
+        # fallback for dialects without a catalog query here.
+        row = bind.execute(
+            sa.text("SELECT 1 FROM sqlite_master WHERE type = 'index' AND name = :index_name"),
+            {"index_name": name},
+        ).first()
+        return row is not None
     try:
-        return name in {i["name"] for i in sa.inspect(op.get_bind()).get_indexes(_TABLE)}
+        return name in {i["name"] for i in sa.inspect(bind).get_indexes(_TABLE)}
     except sa.exc.NoSuchTableError:
         return False
 
@@ -38,15 +51,21 @@ def _has_index(name: str) -> bool:
 def upgrade() -> None:
     bind = op.get_bind()
     if bind.dialect.name == "sqlite":
-        dup_jobs = bind.execute(
-            sa.text(
-                """
-                SELECT COUNT(*) FROM (
-                    SELECT job_id FROM job_payments GROUP BY job_id HAVING COUNT(*) > 1
+        if context.is_offline_mode():
+            # Offline (--sql) binds a MockConnection — there is no data to
+            # probe, so emit the dedup DELETE unconditionally. Applied to a
+            # real database it removes nothing when no job_id has siblings.
+            dup_jobs = 1
+        else:
+            dup_jobs = bind.execute(
+                sa.text(
+                    """
+                    SELECT COUNT(*) FROM (
+                        SELECT job_id FROM job_payments GROUP BY job_id HAVING COUNT(*) > 1
+                    )
+                    """
                 )
-                """
-            )
-        ).scalar_one()
+            ).scalar_one()
         if dup_jobs:
             op.execute(
                 sa.text(
