@@ -207,6 +207,22 @@ class TestResourceEndpoints:
             == 403
         )
 
+    def test_allocate_honors_explicit_requirements(self, client: TestClient, owned_agent: None) -> None:
+        """#4723: explicit cpu/memory requirements reach the allocation."""
+        body = self._alloc_body()
+        body["task_requirements"] = {"cpu_cores": 4, "memory_gb": 8}
+        resp = client.post("/v1/agent-performance/resources/allocate", json=body, headers=_owner())
+        assert resp.status_code == 200
+        data = resp.json()
+        assert data["cpu_cores"] == 4.0
+        assert data["memory_gb"] == 8.0
+
+    def test_allocate_invalid_requirement_400(self, client: TestClient, owned_agent: None) -> None:
+        body = self._alloc_body()
+        body["task_requirements"] = {"cpu_cores": -1}
+        resp = client.post("/v1/agent-performance/resources/allocate", json=body, headers=_owner())
+        assert resp.status_code == 400
+
     def test_list_scoped_to_owner(self, client: TestClient, owned_agent: None, db_session: Session) -> None:
         self._seed_allocation(db_session, AGENT)
         self._seed_allocation(db_session, "ag-other")

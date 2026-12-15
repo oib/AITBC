@@ -409,6 +409,8 @@ async def allocate_resources(
             optimization_target=allocation_request.optimization_target,
         )
         return _allocation_response(allocation)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e)) from e
     except Exception as e:
         logger.error("Error allocating resources: %s", str(e))
         logger.exception("Unhandled exception")
