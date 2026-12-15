@@ -82,6 +82,18 @@ install_into() {
         return 1
     fi
 
+    # aitbc#4730 NODE-HUB-REGISTER-IMPORT-1: `aitbc node hub register|
+    # unregister` lazily import aitbc_chain.network.{hub_discovery,
+    # hub_manager} from apps/blockchain-node/src — a service tree, not a
+    # packages/py project, so pip never installs it and the CLI died with a
+    # bare "No module named 'aitbc_chain'" on every node. Expose the src dir
+    # via a path .pth (the same mechanism as aitbc-agent-core's .pth) so the
+    # import resolves in every venv this script prepares. Third-party deps
+    # (pydantic-settings, httpx, redis) are already CLI requirements.
+    local site_packages
+    site_packages=$("$py" -c "import sysconfig; print(sysconfig.get_paths()['purelib'])")
+    printf '%s\n' "$REPO_ROOT/apps/blockchain-node/src" > "$site_packages/aitbc-chain-node-src.pth"
+
     # Installing is not the same as importing. Derive the module names from
     # what is actually on disk -- the directory name is not always the module
     # name (packages/py/aitbc-agent-sdk ships a package called aitbc_agent).
@@ -120,6 +132,16 @@ install_into() {
     if [ "$failed" -ne 0 ]; then
         echo "[ERROR] Path packages installed into $venv but do not import (see errors above)." >&2
         return 1
+    fi
+
+    # The .pth above must actually deliver the imports the CLI needs. Warn
+    # rather than fail: minimal extra venvs (AITBC_EXTRA_VENVS, e.g. a
+    # dedicated MCP venv) may legitimately lack pydantic-settings and never
+    # run `node hub` — hub.py reports the missing package cleanly there.
+    if (cd "$REPO_ROOT" && "$py" -c "import aitbc_chain.network.hub_manager, aitbc_chain.network.hub_discovery") >/dev/null 2>&1; then
+        echo "         OK       aitbc_chain.network.hub_{manager,discovery} (.pth)"
+    else
+        echo "         WARN     aitbc_chain.network.hub_{manager,discovery} not importable in $venv — 'node hub register|unregister' will refuse cleanly" >&2
     fi
 
     echo "[OK] Path packages installed and importable in $venv."

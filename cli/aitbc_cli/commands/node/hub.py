@@ -43,6 +43,28 @@ def _sanitize_redis_url(url: str) -> str:
     return url
 
 
+def _import_hub_backend():
+    """Import the blockchain-node hub backend, or name the missing package.
+
+    ``aitbc_chain`` lives in ``apps/blockchain-node/src`` — a service tree
+    the CLI venv does not pip-install; ``install-path-packages.sh`` exposes
+    it via a path .pth. When even that is absent (minimal hand-built venv,
+    PYTHONPATH-less install) report the missing package instead of a bare
+    ImportError (#4730 NODE-HUB-REGISTER-IMPORT-1).
+    """
+    try:
+        from aitbc_chain.network.hub_discovery import HubDiscovery
+        from aitbc_chain.network.hub_manager import HubManager
+    except ImportError as e:
+        error(
+            f"hub commands need the blockchain-node package (aitbc_chain): {e}. "
+            "install-path-packages.sh exposes apps/blockchain-node/src via a .pth; "
+            "on a hand-built venv set PYTHONPATH=<repo>/apps/blockchain-node/src"
+        )
+        raise click.Abort() from e
+    return HubDiscovery, HubManager
+
+
 def _resolve_redis_url(redis_url: str | None, redis_password: str | None = None) -> str:
     """Resolve the Redis URL for hub commands.
 
@@ -116,8 +138,7 @@ def register_hub_command(
         node_id = hashlib.sha256(content.encode()).hexdigest()
 
         # Create HubManager instance
-        from aitbc_chain.network.hub_discovery import HubDiscovery
-        from aitbc_chain.network.hub_manager import HubManager
+        HubDiscovery, HubManager = _import_hub_backend()
 
         hub_manager = HubManager(node_id, local_address, local_port, island_id, island_name, redis_url)
 
@@ -193,8 +214,7 @@ def unregister_hub_command(ctx, redis_url, hub_discovery_url, redis_password=Non
         content = f"{hostname}:{local_address}:{local_port}:{public_key_pem or ''}"
         node_id = hashlib.sha256(content.encode()).hexdigest()
 
-        from aitbc_chain.network.hub_discovery import HubDiscovery
-        from aitbc_chain.network.hub_manager import HubManager
+        HubDiscovery, HubManager = _import_hub_backend()
 
         hub_manager = HubManager(node_id, local_address, local_port, island_id, island_name, redis_url)
 
