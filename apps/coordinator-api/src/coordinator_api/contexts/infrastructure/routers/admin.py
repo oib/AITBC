@@ -243,7 +243,7 @@ def get_stats(
         "total_jobs": int(total_jobs or 0),
         "active_jobs": int(active_jobs or 0),
         "online_miners": miner_service.online_count(),
-        "avg_miner_job_duration_ms": avg_job_duration,
+        "avg_miner_job_duration_ms": int(round(avg_job_duration)),
     }
 
 
@@ -370,7 +370,7 @@ def get_system_status(
                 "total": len(miners),
                 "online": online_miners,
                 "offline": len(miners) - online_miners,
-                "avg_job_duration_ms": avg_job_duration,
+                "avg_job_duration_ms": int(round(avg_job_duration)),
             },
             "system": system_info,
             "status": "healthy" if online_miners > 0 else "degraded",
