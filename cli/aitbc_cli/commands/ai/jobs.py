@@ -165,3 +165,41 @@ def accept(ctx, job_id, coordinator_url, format):
         _ai._abort_for_network(ctx, e)
     except _ai._OPS_ERRORS as e:
         _ai.abort(ctx, f"Error accepting job: {e}", from_exception=e)
+
+
+@ai.command(
+    epilog="""Examples:
+
+  aitbc ai reject --job-id job-123 --reason 'result does not match the prompt'
+
+  aitbc ai reject --job-id job-123 --reason 'output is truncated' --output json"""
+)
+@click.option("--job-id", required=True, help="Job ID to reject")
+@click.option("--reason", required=True, help="Why the result is being refused (1-500 chars, recorded on the dispute)")
+@click.option("--coordinator-url", help="Coordinator URL")
+@click.option("--format", type=click.Choice(["table", "json"]), default=None, help="Output format")
+@click.pass_context
+def reject(ctx, job_id, reason, coordinator_url, format):
+    """Reject a delivered AI job result and open a dispute on its payment.
+
+    The escrow stays locked pending a ruling — settle it afterwards with
+    ``aitbc dispute resolve JOB_ID --outcome refund|release``.
+    """
+    _ai.get_config()
+
+    try:
+        coord_url = _ai._coordinator_base_url(ctx, coordinator_url)
+        if not coord_url:
+            _ai.abort(ctx, "Coordinator URL not configured")
+
+        headers = _ai._require_auth_headers(ctx)
+        http_client = _ai.AITBCHTTPClient(base_url=coord_url, timeout=30, headers=headers)
+        result = http_client.post(f"/v1/jobs/{job_id}/reject", json={"reason": reason})
+
+        _ai.success(f"Job {job_id} rejected — payment is disputed; settle it with `aitbc dispute resolve`")
+        _ai.output(result, _ai.resolve_output_format(ctx, format))
+
+    except _ai.NetworkError as e:
+        _ai._abort_for_network(ctx, e)
+    except _ai._OPS_ERRORS as e:
+        _ai.abort(ctx, f"Error rejecting job: {e}", from_exception=e)
