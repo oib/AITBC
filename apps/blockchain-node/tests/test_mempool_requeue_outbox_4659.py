@@ -16,8 +16,10 @@ import time
 from pathlib import Path
 
 from aitbc_chain.mempool import DatabaseMempool
+from aitbc_chain.metrics import metrics_registry
 
 CHAIN = "requeue-outbox-test"
+GAUGE = "mempool_requeue_outbox_pending_requeue_outbox_test"
 
 
 def _tx(tx_hash: str, fee: int = 1) -> dict:
@@ -144,3 +146,25 @@ def test_retry_uses_full_admission(tmp_path):
     # Refused rows stay parked — bounded by attempts/TTL, never force-inserted.
     assert len(_outbox_rows(db_path)) == 1
     assert pool.list_transactions(CHAIN) == []
+
+
+def _pending_gauge() -> float | None:
+    for line in metrics_registry.render_prometheus().splitlines():
+        if line.startswith(GAUGE + " "):
+            return float(line.rsplit(" ", 1)[1])
+    return None
+
+
+def test_pending_gauge_tracks_outbox_depth(tmp_path):
+    """#4704: backlog must be observable — the pending gauge reflects parks
+    and drains so an alert can fire on a growing outbox."""
+    pool, _db_path = _pool(tmp_path)
+
+    pool.record_requeue_failure(CHAIN, "0x" + "66" * 32, _tx("0x" + "66" * 32), "store down")
+    assert _pending_gauge() == 1.0
+
+    pool.record_requeue_failure(CHAIN, "0x" + "77" * 32, _tx("0x" + "77" * 32), "store down")
+    assert _pending_gauge() == 2.0
+
+    assert pool.retry_requeue_outbox(CHAIN) == 2
+    assert _pending_gauge() == 0.0
