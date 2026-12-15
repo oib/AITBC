@@ -2,12 +2,12 @@
 
 # MCP tool inventory
 
-**819 tools** across 142 modules.
+**822 tools** across 142 modules.
 
 | Kind | Tools |
 |---|---|
 | cli | 136 |
-| generated | 559 |
+| generated | 562 |
 | other | 8 |
 | rpc | 116 |
 
@@ -50,7 +50,7 @@
 | mcp-server/aitbc_mcp_cli_tools_generated_exchange_island.py | 6 |
 | mcp-server/aitbc_mcp_cli_tools_generated_explorer.py | 10 |
 | mcp-server/aitbc_mcp_cli_tools_generated_genesis.py | 4 |
-| mcp-server/aitbc_mcp_cli_tools_generated_governance.py | 13 |
+| mcp-server/aitbc_mcp_cli_tools_generated_governance.py | 16 |
 | mcp-server/aitbc_mcp_cli_tools_generated_gpu.py | 5 |
 | mcp-server/aitbc_mcp_cli_tools_generated_gpu_onchain.py | 7 |
 | mcp-server/aitbc_mcp_cli_tools_generated_grant.py | 4 |
@@ -555,7 +555,10 @@
 | `aitbc_governance_propagate` | mcp-server/aitbc_mcp_cli_tools_generated_governance.py | generated | `aitbc governance propagate` |
 | `aitbc_governance_proposal_show` | mcp-server/aitbc_mcp_cli_tools_generated_governance.py | generated | `aitbc governance proposal show` |
 | `aitbc_governance_propose` | mcp-server/aitbc_mcp_cli_tools_generated_governance.py | generated | `aitbc governance propose` |
+| `aitbc_governance_stake` | mcp-server/aitbc_mcp_cli_tools_generated_governance.py | generated | `aitbc governance stake` |
+| `aitbc_governance_unstake` | mcp-server/aitbc_mcp_cli_tools_generated_governance.py | generated | `aitbc governance unstake` |
 | `aitbc_governance_vote` | mcp-server/aitbc_mcp_cli_tools_generated_governance.py | generated | `aitbc governance vote` |
+| `aitbc_governance_voting_power` | mcp-server/aitbc_mcp_cli_tools_generated_governance.py | generated | `aitbc governance voting-power` |
 | `aitbc_gpu_discover` | mcp-server/aitbc_mcp_cli_tools_generated_gpu.py | generated | `aitbc gpu discover` |
 | `aitbc_gpu_list_gpus` | mcp-server/aitbc_mcp_cli_tools_generated_gpu.py | generated | `aitbc gpu list-gpus` |
 | `aitbc_gpu_register` | mcp-server/aitbc_mcp_cli_tools_generated_gpu.py | generated | `aitbc gpu register` |

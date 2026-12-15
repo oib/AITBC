@@ -743,6 +743,48 @@ async def stake_tokens(
         return JSONResponse(status_code=500, content={"error": "Internal server error"})
 
 
+class UnstakeRequest(_SignedBody):
+    """Request body for early unstake (#4759). See ``StakeRequest`` for why
+    this is a model — and note ``stake_id`` stays in the signed payload even
+    when null, so callers must send the key rather than omit it."""
+
+    staker_address: str
+    stake_id: str | None = None
+    timestamp: float
+
+
+@app.post("/v1/governance/unstake", dependencies=[Depends(require_governance_write_access)])
+async def unstake_tokens(
+    request: UnstakeRequest,
+    svc: Annotated[GovernanceService, Depends(get_governance_service)],
+):
+    """Deactivate the caller's active stakes before their lock lapses."""
+    unsigned = _unsigned(request.model_dump(mode="json"))
+    _require_signature(request.staker_address, request.signature, unsigned)
+    await _check_fresh(unsigned, request.signature)
+    staker_address = request.staker_address
+    try:
+        stakes = await svc.unstake_tokens(staker_address, request.stake_id)
+        return {
+            "staker_address": staker_address,
+            "unstaked": [
+                {
+                    "stake_id": stake.stake_id,
+                    "amount_staked": str(stake.amount_staked),
+                    "lock_period_days": stake.lock_period_days,
+                    "unstakes_at": stake.unstakes_at.isoformat() if stake.unstakes_at else None,
+                }
+                for stake in stakes
+            ],
+            "voting_power": await svc.calculate_voting_power(staker_address),
+        }
+    except ValueError as e:
+        return JSONResponse(status_code=400, content={"error": str(e)})
+    except Exception:
+        logger.exception("Unstake error")
+        return JSONResponse(status_code=500, content={"error": "Internal server error"})
+
+
 @app.get("/v1/governance/voting-power/{address}")
 async def get_voting_power_v2(address: str, svc: Annotated[GovernanceService, Depends(get_governance_service)]):
     """Get voting power for an address (v0.4.12 enhanced)"""

@@ -31,7 +31,7 @@ breadcrumb: Home > Scenarios > Governance Voting
 This scenario demonstrates two real CLI surfaces:
 
 - `aitbc governance` — talks to the **governance service** on port 8105 (`propose`, `vote`, `close`, `execute`, `list`, `get`, `status`). This is the canonical group.
-- `aitbc operations governance` — talks to **blockchain RPC** `/rpc/governance/*` for a wallet-signed path. The `aitbc operations` group is **deprecated and hidden** from `aitbc --help`; it is kept here only for `voting-power`/`delegate`, which have no `aitbc governance` equivalent (on-chain staking now has the canonical `aitbc stake`).
+- `aitbc operations governance` — talks to **blockchain RPC** `/rpc/governance/*` for a wallet-signed path. The `aitbc operations` group is **deprecated and hidden** from `aitbc --help`; it is kept here only for `delegate`, which has no `aitbc governance` equivalent (`voting-power`, `stake`, and `unstake` are canonical under `aitbc governance` since #4759, and on-chain staking has `aitbc stake`).
 
 Live two-node validation so far has proven `aitbc governance status`. Propose/vote/execute against the service are live: with `--wallet <name>` the CLI signs the `GOVERNANCE_*` transaction with your own key and the service verifies and relays it to the chain (client-signed submission, GAP-50). Without `--wallet` the service falls back to its configured proposer key, which only works for that one address. Execution of a passed parameter-change proposal into a running service is still the open P1.7 piece (see [DESIGN_CYCLE.md](../DESIGN_CYCLE.md)). Two CLI gaps surfaced by the bc-2 live sweep (28 Oct) are flagged inline at Steps 1 and 3.
 
@@ -50,7 +50,8 @@ A network participant wants to propose a parameter change (e.g., adjusting the b
 
 - How to inspect the live governance service with `aitbc governance status`
 - How to propose, vote, and execute through `aitbc governance` (canonical service path)
-- How to delegate voting power via the deprecated `aitbc operations governance` RPC path (no canonical equivalent; `aitbc stake` covers staking)
+- How to check and create service-recorded voting power via `aitbc governance voting-power` / `stake` / `unstake` (#4759)
+- How to delegate voting power via the deprecated `aitbc operations governance` RPC path (no canonical equivalent; `aitbc stake` covers on-chain staking)
 - How to execute a passed proposal
 
 ### Live operator setup
@@ -208,12 +209,10 @@ aitbc governance vote \
 
 ### Step 4: Check Voting Power
 
-> **Deprecated group:** steps 4–6 use `aitbc operations governance`, which is deprecated and hidden from `aitbc --help`. `voting-power` and `delegate` have no `aitbc governance` equivalent and talk to the blockchain RPC directly; on-chain `stake` is superseded by `aitbc stake`.
-
-Query the voting power for a specific address before casting a vote.
+Query the voting power for a specific address before casting a vote. `aitbc governance voting-power` reads the governance service's recorded power — the same number the service tally applies (#4759):
 
 ```bash
-aitbc operations governance voting-power --address 0xabc123def456...
+aitbc governance voting-power --address 0xabc123def456...
 ```
 
 **Expected output:**
@@ -226,17 +225,27 @@ Staked Tokens       1500
 Lock Period Days    60
 ```
 
-> **What this number is (#2411):** `operations governance voting-power` reads the governance service's own `GovernanceToken` table — service-recorded balances and `operations governance stake` rows only. It does **not** see on-chain `aitbc stake` locks: those feed `aitbc governance vote` weight through the chain's `Stake` rows instead, so this endpoint stays `0` after a real `aitbc stake`. Treat a nonzero reading here as evidence of service-side records, not of on-chain stake.
+> **What this number is (#2411, #4759):** `governance voting-power` reads the governance service's own `GovernanceToken`/`token_stakes` tables — service-recorded balances, `governance stake` rows, and delegations, capped by the address's current on-chain balance (#3062). It does **not** see on-chain `aitbc stake` locks: the service tally derives power only from its own records, so this endpoint stays `0` after a real `aitbc stake` alone. Treat a nonzero reading here as evidence of service-side records — which is exactly what `governance vote` counts.
 
 ### Step 5: Stake Tokens for Enhanced Voting Power
 
-Stake tokens on-chain to increase your voting power (stakes feed `governance vote` power, which derives from active `Stake` rows). The lock period must be at least 30 days. The deprecated `operations governance stake` recorded a service-side row only — use the canonical `aitbc stake`:
+There are two different "stakes" — pick the one the tally reads:
+
+- **`aitbc governance stake`** records a service-side `token_stakes` row — this is what `calculate_voting_power` (and therefore `governance vote` tallies and quorum) counts, capped by the wallet's on-chain balance. Wallet-signed; `--address` defaults to the `--wallet` address. `aitbc governance unstake [--stake-id …]` ends the backing early; otherwise the lock lapses on its own.
+- **`aitbc stake`** locks AIT on-chain (`STAKE_LOCK`) — it does **not** feed the service tally by itself.
+
+```bash
+aitbc governance stake --wallet <wallet> --amount 4000 --days 30
+aitbc governance voting-power --address <wallet-address>   # verify power before voting
+```
+
+For a real on-chain lock instead (canonical for actual fund staking):
 
 ```bash
 aitbc stake --amount 2 --duration 90 --wallet-name <wallet>
 ```
 
-**Expected output:** a queued `STAKE_LOCK` transaction hash; the stake lands when the transaction seals into a block. `aitbc wallet staking-info` shows it as active once confirmed.
+**Expected output (service stake):** the service's stake record — `stake_id`, `amount_staked`, `unstakes_at`, and the address's recomputed `voting_power`. **Expected output (on-chain stake):** a queued `STAKE_LOCK` transaction hash; the stake lands when the transaction seals into a block. `aitbc wallet staking-info` shows it as active once confirmed.
 
 > **Descoped magnitude legs (operator ruling, 21 Nov 2026 — decision
 > card 4A):** the scenario's AIT-scale magnitudes — the original
@@ -251,6 +260,8 @@ aitbc stake --amount 2 --duration 90 --wallet-name <wallet>
 > no open close/execute leg remains).
 
 ### Step 6: Delegate Voting Power
+
+> **Deprecated group:** this step still uses `aitbc operations governance` — `delegate` is the one power-management route with no `aitbc governance` equivalent (#4759 added `stake`/`unstake`/`voting-power` only).
 
 Delegate your voting power to another address if you prefer not to vote directly.
 

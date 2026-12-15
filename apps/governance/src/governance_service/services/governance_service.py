@@ -1300,6 +1300,37 @@ class GovernanceService(_VotesMixin, _ExecutionMixin):
         await self.session.commit()
         return stake
 
+    async def unstake_tokens(self, staker_address: str, stake_id: str | None = None) -> list[TokenStake]:
+        """Deactivate the staker's active stakes before their lock lapses (#4759).
+
+        Service stakes are accounting records, not on-chain locks — flipping
+        ``is_active`` drops the rows out of ``_active_staked_tokens`` (and
+        therefore out of ``calculate_voting_power``) immediately, while votes
+        already cast keep their snapshotted ``voting_power_used``. The
+        ``staked_tokens`` lifetime counter is deliberately untouched — #3250
+        documents it as never-decremented. ``stake_id`` scopes the unstake to
+        one row; the staker filter makes another address's stake unreachable
+        even when its id is known.
+        """
+        stmt = select(TokenStake).where(
+            col(TokenStake.staker_address) == staker_address,
+            col(TokenStake.is_active).is_(True),  # noqa: E712
+        )
+        if stake_id is not None:
+            stmt = stmt.where(col(TokenStake.stake_id) == stake_id)
+        result = await self.session.execute(stmt)
+        stakes = list(result.scalars().all())
+        if not stakes:
+            target = f" {stake_id}" if stake_id else ""
+            raise ValueError(f"no active stake{target} for {staker_address}")
+        for stake in stakes:
+            stake.is_active = False
+        token_record = await self._get_token_record(staker_address)
+        if token_record is not None:
+            token_record.voting_power = await self.calculate_voting_power(staker_address)
+        await self.session.commit()
+        return stakes
+
     async def calculate_voting_power(self, address: str) -> Decimal:
         """Calculate total voting power for address — fails closed to zero
         when the backing check cannot run (chain or store unreadable)."""

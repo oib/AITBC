@@ -1127,6 +1127,103 @@
         }
       }
     },
+    "/v1/governance/unstake": {
+      "post": {
+        "summary": "Unstake Tokens",
+        "description": "Deactivate the caller's active stakes before their lock lapses.",
+        "operationId": "unstake_tokens_v1_governance_unstake_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UnstakeRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad Request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "error": {
+                      "title": "Error"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "caller signature required / signed timestamp required / invalid signed timestamp / signed timestamp outside the freshness window / \u2026",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Rate limit exceeded",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal server error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "error": {
+                      "title": "Error"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "This governance instance is read-only (GOVERNANCE_READ_ONLY); writes go to the canonical instance.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/v1/governance/voting-power/{address}": {
       "get": {
         "summary": "Get Voting Power V2",
@@ -2135,6 +2232,47 @@
         ],
         "title": "StakeRequest",
         "description": "Request body for token staking.\n\nDeclared as a body model rather than bare scalars: FastAPI reads scalar\nparameters as *query* parameters, so this endpoint required its payload in the\nquery string while its only caller \u2014 ``aitbc governance stake`` \u2014 posts JSON.\nEvery invocation got a 422."
+      },
+      "UnstakeRequest": {
+        "properties": {
+          "signature": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Signature"
+          },
+          "staker_address": {
+            "type": "string",
+            "title": "Staker Address"
+          },
+          "stake_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Stake Id"
+          },
+          "timestamp": {
+            "type": "number",
+            "title": "Timestamp"
+          }
+        },
+        "type": "object",
+        "required": [
+          "staker_address",
+          "timestamp"
+        ],
+        "title": "UnstakeRequest",
+        "description": "Request body for early unstake (#4759). See ``StakeRequest`` for why\nthis is a model \u2014 and note ``stake_id`` stays in the signed payload even\nwhen null, so callers must send the key rather than omit it."
       },
       "ValidationError": {
         "properties": {

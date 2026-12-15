@@ -6994,6 +6994,13 @@
           ]
         },
         {
+          "public": "/api/v2/governance/v1/governance/unstake",
+          "upstream": "/v1/governance/unstake",
+          "methods": [
+            "POST"
+          ]
+        },
+        {
           "public": "/api/v2/governance/v1/governance/votes",
           "upstream": "/v1/governance/votes",
           "methods": [
