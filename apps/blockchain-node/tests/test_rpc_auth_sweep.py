@@ -736,6 +736,7 @@ _CALL_RE = re.compile(r"\b([A-Za-z_]\w*)\s*\(")
 _KEY_GATED_ROUTES = frozenset(
     {
         "POST /rpc/bridge/ledger/register",
+        "POST /rpc/bridge/ledger/swap/register",
         "POST /rpc/bridge/ledger/{transfer_id}/status",
         "POST /rpc/bridge/settlement/create",
         "POST /rpc/bridge/settlement/{escrow_id}/dispute",
