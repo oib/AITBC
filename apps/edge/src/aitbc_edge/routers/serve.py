@@ -103,6 +103,24 @@ def _wallet_identity(value: object) -> str | None:
         return None
 
 
+# ``GET /rpc/escrow/{job_id}`` answers in two vocabularies depending on
+# whether the verifying node holds the escrow DB row: ``status`` carries the
+# row's locked/released/refunded marker, while ``state`` carries the
+# contract lifecycle (created/funded/job_started/job_completed/disputed/
+# resolved/released/refunded/expired — or the row status itself on the
+# db-only path). A follower that only reconstructed the contract has no
+# row, so ``status`` comes back null and a ``status == "locked"``-only gate
+# 402s every paid request forever (#4742 EDGE-SERVE-ESCROW-STATUS-KEY-1).
+# The lock-held lifecycle states are the ones where funds are still
+# committed: funded through disputed. created has no lock yet; resolved/
+# released/refunded/expired are terminal.
+_ESCROW_LOCKED_STATES = frozenset({"locked", "funded", "job_started", "job_completed", "disputed"})
+
+
+def _escrow_is_locked(escrow: dict[str, Any]) -> bool:
+    return escrow.get("status") == "locked" or escrow.get("state") in _ESCROW_LOCKED_STATES
+
+
 async def _verified_compute_escrow(request: SubmitComputeRequest, user: dict[str, Any]) -> tuple[str, Decimal]:
     from aitbc.market import BlockchainRPCClient
 
@@ -120,7 +138,7 @@ async def _verified_compute_escrow(request: SubmitComputeRequest, user: dict[str
     rpc_url = f"http://{settings.blockchain_rpc_host}:{settings.blockchain_rpc_port}"
     rpc_client = BlockchainRPCClient(rpc_url=rpc_url, api_key=settings.blockchain_rpc_api_key)
     escrow = await rpc_client.verify_escrow(key)
-    if not escrow or escrow.get("status") != "locked":
+    if not escrow or not _escrow_is_locked(escrow):
         raise HTTPException(status_code=402, detail="Payment required: escrow not locked")
     if _wallet_identity(escrow.get("buyer")) != buyer or _wallet_identity(escrow.get("provider")) != provider:
         raise HTTPException(status_code=402, detail="Payment required: escrow buyer or provider does not match")
