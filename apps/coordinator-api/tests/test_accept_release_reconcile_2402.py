@@ -155,3 +155,89 @@ async def test_accept_treats_released_during_reconcile_as_success(db_session, jo
     # The loop observed the released row on the first reconcile pass and
     # stopped — no further release calls were burned.
     assert len(calls) == 1
+
+
+def _settlement_failed_job(job_service, db_session):
+    """#4728: a completed job whose release exhausted its bound — the payment
+    sits in the terminal settlement_failed state with the attempt counter
+    and blocked-at marker populated."""
+    job, payment = _acceptable_job(job_service, db_session)
+    payment.status = "settlement_failed"
+    payment.meta_data = {
+        **(payment.meta_data or {}),
+        "release_attempts": 7,
+        "release_blocked_at": "2026-12-15T10:00:00+00:00",
+    }
+    db_session.add(payment)
+    job.payment_status = "settlement_failed"
+    db_session.add(job)
+    db_session.commit()
+    db_session.refresh(payment)
+    return job, payment
+
+
+@pytest.mark.asyncio
+async def test_accept_rearms_settlement_failed_and_releases(db_session, job_service, monkeypatch):
+    """#4728: accept on a settlement_failed payment re-arms the release path
+    (same re-arm as the admin retry route) and settles when the chain
+    answers — the reported dead-end where accept 409'd and refund 403'd."""
+    job, payment = _settlement_failed_job(job_service, db_session)
+    calls = []
+
+    async def settles(self, client_id, job_id, payment_id, reason=None):
+        calls.append(payment_id)
+        payment.status = "released"
+        db_session.add(payment)
+        db_session.commit()
+        return True
+
+    monkeypatch.setattr(PaymentService, "release_payment", settles)
+
+    view = await client_router._accept_job_impl(job.id, db_session, {"sub": "client1"})
+
+    assert view.job_id == job.id
+    assert len(calls) == 1
+    db_session.refresh(payment)
+    assert payment.status == "released"
+    assert "release_attempts" not in (payment.meta_data or {})
+    assert "release_blocked_at" not in (payment.meta_data or {})
+
+
+@pytest.mark.asyncio
+async def test_accept_settlement_failed_still_fails_502_and_stays_held(db_session, job_service, monkeypatch):
+    """#4728: when the re-driven release still does not settle, accept answers
+    502 and the payment is back in a held state (fresh budget) rather than
+    terminal — the sweeper cadence resumes instead of stranding the escrow."""
+    job, payment = _settlement_failed_job(job_service, db_session)
+
+    async def never_settles(self, client_id, job_id, payment_id, reason=None):
+        return False
+
+    monkeypatch.setattr(PaymentService, "release_payment", never_settles)
+
+    with pytest.raises(HTTPException) as excinfo:
+        await client_router._accept_job_impl(job.id, db_session, {"sub": "client1"})
+
+    assert excinfo.value.status_code == 502
+    db_session.refresh(payment)
+    assert payment.status in {"escrowed", "pending_acceptance", "disputed"}
+    db_session.refresh(job)
+    assert job.payment_status == payment.status
+
+
+@pytest.mark.asyncio
+async def test_accept_settlement_failed_cas_loss_is_409(db_session, job_service, monkeypatch):
+    """#4728: if a concurrent writer (admin retry, refund, sweeper) already
+    moved the row, the re-arm CAS loses and accept refuses instead of
+    clobbering the new state."""
+    job, _payment = _settlement_failed_job(job_service, db_session)
+
+    def cas_loses(self, payment_id, from_states, values):
+        return False
+
+    monkeypatch.setattr(PaymentService, "_cas_payment_transition", cas_loses)
+
+    with pytest.raises(HTTPException) as excinfo:
+        await client_router._accept_job_impl(job.id, db_session, {"sub": "client1"})
+
+    assert excinfo.value.status_code == 409

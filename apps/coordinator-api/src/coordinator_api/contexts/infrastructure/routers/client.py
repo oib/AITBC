@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import os
+from datetime import UTC, datetime
 from decimal import Decimal
 from typing import Annotated, Any
 
@@ -19,7 +20,13 @@ from aitbc.rate_limiting import parse_rate_limit, rate_limit
 from ....auth import AdminOrClientDep
 from ....config import settings
 from ...market.offer_quote import OfferLookupFailed, OfferQuote, OfferUnavailable, resolve_offer
-from ...payments.acceptance import HELD_STATES, PENDING_ACCEPTANCE
+from ...payments.acceptance import (
+    HELD_STATES,
+    META_RELEASE_ATTEMPTS,
+    META_RELEASE_BLOCKED_AT,
+    PENDING_ACCEPTANCE,
+    SETTLEMENT_FAILED,
+)
 from ...payments.operations import begin_operation, complete_operation, fail_operation, record_rejection
 from ...payments.provider_binding import same_address
 from ...payments.services.payments import PaymentService, _computation_is_correct, _zk_required_for_constraints
@@ -632,7 +639,7 @@ async def _accept_job_impl(
     except KeyError:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="job not found") from None
     payment = await run_in_threadpool(session.get, JobPayment, job.payment_id) if job.payment_id else None
-    if not payment or payment.status != PENDING_ACCEPTANCE:
+    if not payment or payment.status not in (PENDING_ACCEPTANCE, SETTLEMENT_FAILED):
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
             detail=f"job has no payment awaiting acceptance (payment_status={payment.status if payment else job.payment_status})",
@@ -640,6 +647,34 @@ async def _accept_job_impl(
     payment = await run_in_threadpool(session.get, JobPayment, job.payment_id)
     if payment is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="payment not found")
+    if payment.status == SETTLEMENT_FAILED:
+        # #4728: a terminally blocked release is re-armable by the customer's own
+        # accept — the same re-arm POST /admin/payments/{id}/retry-release performs,
+        # but the accept itself is the deliberate human action that re-drives it.
+        # Accept can only move money toward the provider, never back to the buyer,
+        # so there is no collect-and-refund vector. The CAS makes a concurrent
+        # admin retry or refund that already moved the row win instead of being
+        # clobbered. On a still-failing release the row lands back in a held state
+        # with a fresh attempt budget and the normal sweeper cadence resumes.
+        payment_service = PaymentService(session)
+        meta = dict(payment.meta_data or {})
+        meta.pop(META_RELEASE_ATTEMPTS, None)
+        meta.pop(META_RELEASE_BLOCKED_AT, None)
+        won = await run_in_threadpool(
+            payment_service._cas_payment_transition,
+            job.payment_id,
+            {SETTLEMENT_FAILED},
+            {"status": "escrowed", "meta_data": meta, "updated_at": datetime.now(UTC)},
+        )
+        if not won:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="payment moved while re-arming the release; retry accept",
+            )
+        job.payment_status = "escrowed"
+        session.add(job)
+        await run_in_threadpool(session.commit)
+        payment.status = "escrowed"
     receipt = await run_in_threadpool(PaymentService(session)._get_receipt_of_record, job)
     if not _computation_is_correct(receipt, job):
         raise HTTPException(

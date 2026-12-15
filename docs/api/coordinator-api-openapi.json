@@ -997,7 +997,7 @@
             }
           },
           "409": {
-            "description": "job has no payment awaiting acceptance (payment_status={payment.status if payment else job.payment_status})",
+            "description": "job has no payment awaiting acceptance (payment_status={payment.status if payment else job.payment_status}) / payment moved while re-arming the release; retry accept",
             "content": {
               "application/json": {
                 "schema": {
