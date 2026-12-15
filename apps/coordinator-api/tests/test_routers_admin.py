@@ -61,6 +61,22 @@ class TestAdminReads:
         assert "jobs" in body and "miners" in body
         assert body["status"] in ("healthy", "degraded", "error")
 
+    def test_stats_fractional_avg_duration_200(self, client: TestClient, db_session) -> None:
+        # #4733: average_job_duration_ms is a float column; /stats declares
+        # dict[str, int] and 500'd on int_from_float once a real job landed.
+        from coordinator_api.contexts.infrastructure.domain.miner import Miner
+
+        db_session.add(Miner(id="miner-frac", average_job_duration_ms=30976.5))
+        db_session.commit()
+
+        resp = client.get(f"{BASE}/stats", headers=_headers())
+        assert resp.status_code == 200
+        assert isinstance(resp.json()["avg_miner_job_duration_ms"], int)
+
+        resp = client.get(f"{BASE}/status", headers=_headers())
+        assert resp.status_code == 200
+        assert isinstance(resp.json()["miners"]["avg_job_duration_ms"], int)
+
     def test_sweepers_shape(self, client: TestClient) -> None:
         resp = client.get(f"{BASE}/sweepers", headers=_headers())
         assert resp.status_code == 200
