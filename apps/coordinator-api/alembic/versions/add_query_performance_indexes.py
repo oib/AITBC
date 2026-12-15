@@ -17,7 +17,8 @@ Create Date: 2026-06-24 00:00:00.000000
 
 """
 
-from alembic import op
+from alembic import context, op
+import sqlalchemy as sa
 
 # revision identifiers, used by Alembic.
 revision = "add_query_performance_indexes"
@@ -95,10 +96,18 @@ _COMPOSITE_INDEXES: list[tuple[str, str, list[str]]] = [
 
 def upgrade() -> None:
     """Create the missing query performance indexes."""
+    # Four targets (agent_solutions, analytics_reports, community_posts,
+    # data_collection_jobs) are dead schema dropped at head by f6a7b8c9d0e1,
+    # whose downgrade is an intentional no-op — so on a downgrade-to-base +
+    # re-upgrade walk they do not exist here (``if_not_exists`` guards the
+    # index name, not the table). Skip indexes whose table is absent (#4756).
+    _existing = None if context.is_offline_mode() else set(sa.inspect(op.get_bind()).get_table_names())
     for index_name, table_name, columns in _SINGLE_COLUMN_INDEXES:
-        op.create_index(index_name, table_name, columns, if_not_exists=True)
+        if _existing is None or table_name in _existing:
+            op.create_index(index_name, table_name, columns, if_not_exists=True)
     for index_name, table_name, columns in _COMPOSITE_INDEXES:
-        op.create_index(index_name, table_name, columns, if_not_exists=True)
+        if _existing is None or table_name in _existing:
+            op.create_index(index_name, table_name, columns, if_not_exists=True)
 
 
 def downgrade() -> None:

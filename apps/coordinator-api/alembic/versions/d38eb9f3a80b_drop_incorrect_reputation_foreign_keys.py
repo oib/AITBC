@@ -77,7 +77,16 @@ def _recreate_without_fks(table_name: str, connection: sa.Connection) -> None:
     cleaned_sql = re.sub(r",\s*\)", "\n)", cleaned_sql, count=1)
 
     # Rename existing table so the new table can use the original name.
-    connection.execute(sa.text(f'ALTER TABLE "{table_name}" RENAME TO "{table_name}_old"'))
+    # PRAGMA legacy_alter_table=ON is load-bearing: since SQLite 3.25 a
+    # RENAME rewrites FOREIGN KEY ... REFERENCES clauses in *other* tables
+    # to the new name. Without it, tables like agent_reward_profiles end up
+    # pointing at "<table>_old" after the old table is dropped — a dangling
+    # reference that breaks any later schema reflection (#4756).
+    connection.execute(sa.text("PRAGMA legacy_alter_table=ON"))
+    try:
+        connection.execute(sa.text(f'ALTER TABLE "{table_name}" RENAME TO "{table_name}_old"'))
+    finally:
+        connection.execute(sa.text("PRAGMA legacy_alter_table=OFF"))
 
     # Drop the old indexes.  SQLite keeps index names when the table is renamed,
     # and they will be recreated on the new table with the same names.
@@ -122,13 +131,27 @@ def upgrade() -> None:
         return
     bind = op.get_bind()
     if bind.dialect.name == "sqlite":
+        existing = set(sa.inspect(bind).get_table_names())
         for table in TABLES:
-            _recreate_without_fks(table, bind)
+            # agent_economic_profiles and trust_score_calculations are dead
+            # schema dropped at head by f6a7b8c9d0e1 (no-op downgrade), so they
+            # are absent on a downgrade-to-base + re-upgrade walk (#4756).
+            if table in existing:
+                _recreate_without_fks(table, bind)
     else:
         for table in TABLES:
             _drop_wrong_fks_sqlalchemy(bind, table)
 
 
 def downgrade() -> None:
-    """Downgrade is not supported for this schema cleanup."""
-    raise NotImplementedError("Downgrade not supported: it would re-create the incorrect FKs.")
+    """Downgrade is a deliberate no-op.
+
+    Re-creating the dropped FOREIGN KEY constraints would reintroduce the
+    incorrect references this revision removes (agent_id values are miner /
+    workflow identifiers, not agent_reputation.id / ai_agent_workflows.id
+    rows), re-breaking ``PRAGMA foreign_key_check``. The upgrade only removed
+    constraints — no columns or data changed — so leaving the cleaned schema
+    in place is the correct downgraded state and lets ``downgrade base``
+    continue past this revision (#4756).
+    """
+    pass

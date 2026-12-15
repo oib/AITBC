@@ -7,7 +7,7 @@ Create Date: 2026-02-28 23:30:00.000000
 """
 
 import sqlalchemy as sa
-from alembic import op
+from alembic import context, op
 
 # revision identifiers, used by Alembic.
 revision = "add_developer_platform"
@@ -17,28 +17,35 @@ depends_on = None
 
 
 def upgrade() -> None:
-    # Create developer_profile table
+    # Create developer_profile table. DDL matches the 001 baseline: the stale
+    # council-era variant only materializes on a downgrade/re-upgrade walk
+    # (this revision's downgrade drops the canonical table), where it left the
+    # live schema drifted — extra UniqueConstraint, NOT NULL skills, Float
+    # earnings (#4756).
     op.create_table(
         "developer_profile",
         sa.Column("id", sa.String(), nullable=False),
         sa.Column("wallet_address", sa.String(), nullable=False),
         sa.Column("github_handle", sa.String(), nullable=True),
         sa.Column("email", sa.String(), nullable=True),
-        sa.Column("reputation_score", sa.Float(), nullable=False, default=0.0),
-        sa.Column("total_earned_aitbc", sa.Float(), nullable=False, default=0.0),
-        sa.Column("skills", sa.JSON(), nullable=False, default=list),
-        sa.Column("is_active", sa.Boolean(), nullable=False, default=True),
+        sa.Column("reputation_score", sa.Float(), nullable=False),
+        sa.Column("total_earned_aitbc", sa.Numeric(precision=20, scale=8), nullable=False),
+        sa.Column("skills", sa.JSON(), nullable=True),
+        sa.Column("is_active", sa.Boolean(), nullable=False),
         sa.Column("created_at", sa.DateTime(), nullable=False),
         sa.Column("updated_at", sa.DateTime(), nullable=False),
         sa.PrimaryKeyConstraint("id"),
-        sa.UniqueConstraint("wallet_address"),
         if_not_exists=True,
     )
+    # unique=True matches the 001 baseline index: on a downgrade/re-upgrade
+    # walk this revision is the table's creator, and a non-unique index here
+    # silently drops the wallet_address uniqueness the models declare (#4756).
     op.create_index(
-        "ix_developer_profile_wallet_address", "developer_profile", ["wallet_address"], unique=False, if_not_exists=True
+        "ix_developer_profile_wallet_address", "developer_profile", ["wallet_address"], unique=True, if_not_exists=True
     )
 
-    # Create developer_certification table
+    # Create developer_certification table — canonical 001 DDL (issued_at, no
+    # is_valid/granted_at council-era columns), same #4756 rationale.
     op.create_table(
         "developer_certification",
         sa.Column("id", sa.String(), nullable=False),
@@ -46,15 +53,30 @@ def upgrade() -> None:
         sa.Column("certification_name", sa.String(), nullable=False),
         sa.Column("level", sa.String(), nullable=False),
         sa.Column("issued_by", sa.String(), nullable=False),
-        sa.Column("ipfs_credential_cid", sa.String(), nullable=True),
-        sa.Column("granted_at", sa.DateTime(), nullable=False),
-        sa.Column("is_valid", sa.Boolean(), nullable=False, default=True),
+        sa.Column("issued_at", sa.DateTime(), nullable=False),
         sa.Column("expires_at", sa.DateTime(), nullable=True),
+        sa.Column("ipfs_credential_cid", sa.String(), nullable=True),
         sa.ForeignKeyConstraint(
             ["developer_id"],
             ["developer_profile.id"],
         ),
         sa.PrimaryKeyConstraint("id"),
+        if_not_exists=True,
+    )
+    # 001-owned indexes; on a downgrade/re-upgrade walk this revision is the
+    # table's creator, so they must be (re)created here to match head (#4756).
+    op.create_index(
+        "ix_developer_certification_certification_name",
+        "developer_certification",
+        ["certification_name"],
+        unique=False,
+        if_not_exists=True,
+    )
+    op.create_index(
+        "ix_developer_certification_developer_id",
+        "developer_certification",
+        ["developer_id"],
+        unique=False,
         if_not_exists=True,
     )
 
@@ -76,15 +98,18 @@ def upgrade() -> None:
     )
     op.create_index("ix_regional_hub_region_code", "regional_hub", ["region_code"], unique=True, if_not_exists=True)
 
-    # Create bounty_task table
+    # Create bounty_task table — canonical 001 DDL (reward_token, ENUM columns,
+    # Numeric reward_amount); the stale variant dropped reward_token entirely
+    # on the downgrade/re-upgrade path (#4756).
     op.create_table(
         "bounty_task",
         sa.Column("id", sa.String(), nullable=False),
         sa.Column("title", sa.String(), nullable=False),
         sa.Column("description", sa.String(), nullable=False),
-        sa.Column("required_skills", sa.JSON(), nullable=False, default=list),
+        sa.Column("required_skills", sa.JSON(), nullable=True),
         sa.Column("difficulty_level", sa.String(), nullable=False),
-        sa.Column("reward_amount", sa.Float(), nullable=False),
+        sa.Column("reward_amount", sa.Numeric(precision=20, scale=8), nullable=False),
+        sa.Column("reward_token", sa.String(), nullable=False),
         sa.Column("creator_address", sa.String(), nullable=False),
         sa.Column("assigned_developer_id", sa.String(), nullable=True),
         sa.Column("status", sa.String(), nullable=False, default="open"),
@@ -99,7 +124,9 @@ def upgrade() -> None:
         if_not_exists=True,
     )
     op.create_index("ix_bounty_task_status", "bounty_task", ["status"], unique=False, if_not_exists=True)
-    op.create_index("ix_bounty_task_creator", "bounty_task", ["creator_address"], unique=False, if_not_exists=True)
+    # Canonical name is ix_bounty_task_creator_address (001 baseline); the old
+    # ix_bounty_task_creator spelling is dropped again by 021f508dbce7 (#4756).
+    op.create_index("ix_bounty_task_creator_address", "bounty_task", ["creator_address"], unique=False, if_not_exists=True)
 
     # Create bounty_submission table
     op.create_table(
@@ -221,7 +248,11 @@ def upgrade() -> None:
         "ix_staking_position_staker_address", "staking_position", ["staker_address"], unique=False, if_not_exists=True
     )
 
-    # Create treasury_allocation table
+    # Create treasury_allocation table. No FK to regional_council: this stale
+    # council-era DDL only materializes on a downgrade/re-upgrade walk, where
+    # 021f508dbce7 drops regional_council before later revisions reflect this
+    # table — the constraint would dangle and break batch_alter_table (#4756).
+    # The table is dead schema dropped again at head by f6a7b8c9d0e1.
     op.create_table(
         "treasury_allocation",
         sa.Column("id", sa.String(), nullable=False),
@@ -234,16 +265,24 @@ def upgrade() -> None:
         sa.Column("tx_hash", sa.String(), nullable=True),
         sa.Column("allocated_at", sa.DateTime(), nullable=True),
         sa.Column("created_at", sa.DateTime(), nullable=False),
-        sa.ForeignKeyConstraint(
-            ["council_id"],
-            ["regional_council.id"],
-        ),
         sa.PrimaryKeyConstraint("id"),
         if_not_exists=True,
     )
-    op.create_index(
-        "ix_treasury_allocation_proposal_id", "treasury_allocation", ["proposal_id"], unique=False, if_not_exists=True
+    # The canonical treasury_allocation (001 baseline) carries proposal_id;
+    # the create_table above is a stale council-era DDL that only materializes
+    # when this revision's downgrade dropped the canonical table and the
+    # re-upgrade recreates it (#4756). Skip the index when the column is
+    # absent instead of failing the chain — the table is dead schema dropped
+    # again at head by f6a7b8c9d0e1.
+    _ta_cols = (
+        None
+        if context.is_offline_mode()
+        else {c["name"] for c in sa.inspect(op.get_bind()).get_columns("treasury_allocation")}
     )
+    if _ta_cols is None or "proposal_id" in _ta_cols:
+        op.create_index(
+            "ix_treasury_allocation_proposal_id", "treasury_allocation", ["proposal_id"], unique=False, if_not_exists=True
+        )
     op.create_index(
         "ix_treasury_allocation_recipient_address",
         "treasury_allocation",

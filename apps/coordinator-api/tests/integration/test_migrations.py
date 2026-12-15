@@ -119,16 +119,20 @@ def test_energy_floor_downgrade_drops_indexed_columns(tmp_path: Path) -> None:
     assert _version_num(db_path) == heads[0]
 
 
-# Revisions whose downgrade() deliberately refuses -- a frozen baseline (B-8)
-# and a cleanup that would re-create incorrect FKs. Not defects.
-_KNOWN_UNDOWNGRADABLE = frozenset({"initial_migration", "d38eb9f3a80b"})
+# Revisions whose downgrade() deliberately refuses -- the frozen baseline
+# (B-8). Not a defect: 001_initial_migration is a schema snapshot and
+# downgrading below it would drop every coordinator table. d38eb9f3a80b used
+# to refuse too, but its downgrade is now a deliberate no-op (#4756) — the
+# upgrade only removed incorrect FK constraints, so there is no prior state
+# worth restoring and ``downgrade base`` can walk past it.
+_KNOWN_UNDOWNGRADABLE = frozenset({"initial_migration"})
 
-# add_developer_platform: its downgrade() drops treasury_allocation and its
-# upgrade() recreates it from older DDL that lacks proposal_id, so
-# reconcile_schema's unguarded CREATE INDEX fails on the way back to head.
-# Fixing requires editing upgrade() bodies -- out of scope for a
-# downgrade-side sweep; recorded here so nothing *new* hides behind it.
-_KNOWN_REUPGRADE_BROKEN = frozenset({"add_developer_platform"})
+# Revisions whose downgrade()+re-upgrade is known to fail. Empty since #4756:
+# add_developer_platform's stale council-era DDL was aligned with the 001
+# baseline and the dead-table index guards landed, so every revision now
+# re-upgrades to head. Kept as a set so the sweep keeps asserting zero
+# tolerance — any new breakage fails loudly here.
+_KNOWN_REUPGRADE_BROKEN: frozenset[str] = frozenset()
 
 # Revisions whose drop-then-recreate round-trip is stable but not identical:
 # the revision's own DDL predates the frozen 001 baseline (it was written
@@ -222,3 +226,42 @@ def test_full_downgrade_roundtrip_sweep(tmp_path: Path) -> None:
                 if tabs != _KNOWN_DRIFT[rev]:
                     unexpected.append(f"{rev}: drift tables changed: expected {_KNOWN_DRIFT[rev]}, got {tabs}")
     assert not unexpected, "sweep regressions:\n" + "\n".join(unexpected)
+
+
+def test_full_chain_downgrade_to_base_then_upgrade(tmp_path: Path) -> None:
+    """#4756: ``downgrade base`` must walk the whole chain and stop only at the
+    frozen 001 baseline, and ``upgrade head`` must then restore head.
+
+    The walk used to die partway: ``5d8339a13a12`` dropped columns on tee
+    tables a later no-op downgrade had already removed, ``d38eb9f3a80b``'s
+    table renames left dangling ``*_old`` FK targets that broke batch
+    reflection in ``c7d1f4a9e230``, and ``add_developer_platform``'s stale
+    DDL broke the re-upgrade path. The terminal RuntimeError from
+    ``001_initial_migration`` is the designed stop — anything earlier is a
+    regression.
+    """
+    db_path = tmp_path / "test_migrations.db"
+    _run_alembic(tmp_path, "upgrade", "head")
+    head_version = _version_num(db_path)
+    head_schema = _semantic_schema(db_path)
+
+    down = _run_alembic(tmp_path, "downgrade", "base", check=False)
+    assert down.returncode != 0, "downgrade base unexpectedly succeeded past the frozen baseline"
+    assert "the baseline cannot be downgraded" in down.stderr
+    # Reaching the baseline proves every revision above initial_migration
+    # downgraded cleanly — the version stamp shows how far the walk got.
+    assert _version_num(db_path) == "initial_migration", (
+        f"downgrade base stopped early at {_version_num(db_path)}:\n{down.stderr[-2000:]}"
+    )
+
+    _run_alembic(tmp_path, "upgrade", "head")
+    assert _version_num(db_path) == head_version
+
+    # Cumulative drop/recreate drift is bounded by the per-revision pins in
+    # the sweep above: a full-chain roundtrip may drift on a table only if
+    # some revision already admits drifting there — nowhere else.
+    tolerated = frozenset().union(*_KNOWN_DRIFT.values())
+    after = _semantic_schema(db_path)
+    drift = {t for t in set(after) | set(head_schema) if after.get(t) != head_schema.get(t)}
+    unexpected = drift - tolerated
+    assert not unexpected, f"full-chain roundtrip drift outside _KNOWN_DRIFT: {sorted(unexpected)}"
