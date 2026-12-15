@@ -9,13 +9,29 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.security import HTTPAuthorizationCredentials
 from sqlmodel import select
 
+from aitbc.blockchain.mining_auth import (
+    ACTION_MINING_MINERS,
+    ACTION_MINING_START,
+    ACTION_MINING_STATUS,
+    ACTION_MINING_STOP,
+    AUTH_FIELDS,
+    ISSUED_AT_FIELD,
+    ISSUED_AT_HEADER,
+    NONCE_FIELD,
+    NONCE_HEADER,
+    SIGNATURE_FIELD,
+    SIGNATURE_HEADER,
+    mining_sign_data,
+)
+from aitbc.crypto.signature_recovery import canonical_address
 from aitbc.rate_limiting import rate_limit
 
 from ..base_models import MinerRegistry
-from ..chain_id import resolve_chain_id
+from ..chain_id import ChainIdNotConfigured, resolve_chain_id
 from ..database import session_scope
 from ..logger import get_logger
 from .auth import get_authenticated_address, security
+from .utils import check_signed_request_freshness, verify_request_signature
 
 # TransactionRequest re-exported for backward compatibility
 from .transactions import TransactionRequest, get_mempool as get_mempool_route  # noqa: F401
@@ -227,6 +243,118 @@ def _registry_rows(chain_id: str) -> list[dict[str, Any]]:
         return [_miner_public(row) for row in rows]
 
 
+def _claimed_mining_address(request: Request) -> str:
+    """Parse ``X-Wallet-Address`` as a *claimed* identity — no trust decision.
+
+    #4761: on the mining routes the header only names the address the caller
+    # must prove key control of via ``signature``; it is never accepted on its
+    # own here unless the legacy ``get_authenticated_address`` path runs (no
+    # proof fields presented). Format validation matches
+    ``get_authenticated_address`` so malformed claims still 401.
+    """
+    raw = request.headers.get("X-Wallet-Address")
+    if not raw:
+        raise HTTPException(
+            status_code=401,
+            detail="Authentication required. Provide X-Wallet-Address and a wallet signature over the request.",
+        )
+    try:
+        address = canonical_address(raw)
+    except (ValueError, TypeError, AttributeError):
+        _logger.warning("Invalid wallet address format in X-Wallet-Address header: %s", raw)
+        raise HTTPException(status_code=401, detail="Invalid wallet address format") from None
+    if not address.startswith("0x") or len(address) != 42:
+        _logger.warning("Invalid wallet address format in X-Wallet-Address header: %s", raw)
+        raise HTTPException(status_code=401, detail="Invalid wallet address format")
+    return address
+
+
+def _mining_proof(request: Request, body: dict[str, Any] | None) -> tuple[Any, Any, Any]:
+    """Extract ``(signature, issued_at, nonce)`` for a mining request.
+
+    POST routes carry the proof as JSON body fields (dispute-write style);
+    the GET routes carry it as headers since they have no body. Body wins
+    when both are present. Header values are only accepted as strings so
+    test doubles returning non-str mocks cannot fake a proof.
+    """
+    source = body if isinstance(body, dict) else {}
+    signature = source.get(SIGNATURE_FIELD)
+    issued_at = source.get(ISSUED_AT_FIELD)
+    nonce = source.get(NONCE_FIELD)
+    headers = request.headers
+    if signature is None:
+        candidate = headers.get(SIGNATURE_HEADER)
+        signature = candidate if isinstance(candidate, str) else None
+    if issued_at is None:
+        candidate = headers.get(ISSUED_AT_HEADER)
+        issued_at = candidate if isinstance(candidate, str) else None
+    if nonce is None:
+        candidate = headers.get(NONCE_HEADER)
+        nonce = candidate if isinstance(candidate, str) else None
+    return signature, issued_at, nonce
+
+
+def _mining_caller_address(
+    request: Request,
+    credentials: HTTPAuthorizationCredentials | None,
+    *,
+    action: str,
+    body: dict[str, Any] | None,
+) -> str:
+    """Authenticate a mining route call (#4761).
+
+    A request presenting a wallet-signature proof (body fields on the
+    POSTs, ``X-Wallet-Signature``/``X-Wallet-Issued-At``/``X-Wallet-Nonce``
+    headers on the GETs) is verified against ``mining_sign_data`` — the
+    claimed ``X-Wallet-Address``, the route action, the business payload
+    (body minus the auth fields; ``{}`` for GETs), ``issued_at``/``nonce``
+    freshness and the serving node's chain id — then the shared nonce
+    replay guard runs. A request with no proof at all falls through to the
+    legacy ``get_authenticated_address`` path so ``TRUST_X_WALLET_ADDRESS``
+    dev nodes keep working; a partial or bad proof is rejected outright.
+    """
+    signature, issued_at, nonce = _mining_proof(request, body)
+    if signature is None and issued_at is None and nonce is None:
+        return get_authenticated_address(request, credentials)
+
+    address = _claimed_mining_address(request)
+    if not signature or not isinstance(signature, str):
+        raise HTTPException(
+            status_code=401,
+            detail="Wallet signature required. Sign the request per aitbc.blockchain.mining_auth.",
+        )
+    if isinstance(issued_at, str):
+        try:
+            issued_at = int(issued_at)
+        except ValueError:
+            issued_at = 0
+    elif not isinstance(issued_at, int) or isinstance(issued_at, bool):
+        issued_at = 0
+    if not isinstance(nonce, str):
+        nonce = ""
+    payload = {key: value for key, value in body.items() if key not in AUTH_FIELDS} if isinstance(body, dict) else {}
+    try:
+        local_chain_id = resolve_chain_id()
+    except ChainIdNotConfigured:
+        # Fail closed: with no configured chain this node cannot prove the
+        # request targets it (#3073 domain separation).
+        _logger.error("Rejected mining request %s: node has no chain id configured", action)
+        raise HTTPException(status_code=503, detail="Node has no chain id configured") from None
+    sign_data = mining_sign_data(
+        action=action,
+        address=address,
+        payload=payload,
+        issued_at=issued_at,
+        nonce=nonce,
+        chain_id=local_chain_id,
+    )
+    if not verify_request_signature(address, signature, sign_data):
+        _logger.warning("Rejected mining request %s: invalid wallet signature for %s", action, address)
+        raise HTTPException(status_code=403, detail="Invalid wallet signature")
+    check_signed_request_freshness(sign_data, nonce_key=f"mining:{action}:{address.lower()}:{nonce}")
+    return address
+
+
 @router.post("/mining/start", summary="Start mining")
 @rate_limit(rate=10, per=60)
 def start_mining_route(
@@ -239,7 +367,7 @@ def start_mining_route(
     Bookkeeping stub only — PBFT/PoA has no proof-of-work mining (#2211).
     """
     # Bug 9: Add admin authentication to mining endpoints
-    admin_address = get_authenticated_address(request, credentials)
+    admin_address = _mining_caller_address(request, credentials, action=ACTION_MINING_START, body=mining_data)
     miner_address = mining_data.get("miner_address")
     threads = mining_data.get("threads", 1)
     if not miner_address or not isinstance(miner_address, str):
@@ -319,7 +447,7 @@ def stop_mining_route(
     Bookkeeping stub only — PBFT/PoA has no proof-of-work mining (#2211).
     """
     # Bug 9: Add admin authentication to mining endpoints
-    caller = get_authenticated_address(request, credentials)
+    caller = _mining_caller_address(request, credentials, action=ACTION_MINING_STOP, body=mining_data)
     caller_l = caller.lower()
     requested = (mining_data or {}).get("miner_address")
     if requested is not None and (not isinstance(requested, str) or not requested):
@@ -372,7 +500,7 @@ def get_mining_status_route(
     agrees (#2211). Bookkeeping stub only — PBFT/PoA has no PoW mining.
     """
     # Bug 9: Add admin authentication to mining endpoints
-    get_authenticated_address(request, credentials)
+    _mining_caller_address(request, credentials, action=ACTION_MINING_STATUS, body=None)
 
     miners = _registry_rows(resolve_chain_id())
     active_miners = [m for m in miners if m["enabled"]]
@@ -398,7 +526,7 @@ def list_miners_route(
     agrees (#2211). Bookkeeping stub only — PBFT/PoA has no PoW mining.
     """
     # Bug 9: Add admin authentication to mining endpoints (this endpoint was previously unauthenticated)
-    get_authenticated_address(request, credentials)
+    _mining_caller_address(request, credentials, action=ACTION_MINING_MINERS, body=None)
 
     miners = _registry_rows(resolve_chain_id())
     return {

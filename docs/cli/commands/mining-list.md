@@ -14,9 +14,12 @@ aitbc mining list [OPTIONS]
 
 | Option | Type | Default | Required | Description |
 |---|---|---|---|---|
-| `--wallet` | text | — | no | Wallet to use for X-Wallet-Address auth |
+| `--wallet` | text | — | no | Wallet to use for request signing |
 | `--all` | flag | `false` | no | Show all registry rows, including disabled miners |
 | `--rpc-url` | text | — | no | Blockchain RPC URL |
+| `--password-stdin` | flag | `false` | no | Read the wallet password from one line of standard input |
+| `--password-file` | file | — | no | Path to a file containing only the wallet password (mode 0600, owned by you) |
+| `--password` | text | — | no | Wallet password (deprecated: visible in process lists and shell history; prefer --password-stdin or --password-file) |
 
 ## Examples
 

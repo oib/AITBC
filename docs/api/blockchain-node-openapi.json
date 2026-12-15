@@ -12789,8 +12789,28 @@
               }
             }
           },
+          "401": {
+            "description": "Wallet signature required. Sign the request per aitbc.blockchain.mining_auth.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
           "403": {
-            "description": "miner_address must be the authenticated wallet / miner '{miner_address}' is not registered to the authenticated wallet",
+            "description": "Invalid wallet signature / miner_address must be the authenticated wallet / miner '{miner_address}' is not registered to the authenticated wallet",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Node has no chain id configured",
             "content": {
               "application/json": {
                 "schema": {
@@ -12866,8 +12886,18 @@
               }
             }
           },
+          "401": {
+            "description": "Wallet signature required. Sign the request per aitbc.blockchain.mining_auth.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
           "403": {
-            "description": "miner '{requested}' is not registered to the authenticated wallet",
+            "description": "Invalid wallet signature / miner '{requested}' is not registered to the authenticated wallet",
             "content": {
               "application/json": {
                 "schema": {
@@ -12878,6 +12908,16 @@
           },
           "404": {
             "description": "no miner registered for the authenticated wallet{f' ({requested})' if requested else ''}",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Node has no chain id configured",
             "content": {
               "application/json": {
                 "schema": {
@@ -12914,6 +12954,36 @@
                 }
               }
             }
+          },
+          "401": {
+            "description": "Wallet signature required. Sign the request per aitbc.blockchain.mining_auth.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Invalid wallet signature",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Node has no chain id configured",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
           }
         },
         "security": [
@@ -12940,6 +13010,36 @@
                   "additionalProperties": true,
                   "type": "object",
                   "title": "Response List Miners Route Rpc Mining Miners Get"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Wallet signature required. Sign the request per aitbc.blockchain.mining_auth.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Invalid wallet signature",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Node has no chain id configured",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
                 }
               }
             }
@@ -25814,8 +25914,28 @@
               }
             }
           },
+          "401": {
+            "description": "Wallet signature required. Sign the request per aitbc.blockchain.mining_auth.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
           "403": {
-            "description": "miner_address must be the authenticated wallet / miner '{miner_address}' is not registered to the authenticated wallet",
+            "description": "Invalid wallet signature / miner_address must be the authenticated wallet / miner '{miner_address}' is not registered to the authenticated wallet",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Node has no chain id configured",
             "content": {
               "application/json": {
                 "schema": {
@@ -25891,8 +26011,18 @@
               }
             }
           },
+          "401": {
+            "description": "Wallet signature required. Sign the request per aitbc.blockchain.mining_auth.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
           "403": {
-            "description": "miner '{requested}' is not registered to the authenticated wallet",
+            "description": "Invalid wallet signature / miner '{requested}' is not registered to the authenticated wallet",
             "content": {
               "application/json": {
                 "schema": {
@@ -25903,6 +26033,16 @@
           },
           "404": {
             "description": "no miner registered for the authenticated wallet{f' ({requested})' if requested else ''}",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Node has no chain id configured",
             "content": {
               "application/json": {
                 "schema": {
@@ -25939,6 +26079,36 @@
                 }
               }
             }
+          },
+          "401": {
+            "description": "Wallet signature required. Sign the request per aitbc.blockchain.mining_auth.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Invalid wallet signature",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Node has no chain id configured",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
           }
         },
         "security": [
@@ -25965,6 +26135,36 @@
                   "additionalProperties": true,
                   "type": "object",
                   "title": "Response List Miners Route V1 Mining Miners Get"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Wallet signature required. Sign the request per aitbc.blockchain.mining_auth.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Invalid wallet signature",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Node has no chain id configured",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
                 }
               }
             }
