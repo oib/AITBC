@@ -30,7 +30,7 @@ import httpx
 from aitbc.exceptions import AITBCError
 from ..auth import ExpiredAdminToken
 from ..config import get_config
-from ..utils import output, resolve_output_format
+from ..utils import DECIMAL, output, resolve_output_format
 from ..utils.error_handling import CLIError, abort
 from ..utils.http_client import (
     AITBCHTTPClient,
@@ -933,6 +933,169 @@ def get(ctx, proposal_id: str, format: str):
 def proposal():
     """Inspect a proposal's sealed on-chain record."""
     pass
+
+
+# ============================================================================
+# #4759: service-recorded voting power (stake / unstake / voting-power)
+#
+# The governance tally counts only power recorded in the governance service —
+# ``calculate_voting_power`` is stake-backed and capped by the on-chain
+# balance (#3062); a raw balance or an on-chain ``aitbc stake`` does not
+# count. These commands wrap the service's ``/v1/governance/stake``,
+# ``/unstake`` and ``/voting-power`` routes that previously had no canonical
+# CLI caller (the deprecated ``aitbc operations governance`` group reached
+# them, but is hidden). ``stake`` here is a service-side record, NOT an
+# on-chain lock — ``aitbc stake`` remains the canonical real stake.
+# ============================================================================
+
+
+@governance.command(
+    epilog="""Examples:
+
+  aitbc governance stake --wallet treasury --amount 4000 --days 30
+
+  aitbc governance stake --address 0xAbC... --amount 100.5 --days 7 --wallet staker"""
+)
+@click.option("--address", default=None, help="Staker address (defaults to the --wallet address)")
+@click.option("--amount", type=DECIMAL, required=True, help="Amount of AIT to stake toward voting power")
+@click.option("--days", "--lock-days", "lock_days", type=int, default=30, help="Lock period in days")
+@click.option(
+    "--wallet",
+    "wallet_name",
+    default=None,
+    help="Wallet that signs the request — required; the service verifies the caller signature",
+)
+@wallet_password_options
+@click.option("--format", type=click.Choice(["table", "json"]), default=None, help="Output format")
+@click.pass_context
+def stake(
+    ctx,
+    address: str | None,
+    amount: Any,
+    lock_days: int,
+    wallet_name: str | None,
+    password: str | None,
+    password_file: str | None,
+    password_stdin: bool,
+    format: str,
+):
+    """Record a service-side stake that backs voting power until its lock lapses.
+
+    This writes a ``token_stakes`` row on the governance service — it does
+    not lock balance on-chain and returns no transaction hash. For a real
+    wallet-signed on-chain stake use ``aitbc stake`` / ``aitbc wallet stake``.
+    """
+    try:
+        client = _get_client(ctx)
+        signer = _wallet_signer(ctx, wallet_name, password, password_file=password_file, password_stdin=password_stdin)
+        if signer is None:
+            raise click.ClickException("governance stake requires --wallet: the service verifies a caller signature")
+        signer_address, private_key = signer
+        staker_address = address or signer_address
+        if staker_address.lower() != signer_address.lower():
+            raise click.ClickException("--address does not match the --wallet address")
+        body: dict[str, Any] = {
+            "staker_address": staker_address,
+            # StakeRequest.amount is Decimal: the service signs the model
+            # dump, where it is a string — post and sign the string form
+            # (#1133, same contract as the deprecated operations command).
+            "amount": str(amount),
+            "lock_period_days": lock_days,
+            "timestamp": time.time(),
+        }
+        body["signature"] = _sign_body(private_key, dict(body))
+        result = client.post("/v1/governance/stake", json=body)
+        output(result, resolve_output_format(ctx, format))
+    except NetworkError as e:
+        abort(ctx, f"Network error: {e}", from_exception=e)
+    except _OPS_ERRORS as e:
+        abort(ctx, f"Error staking tokens: {e}", from_exception=e)
+
+
+@governance.command(
+    epilog="""Examples:
+
+  aitbc governance unstake --wallet treasury
+
+  aitbc governance unstake --wallet treasury --stake-id stake_1a2b3c4d"""
+)
+@click.option("--address", default=None, help="Staker address (defaults to the --wallet address)")
+@click.option("--stake-id", "stake_id", default=None, help="Unstake one stake only (default: all active stakes)")
+@click.option(
+    "--wallet",
+    "wallet_name",
+    default=None,
+    help="Wallet that signs the request — required; the service verifies the caller signature",
+)
+@wallet_password_options
+@click.option("--format", type=click.Choice(["table", "json"]), default=None, help="Output format")
+@click.pass_context
+def unstake(
+    ctx,
+    address: str | None,
+    stake_id: str | None,
+    wallet_name: str | None,
+    password: str | None,
+    password_file: str | None,
+    password_stdin: bool,
+    format: str,
+):
+    """Deactivate the caller's service-side stakes before their lock lapses.
+
+    This ends the voting-power backing early — it is not an on-chain
+    withdrawal. For a real STAKE_LOCK position use ``aitbc unstake``.
+    """
+    try:
+        client = _get_client(ctx)
+        signer = _wallet_signer(ctx, wallet_name, password, password_file=password_file, password_stdin=password_stdin)
+        if signer is None:
+            raise click.ClickException("governance unstake requires --wallet: the service verifies a caller signature")
+        signer_address, private_key = signer
+        staker_address = address or signer_address
+        if staker_address.lower() != signer_address.lower():
+            raise click.ClickException("--address does not match the --wallet address")
+        # UnstakeRequest always carries stake_id in its model dump — null
+        # included — so the signed payload must keep the key even when the
+        # caller unstakes all active stakes (#4759).
+        body: dict[str, Any] = {
+            "staker_address": staker_address,
+            "stake_id": stake_id,
+            "timestamp": time.time(),
+        }
+        body["signature"] = _sign_body(private_key, dict(body))
+        result = client.post("/v1/governance/unstake", json=body)
+        output(result, resolve_output_format(ctx, format))
+    except NetworkError as e:
+        abort(ctx, f"Network error: {e}", from_exception=e)
+    except _OPS_ERRORS as e:
+        abort(ctx, f"Error unstaking tokens: {e}", from_exception=e)
+
+
+@governance.command(
+    epilog="""Examples:
+
+  aitbc governance voting-power --address 0xabc123def456...
+
+  aitbc governance voting-power --address 0xabc123def456... --output json"""
+)
+@click.option("--address", "address", required=True, help="Address to query service-recorded voting power for")
+@click.option("--format", type=click.Choice(["table", "json"]), default=None, help="Output format")
+@click.pass_context
+def voting_power(ctx, address: str, format: str):
+    """Show the governance service's recorded voting power for an address.
+
+    This is the number ``governance vote`` tallies against — service-side
+    stake and delegation records only; it does not read on-chain ``aitbc
+    stake`` locks.
+    """
+    try:
+        client = _get_client(ctx)
+        result = client.get(f"/v1/governance/voting-power/{address}")
+        output(result, resolve_output_format(ctx, format))
+    except NetworkError as e:
+        abort(ctx, f"Network error: {e}", from_exception=e)
+    except _OPS_ERRORS as e:
+        abort(ctx, f"Error getting voting power: {e}", from_exception=e)
 
 
 @proposal.command(

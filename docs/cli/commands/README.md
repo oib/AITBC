@@ -412,8 +412,11 @@ Regenerate with `scripts/docs/gen_cli_command_docs.py`.
 - [`aitbc governance propagate`](governance-propagate.md) — Propagate a governance proposal to a comma-separated list of target chains.
 - [`aitbc governance proposal show`](governance-proposal-show.md) — Show the sealed GOVERNANCE_PROPOSE record for a proposal id.
 - [`aitbc governance propose`](governance-propose.md) — Create a new governance proposal with title, description, and optional category.
+- [`aitbc governance stake`](governance-stake.md) — Record a service-side stake that backs voting power until its lock lapses.
 - [`aitbc governance status`](governance-status.md) — Show the global status of the governance system.
+- [`aitbc governance unstake`](governance-unstake.md) — Deactivate the caller's service-side stakes before their lock lapses.
 - [`aitbc governance vote`](governance-vote.md) — Vote for, against, or abstain on a governance proposal. Votes are advisory (V-7) — the tally informs but does not decide execution; GOVERNANCE_EXECUTE is gated only by the governance_executors chain parameter.
+- [`aitbc governance voting-power`](governance-voting-power.md) — Show the governance service's recorded voting power for an address.
 
 ## `gpu`
 

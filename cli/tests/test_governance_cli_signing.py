@@ -477,3 +477,115 @@ def test_ops_delegate_signer_must_match_delegator() -> None:
         )
     assert result.exit_code != 0
     assert "does not match" in (result.output + str(result.exception or ""))
+
+
+# ============================================================================
+# #4759: canonical `aitbc governance stake|unstake|voting-power`
+#
+# The service routes existed but only the deprecated `operations governance`
+# group reached them. These pins cover the canonical commands' signed bodies
+# against the service's model-dump reconstruction — the exact dict the #1091
+# signature gate verifies.
+# ============================================================================
+
+
+def test_stake_posts_signed_body_service_reconstruction() -> None:
+    from governance_service.main import StakeRequest
+
+    captured: dict = {}
+    with (
+        patch("aitbc_cli.commands.governance._get_client", return_value=_fake_http(captured)),
+        patch("aitbc_cli.commands.governance._wallet_signer", return_value=(ADDR, PK.to_hex())),
+        patch("aitbc_cli.commands.governance.output"),
+    ):
+        result = CliRunner().invoke(governance, ["stake", "--amount", "100.5", "--days", "7", "--wallet", "w"])
+    assert result.exit_code == 0, result.output
+    assert captured["path"] == "/v1/governance/stake"
+    body = captured["json"]
+    # --address omitted → the staker is the signing wallet's address.
+    assert body["staker_address"] == ADDR
+    assert body["amount"] == "100.5"
+    assert body["lock_period_days"] == 7
+    unsigned = _service_reconstructs(StakeRequest, body)
+    assert _verify(ADDR, str(body["signature"]), unsigned)
+
+
+def test_stake_address_must_match_wallet() -> None:
+    other = keys.PrivateKey(b"\x0f" * 32).public_key.to_checksum_address()
+    with (
+        patch("aitbc_cli.commands.governance._get_client", return_value=_fake_http({})),
+        patch("aitbc_cli.commands.governance._wallet_signer", return_value=(ADDR, PK.to_hex())),
+    ):
+        result = CliRunner().invoke(governance, ["stake", "--address", other, "--amount", "1", "--wallet", "w"])
+    assert result.exit_code != 0
+    assert "does not match" in (result.output + str(result.exception or ""))
+
+
+def test_stake_without_wallet_aborts_before_post() -> None:
+    """The service refuses unsigned writes — fail fast client-side instead."""
+    captured: dict = {}
+    with (
+        patch("aitbc_cli.commands.governance._get_client", return_value=_fake_http(captured)),
+        patch("aitbc_cli.commands.governance._wallet_signer", return_value=None),
+    ):
+        result = CliRunner().invoke(governance, ["stake", "--amount", "1"])
+    assert result.exit_code != 0
+    assert "requires --wallet" in result.output
+    assert "path" not in captured
+
+
+def test_unstake_posts_signed_body_with_null_stake_id() -> None:
+    """UnstakeRequest.model_dump always carries ``stake_id`` — null included.
+    The posted body must keep the key or the service's reconstruction signs a
+    different payload and the #1091 gate 403s."""
+    from governance_service.main import UnstakeRequest
+
+    captured: dict = {}
+    with (
+        patch("aitbc_cli.commands.governance._get_client", return_value=_fake_http(captured)),
+        patch("aitbc_cli.commands.governance._wallet_signer", return_value=(ADDR, PK.to_hex())),
+        patch("aitbc_cli.commands.governance.output"),
+    ):
+        result = CliRunner().invoke(governance, ["unstake", "--wallet", "w"])
+    assert result.exit_code == 0, result.output
+    assert captured["path"] == "/v1/governance/unstake"
+    body = captured["json"]
+    assert "stake_id" in body and body["stake_id"] is None
+    unsigned = _service_reconstructs(UnstakeRequest, body)
+    assert "stake_id" in unsigned and unsigned["stake_id"] is None
+    assert _verify(ADDR, str(body["signature"]), unsigned)
+
+
+def test_unstake_with_stake_id_scopes_request() -> None:
+    from governance_service.main import UnstakeRequest
+
+    captured: dict = {}
+    with (
+        patch("aitbc_cli.commands.governance._get_client", return_value=_fake_http(captured)),
+        patch("aitbc_cli.commands.governance._wallet_signer", return_value=(ADDR, PK.to_hex())),
+        patch("aitbc_cli.commands.governance.output"),
+    ):
+        result = CliRunner().invoke(governance, ["unstake", "--wallet", "w", "--stake-id", "stake_abc123"])
+    assert result.exit_code == 0, result.output
+    body = captured["json"]
+    assert body["stake_id"] == "stake_abc123"
+    unsigned = _service_reconstructs(UnstakeRequest, body)
+    assert _verify(ADDR, str(body["signature"]), unsigned)
+
+
+def test_voting_power_gets_service_path() -> None:
+    captured: dict = {}
+    client = MagicMock()
+
+    def _get(path, **kw):
+        captured["path"] = path
+        return {"address": ADDR, "voting_power": "0"}
+
+    client.get = _get
+    with (
+        patch("aitbc_cli.commands.governance._get_client", return_value=client),
+        patch("aitbc_cli.commands.governance.output"),
+    ):
+        result = CliRunner().invoke(governance, ["voting-power", "--address", ADDR])
+    assert result.exit_code == 0, result.output
+    assert captured["path"] == f"/v1/governance/voting-power/{ADDR}"
