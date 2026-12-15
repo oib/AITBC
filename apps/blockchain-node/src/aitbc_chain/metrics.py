@@ -524,6 +524,11 @@ for _alert_counter in (
     # increase()[15m] reads dead on every node until the first refunded
     # source row, so the series must exist from process start.
     "bridge_finalizer_refunded_source_row_total",
+    # #4659/#4709: abort-requeue double-failure counter feeds the
+    # MempoolRequeuePersistFailed increase()[10m] alert — same lazy-counter
+    # class, the series must exist from process start or the first (and
+    # possibly only) silent-loss event cannot fire it.
+    "mempool_requeue_persist_failed_total",
 ):
     metrics_registry.increment(_alert_counter, 0.0)
 
