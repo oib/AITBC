@@ -36,6 +36,7 @@ ALERT_COUNTERS = (
     "block_version_stamp_mismatch_total",
     "bridge_finalizer_release_redrive_exhausted_total",
     "bridge_finalizer_refunded_source_row_total",
+    "mempool_requeue_persist_failed_total",
 )
 
 
@@ -176,3 +177,12 @@ def test_refunded_source_row_counter_preseeded_at_import() -> None:
     from aitbc_chain.metrics import metrics_registry
 
     assert "bridge_finalizer_refunded_source_row_total" in metrics_registry._counters
+
+
+def test_persist_failed_counter_preseeded_at_import() -> None:
+    """#4709: MempoolRequeuePersistFailed reads increase()[10m] on this
+    counter — it must exist from process start or the first abort-requeue
+    double-failure (a possible silent tx loss) can never fire the alert."""
+    from aitbc_chain.metrics import metrics_registry
+
+    assert "mempool_requeue_persist_failed_total" in metrics_registry._counters
