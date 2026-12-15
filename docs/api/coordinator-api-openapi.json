@@ -35341,6 +35341,16 @@
               }
             }
           },
+          "400": {
+            "description": "Bad Request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
           "403": {
             "description": "no agent identity registered for agent_id '{agent_id}' \u2014 authenticate as the agent (agent login JWT) or control an owner wallet / agent '{agent_id}' is owned by a different wallet ({', '.join(sorted(owners))}) \u2014 authenticate as the agent (agent login JWT) or control its owner wallet",
             "content": {

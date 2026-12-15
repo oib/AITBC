@@ -186,6 +186,31 @@ class TestResourceManager:
         assert scaled[ResourceType.CPU] == 4.0
         assert scaled[ResourceType.NETWORK] == 200.0
 
+    def test_initial_allocation_explicit_requirements(self, rm: ResourceManager) -> None:
+        """#4723: explicit numeric requirements are honoured, not ignored."""
+        alloc = rm.calculate_initial_allocation({"cpu_cores": 4, "memory_gb": 8})
+        assert alloc[ResourceType.CPU] == 4.0
+        assert alloc[ResourceType.MEMORY] == 8.0
+        # resources without an explicit value keep the general defaults
+        assert alloc[ResourceType.STORAGE] == 50.0
+        assert alloc[ResourceType.NETWORK] == 100.0
+        # explicit values override task_type presets
+        preset = rm.calculate_initial_allocation({"task_type": "training", "cpu_cores": 4})
+        assert preset[ResourceType.CPU] == 4.0
+        assert preset[ResourceType.GPU] == 2.0
+        # explicit values are exempt from workload_factor scaling
+        scaled = rm.calculate_initial_allocation({"cpu_cores": 4, "workload_factor": 2.0})
+        assert scaled[ResourceType.CPU] == 4.0
+        assert scaled[ResourceType.MEMORY] == 8.0  # default 4.0 * 2.0
+        # out-of-range values clamp to the documented maximum
+        assert rm.calculate_initial_allocation({"cpu_cores": 100})[ResourceType.CPU] == 16.0
+        assert rm.calculate_initial_allocation({"gpu_memory_gb": 128})[ResourceType.GPU_MEMORY_GB] == 64.0
+
+    @pytest.mark.parametrize("bad", [-1, 0, float("nan"), float("inf"), "4", True])
+    def test_initial_allocation_rejects_invalid_explicit(self, rm: ResourceManager, bad: object) -> None:
+        with pytest.raises(ValueError, match="cpu_cores"):
+            rm.calculate_initial_allocation({"cpu_cores": bad})
+
     async def test_optimize_dispatch_and_targets(self, rm: ResourceManager) -> None:
         base = rm.calculate_initial_allocation({"task_type": "inference", "model_size": "large"})
         speed = await rm.optimize_allocation(base, {"task_type": "inference"}, OptimizationTarget.SPEED)
@@ -207,6 +232,12 @@ class TestResourceManager:
         row = db_session.exec(select(ResourceAllocation).where(ResourceAllocation.allocation_id == alloc.allocation_id)).one()
         assert row.agent_id == "ag1"
         assert row.gpu_count > 0
+
+    async def test_allocate_resources_honors_explicit_requirements(self, rm: ResourceManager, db_session: Session) -> None:
+        """#4723 pin: allocate with cpu_cores=4 / memory_gb=8 returns 4.0 / 8.0."""
+        alloc = await rm.allocate_resources(db_session, "ag1", {"cpu_cores": 4, "memory_gb": 8}, OptimizationTarget.EFFICIENCY)
+        assert alloc.cpu_cores == 4.0
+        assert alloc.memory_gb == 8.0
 
     def test_stub_algorithms_return_canned_params(self, rm: ResourceManager) -> None:
         """Documented stubs: all four 'algorithms' return fixed dicts."""

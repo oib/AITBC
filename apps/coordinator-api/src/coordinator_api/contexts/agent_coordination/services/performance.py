@@ -3,6 +3,7 @@ Advanced Agent Performance Service
 Implements meta-learning, resource optimization, and performance enhancement for agent agents
 """
 
+import math
 from collections.abc import Callable
 from datetime import UTC, datetime
 from typing import Any
@@ -35,6 +36,20 @@ logger = get_logger(__name__)
 # ample trend history while capping the row. Same pattern as the sibling
 # AgentTrustScore._MAX_VIOLATION_HISTORY=50 cap.
 _MAX_PERFORMANCE_HISTORY = 500
+
+# Explicit numeric requirements a caller may send in task_requirements (the
+# CLI's `resource allocate` flags). Each is validated (finite, > 0) and
+# clamped to the documented maximum in ResourceManager.resource_constraints;
+# explicit values override task_type presets and are not rescaled by
+# workload_factor (#4723 — they were silently ignored before).
+_EXPLICIT_REQUIREMENT_TYPES: dict[str, ResourceType] = {
+    "cpu_cores": ResourceType.CPU,
+    "memory_gb": ResourceType.MEMORY,
+    "gpu_count": ResourceType.GPU,
+    "gpu_memory_gb": ResourceType.GPU_MEMORY_GB,
+    "storage_gb": ResourceType.STORAGE,
+    "network_bandwidth": ResourceType.NETWORK,
+}
 
 
 class MetaLearningEngine:
@@ -279,6 +294,7 @@ class ResourceManager:
             ResourceType.CPU: {"min": 0.5, "max": 16.0, "step": 0.5},
             ResourceType.MEMORY: {"min": 1.0, "max": 64.0, "step": 1.0},
             ResourceType.GPU: {"min": 0.0, "max": 8.0, "step": 1.0},
+            ResourceType.GPU_MEMORY_GB: {"min": 0.0, "max": 64.0, "step": 1.0},
             ResourceType.STORAGE: {"min": 10.0, "max": 1000.0, "step": 10.0},
             ResourceType.NETWORK: {"min": 10.0, "max": 1000.0, "step": 10.0},
         }
@@ -313,8 +329,27 @@ class ResourceManager:
         logger.info("Allocated resources for agent %s with target %s", agent_id, optimization_target.value)
         return allocation
 
+    def _explicit_requirement(self, task_requirements: dict[str, Any], key: str) -> float | None:
+        """Validated explicit requirement value, or None when the key is absent."""
+        if key not in task_requirements:
+            return None
+        raw = task_requirements[key]
+        if isinstance(raw, bool) or not isinstance(raw, (int, float)):
+            raise ValueError(f"task_requirements.{key} must be a number, got {raw!r}")
+        value = float(raw)
+        if not math.isfinite(value) or value <= 0:
+            raise ValueError(f"task_requirements.{key} must be a finite number > 0, got {raw!r}")
+        return min(value, self.resource_constraints[_EXPLICIT_REQUIREMENT_TYPES[key]]["max"])
+
     def calculate_initial_allocation(self, task_requirements: dict[str, Any]) -> dict[ResourceType, float]:
-        """Calculate initial resource allocation based on task requirements"""
+        """Calculate initial resource allocation based on task requirements.
+
+        Explicit numeric requirements (``cpu_cores``, ``memory_gb``,
+        ``gpu_count``, ``gpu_memory_gb``, ``storage_gb``,
+        ``network_bandwidth``) are honoured verbatim: validated finite and
+        > 0, clamped to the documented maximum, applied after the task_type
+        presets so they win, and exempt from ``workload_factor`` scaling.
+        """
         allocation = {
             ResourceType.CPU: 2.0,
             ResourceType.MEMORY: 4.0,
@@ -348,6 +383,10 @@ class ResourceManager:
         workload_factor = task_requirements.get("workload_factor", 1.0)
         for resource_type in allocation:
             allocation[resource_type] *= workload_factor
+        for key, resource_type in _EXPLICIT_REQUIREMENT_TYPES.items():
+            value = self._explicit_requirement(task_requirements, key)
+            if value is not None:
+                allocation[resource_type] = value
         return allocation
 
     async def optimize_allocation(
