@@ -1019,7 +1019,7 @@ try:
 
   aitbc agent get-identity --agent-id shop-agent
 
-  aitbc agent get-identity --agent-id hub-agent --output json"""
+  aitbc agent get-identity --agent-id hub-agent --format json"""
     )
     @click.option(
         "--agent-id",
@@ -1063,7 +1063,7 @@ try:
 
   aitbc agent verify-identity --agent-id shop-agent --verifier-address 0xAbc... --wallet verifier
 
-  aitbc agent verify-identity --agent-id provider-1 --verifier-address 0xC10... --output json"""
+  aitbc agent verify-identity --agent-id provider-1 --verifier-address 0xC10... --format json"""
     )
     @click.option(
         "--agent-id",
@@ -1144,7 +1144,7 @@ try:
 
   aitbc agent list
 
-  aitbc agent list --agent-dir /var/lib/aitbc/agents --output json""",
+  aitbc agent list --agent-dir /var/lib/aitbc/agents --format json""",
     )
     @click.option("--agent-dir", type=click.Path(), help="Agent directory path")
     @click.option("--format", type=click.Choice(["table", "json"]), default=None, help="Output format")
@@ -1182,7 +1182,7 @@ try:
 
   aitbc agent status --agent-id shop-agent
 
-  aitbc agent status --agent-id shop-agent --output json"""
+  aitbc agent status --agent-id shop-agent --format json"""
     )
     @click.option(
         "--agent-id",
@@ -1341,9 +1341,7 @@ try:
     @agent.command(
         epilog="""Examples:
 
-  aitbc agent config-validate --name shop-agent
-
-  aitbc agent config-validate --name shop-agent --output json"""
+  aitbc agent config-validate --name shop-agent"""
     )
     @click.option("--name", "name", required=True, help="Agent name.")
     @click.pass_context
@@ -1695,7 +1693,7 @@ try:
 
   aitbc agent workflow execute --workflow-id wf-123 --input-file /tmp/input.json
 
-  aitbc agent workflow execute --workflow-id wf-123 --input-file /tmp/input.json --output json"""
+  aitbc agent workflow execute --workflow-id wf-123 --input-file /tmp/input.json --format json"""
     )
     @click.option("--workflow-id", required=True, help="Workflow ID")
     @click.option("--input-file", type=click.Path(exists=True), help="JSON file with input parameters")
@@ -1740,9 +1738,9 @@ try:
     @workflow.command(
         epilog="""Examples:
 
-  aitbc agent workflow status --workflow-id wf-123
+  aitbc agent workflow workflow-status --workflow-id wf-123
 
-  aitbc agent workflow status --workflow-id wf-123 --output json"""
+  aitbc agent workflow workflow-status --workflow-id wf-123 --format json"""
     )
     @click.option("--workflow-id", required=True, help="Workflow ID")
     @click.option("--coordinator-url", default=None, help="Agent coordinator URL (default: config agent_coordinator_url)")

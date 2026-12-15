@@ -44,9 +44,7 @@ def monitor(ctx, node_id, realtime, interval):
 @node.command(
     epilog="""Examples:
 
-  aitbc node test --node-id node-1
-
-  aitbc node test --node-id node-1 --output json"""
+  aitbc node test --node-id node-1"""
 )
 @click.option("--node-id", "node_id", required=True, help="The Node id.")
 @click.pass_context
@@ -312,9 +310,7 @@ def reject(ctx, request_id, reason):
 @bridge.command(
     epilog="""Examples:
 
-  aitbc node bridge list-bridges
-
-  aitbc node bridge list-bridges --output json"""
+  aitbc node bridge list-bridges"""
 )
 @click.pass_context
 def list_bridges(ctx):
@@ -367,9 +363,7 @@ def stop(ctx, chain_id, node_url):
 @chain.command(
     epilog="""Examples:
 
-  aitbc node chain list-chains
-
-  aitbc node chain list-chains --output json"""
+  aitbc node chain list-chains"""
 )
 @click.pass_context
 def list_chains(ctx):

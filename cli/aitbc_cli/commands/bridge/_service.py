@@ -101,7 +101,7 @@ def health(ctx, rpc_url):
 
   aitbc bridge security-status
 
-  aitbc bridge security-status --output json""",
+  aitbc --output json bridge security-status""",
 )
 @click.option("--rpc-url", default="http://localhost:8202/rpc", help="Blockchain RPC URL")
 @click.pass_context

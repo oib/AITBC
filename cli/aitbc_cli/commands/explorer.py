@@ -446,9 +446,7 @@ def top_addresses(limit: int, chain_id: str | None):
 @explorer.command(
     epilog="""Examples:
 
-  aitbc explorer chains
-
-  aitbc explorer chains --output json"""
+  aitbc explorer chains"""
 )
 def chains():
     """List all supported chains and their basic configuration."""

@@ -269,7 +269,7 @@ def challenge(ctx, provider_id, coordinator_url, format):
 
   aitbc bond status --provider-id provider-1
 
-  aitbc bond status --provider-id provider-1 --output json"""
+  aitbc bond status --provider-id provider-1 --format json"""
 )
 @click.option("--provider-id", "provider_id", required=True, help="Provider ID.")
 @click.option("--coordinator-url", help="Coordinator URL")
@@ -364,7 +364,7 @@ def top_up(
 
   aitbc bond lock --provider-id provider-1
 
-  aitbc bond lock --provider-id provider-1 --output json"""
+  aitbc bond lock --provider-id provider-1 --format json"""
 )
 @click.option("--provider-id", "provider_id", required=True, help="Provider ID.")
 @click.option("--coordinator-url", help="Coordinator URL")
@@ -496,7 +496,7 @@ def lock_onchain(
 
   aitbc bond release --provider-id provider-1
 
-  aitbc bond release --provider-id provider-1 --output json"""
+  aitbc bond release --provider-id provider-1 --format json"""
 )
 @click.option("--provider-id", "provider_id", required=True, help="Provider ID.")
 @click.option("--coordinator-url", help="Coordinator URL")

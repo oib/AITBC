@@ -1111,7 +1111,7 @@ def consensus_status(ctx, node_url: str, chain_id: str | None, format: str):
 
   aitbc blockchain consensus validators
 
-  aitbc blockchain consensus validators --chain-id ait-mainnet --output json""",
+  aitbc blockchain consensus validators --chain-id ait-mainnet --format json""",
 )
 @click.option("--node-url", default="http://localhost:8202", help="Blockchain node RPC URL")
 @click.option("--chain-id", default=None, help="Chain ID to query validators for (default: CHAIN_ID or the node's own chain)")

@@ -234,7 +234,7 @@ def run(ctx, workflow_name: str, config: str | None, dry_run: bool):
 
   aitbc workflow list
 
-  aitbc workflow list --output json"""
+  aitbc workflow list --format json"""
 )
 @click.option("--format", type=click.Choice(["table", "json"]), default=None, help="Output format")
 @click.pass_context

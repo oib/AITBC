@@ -146,9 +146,7 @@ def init(
 @genesis.command(
     epilog="""Examples:
 
-  aitbc genesis verify --chain-id ait-mainnet
-
-  aitbc genesis verify --chain-id ait-mainnet --output json"""
+  aitbc genesis verify --chain-id ait-mainnet"""
 )
 @click.option("--chain-id", default=None, help="Chain ID to verify (auto-detected from config if not provided)")
 @click.option(

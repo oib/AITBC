@@ -755,9 +755,7 @@ def _submit_signed_tx(ctx, tx_service, req, signed_tx, session) -> None:
 @coin_requests.command(
     epilog="""Examples:
 
-  aitbc coin-requests execute --request-id req-123
-
-  aitbc coin-requests execute --request-id req-123 --output json"""
+  aitbc coin-requests execute --request-id req-123"""
 )
 @click.option("--request-id", "request_id", required=True, help="The Request id.")
 @click.option("--yes", "assume_yes", is_flag=True, help="Skip the execution confirmation prompt")
@@ -799,9 +797,7 @@ def execute(ctx, request_id, assume_yes):
 @coin_requests.command(
     epilog="""Examples:
 
-  aitbc coin-requests show --request-id req-123
-
-  aitbc coin-requests show --request-id req-123 --output json"""
+  aitbc coin-requests show --request-id req-123"""
 )
 @click.option("--request-id", "request_id", required=True, help="The Request id.")
 @click.pass_context

@@ -76,7 +76,7 @@ def _price_per_hour(raw: object) -> Decimal:
 
   aitbc gpu discover
 
-  aitbc gpu discover --output json"""
+  aitbc --output json gpu discover"""
 )
 @click.pass_context
 def discover(ctx):
@@ -201,7 +201,7 @@ def update(ctx, gpu_id: str, pricing: str | None, status: str | None):
 
   aitbc gpu list-gpus
 
-  aitbc gpu list-gpus --output json"""
+  aitbc --output json gpu list-gpus"""
 )
 @click.pass_context
 def list_gpus_cmd(ctx):

@@ -618,7 +618,7 @@ def model(ctx, type):
 
   aitbc economics market
 
-  aitbc economics market --output json"""
+  aitbc --output json economics market"""
 )
 @click.pass_context
 def market(ctx):
@@ -734,7 +734,7 @@ def vote(ctx, proposal_id, vote, voting_power):
 
   aitbc economics status --proposal-id prop-123
 
-  aitbc economics status --proposal-id prop-123 --output json"""
+  aitbc --output json economics status --proposal-id prop-123"""
 )
 @click.option("--proposal-id", "proposal_id", required=True, help="The Proposal-id.")
 @click.pass_context

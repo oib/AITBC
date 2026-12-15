@@ -49,7 +49,7 @@ def agent_wallet():
 
   aitbc agent-wallet balance --agent-id agent-1
 
-  aitbc agent-wallet balance --agent-id agent-1 --output json"""
+  aitbc --output json agent-wallet balance --agent-id agent-1"""
 )
 @click.option("--agent-id", "agent_id", required=True, help="Agent ID.")
 @click.pass_context

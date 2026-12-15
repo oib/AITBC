@@ -123,7 +123,7 @@ def config():
 
   aitbc config show
 
-  aitbc config show --output json"""
+  aitbc --output json config show"""
 )
 @click.pass_context
 def show(ctx):
@@ -454,7 +454,7 @@ def import_config(ctx, file_path: str, merge: bool, global_config: bool):
 
   aitbc config validate
 
-  aitbc config validate --output json"""
+  aitbc --output json config validate"""
 )
 @click.pass_context
 def validate(ctx):
@@ -502,7 +502,7 @@ def validate(ctx):
 
   aitbc config environments
 
-  aitbc config environments --output json"""
+  aitbc --output json config environments"""
 )
 @click.pass_context
 def environments(ctx):
@@ -586,7 +586,7 @@ def save(ctx, name: str):
 
   aitbc config profiles list
 
-  aitbc config profiles list --output json"""
+  aitbc --output json config profiles list"""
 )
 @click.pass_context
 def list(ctx):
@@ -930,7 +930,7 @@ def check_keys(ctx, strict: bool):
 
   aitbc config check
 
-  aitbc config check --output json""",
+  aitbc --output json config check""",
 )
 @click.pass_context
 def check(ctx):

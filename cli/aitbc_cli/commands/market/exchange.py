@@ -74,9 +74,7 @@ def exchange():
     name="price",
     epilog="""Examples:
 
-  aitbc market exchange price
-
-  aitbc market exchange price --output json""",
+  aitbc market exchange price""",
 )
 @click.pass_context
 def exchange_price(ctx):
@@ -641,9 +639,7 @@ def _transfer_ait(
     name="mint-ait",
     epilog="""Examples:
 
-  aitbc market exchange mint-ait --deposit-id dep-123
-
-  aitbc market exchange mint-ait --deposit-id dep-123 --output json""",
+  aitbc market exchange mint-ait --deposit-id dep-123""",
 )
 @click.option("--deposit-id", "deposit_id", required=True, help="The Deposit id.")
 @click.pass_context
@@ -690,9 +686,7 @@ def mint_ait(ctx, deposit_id: str):
     name="withdraw-eth",
     epilog="""Examples:
 
-  aitbc market exchange withdraw-eth --amount 0.1 --address 0x...
-
-  aitbc market exchange withdraw-eth --amount 0.1 --address 0x... --output json""",
+  aitbc market exchange withdraw-eth --amount 0.1 --address 0x...""",
 )
 @click.option("--amount", "amount", type=DECIMAL, help="Amount of ETH (Sepolia).")
 @click.option("--address", "address", help="Blockchain address to fund.")
@@ -864,9 +858,7 @@ def _recheck_eth_withdrawal(ctx, config, tx_hash: str) -> None:
     name="status",
     epilog="""Examples:
 
-  aitbc market exchange status
-
-  aitbc market exchange status --output json""",
+  aitbc market exchange status""",
 )
 @click.pass_context
 def exchange_status(ctx):

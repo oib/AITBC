@@ -79,9 +79,7 @@ def _live_local_node() -> dict[str, Any] | None:
 @node.command(
     epilog="""Examples:
 
-  aitbc node info --node-id node-1
-
-  aitbc node info --node-id node-1 --output json"""
+  aitbc node info --node-id node-1"""
 )
 @click.option("--node-id", "node_id", required=True, help="The Node id.")
 @click.pass_context
@@ -221,7 +219,7 @@ def chains(ctx, show_private, node_id):
 
   aitbc node list
 
-  aitbc node list --output json"""
+  aitbc node list --format json"""
 )
 @click.option("--format", type=click.Choice(["table", "json"]), default=None, help="Output format")
 @click.option("--no-probe", is_flag=True, help="Skip endpoint reachability checks")

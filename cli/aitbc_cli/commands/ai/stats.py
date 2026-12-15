@@ -13,7 +13,7 @@ from ._group import ai
 
   aitbc ai stats
 
-  aitbc ai stats --output json"""
+  aitbc ai stats --format json"""
 )
 @click.option("--coordinator-url", help="Coordinator URL")
 @click.option("--format", type=click.Choice(["table", "json"]), default=None, help="Output format")
@@ -63,7 +63,7 @@ def stats(ctx, coordinator_url, format):
 
   aitbc ai distribution-stats
 
-  aitbc ai distribution-stats --output json"""
+  aitbc ai distribution-stats --format json"""
 )
 @click.option("--coordinator-url", help="Agent Coordinator URL")
 @click.option("--format", type=click.Choice(["table", "json"]), default=None, help="Output format")

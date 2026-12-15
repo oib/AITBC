@@ -308,7 +308,7 @@ def pending(ctx, chain_id, rpc_url):
 
   aitbc bridge balance --chain-id ait-mainnet
 
-  aitbc bridge balance --chain-id ait-mainnet --output json"""
+  aitbc --output json bridge balance --chain-id ait-mainnet"""
 )
 @click.option("--chain-id", required=True, help="Chain ID to query balance for")
 @click.option("--rpc-url", default="http://localhost:8202/rpc", help="Blockchain RPC URL")

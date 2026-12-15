@@ -571,7 +571,7 @@ def proposal(
 
   aitbc operations governance get-proposal --proposal-id prop-1
 
-  aitbc operations governance get-proposal --proposal-id prop-1 --output json"""
+  aitbc operations governance get-proposal --proposal-id prop-1 --format json"""
 )
 @click.option("--proposal-id", "proposal_id", required=True, help="The Proposal id.")
 @click.option("--format", type=click.Choice(["table", "json"]), default=None, help="Output format")
@@ -748,7 +748,7 @@ def delegate(
 
   aitbc operations governance execute --proposal-id prop-1
 
-  aitbc operations governance execute --proposal-id prop-1 --output json"""
+  aitbc operations governance execute --proposal-id prop-1 --format json"""
 )
 @click.option("--proposal-id", "proposal_id", required=True, help="The Proposal id.")
 @click.option("--format", type=click.Choice(["table", "json"]), default=None, help="Output format")
@@ -781,7 +781,7 @@ def execute(ctx, proposal_id: str, format: str):
 
   aitbc operations governance voting-power --address 0x...
 
-  aitbc operations governance voting-power --address 0x... --output json"""
+  aitbc operations governance voting-power --address 0x... --format json"""
 )
 @click.option("--address", "address", required=True, help="Blockchain address to fund.")
 @click.option("--format", type=click.Choice(["table", "json"]), default=None, help="Output format")

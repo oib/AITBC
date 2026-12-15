@@ -832,7 +832,7 @@ def execute(
 
   aitbc governance close --proposal-id prop-123
 
-  aitbc governance close --proposal-id prop-123 --output json"""
+  aitbc governance close --proposal-id prop-123 --format json"""
 )
 @click.option("--proposal-id", "proposal_id", required=True, help="The Proposal id.")
 @click.option("--wallet", "wallet_name", default=None, help="Wallet to sign the close request (required by the service)")
@@ -875,7 +875,7 @@ def close(
 
   aitbc governance status
 
-  aitbc governance status --output json"""
+  aitbc governance status --format json"""
 )
 @click.option("--format", type=click.Choice(["table", "json"]), default=None, help="Output format")
 @click.pass_context
@@ -896,7 +896,7 @@ def status(ctx, format: str):
 
   aitbc governance get --proposal-id prop-123
 
-  aitbc governance get --proposal-id prop-123 --output json"""
+  aitbc governance get --proposal-id prop-123 --format json"""
 )
 @click.option("--proposal-id", "proposal_id", required=True, help="The Proposal id.")
 @click.option("--format", type=click.Choice(["table", "json"]), default=None, help="Output format")
@@ -1076,7 +1076,7 @@ def unstake(
 
   aitbc governance voting-power --address 0xabc123def456...
 
-  aitbc governance voting-power --address 0xabc123def456... --output json"""
+  aitbc governance voting-power --address 0xabc123def456... --format json"""
 )
 @click.option("--address", "address", required=True, help="Address to query service-recorded voting power for")
 @click.option("--format", type=click.Choice(["table", "json"]), default=None, help="Output format")
@@ -1104,7 +1104,7 @@ def voting_power(ctx, address: str, format: str):
 
   aitbc governance proposal show --proposal-id prop-123
 
-  aitbc governance proposal show --proposal-id prop-123 --output json""",
+  aitbc governance proposal show --proposal-id prop-123 --format json""",
 )
 @click.option("--proposal-id", "proposal_id", required=True, help="The Proposal id.")
 @click.option("--format", type=click.Choice(["table", "json"]), default=None, help="Output format")
@@ -1196,7 +1196,7 @@ def propagate(
 
   aitbc governance aggregate-votes --proposal-id prop-123
 
-  aitbc governance aggregate-votes --proposal-id prop-123 --output json""",
+  aitbc governance aggregate-votes --proposal-id prop-123 --format json""",
 )
 @click.option("--proposal-id", "proposal_id", required=True, help="The Proposal id.")
 @click.option(
@@ -1241,7 +1241,7 @@ def aggregate_votes(
 
   aitbc governance execute-cross-chain --proposal-id prop-123
 
-  aitbc governance execute-cross-chain --proposal-id prop-123 --output json""",
+  aitbc governance execute-cross-chain --proposal-id prop-123 --format json""",
 )
 @click.option("--proposal-id", "proposal_id", required=True, help="The Proposal id.")
 @click.option(

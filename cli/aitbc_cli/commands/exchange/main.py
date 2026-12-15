@@ -493,7 +493,7 @@ def add_liquidity(ctx, pair: str, amount: Decimal, side: str, exchange: str | No
 
   aitbc exchange list
 
-  aitbc exchange list --output json"""
+  aitbc --output json exchange list"""
 )
 @click.pass_context
 def list(ctx):
@@ -527,7 +527,7 @@ def list(ctx):
 
   aitbc exchange status --exchange-name binance
 
-  aitbc exchange status --exchange-name binance --output json"""
+  aitbc --output json exchange status --exchange-name binance"""
 )
 @click.option("--exchange-name", "exchange_name", required=True, help="The Exchange name.")
 @click.pass_context

@@ -215,7 +215,7 @@ def reputation(ctx):
 
   aitbc reputation profile --agent-id agent-1
 
-  aitbc reputation profile --agent-id agent-1 --output json""",
+  aitbc reputation profile --agent-id agent-1 --format json""",
 )
 @click.option("--agent-id", "agent_id", required=True, help="The Agent id.")
 @click.option("--format", type=click.Choice(["table", "json"]), default=None, help="Output format")
@@ -271,7 +271,7 @@ def get_profile(ctx, agent_id: str, format: str):
 
   aitbc reputation trust-score --agent-id agent-1
 
-  aitbc reputation trust-score --agent-id agent-1 --output json""",
+  aitbc reputation trust-score --agent-id agent-1 --format json""",
 )
 @click.option("--agent-id", "agent_id", required=True, help="The Agent id.")
 @click.option("--format", type=click.Choice(["table", "json"]), default=None, help="Output format")
@@ -383,7 +383,7 @@ def leaderboard(ctx, category: str, limit: int, region: str | None, format: str)
 
   aitbc reputation metrics
 
-  aitbc reputation metrics --output json""",
+  aitbc reputation metrics --format json""",
 )
 @click.option("--format", type=click.Choice(["table", "json"]), default=None, help="Output format")
 @click.pass_context

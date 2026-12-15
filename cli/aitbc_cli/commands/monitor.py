@@ -648,7 +648,7 @@ def _admin_client(ctx: click.Context, timeout: int = 15) -> AITBCHTTPClient:
 
   aitbc monitor sweepers --config
 
-  aitbc monitor sweepers --output json"""
+  aitbc --output json monitor sweepers"""
 )
 @click.option("--config", "show_config", is_flag=True, help="Also show each sweeper's effective settings")
 @click.pass_context

@@ -473,9 +473,7 @@ def _write_download(data: bytes, output_path: str | None) -> str:
 @ipfs.command(
     epilog="""Examples:
 
-  aitbc ipfs pin --cid Qm...
-
-  aitbc ipfs pin --cid Qm... --output json"""
+  aitbc ipfs pin --cid Qm..."""
 )
 @click.option("--cid", "cid", required=True, help="The Cid.")
 @click.pass_context
@@ -522,9 +520,7 @@ def pin(ctx, cid: str):
 @ipfs.command(
     epilog="""Examples:
 
-  aitbc ipfs unpin --cid Qm...
-
-  aitbc ipfs unpin --cid Qm... --output json"""
+  aitbc ipfs unpin --cid Qm..."""
 )
 @click.option("--cid", "cid", required=True, help="The Cid.")
 @click.pass_context
@@ -564,9 +560,7 @@ def unpin(ctx, cid: str):
     name="list",
     epilog="""Examples:
 
-  aitbc ipfs list
-
-  aitbc ipfs list --output json""",
+  aitbc ipfs list""",
 )
 @click.pass_context
 def list_items(ctx):

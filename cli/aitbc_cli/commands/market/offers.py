@@ -635,7 +635,7 @@ def offer_cancel(ctx, order_ids: tuple[str, ...]):
 
   aitbc market status
 
-  aitbc market status --output json"""
+  aitbc --output json market status"""
 )
 @click.option("--order-id", "order_id", required=True, help="The Order id.")
 @click.pass_context

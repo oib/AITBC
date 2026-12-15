@@ -10,7 +10,7 @@ from ._group import ai
 @ai.group(
     epilog="""Examples:
 
-  aitbc ai service status --name my-service
+  aitbc ai service service-status --name my-service
 
   aitbc ai service"""
 )
@@ -24,7 +24,7 @@ def service():
 
   aitbc ai service list
 
-  aitbc ai service list --output json"""
+  aitbc ai service list --format json"""
 )
 @click.option("--coordinator-url", help="Coordinator URL")
 @click.option("--format", type=click.Choice(["table", "json"]), default=None, help="Output format")
@@ -53,9 +53,9 @@ def list(ctx, coordinator_url, format):
 @service.command(
     epilog="""Examples:
 
-  aitbc ai service status --name my-service
+  aitbc ai service service-status --name my-service
 
-  aitbc ai service status --name my-service --output json"""
+  aitbc ai service service-status --name my-service --format json"""
 )
 @click.option("--name", help="Service name")
 @click.option("--coordinator-url", help="Coordinator URL")
@@ -90,7 +90,7 @@ def service_status(ctx, name, coordinator_url, format):
 
   aitbc ai service test --name my-service
 
-  aitbc ai service test --name my-service --output json"""
+  aitbc ai service test --name my-service --format json"""
 )
 @click.option("--name", help="Service name")
 @click.option("--coordinator-url", help="Coordinator URL")
