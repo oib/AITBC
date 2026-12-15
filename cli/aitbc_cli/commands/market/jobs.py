@@ -9,6 +9,7 @@ import secrets
 import subprocess
 import time
 import urllib.request
+import wave
 from datetime import datetime
 from decimal import Decimal, InvalidOperation
 from typing import Any, cast
@@ -911,8 +912,26 @@ def _software_job_tx_hash(
     return _record_job_on_chain(config, job_data, private_key)
 
 
-def _audio_duration_seconds(audio_file: str) -> float:
-    """ffprobe the audio duration in seconds; 0.0 when the probe fails."""
+def _wav_duration_seconds(audio_file: str) -> float | None:
+    """Stdlib duration probe for PCM wav files; ``None`` when unreadable."""
+    try:
+        with wave.open(audio_file, "rb") as wav:
+            rate = wav.getframerate()
+            if not rate:
+                return None
+            return wav.getnframes() / float(rate)
+    except (OSError, EOFError, wave.Error):
+        return None
+
+
+def _audio_duration_seconds(audio_file: str) -> float | None:
+    """Audio duration in seconds; ``None`` when no probe can read the file.
+
+    ffprobe is the primary probe; hosts without ffmpeg fall back to the
+    stdlib ``wave`` reader for PCM wav. ``None`` — not 0.0 — lets the
+    caller warn: a silent 0.0 printed ``Audio duration: 0.00 min`` and
+    locked a zero estimate with no hint the probe had failed (#4737).
+    """
 
     try:
         probe = subprocess.run(
@@ -930,10 +949,12 @@ def _audio_duration_seconds(audio_file: str) -> float:
             text=True,
             timeout=10,
         )
-        return float(probe.stdout.strip() or 0)
+        duration = float(probe.stdout.strip() or 0)
+        if duration > 0:
+            return duration
     except (OSError, subprocess.SubprocessError, ValueError, TypeError, AttributeError, RuntimeError):
         logger.debug("ffprobe duration probe failed", exc_info=True)
-        return 0.0
+    return _wav_duration_seconds(audio_file)
 
 
 def _whisper_multipart_body(audio_file: str, audio_bytes: bytes, language: str | None, task: str):
@@ -1046,11 +1067,16 @@ def _run_whisper(
 
     # Get audio duration for upfront escrow estimate
     duration_seconds = _audio_duration_seconds(audio_file)
+    duration_unknown = duration_seconds is None
+    if duration_seconds is None:
+        warning("Could not probe audio duration (ffprobe missing?) — estimate uses 0 min; the offer minimum still applies")
+        duration_seconds = 0.0
     duration_minutes = duration_seconds / 60
     estimated_cost = Decimal(str(duration_minutes)) * price if price_unit == "per_audio_min" else price
 
     job_id = _new_sw_job_id()
-    info(f"Audio duration: {duration_minutes:.2f} min — locking escrow: ~{estimated_cost:.8f} AIT")
+    duration_label = "unknown" if duration_unknown else f"{duration_minutes:.2f}"
+    info(f"Audio duration: {duration_label} min — locking escrow: ~{estimated_cost:.8f} AIT")
     buyer, provider, buyer_agent_id, provider_agent_id = _escrow_parties_for_market_run(
         ctx, wallet_address, provider_address, buyer_agent_id, provider_agent_id
     )
