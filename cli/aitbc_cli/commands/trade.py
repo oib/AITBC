@@ -23,7 +23,13 @@ import httpx
 from aitbc.exceptions import AITBCError
 
 from ..utils import output, resolve_output_format, success
-from ..utils.http_client import AITBCHTTPClient, NetworkError, get_logger, retired_surface_message
+from ..utils.http_client import (
+    AITBCHTTPClient,
+    NetworkError,
+    RETIRED_SURFACE_MESSAGE,
+    get_logger,
+    retired_surface_message,
+)
 from ..utils.error_handling import CLIError, abort
 
 logger = get_logger(__name__)
@@ -727,7 +733,9 @@ def settle_cmd(ctx, trade_id, secret, node_url, api_key, format):
                 raise ValueError(f"Trade {trade_id} not found")
             escrow_id = trade.get("escrow_id")
             if not escrow_id:
-                abort(None, f"Trade {trade_id} has no escrow — lock escrow first")
+                # #4743: settle is retired — never point the user at the
+                # retired lock-escrow command; surface the retirement.
+                abort(None, f"Settlement is retired: {RETIRED_SURFACE_MESSAGE}")
                 return None
             async with SettlementClient(config, api_key=rpc_key) as client:
                 return await client.settle(escrow_id, secret)
@@ -737,6 +745,8 @@ def settle_cmd(ctx, trade_id, secret, node_url, api_key, format):
             output(result, resolve_output_format(ctx, format))
     except NetworkError as e:
         abort(None, f"Network error: {e}")
+    except CLIError:
+        raise
     except _OPS_ERRORS as e:
         retired = retired_surface_message(e)
         if retired is not None:
@@ -831,7 +841,10 @@ def refund_cmd(ctx, trade_id, node_url, api_key, format):
                 raise ValueError(f"Trade {trade_id} not found")
             escrow_id = trade.get("escrow_id")
             if not escrow_id:
-                raise ValueError(f"Trade {trade_id} has no escrow — lock escrow first")
+                # #4743: refund is retired — surface the retirement instead
+                # of telling the user to run the retired lock-escrow command.
+                abort(None, f"Settlement is retired: {RETIRED_SURFACE_MESSAGE}")
+                return None
             async with SettlementClient(config, api_key=rpc_key) as client:
                 return await client.refund(escrow_id)
 
@@ -840,6 +853,8 @@ def refund_cmd(ctx, trade_id, node_url, api_key, format):
             output(result, resolve_output_format(ctx, format))
     except NetworkError as e:
         abort(None, f"Network error: {e}")
+    except CLIError:
+        raise
     except _OPS_ERRORS as e:
         retired = retired_surface_message(e)
         if retired is not None:
