@@ -1076,6 +1076,20 @@
           ]
         },
         {
+          "public": "/api/v2/chain/rpc/bridge/ledger/swap/register",
+          "upstream": "/rpc/bridge/ledger/swap/register",
+          "methods": [
+            "POST"
+          ]
+        },
+        {
+          "public": "/api/v2/chain/rpc/bridge/ledger/swap/{swap_id}",
+          "upstream": "/rpc/bridge/ledger/swap/{swap_id}",
+          "methods": [
+            "GET"
+          ]
+        },
+        {
           "public": "/api/v2/chain/rpc/bridge/ledger/{transfer_id}",
           "upstream": "/rpc/bridge/ledger/{transfer_id}",
           "methods": [
@@ -2447,6 +2461,20 @@
           "upstream": "/v1/bridge/ledger/register",
           "methods": [
             "POST"
+          ]
+        },
+        {
+          "public": "/api/v2/chain/v1/bridge/ledger/swap/register",
+          "upstream": "/v1/bridge/ledger/swap/register",
+          "methods": [
+            "POST"
+          ]
+        },
+        {
+          "public": "/api/v2/chain/v1/bridge/ledger/swap/{swap_id}",
+          "upstream": "/v1/bridge/ledger/swap/{swap_id}",
+          "methods": [
+            "GET"
           ]
         },
         {

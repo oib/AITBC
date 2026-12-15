@@ -10646,6 +10646,157 @@
         }
       }
     },
+    "/rpc/bridge/ledger/swap/register": {
+      "post": {
+        "tags": [
+          "rpc",
+          "bridge-ledger"
+        ],
+        "summary": "Register a swap quote row (idempotent upsert)",
+        "description": "Upsert the intake swap row keyed on ``swap_id`` (#4754).\n\nSame write-through semantics as ``/register``: a re-register returns the\nstored row unchanged \u2014 quote fields are immutable and live status is\nalways re-derived from the linked transfer, never from this row.",
+        "operationId": "ledger_swap_register_route_rpc_bridge_ledger_swap_register_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/LedgerSwapRegisterRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "type": "object",
+                  "title": "Response Ledger Swap Register Route Rpc Bridge Ledger Swap Register Post"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden: missing or invalid API key",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Ledger store unavailable / Escrow RPC is not configured for authentication",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "APIKeyHeader": []
+          }
+        ]
+      }
+    },
+    "/rpc/bridge/ledger/swap/{swap_id}": {
+      "get": {
+        "tags": [
+          "rpc",
+          "bridge-ledger"
+        ],
+        "summary": "Read a single swap row",
+        "description": "Single-row read \u2014 matches ``swap_id`` OR ``transfer_id`` like the local lookup.",
+        "operationId": "ledger_swap_read_route_rpc_bridge_ledger_swap__swap_id__get",
+        "security": [
+          {
+            "APIKeyHeader": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "swap_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Swap Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Ledger Swap Read Route Rpc Bridge Ledger Swap  Swap Id  Get"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden: missing or invalid API key",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Swap not found: {swap_id}",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Ledger store unavailable / Escrow RPC is not configured for authentication",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/rpc/security-status": {
       "get": {
         "tags": [
@@ -23520,6 +23671,157 @@
         }
       }
     },
+    "/v1/bridge/ledger/swap/register": {
+      "post": {
+        "tags": [
+          "v1",
+          "bridge-ledger"
+        ],
+        "summary": "Register a swap quote row (idempotent upsert)",
+        "description": "Upsert the intake swap row keyed on ``swap_id`` (#4754).\n\nSame write-through semantics as ``/register``: a re-register returns the\nstored row unchanged \u2014 quote fields are immutable and live status is\nalways re-derived from the linked transfer, never from this row.",
+        "operationId": "ledger_swap_register_route_v1_bridge_ledger_swap_register_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/LedgerSwapRegisterRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "type": "object",
+                  "title": "Response Ledger Swap Register Route V1 Bridge Ledger Swap Register Post"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden: missing or invalid API key",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Ledger store unavailable / Escrow RPC is not configured for authentication",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "APIKeyHeader": []
+          }
+        ]
+      }
+    },
+    "/v1/bridge/ledger/swap/{swap_id}": {
+      "get": {
+        "tags": [
+          "v1",
+          "bridge-ledger"
+        ],
+        "summary": "Read a single swap row",
+        "description": "Single-row read \u2014 matches ``swap_id`` OR ``transfer_id`` like the local lookup.",
+        "operationId": "ledger_swap_read_route_v1_bridge_ledger_swap__swap_id__get",
+        "security": [
+          {
+            "APIKeyHeader": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "swap_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Swap Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Ledger Swap Read Route V1 Bridge Ledger Swap  Swap Id  Get"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden: missing or invalid API key",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Swap not found: {swap_id}",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Ledger store unavailable / Escrow RPC is not configured for authentication",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/v1/security-status": {
       "get": {
         "tags": [
@@ -28304,6 +28606,157 @@
         ],
         "title": "LedgerStatusRequest",
         "description": "Relayer writeback \u2014 monotonic status plus proof/release anchors."
+      },
+      "LedgerSwapRegisterRequest": {
+        "properties": {
+          "swap_id": {
+            "type": "string",
+            "minLength": 1,
+            "title": "Swap Id"
+          },
+          "transfer_id": {
+            "type": "string",
+            "minLength": 1,
+            "title": "Transfer Id"
+          },
+          "chain_id": {
+            "type": "string",
+            "minLength": 1,
+            "title": "Chain Id"
+          },
+          "from_chain": {
+            "type": "string",
+            "minLength": 1,
+            "title": "From Chain"
+          },
+          "to_chain": {
+            "type": "string",
+            "minLength": 1,
+            "title": "To Chain"
+          },
+          "from_token": {
+            "type": "string",
+            "minLength": 1,
+            "title": "From Token"
+          },
+          "to_token": {
+            "type": "string",
+            "minLength": 1,
+            "title": "To Token"
+          },
+          "amount": {
+            "type": "string",
+            "title": "Amount",
+            "default": "0"
+          },
+          "amount_units": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Amount Units",
+            "default": 0
+          },
+          "expected_amount": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Expected Amount"
+          },
+          "min_amount": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Min Amount"
+          },
+          "rate": {
+            "type": "number",
+            "title": "Rate",
+            "default": 1.0
+          },
+          "total_fees": {
+            "type": "string",
+            "title": "Total Fees",
+            "default": "0"
+          },
+          "slippage_tolerance": {
+            "type": "number",
+            "title": "Slippage Tolerance",
+            "default": 0.01
+          },
+          "user_address": {
+            "type": "string",
+            "minLength": 1,
+            "title": "User Address"
+          },
+          "recipient": {
+            "type": "string",
+            "minLength": 1,
+            "title": "Recipient"
+          },
+          "status": {
+            "type": "string",
+            "title": "Status",
+            "default": "pending"
+          },
+          "error": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Error"
+          },
+          "created_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Created At"
+          },
+          "completed_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Completed At"
+          }
+        },
+        "type": "object",
+        "required": [
+          "swap_id",
+          "transfer_id",
+          "chain_id",
+          "from_chain",
+          "to_chain",
+          "from_token",
+          "to_token",
+          "user_address",
+          "recipient"
+        ],
+        "title": "LedgerSwapRegisterRequest",
+        "description": "Swap quote upsert \u2014 the CrossChainSwap record fields (#4754).\n\nThe ledger copy carries quote metadata only; readers derive live status\nfrom the linked ``cross_chain_transfer`` row, so ``status`` here is the\nintake-time value and never the answer."
       },
       "LogEntry": {
         "properties": {
