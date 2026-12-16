@@ -130,13 +130,29 @@ aitbc bridge lock   --target-chain ait-localnet   --sender 0xabc   --recipient 0
 
 ### Step 6: Enforce maximum lock amount
 
+**Precondition — this leg is only playable on a cap-configured node.**
+The `exceeds bridge max lock amount` refusal exists only when the node
+runs with a **positive** `BRIDGE_MAX_LOCK_AMOUNT` (the production fleet
+sets `36000000000` = 1,000 AIT). The default `0` means *unlimited* in
+development/test — `_enforce_lock_cap` returns before any amount
+comparison, so on a cap-less node (the sandbox default) the same command
+falls through to the later gates and answers `Insufficient balance` or
+`Sender account not found` instead. The cap gate runs inside
+`initiate_transfer` *before* the balance check, so once the cap is
+configured the over-cap refusal fires regardless of wallet funding. On a
+**production** node with the cap unset the intake fail-closes earlier
+with a different message (`Bridge locks refused: BRIDGE_MAX_LOCK_AMOUNT
+is unset or 0`). To replay this step, provision a node/env with
+`BRIDGE_MAX_LOCK_AMOUNT=<positive>` first; `bridge security-status`
+(step 8) prints the configured value.
+
 If the node is configured with a `bridge_max_lock_amount`, a larger lock is rejected:
 
 ```bash
 aitbc bridge lock   --target-chain chain2   --sender 0xabc   --recipient 0xdef   --amount 9999999999999   --signature 0x123
 ```
 
-**Expected output:** HTTP 400 with `Amount ... exceeds bridge max lock amount ...` (when the max is set and the amount exceeds it).
+**Expected output:** HTTP 400 with `Amount ... exceeds bridge max lock amount ...` (when the max is set and the amount exceeds it). On a cap-less dev/test node the same command instead answers `Insufficient balance`/`Sender account not found` — the documented refusal is unreachable there.
 
 ### Step 7: Refund delay
 
