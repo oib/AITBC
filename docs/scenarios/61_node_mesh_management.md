@@ -3,7 +3,7 @@
 **Level**: Intermediate
 **Prerequisites**: Scenario 05 Island Creation, Scenario 21 Service Startup & Connectivity
 **Estimated Time**: 20 minutes
-**Last Updated**: 2026-10-25
+**Last Updated**: 2026-12-16
 **Version**: 1.0
 
 **Legs**: 6
@@ -139,8 +139,16 @@ on is a config change:
 
 ```bash
 aitbc node add    --node-id node-1 --endpoint http://localhost:8202
-aitbc node remove --node-id node-1 --force   # not played on shared config
+aitbc node remove --node-id node-1 --force
 ```
+
+The registry is the per-user file `~/.aitbc/multichain_config.yaml` — it
+persists across invocations and is **not** shared between users or hosts.
+`node-1` exists only between the `add` and the `remove`: the step 1-2 probes
+run before it is created (their "not found" answers are expected), and a
+second `remove` after the first correctly reports not-found. Replayed 15 Dec
+on aitbc-test-n3 (game 2): add → list shows the entry → remove → gone, no
+residue (#4772).
 
 ---
 
@@ -161,3 +169,7 @@ aitbc node remove --node-id node-1 --force   # not played on shared config
 
 - `Error getting chains from node <id>` — that node's RPC is unreachable;
   the CLI continues with the remaining registry entries.
+- `node add` reported success but `node list`/`node remove` cannot see the
+  entry — the registry is per-user (`~/.aitbc/multichain_config.yaml`); the
+  commands ran under a different user or `HOME` than the `add`. Re-run under
+  the same user on the same host.
