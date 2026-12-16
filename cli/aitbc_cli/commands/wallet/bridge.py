@@ -11,7 +11,7 @@ from typing import cast
 
 import click
 
-from ...config import get_config
+from ...config import _resolve_wallet_api_key, get_config
 from ...utils import DECIMAL, error, info, output, success, warning
 from ...utils.address import is_canonical, to_canonical, to_eip55
 from ...utils.chain_id import resolve_chain_id
@@ -650,8 +650,17 @@ def _hub_bridge_client(hub_url: str | None) -> AITBCHTTPClient:
     origin — the bridge routes live at the root, not under a path prefix.
     """
     config = get_config()
-    base_url = _normalize_hub_url(hub_url) if hub_url else config.wallet_daemon_url.rstrip("/")
-    return AITBCHTTPClient(base_url=base_url, timeout=30, max_retries=0, api_key=config.wallet_api_key)
+    if hub_url:
+        # Remote hub: callers stay keyless — the nginx edge injects
+        # X-API-Key for the gated routes (#1204). The local daemon key must
+        # never be sent to a third-party origin (#4779).
+        return AITBCHTTPClient(base_url=_normalize_hub_url(hub_url), timeout=30, max_retries=0, api_key=None)
+    return AITBCHTTPClient(
+        base_url=config.wallet_daemon_url.rstrip("/"),
+        timeout=30,
+        max_retries=0,
+        api_key=_resolve_wallet_api_key(config),
+    )
 
 
 def _resolve_wallet(

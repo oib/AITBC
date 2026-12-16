@@ -14,7 +14,7 @@ import click
 from aitbc.exceptions import ValidationError
 from aitbc.utils.validation import validate_address_strict
 
-from ...config import get_config
+from ...config import _resolve_wallet_api_key, get_config
 from ...utils import DECIMAL, error, info, success, warning
 from ...utils.wallet_loader import load_wallet_for_payment
 from aitbc.ethereum_rpc import EthereumRPCClient
@@ -34,7 +34,7 @@ def _exchange_client(config) -> AITBCHTTPClient:
     return AITBCHTTPClient(
         base_url=config.wallet_daemon_url,
         timeout=10,
-        api_key=config.wallet_api_key,
+        api_key=_resolve_wallet_api_key(config),
     )
 
 

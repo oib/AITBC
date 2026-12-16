@@ -92,13 +92,13 @@ def _wallet_bridge_client(ctx) -> AITBCHTTPClient:
     families. On hub the configured ``exchange_service_url`` is the direct
     ``:8106`` port, which 404s the bridge route (#3939).
     """
-    from ...config import get_config
+    from ...config import _resolve_wallet_api_key, get_config
 
     config = get_config()
     return AITBCHTTPClient(
         base_url=config.wallet_daemon_url.rstrip("/"),
         timeout=15,
-        api_key=config.wallet_api_key,
+        api_key=_resolve_wallet_api_key(config),
     )
 
 
