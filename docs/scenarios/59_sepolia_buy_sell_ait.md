@@ -98,13 +98,17 @@ systemctl restart aitbc-wallet && systemctl is-active aitbc-wallet
 cd /opt/aitbc
 venv/bin/python -m aitbc_cli wallet bridge deposit \
   --wallet-name sepolia --amount 0.002 \
-  --eth-rpc-url https://ethereum-sepolia-rpc.publicnode.com
+  --eth-rpc-url https://ethereum-sepolia-rpc.publicnode.com \
+  --confirm
 # wallet password prompt (TTY) — the CLI signs the ETH tx with the
-# sepolia key; the AIT recipient is that same 0x address
+# sepolia key; the AIT recipient is that same 0x address.
+# Without --confirm the command is a dry run: it prints the plan and
+# moves nothing (#4391).
 
 # installed entry-point equivalent (aitbc on PATH):
 aitbc wallet bridge deposit --wallet-name sepolia --amount 0.002 \
-  --eth-rpc-url https://ethereum-sepolia-rpc.publicnode.com
+  --eth-rpc-url https://ethereum-sepolia-rpc.publicnode.com \
+  --confirm
 ```
 
 **Non-interactive form (agents / no TTY):** the same command takes
@@ -121,7 +125,8 @@ never copied to another node:
 venv/bin/python -m aitbc_cli wallet bridge deposit \
   --wallet-name sepolia --amount 0.002 \
   --eth-rpc-url https://ethereum-sepolia-rpc.publicnode.com \
-  --password-file /etc/aitbc/sepolia.wallet.pass
+  --password-file /etc/aitbc/sepolia.wallet.pass \
+  --confirm
 
 # stdin form — the secret never touches argv or a file:
 ssh node0 'read -rs PASS'   # or deliver it from your secrets store
@@ -129,7 +134,7 @@ printf '%s\n' "$PASS" | ssh node0 'cd /opt/aitbc && \
   venv/bin/python -m aitbc_cli wallet bridge deposit \
   --wallet-name sepolia --amount 0.002 \
   --eth-rpc-url https://ethereum-sepolia-rpc.publicnode.com \
-  --password-stdin'
+  --password-stdin --confirm'
 ```
 
 **Option A2.2 — manual send (no CLI)**
