@@ -122,8 +122,13 @@ aitbc bridge confirm \
 
 ### Step 5: Reject a same-chain lock
 
+The target must be the node's **own** chain id — on the sandbox mesh that is
+`aitbc-test-1` (substitute your node's `chain_id`). Like step 6, the
+replay-guard refuses the legacy `--signature` form before the same-chain
+check runs, so sign via `--wallet-name`:
+
 ```bash
-aitbc bridge lock   --target-chain ait-localnet   --sender 0xabc   --recipient 0xdef   --amount 10   --signature 0x123
+aitbc bridge lock   --target-chain aitbc-test-1   --sender <user1-address>   --recipient 0xdef   --amount 10   --wallet-name user1
 ```
 
 **Expected output:** HTTP 400 with `Source and target chain must be different`.
@@ -146,10 +151,10 @@ is unset or 0`). To replay this step, provision a node/env with
 `BRIDGE_MAX_LOCK_AMOUNT=<positive>` first; `bridge security-status`
 (step 8) prints the configured value.
 
-If the node is configured with a `bridge_max_lock_amount`, a larger lock is rejected. On a replay-guard node the lock must carry a real signature — the legacy `--signature 0x123` form is refused with `Bridge locks require a replay-guarded signature` *before* the cap check runs, so this step signs via `--wallet-name` (which generates `issued_at`/`nonce` itself). `--sender` is still required and must be the signing wallet's own address; the cap refusal fires before the balance check, so the wallet needs no funds:
+If the node is configured with a `bridge_max_lock_amount`, a larger lock is rejected. Three gates run before the cap check, in order: replay-guard signature, `_enforce_supported_target` (target must be in the node's `bridge_supported_chains` — on the sandbox mesh the allowed set is `['aitbc-test-1', 'aitbc-test-island-1']`, so `aitbc-test-island-1` is the foreign target), then same-chain. `chain2` is refused at the supported-target gate before the cap check ever runs, so this step targets `aitbc-test-island-1`. On a replay-guard node the lock must carry a real signature — the legacy `--signature 0x123` form is refused with `Bridge locks require a replay-guarded signature` *before* the cap check runs, so this step signs via `--wallet-name` (which generates `issued_at`/`nonce` itself). `--sender` is still required and must be the signing wallet's own address; the cap refusal fires before the balance check, so the wallet needs no funds:
 
 ```bash
-aitbc bridge lock   --target-chain chain2   --sender <user1-address>   --recipient 0xdef   --amount 9999999999999   --wallet-name user1
+aitbc bridge lock   --target-chain aitbc-test-island-1   --sender <user1-address>   --recipient 0xdef   --amount 9999999999999   --wallet-name user1
 ```
 
 **Expected output:** HTTP 400 with `Amount ... exceeds bridge max lock amount ...` (when the max is set and the amount exceeds it). On a cap-less dev/test node the same command instead answers `Insufficient balance`/`Sender account not found` — the documented refusal is unreachable there.
@@ -187,10 +192,12 @@ aitbc bridge security-status
 
 ### Step 9: Bridge balance on a chain
 
-Reads the bridge contract balance on a chain.
+Reads the bridge contract balance on a chain. `--chain-id` must be a chain
+the node knows — on the sandbox mesh that is `aitbc-test-1` (`ait-mainnet`
+is not a mesh chain):
 
 ```bash
-aitbc bridge balance --chain-id ait-mainnet
+aitbc bridge balance --chain-id aitbc-test-1
 ```
 
 ### Step 10: List bridge deposits
@@ -211,31 +218,105 @@ aitbc bridge oracle-status
 
 ### Step 12: Generate a transfer proof
 
-Builds the merkle proof for a transfer.
+Builds the merkle proof for a **sealed** lock — `bridge proof` answers 404
+`Lock transaction … not found` while the lock tx is still in the mempool,
+so mint a lock first and wait for it to seal (~1 block on the sandbox):
 
 ```bash
-aitbc bridge proof --transfer-id 42 --output /tmp/proof.json
+aitbc bridge lock \
+  --target-chain aitbc-test-island-1 \
+  --sender <user1-address> --recipient <user2-address> \
+  --amount 100 --wallet-name user1
+aitbc bridge pending   # the transfer leaves "pending" once the lock seals
+aitbc bridge proof --transfer-id <transfer-id> --output /tmp/proof.json
 ```
 
-### Step 13: Attest a header
+`<transfer-id>` is the `transfer_id` printed by `bridge lock` (also visible
+in `bridge pending`). The proof JSON carries `chain_id`, `block_height`,
+`block_hash`, `state_root` — step 17 consumes it.
 
-`aitbc bridge attest --private-key 0xKey` is signs a bridge header attestation — validator key operation.
+### Steps 13–17: validator key operations
 
-### Step 14: Ingest a source header
+Steps 13–17 sign with validator/admin keys. The deprecated `--private-key`
+/ `--admin-private-key` flags expose key material in the process list —
+use `--private-key-file` / `--admin-private-key-file` (or the
+`$AITBC_BRIDGE_PRIVATE_KEY` / `$AITBC_BRIDGE_ADMIN_PRIVATE_KEY` env vars,
+or the interactive prompt). On the sandbox the validator identity `val-hub`
+is also in `BRIDGE_ADMIN_ADDRESSES`; stage its key once:
 
-`aitbc bridge ingest-header --height 100` is ingests/re-signs a source-chain header — validator operation.
+```bash
+umask 077
+python3 -c 'import json;print(json.load(open("/root/.aitbc/wallets/val-hub.json"))["private_key"],end="")' > /tmp/val-hub.key
+```
 
-### Step 15: Register a bridge validator
+All commands run against the hub RPC (`--rpc-url`/`--source-rpc`/
+`--target-rpc` default to `http://localhost:8202/rpc` — pass it explicitly
+when not on the hub).
 
-`aitbc bridge register-validator --chain-id ait-mainnet --address 0xV --public-key 0xP --private-key 0xK` is registers a validator on the bridge contract — validator key operation.
+#### Step 13: Attest a header
 
-### Step 16: Sign a stored proof
+Signs a block header as a bridge validator and stores it. `--height`
+defaults to the source chain's latest block:
 
-`aitbc bridge sign-proof --proof-file /tmp/proof.json --private-key 0xK` is signs a proof with a private key — key operation.
+```bash
+aitbc bridge attest \
+  --source-rpc http://127.0.0.1:8202/rpc --chain-id aitbc-test-1 \
+  --private-key-file /tmp/val-hub.key \
+  --admin-private-key-file /tmp/val-hub.key
+```
 
-### Step 17: Store a signed header
+#### Step 14: Ingest a source header
 
-`aitbc bridge store-header --proof-file /tmp/proof.json --admin-private-key 0xK` is writes a signed header via the admin key — key operation.
+Fetches a header from the source RPC and stores it (add `--re-sign` with
+`--private-key-file` to re-sign as the local validator instead):
+
+```bash
+aitbc bridge ingest-header \
+  --source-rpc http://127.0.0.1:8202/rpc \
+  --target-rpc http://127.0.0.1:8202/rpc \
+  --chain-id aitbc-test-1 \
+  --admin-private-key-file /tmp/val-hub.key
+```
+
+#### Step 15: Register a bridge validator
+
+Registers a validator on the bridge contract. Use the node's provisioned
+validator identity — registering a foreign key rotates the set. On the
+sandbox `val-hub` is epoch 1's admin/validator:
+
+```bash
+aitbc bridge register-validator \
+  --chain-id aitbc-test-1 \
+  --address 0xba5249B3a5187299BBe318F8b276b98093885169 \
+  --public-key 0x51974a5974216ee4b3480671bd14329d27c4845e020f638cb67e5322679f986cf057a437151a44e7df3fb2fbe66cd8b90c71dc231ef3bf9957e563ccb29857e0 \
+  --private-key-file /tmp/val-hub.key \
+  --admin-private-key-file /tmp/val-hub.key \
+  --epoch 1
+```
+
+#### Step 16: Sign a stored proof
+
+Adds validator signatures to the proof from step 12 (repeat
+`--private-key-file` per signer for multi-sig; the first becomes
+`proposer_signature`):
+
+```bash
+aitbc bridge sign-proof \
+  --proof-file /tmp/proof.json \
+  --private-key-file /tmp/val-hub.key \
+  --output /tmp/signed-proof.json
+```
+
+#### Step 17: Store a signed header
+
+Writes the signed proof's header to the target node. Runs after step 16 —
+it consumes `/tmp/signed-proof.json`:
+
+```bash
+aitbc bridge store-header \
+  --proof-file /tmp/signed-proof.json \
+  --admin-private-key-file /tmp/val-hub.key
+```
 
 ---
 
