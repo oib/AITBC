@@ -383,9 +383,14 @@ aitbc wallet bridge sell quote --amount 10 --eth-address <addr> --hub-url …
   `sell_escrow_monitor` fires the escrow→shop refund automatically
   (hub-custody escrow key) — expect `status=refunded` with
   `refund_tx_hash`.
-- **Sandbox note (14 Dec replay):** the deadline-refund half needs a
-  hand-signed transfer to fund `AIT_SELL_ESCROW` first — no CLI path
-  (same custody class as Gaps #5). Not played on sandbox.
+- **Sandbox note (corrected 16 Dec, #4791):** funding `AIT_SELL_ESCROW`
+  has a CLI path — treasury is listed in `SELL_ESCROW_FUNDING_SOURCES`:
+
+  ```bash
+  aitbc transactions send --from treasury --to <AIT_SELL_ESCROW> --amount 0.05
+  ```
+
+  The stale-feed / deadline-refund half itself was not played on sandbox.
 
 Verify with `aitbc wallet bridge sell status --id …` or
 `GET /v1/bridge/sell/list` on the hub wallet service.
