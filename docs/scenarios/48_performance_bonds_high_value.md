@@ -8,7 +8,10 @@
 > `released` expectations below are pre-v0.14.4 — see scenario 34 for the
 > corrected refund flow.
 
-> Payment ≥10 fires the default ZK+TEE gates — the shop model is unregistered → refund, not release.
+> Payment ≥10 can fire the default ZK+TEE gates — an unregistered shop model
+> then refunds instead of releasing. On the test mesh the 10 AIT job released
+> normally with `zk_status: not_required`; the gate outcome depends on the
+> provider's model registration, not the amount alone.
 
 **Legs**: 7
 
@@ -264,15 +267,21 @@ intact.
 
 <!-- PLAY3 coverage extension: uncovered CLI leaves folded into this scenario (issue #438) -->
 
-## Step 7: Top up a performance bond
+## Step 7: Re-verify a provider's on-chain bond (top-up)
 
-Adds funds to an existing provider bond. Like `create`, `top-up` requires
-`--bond-id` of an active on-chain `BOND_LOCK` (HTTP 400 otherwise).
+`bond top-up` does **not** add funds and `--amount` is ignored — the
+coordinator row is a projection of the verified on-chain `BOND_LOCK` and
+the chain amount wins. The command re-verifies/rebinds the bond
+coordinator-side; like `create`, it requires `--bond-id` of an active
+on-chain `BOND_LOCK` (HTTP 400 otherwise) and the same wallet-ownership
+proof (`--wallet`/key source or admin JWT).
 
-Cost: 10 AIT locked (`--amount` is a free-form decimal string, AIT-denominated).
+To genuinely add bond funds, lock a new `BOND_LOCK` on-chain
+(`aitbc bond lock-onchain --bond-id <new-id> --amount <ait> --wallet …`)
+and then register that `--bond-id` here.
 
 ```bash
-aitbc bond top-up --provider-id "$MINER_ID" --bond-id "$BOND_ID" --amount 10
+aitbc bond top-up --provider-id "$MINER_ID" --bond-id "$BOND_ID"
 ```
 
 ---
