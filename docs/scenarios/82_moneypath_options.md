@@ -30,7 +30,8 @@ Placeholder `nosuch` ids and `0x0`-style dead addresses throughout.
 aitbc operations agent message --agent 0x0000000000000000000000000000000000000001 --message 'mo2 probe' --wallet nosuch-mo2 --rpc-url http://127.0.0.1:9
 ```
 
-**Expected output (exit 4):** wallet-not-found refusal before any RPC.
+**Expected output (exit 2):** wallet-not-found refusal before any RPC —
+a missing wallet is a missing resource (`NotFoundError`), not bad input.
 
 ### Step 2: operations governance reads and guards
 
@@ -54,8 +55,9 @@ aitbc operations governance stake --address 0x0000000000000000000000000000000000
 aitbc operations governance vote --proposal-id nosuch --vote for --wallet nosuch-mo2 --reason mo2 --format json
 ```
 
-**Expected output (exit 4, each):** free refusals — nosuch wallet for
-`proposal`/`vote`, the `lock_days < 30` guard for `stake`.
+**Expected output (exit 2 for `proposal`/`vote`, exit 4 for `stake`):**
+free refusals — nosuch wallet is `NotFoundError`/2, the `lock_days < 30`
+guard is input validation/4.
 
 ```bash
 aitbc operations governance voting-power --address 0x0000000000000000000000000000000000000000 --format json
@@ -79,7 +81,11 @@ the dead `--rpc-url` legs fail (exit 2) on connect.
 aitbc transactions send --from nosuch-mo2 --to 0x0000000000000000000000000000000000000001 --amount 1 --fee 0.01 --type TRANSFER --payload '{}' --use-explorer --rpc-url http://127.0.0.1:9
 ```
 
-**Expected output (exit 1):** password/wallet refusal before any send.
+**Expected output (exit 1):** the `--from` wallet gate refuses before any
+password prompt or send — `transactions send` reports the missing wallet
+through its per-entry sentinel and the command boundary exits 1 (#2592;
+the not-found *message* is the same, only the exit class differs from the
+abort()-routed gates' 2).
 
 ### Step 4: eth transfers reads
 
@@ -104,17 +110,17 @@ transactions are always empty (anvil has no trace API).
 
 | Option | Play | Exit |
 |---|---|---|
-| `operations agent message --rpc-url` | dead rpc + nosuch wallet | 4 free refusal |
+| `operations agent message --rpc-url` | dead rpc + nosuch wallet | 2 free refusal |
 | `operations governance delegate --format` | `--format bogus` | 2 parse refusal |
 | `operations governance execute --format` | proposal `nosuch` | 2 server 403 |
 | `operations governance get-proposal --format` | proposal `nosuch` | 2 server 404 |
-| `operations governance proposal --params/--format` | nosuch wallet | 4 free refusal |
+| `operations governance proposal --params/--format` | nosuch wallet | 2 free refusal |
 | `operations governance stake --format` | `--lock-days 0` | 4 free refusal |
-| `operations governance vote --reason/--format` | nosuch wallet | 4 free refusal |
+| `operations governance vote --reason/--format` | nosuch wallet | 2 free refusal |
 | `operations governance voting-power --format` | 0x0 address | 0 live (json — drift fixed) |
 | `transactions search --recipient` | 0x0 recipient | 0 live rows |
 | `transactions search --rpc-url` | 127.0.0.1:9 | 2 |
-| `transactions send --fee/--type/--payload/--use-explorer/--rpc-url` | `--from nosuch` | 1 password refusal |
+| `transactions send --fee/--type/--payload/--use-explorer/--rpc-url` | `--from nosuch` | 1 wallet-gate sentinel |
 | `transactions status --rpc-url` | 127.0.0.1:9 | 2 |
 | `eth transfers -a/--since/--json/--no-log` | 0x0 addr | 1 pagination cap |
 | `eth transfers --rpc-url/--explorer-url/--log` | 127.0.0.1:9 | 2 pre-write refusal |

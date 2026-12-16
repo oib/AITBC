@@ -14,9 +14,7 @@ import os
 from pathlib import Path
 from typing import Any
 
-import click
-
-from ...utils import error, info, warning
+from ...utils import info, warning
 from ...utils.address import to_eip55
 from ...utils.error_handling import abort
 from ...utils.evm_rpc import display_rpc_url, hex_to_int, rpc_call
@@ -50,8 +48,11 @@ def resolve_wallet_path(ctx, wallet_name: str) -> Path:
         if service_note:
             info(service_note)
         return report.path
-    error(wallet_not_found_message(report))
-    raise click.Abort()
+    # #4773: abort() like the other wallet gates — the not-found message
+    # categorises to NotFoundError/exit 2 (#2438/#2450); error()+Abort
+    # used to exit 1 and defeat the bridge.py gates' own abort() below.
+    abort(ctx, wallet_not_found_message(report))
+    raise AssertionError("unreachable: abort always raises")
 
 
 def resolve_wallet_file(ctx, wallet: str | None) -> tuple[str | None, Path]:
