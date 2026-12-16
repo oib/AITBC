@@ -608,3 +608,61 @@ class TestBondSuspensionLifecycle:
         # read re-verifies the chain, which still reports the pre-slash 5 —
         # the appeal-time 3 was decision proof, not a frozen projection.
         assert Decimal(elig["amount"]) == Decimal("5")
+
+
+class TestBondRequiredAmountPreserved:
+    """#4782: an omitted ``required_amount`` preserves the stored bar.
+
+    ``aitbc bond top-up`` (and ``bond create`` without ``--required-amount``)
+    never sends the field — the old "0.0" default floor-reset a stored 10-AIT
+    bar to 1 on every rebind, silently weakening the slash guarantee.
+    """
+
+    def test_rebind_without_required_amount_preserves_stored(self, client: TestClient, _chain_bonds) -> None:
+        _seed_chain_bond(_chain_bonds, PROVIDER_WALLET, "cb-bar", "12")
+        first = _create_bond(client, "p1", {"bond_id": "cb-bar", "required_amount": "10"})
+        assert first.status_code == 200, first.text
+        assert Decimal(first.json()["required_amount"]) == Decimal("10")
+
+        # Top-up/rebind under a fresh on-chain bond_id, no required_amount.
+        _seed_chain_bond(_chain_bonds, PROVIDER_WALLET, "cb-bar2", "12")
+        resp = _create_bond(client, "p1", {"bond_id": "cb-bar2"})
+        assert resp.status_code == 200, resp.text
+        body = resp.json()
+        assert Decimal(body["required_amount"]) == Decimal("10")
+        assert body["status"] == "active"  # 12 >= preserved 10
+
+    def test_rebind_preserved_bar_can_hold_status_pending(self, client: TestClient, _chain_bonds) -> None:
+        """Preserving the bar must not rubber-stamp ACTIVE: chain amount below
+        the stored requirement stays PENDING."""
+        _seed_chain_bond(_chain_bonds, PROVIDER_WALLET, "cb-bar3", "12")
+        _create_bond(client, "p1", {"bond_id": "cb-bar3", "required_amount": "10"})
+
+        _seed_chain_bond(_chain_bonds, PROVIDER_WALLET, "cb-bar4", "5")
+        resp = _create_bond(client, "p1", {"bond_id": "cb-bar4"})
+        assert resp.status_code == 200, resp.text
+        body = resp.json()
+        assert Decimal(body["required_amount"]) == Decimal("10")
+        assert body["status"] == "pending"  # 5 < preserved 10 — not the floor's 1
+
+    def test_new_bond_without_required_amount_takes_floor(self, client: TestClient, _chain_bonds) -> None:
+        _seed_chain_bond(_chain_bonds, PROVIDER_WALLET, "cb-floor", "3")
+        resp = _create_bond(client, "p1", {"bond_id": "cb-floor"})
+        assert resp.status_code == 200, resp.text
+        assert Decimal(resp.json()["required_amount"]) == Decimal("1")
+
+    def test_explicit_required_amount_still_wins(self, client: TestClient, _chain_bonds) -> None:
+        """The preserve rule is for *absent* fields only: an explicit value is
+        floor-raised and persisted, including a deliberate lowering."""
+        _seed_chain_bond(_chain_bonds, PROVIDER_WALLET, "cb-x1", "12")
+        _create_bond(client, "p1", {"bond_id": "cb-x1", "required_amount": "10"})
+
+        _seed_chain_bond(_chain_bonds, PROVIDER_WALLET, "cb-x2", "12")
+        resp = _create_bond(client, "p1", {"bond_id": "cb-x2", "required_amount": "3"})
+        assert resp.status_code == 200, resp.text
+        assert Decimal(resp.json()["required_amount"]) == Decimal("3")
+
+        _seed_chain_bond(_chain_bonds, PROVIDER_WALLET, "cb-x3", "12")
+        resp = _create_bond(client, "p1", {"bond_id": "cb-x3", "required_amount": "0.5"})
+        assert resp.status_code == 200, resp.text
+        assert Decimal(resp.json()["required_amount"]) == Decimal("1")  # floor-raised
