@@ -188,6 +188,7 @@ Regenerate with `scripts/docs/gen_cli_command_docs.py`.
 - [`aitbc bridge stop`](bridge-stop.md) — Stop the blockchain event bridge service.
 - [`aitbc bridge store-header`](bridge-store-header.md) — Store a bridge block header on the target node from a signed proof.
 - [`aitbc bridge unlock`](bridge-unlock.md) — Refund or cancel a pending bridge transfer.
+- [`aitbc bridge validators`](bridge-validators.md) — List the bridge validator set registered for a chain.
 
 ## `cluster`
 

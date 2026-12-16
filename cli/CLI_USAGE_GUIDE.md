@@ -15,7 +15,7 @@ This guide is generated from the live `aitbc` command tree. Each entry below lis
 - `bond` — Provider performance bond lifecycle commands.. Subcommands: `appeal`, `challenge`, `create`, `lock`, `lock-onchain`, `release`, `resolve-appeal`, `slash`, `status`, `suspend`, `top-up`
 - `bootstrap` — Bootstrap local development and configuration files.. Subcommands: `bootstrap-env`
 - `brand` — Show and manage white-label brand settings.. Subcommands: `list`, `show`
-- `bridge` — Cross-chain bridge management. Subcommands: `attest`, `balance`, `confirm`, `deposits`, `health`, `ingest-header`, `lock`, `oracle-status`, `pending`, `proof`, `register-validator`, `security-status`, `sign-proof`, `start`, `status`, `stop`, `store-header`, `unlock`
+- `bridge` — Cross-chain bridge management. Subcommands: `attest`, `balance`, `confirm`, `deposits`, `health`, `ingest-header`, `lock`, `oracle-status`, `pending`, `proof`, `register-validator`, `security-status`, `sign-proof`, `start`, `status`, `stop`, `store-header`, `unlock`, `validators`
 - `cluster` — Cluster management and operations. Subcommands: `balance`, `status`, `sync`
 - `coin-requests` — Manage coin transfer requests.. Subcommands: `approve`, `execute`, `list`, `reconcile`, `reject`, `reopen`, `request`, `show`
 - `compliance` — Compliance policy, classification, and audit commands.. Subcommands: `check`, `classify`, `export-audit`

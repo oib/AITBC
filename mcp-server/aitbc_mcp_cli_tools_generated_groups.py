@@ -128,6 +128,7 @@ GENERATED_READ_ONLY_AITBC_PATHS = frozenset(
         "bridge pending",
         "bridge security-status",
         "bridge status",
+        "bridge validators",
         "cluster balance",
         "cluster status",
         "coin-requests list",
