@@ -51,7 +51,14 @@ from .escrow import (
     _resolve_escrow_node_wallet,
     refund_escrow,
 )
-from .jobs import _refund_orphaned_escrow, _resolve_offer, _track_coordinator_job
+from .jobs import (
+    _escrow_absent_failures,
+    _payment_refund_syncable,
+    _refund_orphaned_escrow,
+    _refund_sync_skip_note,
+    _resolve_offer,
+    _track_coordinator_job,
+)
 
 logger = get_logger(__name__)
 
@@ -1310,6 +1317,60 @@ def download(
     output(record, output_format, title="IPFS Download")
 
 
+def _sync_market_refund(ctx: click.Context, job_id: str, reason: str, tx_hash: Any, refund_result: Any) -> None:
+    """POST the sealed refund tx to the market so the payment mirror settles."""
+    refund_payload: dict[str, Any] = {
+        "tx_hash": tx_hash,
+        "refunded_amount": refund_result.get("refunded_amount") if refund_result else None,
+        "reason": reason,
+    }
+    # #1907: the refund route is party-gated (#1893) — sign as a job
+    # party when the market wallet key resolves.
+    refund_payload.update(signed_job_request_fields(ctx, f"/v1/market/jobs/{job_id}/refund"))
+    try:
+        _market_client().post(
+            f"/v1/market/jobs/{job_id}/refund",
+            json=refund_payload,
+        )
+    except NetworkError as e:
+        warning(f"Could not sync market refund: {e}")
+
+
+def _cancel_refund_and_sync(ctx: click.Context, job_id: str, reason: str, result: Any) -> None:
+    """Best-effort chain refund + market sync after a successful cancel.
+
+    #4096: alias escrows (coordinator-rail host payments) live under
+    payload.escrow_job_id, not the market job id — keying the direct
+    chain refund on job_id 404s "No escrow contract found" while the
+    sweeper (alias-aware via resolve_escrow_key) would have resolved it.
+
+    #4771: empty states inform rather than warn — no escrow on-chain, or
+    a sealed refund with no escrowed market payment to sync.
+    """
+    config = get_config()
+    cancel_payload = result.get("payload") if isinstance(result, dict) else None
+    escrow_key = str((cancel_payload or {}).get("escrow_job_id") or job_id)
+    refund_result, refund_failures = _post_escrow_rpc(
+        config, f"/rpc/escrow/{escrow_key}/refund", {"reason": reason}, timeout=20, retry_seal=True
+    )
+    if refund_result is None:
+        if _escrow_absent_failures(refund_failures):
+            info(f"No escrow found on-chain for job {escrow_key} — nothing to refund.")
+        else:
+            warning(f"Escrow refund failed locally and on the hub (sweeper will retry): {'; '.join(refund_failures)}")
+        return
+
+    tx_hash = (
+        (refund_result.get("tx_hash") or refund_result.get("refund_tx_hash")) if isinstance(refund_result, dict) else None
+    )
+    if not tx_hash:
+        warning(f"Escrow refund did not return a tx_hash yet (job canceled; sweeper will retry): {refund_result}")
+    elif _payment_refund_syncable(result):
+        _sync_market_refund(ctx, job_id, reason, tx_hash, refund_result)
+    else:
+        info(_refund_sync_skip_note(job_id, tx_hash, result))
+
+
 @market.command(
     name="cancel",
     epilog="""Examples:
@@ -1363,40 +1424,7 @@ def cancel(
         raise click.Abort() from None
 
     # Attempt an immediate on-chain refund through the customer blockchain and sync state.
-    # #4096: alias escrows (coordinator-rail host payments) live under
-    # payload.escrow_job_id, not the market job id — keying the direct
-    # chain refund on job_id 404s "No escrow contract found" while the
-    # sweeper (alias-aware via resolve_escrow_key) would have resolved it.
-    config = get_config()
-    cancel_payload = result.get("payload") if isinstance(result, dict) else None
-    escrow_key = str((cancel_payload or {}).get("escrow_job_id") or job_id)
-    refund_result, refund_failures = _post_escrow_rpc(
-        config, f"/rpc/escrow/{escrow_key}/refund", {"reason": reason}, timeout=20, retry_seal=True
-    )
-    if refund_result is None:
-        warning(f"Escrow refund failed locally and on the hub (sweeper will retry): {'; '.join(refund_failures)}")
-
-    tx_hash = (
-        (refund_result.get("tx_hash") or refund_result.get("refund_tx_hash")) if isinstance(refund_result, dict) else None
-    )
-    if not tx_hash:
-        warning(f"Escrow refund did not return a tx_hash yet (job canceled; sweeper will retry): {refund_result}")
-    else:
-        refund_payload: dict[str, Any] = {
-            "tx_hash": tx_hash,
-            "refunded_amount": refund_result.get("refunded_amount") if refund_result else None,
-            "reason": reason,
-        }
-        # #1907: the refund route is party-gated (#1893) — sign as a job
-        # party when the market wallet key resolves.
-        refund_payload.update(signed_job_request_fields(ctx, f"/v1/market/jobs/{job_id}/refund"))
-        try:
-            _market_client().post(
-                f"/v1/market/jobs/{job_id}/refund",
-                json=refund_payload,
-            )
-        except NetworkError as e:
-            warning(f"Could not sync market refund: {e}")
+    _cancel_refund_and_sync(ctx, job_id, reason, result)
 
     # Re-fetch the job to show the latest payment state.
     try:
