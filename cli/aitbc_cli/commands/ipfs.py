@@ -216,6 +216,21 @@ def _ipfs_is_pinned(ipfs_api: str, cid: str) -> bool:
         response.raise_for_status()
         keys = (response.json() or {}).get("Keys") or {}
         return cid in keys or any(k.endswith(cid) or cid in k for k in keys)
+    except requests.HTTPError as e:
+        # Kubo >=0.43 answers pin/ls?arg=<unpinned cid> with HTTP 500
+        # {"Message": "path '<cid>' is not pinned"} — a positive
+        # not-pinned answer, not an unknown state (#4768). Other error
+        # bodies stay conservative.
+        resp = e.response
+        if resp is not None:
+            try:
+                data = resp.json()
+                msg = str(data.get("Message") or "") if isinstance(data, dict) else ""
+            except (ValueError, AttributeError):
+                msg = getattr(resp, "text", "") or ""
+            if "is not pinned" in msg.lower():
+                return False
+        return True
     except (requests.RequestException, RecursionError, OverflowError, ValueError, TypeError, AttributeError):
         # Unknown pin state: treat as pinned so cleanup stays conservative.
         return True

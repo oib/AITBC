@@ -10,6 +10,10 @@ Two Game-2 S11 findings on the test mesh:
   filesystem-index miss. Kubo's ``pin/rm`` 500 on an unpinned CID is a
   user-state answer — confirmed via ``pin/ls`` — and must produce a clean
   "not pinned" result with no warning noise.
+
+#4768 extends the same path: Kubo >=0.43 answers ``pin/ls?arg=<unpinned>``
+itself with HTTP 500 ``is not pinned`` — ``_ipfs_is_pinned`` must read that
+body as a positive not-pinned answer.
 """
 
 from __future__ import annotations
@@ -143,6 +147,71 @@ class TestUnpinNotPinned:
     def test_transport_failure_still_warns(self, isolated_ipfs_dir):
         """A non-HTTP failure never reaches the pin/ls confirmation."""
         posts = [requests.ConnectionError("refused")]
+        result = self._run_unpin(posts)
+        assert result.exit_code != 0
+        assert "Kubo unpin failed" in self._all_text(result)
+
+
+class TestUnpinKubo500PinLs:
+    """#4768: Kubo >=0.43 answers ``pin/ls?arg=<unpinned>`` with HTTP 500
+    ``{"Message": "path '<cid>' is not pinned"}`` — the tri-state must read
+    that as a positive not-pinned answer, not an unknown pin state."""
+
+    CID = "QmKubo500NotPinned00000000000000000000000000000000000"
+
+    def _run_unpin(self, posts: list):
+        with (
+            patch.object(ipfs_mod, "resolve_ipfs_api", return_value="http://kubo:5001"),
+            patch.object(ipfs_mod.requests, "post", side_effect=posts),
+        ):
+            return CliRunner().invoke(ipfs, ["unpin", "--cid", self.CID])
+
+    @staticmethod
+    def _result_json(result) -> dict[str, Any]:
+        line = next(line for line in result.output.splitlines() if line.startswith('{"success"'))
+        return cast(dict[str, Any], json.loads(line))
+
+    @staticmethod
+    def _all_text(result) -> str:
+        return f"{result.output}{result.stderr or ''}"
+
+    def test_pin_ls_500_is_not_pinned_is_clean(self, isolated_ipfs_dir):
+        """The reported repro: pin/rm 500 + pin/ls 500 'is not pinned'."""
+        posts = [
+            _http_error_response({"Message": "pin/rm: not pinned", "Type": "error"}, status=500),
+            _http_error_response({"Message": f"path '{self.CID}' is not pinned", "Type": "error"}, status=500),
+        ]
+        result = self._run_unpin(posts)
+        assert result.exit_code != 0
+        out = self._result_json(result)
+        assert out["success"] is False
+        assert "not pinned" in out["error"]
+        assert "Kubo unpin failed" not in self._all_text(result)
+        assert "500 Server Error" not in self._all_text(result)
+
+    def test_pin_ls_500_other_message_stays_conservative(self, isolated_ipfs_dir):
+        """A pin/ls 500 that is NOT the not-pinned answer keeps the warning."""
+        posts = [
+            _http_error_response({"Message": "internal error", "Type": "error"}, status=500),
+            _http_error_response({"Message": "path 'x' is invalid", "Type": "error"}, status=500),
+        ]
+        result = self._run_unpin(posts)
+        assert result.exit_code != 0
+        assert "Kubo unpin failed" in self._all_text(result)
+
+    def test_pin_ls_500_non_json_body_stays_conservative(self, isolated_ipfs_dir):
+        """An unparseable pin/ls error body is an unknown state → warn."""
+        r = MagicMock()
+        r.status_code = 500
+        r.text = "<html>bad gateway</html>"
+        r.json.side_effect = ValueError("no json")
+        err = requests.HTTPError("500 Server Error")
+        err.response = r
+        r.raise_for_status.side_effect = err
+        posts = [
+            _http_error_response({"Message": "not pinned", "Type": "error"}, status=500),
+            r,
+        ]
         result = self._run_unpin(posts)
         assert result.exit_code != 0
         assert "Kubo unpin failed" in self._all_text(result)
