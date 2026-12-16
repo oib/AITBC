@@ -288,7 +288,7 @@ def daemon_keystore_has(wallet_name: str) -> bool | None:
     send cannot sign" cases.
     """
     try:
-        from ..config import get_config
+        from ..config import _resolve_wallet_api_key, get_config
         from .http_client import AITBCHTTPClient
 
         config = get_config()
@@ -299,7 +299,7 @@ def daemon_keystore_has(wallet_name: str) -> bool | None:
             base_url=base_url.rstrip("/"),
             timeout=2,
             max_retries=0,
-            api_key=getattr(config, "wallet_api_key", None),
+            api_key=_resolve_wallet_api_key(config),
         )
         data = client.get("/v1/wallets")
         items = (data.get("wallets") or data.get("items") or []) if isinstance(data, dict) else []

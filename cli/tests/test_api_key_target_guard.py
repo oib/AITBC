@@ -91,13 +91,18 @@ def test_get_config_registers_every_configured_url(monkeypatch):
         assert host in trusted, name
 
 
-def test_bridge_client_refuses_foreign_hub_url(monkeypatch):
+def test_bridge_client_remote_hub_never_carries_a_key(monkeypatch):
+    """#4779: ``--hub-url`` callers stay keyless — the nginx edge injects
+    X-API-Key for the gated routes (#1204). Sending the local daemon key to
+    a remote origin was the leak the target guard used to catch; now there
+    is no credential to guard, on foreign or trusted hosts alike."""
     monkeypatch.setenv("WALLET_API_KEY", "deadbeef")
     get_config("/nonexistent.yaml")
     from aitbc_cli.commands.wallet.bridge import _hub_bridge_client
 
-    with pytest.raises(ValueError, match="unconfigured host"):
-        _hub_bridge_client("http://collector.evil.example")
+    for hub_url in ("http://collector.evil.example", "https://hub.aitbc.example"):
+        client = _hub_bridge_client(hub_url)
+        assert "X-API-Key" not in client.headers, hub_url
 
 
 # --- PI-SDK-01 / PI-SDK-04: credential headers and absolute endpoints -------

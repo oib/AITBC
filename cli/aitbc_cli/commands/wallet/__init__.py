@@ -8,7 +8,7 @@ from typing import Any, cast
 import click
 import yaml
 
-from ...config import get_config
+from ...config import _resolve_wallet_api_key, get_config
 from ...utils import error, info, output, success, warning
 
 # Import shared modules
@@ -29,7 +29,9 @@ logger = get_logger(__name__)
 def get_wallet_client() -> AITBCHTTPClient:
     """Get HTTP client for wallet service"""
     config = get_config()
-    return AITBCHTTPClient(base_url=config.wallet_daemon_url, timeout=30, max_retries=0, api_key=config.wallet_api_key)
+    return AITBCHTTPClient(
+        base_url=config.wallet_daemon_url, timeout=30, max_retries=0, api_key=_resolve_wallet_api_key(config)
+    )
 
 
 def encrypt_value(value: str, password: str) -> dict[str, Any]:

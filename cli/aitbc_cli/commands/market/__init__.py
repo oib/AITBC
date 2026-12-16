@@ -15,7 +15,7 @@ import click
 from aitbc.config.hub import normalize_hub_base
 from aitbc.exceptions import AITBCError
 
-from ...config import get_config
+from ...config import _resolve_wallet_api_key, get_config
 from ...utils.wallet_secret import wallet_password_options
 from ...utils import error, info, output, success, warning
 from ...utils.address import to_canonical
@@ -212,7 +212,9 @@ def _account_balance(address: str, chain_id: str) -> int:
 def _wallet_service_wallets() -> list[dict[str, Any]]:
     """List wallets from the wallet service; empty on failure."""
     try:
-        http_client = AITBCHTTPClient(base_url="http://localhost:8108", timeout=5, api_key=get_config().wallet_api_key)
+        http_client = AITBCHTTPClient(
+            base_url="http://localhost:8108", timeout=5, api_key=_resolve_wallet_api_key(get_config())
+        )
         response = http_client.get("/v1/wallets")
         return response.get("items", []) if response else []
     except _MARKET_ERRORS as e:
