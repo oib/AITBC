@@ -2,12 +2,12 @@
 
 # MCP tool inventory
 
-**823 tools** across 142 modules.
+**825 tools** across 142 modules.
 
 | Kind | Tools |
 |---|---|
 | cli | 136 |
-| generated | 563 |
+| generated | 565 |
 | other | 8 |
 | rpc | 116 |
 
@@ -46,7 +46,7 @@
 | mcp-server/aitbc_mcp_cli_tools_generated_edge.py | 27 |
 | mcp-server/aitbc_mcp_cli_tools_generated_energy.py | 7 |
 | mcp-server/aitbc_mcp_cli_tools_generated_eth.py | 1 |
-| mcp-server/aitbc_mcp_cli_tools_generated_exchange.py | 18 |
+| mcp-server/aitbc_mcp_cli_tools_generated_exchange.py | 19 |
 | mcp-server/aitbc_mcp_cli_tools_generated_exchange_island.py | 6 |
 | mcp-server/aitbc_mcp_cli_tools_generated_explorer.py | 10 |
 | mcp-server/aitbc_mcp_cli_tools_generated_genesis.py | 4 |
@@ -523,6 +523,7 @@
 | `aitbc_exchange_sell_admin_status` | mcp-server/aitbc_mcp_cli_tools_generated_exchange.py | generated | `aitbc exchange sell_admin status` |
 | `aitbc_exchange_start_trading` | mcp-server/aitbc_mcp_cli_tools_generated_exchange.py | generated | `aitbc exchange start-trading` |
 | `aitbc_exchange_status` | mcp-server/aitbc_mcp_cli_tools_generated_exchange.py | generated | `aitbc exchange status` |
+| `aitbc_exchange_trades` | mcp-server/aitbc_mcp_cli_tools_generated_exchange.py | generated | `aitbc exchange trades` |
 | `aitbc_exchange_verify` | mcp-server/aitbc_mcp_cli_tools_generated_exchange.py | generated | `aitbc exchange verify` |
 | `aitbc_exchange_island_buy` | mcp-server/aitbc_mcp_cli_tools_generated_exchange_island.py | generated | `aitbc exchange-island buy` |
 | `aitbc_exchange_island_cancel` | mcp-server/aitbc_mcp_cli_tools_generated_exchange_island.py | generated | `aitbc exchange-island cancel` |
