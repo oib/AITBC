@@ -722,7 +722,11 @@ def update_sell_lock_status(
         params.append(escrow_out_nonce)
         sets.append("escrow_out_tx = COALESCE(?, escrow_out_tx)")
         params.append(escrow_out_tx)
-    if clear_error:
+    # #4789 (parity with the exchange lane's #3380): a clean terminal state
+    # carries no error — the fee-float park reason is stale once the sweep
+    # seals. An explicit ``error`` still lands (operator audit notes on
+    # confirm-swept); every non-terminal status keeps COALESCE.
+    if clear_error or (status in ("settled", "refunded") and error is None):
         sets.append("error = NULL")
     else:
         sets.append("error = COALESCE(?, error)")
