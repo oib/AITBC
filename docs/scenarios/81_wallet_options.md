@@ -78,7 +78,7 @@ aborts at the search report — nothing is created:
 aitbc wallet address --name nosuch-walletopts1
 ```
 
-**Expected output (exit 4):**
+**Expected output (exit 2):**
 
 ```
 Wallet 'nosuch-walletopts1' not found as a file wallet.
@@ -183,7 +183,7 @@ aitbc wallet bridge sell quote --amount 1 --eth-address 0x0000000000000000000000
 aitbc wallet bridge sell lock --quote-id nosuch-quote --wallet-name nosuch-walletopts1 --hub-url http://127.0.0.1:9
 ```
 
-**Expected output (exit 1, each):**
+**Expected output (exit 2, each):**
 
 ```
 Wallet 'nosuch-walletopts1' not found as a file wallet.
@@ -220,7 +220,7 @@ RPC call or signing:
 AITBC_DEFAULT_WALLET=nosuch-walletopts1 aitbc wallet eth-send --to 0x0000000000000000000000000000000000000001 --amount-eth 0.0001 --chain-id 11155111 --eth-rpc-url http://127.0.0.1:9 --max-gas-gwei 1 --confirm
 ```
 
-**Expected output (exit 4):**
+**Expected output (exit 2):**
 `cannot read wallet file /root/.aitbc/wallets/nosuch-walletopts1.json: [Errno 2] No such file or directory`
 
 ### Step 6: Inspect, liquidity family, send, staking-info, transactions
@@ -249,11 +249,12 @@ AITBC_DEFAULT_WALLET=nosuch-walletopts1 aitbc wallet liquidity-stake --amount 1 
 AITBC_DEFAULT_WALLET=nosuch-walletopts1 aitbc wallet liquidity-unstake --stake-id nosuch --fee 0
 ```
 
-**Expected output (exit 1, each):**
+**Expected output (exit 2, each):**
 `Wallet 'nosuch-walletopts1' not found ...` (`liquidity-claim` prints
 `not found as a file wallet.`; the stake/unstake pair prints
 `not found in the configured wallet directory.` — a message-variant
-note, both exit 1 before signing).
+note, both exit 2 before signing — wallet-not-found is NotFoundError,
+the same code bridge `status`/`proof` report for a missing transfer).
 
 `send` is the same wallet gate — `--fee`, `--wait`, and `--rpc-url` are
 parsed, the wallet resolution aborts before the transaction is built:
@@ -262,7 +263,7 @@ parsed, the wallet resolution aborts before the transaction is built:
 AITBC_DEFAULT_WALLET=nosuch-walletopts1 aitbc wallet send --to-address 0x0000000000000000000000000000000000000001 --amount 0 --fee 0 --wait --rpc-url http://127.0.0.1:9
 ```
 
-**Expected output (exit 4):**
+**Expected output (exit 2):**
 `Wallet 'nosuch-walletopts1' not found as a file wallet.`
 
 `staking-info --address` is a free read — an address with no stake
@@ -306,11 +307,11 @@ with `wallet`, `address`, `count`, and up to `limit` rows (`tx_id`,
 
 | Option | Command | Play | Exit class |
 |---|---|---|---|
-| `--name` | `wallet address` | wallet-gate refusal | expected-refusal (4) |
+| `--name` | `wallet address` | wallet-gate refusal | expected-refusal (2) |
 | `--hub-url` | `wallet bridge float` | live hub read | ok (0) |
-| `--hub-url` | `wallet bridge sell lock` | wallet gate before connect | expected-refusal (1) |
-| `--wallet-name` | `wallet bridge sell quote` | wallet gate before POST | expected-refusal (1) |
-| `--hub-url` | `wallet bridge sell quote` | wallet gate before POST | expected-refusal (1) |
+| `--hub-url` | `wallet bridge sell lock` | wallet gate before connect | expected-refusal (2) |
+| `--wallet-name` | `wallet bridge sell quote` | wallet gate before POST | expected-refusal (2) |
+| `--hub-url` | `wallet bridge sell quote` | wallet gate before POST | expected-refusal (2) |
 | `--state` | `wallet bridge settlements` | live hub read | ok (0) |
 | `--kind` | `wallet bridge settlements` | live hub read | ok (0) |
 | `--hub-url` | `wallet bridge settlements` | live + conn-refused | ok (0) / expected-refusal (1) |
@@ -320,21 +321,30 @@ with `wallet`, `address`, `count`, and up to `limit` rows (`tx_id`,
 | `--hub-url` | `wallet bridge status` | honored on all three selectors (drift fixed) | ok (0) / expected-refusal (1) |
 | `--address` | `wallet eth-balance` | conn-refused | expected-refusal (2) |
 | `--eth-rpc-url` | `wallet eth-balance` | conn-refused | expected-refusal (2) |
-| `--eth-rpc-url` | `wallet eth-send` | amount guard / wallet gate | expected-refusal (4) |
-| `--max-gas-gwei` | `wallet eth-send` | amount guard / wallet gate | expected-refusal (4) |
+| `--eth-rpc-url` | `wallet eth-send` | amount guard / wallet gate | expected-refusal (4/2) |
+| `--max-gas-gwei` | `wallet eth-send` | amount guard / wallet gate | expected-refusal (4/2) |
 | `--allow-contract` | `wallet eth-send` | amount guard | expected-refusal (4) |
-| `--confirm` | `wallet eth-send` | amount guard / wallet gate | expected-refusal (4) |
+| `--confirm` | `wallet eth-send` | amount guard / wallet gate | expected-refusal (4/2) |
 | `--wait` | `wallet eth-send` | amount guard | expected-refusal (4) |
 | `--field` | `wallet inspect` | file-not-found | expected-refusal (1) |
-| `--fee` | `wallet liquidity-claim` | wallet gate before signing | expected-refusal (1) |
-| `--lock-days` | `wallet liquidity-stake` | wallet gate before signing | expected-refusal (1) |
-| `--fee` | `wallet liquidity-stake` | wallet gate before signing | expected-refusal (1) |
-| `--fee` | `wallet liquidity-unstake` | wallet gate before signing | expected-refusal (1) |
-| `--fee` | `wallet send` | wallet gate before signing | expected-refusal (4) |
-| `--wait` | `wallet send` | wallet gate before signing | expected-refusal (4) |
-| `--rpc-url` | `wallet send` | wallet gate before signing | expected-refusal (4) |
+| `--fee` | `wallet liquidity-claim` | wallet gate before signing | expected-refusal (2) |
+| `--lock-days` | `wallet liquidity-stake` | wallet gate before signing | expected-refusal (2) |
+| `--fee` | `wallet liquidity-stake` | wallet gate before signing | expected-refusal (2) |
+| `--fee` | `wallet liquidity-unstake` | wallet gate before signing | expected-refusal (2) |
+| `--fee` | `wallet send` | wallet gate before signing | expected-refusal (2) |
+| `--wait` | `wallet send` | wallet gate before signing | expected-refusal (2) |
+| `--rpc-url` | `wallet send` | wallet gate before signing | expected-refusal (2) |
 | `--address` | `wallet staking-info` | live read (zeroed shape) | ok (0) |
 | `--limit` | `wallet transactions` | live read | ok (0) |
+
+Exit-class note: wallet-not-found is a missing *resource* → `NotFoundError`
+→ exit 2 everywhere (`#2438` ordering, `#2450` wallet gates, same code as
+bridge `status`/`proof` on a missing transfer); exit 4 is input
+*validation* (`--amount-eth 0`, `--lock-days 0`). Compound cells like
+`(4/2)` list the amount-guard exit then the wallet-gate exit, in the
+order the Play column names them. `transactions send --from nosuch` is
+the one deliberate exception — its sentinel helper reports per-entry and
+the command boundary exits 1 (#2592), covered in S82.
 
 **Drift resolved:** `wallet bridge status --ait-tx-hash` now honors
 `--hub-url` — it routes through `_hub_bridge_client(hub_url)` like the
