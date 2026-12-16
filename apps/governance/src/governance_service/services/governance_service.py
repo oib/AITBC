@@ -712,7 +712,7 @@ class GovernanceService(_VotesMixin, _ExecutionMixin):
         if not settings.proposer_private_key:
             return False
         try:
-            from aitbc.governance.onchain import build_proposal_tx
+            from aitbc.governance.onchain import build_proposal_tx, resolve_execution_payload
             from aitbc.governance.types import ProposalData
 
             proposer_address = proposal_data.get("proposer_address", "")
@@ -725,6 +725,11 @@ class GovernanceService(_VotesMixin, _ExecutionMixin):
                 parameters=proposal.proposal_value,
             )
             payload = build_proposal_tx(proposal_data_obj)
+            # #4767: v13 binds EXECUTE to the PROPOSE-sealed execution_payload.
+            # The record's field (set by the caller body) is resolved here so
+            # non-parameter_change proposals seal an explicit action instead
+            # of defaulting into a parameter change the apply step rejects.
+            payload["execution_payload"] = resolve_execution_payload(proposal.proposal_type, proposal.execution_payload)
             result = await self._blockchain.submit_governance_tx(
                 tx_type="GOVERNANCE_PROPOSE",
                 sender=proposer_address,

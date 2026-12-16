@@ -15,9 +15,12 @@ Import ``governance_service.governance_service`` (or
 directly.
 """
 
+import asyncio
 import logging
+import time
 from typing import TYPE_CHECKING, Any
 
+import httpx
 from sqlalchemy import update
 from sqlmodel import col
 
@@ -31,6 +34,32 @@ if TYPE_CHECKING:
     from ..clients.blockchain import BlockchainClient
 
 logger = logging.getLogger(__name__)
+
+
+def _execute_chain_refusal(exc: httpx.HTTPStatusError, proposal_id: str) -> Exception:
+    """Translate a chain-side 4xx on EXECUTE submit into a caller-visible refusal.
+
+    Mempool admission refuses GOVERNANCE_EXECUTE txs for concrete reasons
+    (executor allowlist, payload binding, already-executed proposal) — those
+    used to surface as a generic 500, which the CLI reported as an opaque
+    ambiguous request (#4767). 5xx and transport failures pass through
+    unchanged so transient chain errors keep their retry semantics.
+    """
+    status = exc.response.status_code if exc.response is not None else 0
+    if not 400 <= status < 500:
+        return exc
+    detail = ""
+    body: Any = None
+    try:
+        body = exc.response.json() if exc.response is not None else None
+    except ValueError:
+        body = None
+    if isinstance(body, dict):
+        detail = str(body.get("detail") or body.get("error") or "")
+    if not detail and exc.response is not None:
+        detail = (exc.response.text or "")[:300]
+    suffix = f": {detail}" if detail else ""
+    return ValueError(f"chain refused GOVERNANCE_EXECUTE for {proposal_id} (HTTP {status}){suffix}")
 
 
 class _ExecutionMixin:
@@ -116,9 +145,6 @@ class _ExecutionMixin:
         self.session.add(execution_log)
 
         try:
-            tx_hash = None
-            block_height = None
-
             # V23-18: enforce the timelock before anything is written, and independently of
             # whether this deployment submits transactions on-chain. This check used to live
             # inside the on-chain branch below, which meant the default configuration
@@ -139,18 +165,12 @@ class _ExecutionMixin:
                 if not automation_result.get("applied"):
                     raise ValueError(f"parameter apply failed: {automation_result}")
 
-            if settings.enable_onchain_submission and signed_tx is not None:
-                self._verify_client_signed_tx(
-                    signed_tx,
-                    "GOVERNANCE_EXECUTE",
-                    executor_address,
-                    {"proposal_id": proposal_id, "executor": executor_address, "chain_id": proposal.chain_id},
-                )
-                result = await self._blockchain.submit_signed_governance_tx(signed_tx)
-                tx_hash = result.get("tx_hash") or result.get("transaction_hash")
-                block_height = result.get("block_height")
-            elif settings.enable_onchain_submission and settings.proposer_private_key:
-                tx_hash, block_height = await self._submit_service_signed_execute(proposal, proposal_id, executor_address)
+            tx_hash, block_height = await self._relay_execute_tx(proposal, proposal_id, executor_address, signed_tx)
+            reverted, block_height = await self._confirm_execute_seal(
+                proposal_id, proposal, execution_log, tx_hash, block_height
+            )
+            if reverted is not None:
+                return reverted
 
             return await self._stamp_executed_after_execute(
                 proposal_id,
@@ -180,6 +200,135 @@ class _ExecutionMixin:
             proposal.status = ProposalStatus.SUCCEEDED
             await self.session.commit()
             raise
+
+    async def _relay_execute_tx(
+        self,
+        proposal: Proposal,
+        proposal_id: str,
+        executor_address: str,
+        signed_tx: dict[str, Any] | None,
+    ) -> tuple[str | None, int | None]:
+        """Relay the GOVERNANCE_EXECUTE (client- or service-signed).
+
+        Returns ``(tx_hash, block_height)`` — both ``None`` when on-chain
+        submission is off. Chain-side 4xx refusals become caller-visible
+        :class:`ValueError`s via :func:`_execute_chain_refusal`.
+        """
+        if settings.enable_onchain_submission and signed_tx is not None:
+            self._verify_client_signed_tx(
+                signed_tx,
+                "GOVERNANCE_EXECUTE",
+                executor_address,
+                {"proposal_id": proposal_id, "executor": executor_address, "chain_id": proposal.chain_id},
+            )
+            try:
+                result = await self._blockchain.submit_signed_governance_tx(signed_tx)
+            except httpx.HTTPStatusError as e:
+                raise _execute_chain_refusal(e, proposal_id) from e
+            return result.get("tx_hash") or result.get("transaction_hash"), result.get("block_height")
+        if settings.enable_onchain_submission and settings.proposer_private_key:
+            try:
+                return await self._submit_service_signed_execute(proposal, proposal_id, executor_address)
+            except httpx.HTTPStatusError as e:
+                raise _execute_chain_refusal(e, proposal_id) from e
+        return None, None
+
+    async def _confirm_execute_seal(
+        self,
+        proposal_id: str,
+        proposal: Proposal,
+        execution_log: ProposalExecutionLog,
+        tx_hash: str | None,
+        block_height: int | None,
+    ) -> tuple[Proposal | None, int | None]:
+        """Wait for the chain verdict on the EXECUTE tx (#4767).
+
+        Mempool admission is not execution — the previous code stamped
+        EXECUTED on admission alone, so a tx the chain later rejected still
+        read as executed everywhere. Returns ``(reverted_proposal, None)``
+        when the wait expires unconfirmed (the caller returns it directly),
+        else ``(None, block_height)`` with the seal height when known.
+        """
+        if not (tx_hash and settings.execute_confirm_timeout_seconds > 0):
+            return None, block_height
+        sealed = await self._await_execute_seal(tx_hash, proposal.chain_id, proposal_id)
+        if sealed is None:
+            reverted = await self._revert_unconfirmed_execute(proposal_id, proposal, execution_log, tx_hash=tx_hash)
+            return reverted, None
+        sealed_height = sealed.get("block_height")
+        if isinstance(sealed_height, int) and not isinstance(sealed_height, bool):
+            block_height = sealed_height
+        return None, block_height
+
+    async def _await_execute_seal(self, tx_hash: str, chain_id: str, proposal_id: str) -> dict[str, Any] | None:
+        """Poll ``/rpc/transaction/{hash}`` until the EXECUTE seals or dies.
+
+        Returns the confirmed transaction record (with ``block_height``),
+        raises :class:`ValueError` when the chain reports the tx rejected —
+        the outer handler logs the refusal and reverts the claim — and
+        returns ``None`` when the wait expires with the tx still pending or
+        invisible. Probe failures are "unknown", never "dead": they just
+        consume the remaining wait.
+        """
+        deadline = time.monotonic() + settings.execute_confirm_timeout_seconds
+        while True:
+            tx = await self._transaction_probe(tx_hash, chain_id)
+            if tx is not None:
+                status = str(tx.get("status") or "").lower()
+                if status == "rejected":
+                    reason = tx.get("rejected_reason") or "no reason recorded"
+                    raise ValueError(f"GOVERNANCE_EXECUTE tx {tx_hash} rejected by chain for proposal {proposal_id}: {reason}")
+                height = tx.get("block_height")
+                if status == "confirmed" or (isinstance(height, int) and not isinstance(height, bool)):
+                    return tx
+            if time.monotonic() >= deadline:
+                return None
+            await asyncio.sleep(max(settings.execute_confirm_poll_seconds, 0.1))
+
+    async def _transaction_probe(self, tx_hash: str, chain_id: str) -> dict[str, Any] | None:
+        """Best-effort tx lookup — an unreadable chain is unknown, not absent."""
+        try:
+            return await self._blockchain.get_transaction(tx_hash, chain_id)
+        except _OPS_ERRORS:
+            return None
+
+    async def _revert_unconfirmed_execute(
+        self,
+        proposal_id: str,
+        proposal: Proposal,
+        execution_log: ProposalExecutionLog,
+        *,
+        tx_hash: str,
+    ) -> Proposal:
+        """Release the EXECUTING claim when the EXECUTE tx never confirmed.
+
+        The tx stays in the mempool — it may still seal, in which case the
+        reconcile probe stamps EXECUTED on a later read. Recording the hash
+        on the reverted SUCCEEDED row keeps the in-flight execute visible
+        without claiming a result the chain has not produced (#4767).
+        """
+        await self.session.execute(
+            update(Proposal)
+            .where(
+                col(Proposal.proposal_id) == proposal_id,
+                col(Proposal.status) == ProposalStatus.EXECUTING,
+            )
+            .values(status=ProposalStatus.SUCCEEDED, execution_tx_hash=tx_hash)
+        )
+        proposal.status = ProposalStatus.SUCCEEDED
+        proposal.execution_tx_hash = tx_hash
+        execution_log.status = "submitted"
+        execution_log.result = {
+            "tx_hash": tx_hash,
+            "confirmed": False,
+            "note": (
+                "EXECUTE admitted to mempool but not sealed within "
+                "execute_confirm_timeout_seconds; reconcile stamps EXECUTED if it lands"
+            ),
+        }
+        await self.session.commit()
+        await self.session.refresh(proposal)
+        return proposal
 
     async def _submit_service_signed_execute(
         self, proposal: Proposal, proposal_id: str, executor_address: str

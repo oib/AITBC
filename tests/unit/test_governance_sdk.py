@@ -554,3 +554,41 @@ class TestValidateGovernancePayload:
         errors = validate_governance_payload(GovernanceTxType.PROPOSE, bad)
         assert errors
         assert any("JSON object" in e for e in errors)
+
+
+class TestResolveExecutionPayload:
+    """#4767: the payload a PROPOSE seals and EXECUTE must echo.
+
+    The v13 chain reads a missing ``action`` as ``parameter_change`` — a
+    bare ``--params`` body would seal a payload the apply step rejects for
+    missing ``value``. Non-parameter_change proposals get their type
+    stamped as the action so they seal as record-only executions.
+    """
+
+    def test_non_parameter_change_gets_action_injected(self) -> None:
+        from aitbc.governance import resolve_execution_payload
+
+        assert resolve_execution_payload("general", {"note": "hi"}) == {"note": "hi", "action": "general"}
+        assert resolve_execution_payload("emergency", {}) == {"action": "emergency"}
+
+    def test_parameter_change_passes_through_untouched(self) -> None:
+        from aitbc.governance import resolve_execution_payload
+
+        payload = {"parameter": "p", "value": "v"}
+        assert resolve_execution_payload("parameter_change", payload) == payload
+        assert "action" not in resolve_execution_payload("parameter_change", payload)
+
+    def test_explicit_action_is_preserved(self) -> None:
+        from aitbc.governance import resolve_execution_payload
+
+        payload = {"action": "set_governance_address", "address": "0xabc"}
+        assert resolve_execution_payload("general", payload) == payload
+        payload2 = {"action": "parameter_change", "parameter": "p", "value": None}
+        assert resolve_execution_payload("parameter_change", payload2) == payload2
+
+    def test_non_dict_input_resolves_to_empty_or_injected(self) -> None:
+        from aitbc.governance import resolve_execution_payload
+
+        assert resolve_execution_payload("general", None) == {"action": "general"}
+        assert resolve_execution_payload("general", ["not", "a", "dict"]) == {"action": "general"}
+        assert resolve_execution_payload("parameter_change", "junk") == {}

@@ -26,6 +26,7 @@ from .onchain import (
     build_proposal_tx,
     build_vote_aggregation_tx,
     build_vote_tx,
+    resolve_execution_payload,
     validate_governance_payload,
     validate_parameter_change,
 )
@@ -58,6 +59,7 @@ __all__ = [
     "build_proposal_tx",
     "build_vote_aggregation_tx",
     "build_vote_tx",
+    "resolve_execution_payload",
     "validate_governance_payload",
     "validate_parameter_change",
 ]

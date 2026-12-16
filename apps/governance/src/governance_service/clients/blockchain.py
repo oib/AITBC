@@ -150,6 +150,24 @@ class BlockchainClient(BaseBlockchainClient):
             raise ValueError("governance transactions must carry amount=0")
         return await self.submit_transaction(signed_tx)
 
+    async def get_transaction(self, tx_hash: str, chain_id: str | None = None) -> dict[str, Any] | None:
+        """Look up one transaction by hash — ``GET /rpc/transaction/{hash}``.
+
+        Returns the node's record: ``status`` is ``confirmed``/``rejected``
+        for durable rows and ``state: "pending"`` for a pooled-but-unsealed
+        envelope; apply-time rejections carry ``rejected_reason``. ``None``
+        on 404 — the hash is in neither table nor mempool.
+        """
+        params: dict[str, Any] = {}
+        if chain_id:
+            params["chain_id"] = chain_id
+        client = self._ensure_client()
+        resp = await client.get(f"{self._rpc_url}/rpc/transaction/{tx_hash}", params=params)
+        if resp.status_code == 404:
+            return None
+        resp.raise_for_status()
+        return resp.json()  # type: ignore[no-any-return]
+
     async def get_sealed_governance_proposal(self, proposal_id: str, chain_id: str | None = None) -> dict[str, Any] | None:
         """Canonical transaction-table lookup for a proposal id.
 
