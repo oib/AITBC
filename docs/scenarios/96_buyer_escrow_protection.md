@@ -151,8 +151,10 @@ hire's expiry.** Two ways to play this leg:
   ```
 - **Read-only observation**: on a mesh where a long-dated escrow already
   exists unsettled (e.g. an earlier failed leg), note its `expires_at`
-  from `aitbc market job show` and record the expected refund timestamp —
-  do not block the play on it.
+  from `aitbc market escrow status --job-id <escrow-job-id> --output json`
+  and record the expected refund timestamp — do not block the play on it.
+  (For market-bound jobs the refund driver is the market job's own
+  `expires_at`, not the chain row's ~30-day value — see step 3.)
 
 **Expected**: full-lock refund on-chain without any operator action. Buyer
 money is never permanently trapped: the manual path covers early exit, the
