@@ -201,6 +201,38 @@ def _ipfs_pin_cid(ipfs_api: str, cid: str, timeout: float = TIMEOUT) -> bool:
         return False
 
 
+def _kubo_error_message(resp: requests.Response | None) -> str:
+    """Best-effort lowercase Kubo ``{"Message": ...}`` extraction."""
+    if resp is None:
+        return ""
+    try:
+        data = resp.json()
+        msg = str(data.get("Message") or "") if isinstance(data, dict) else ""
+    except (ValueError, AttributeError):
+        msg = getattr(resp, "text", "") or ""
+    return msg.lower()
+
+
+def _kubo_invalid_path(resp: requests.Response | None) -> bool:
+    """Kubo refused the argument itself — 'invalid path'/'invalid cid'.
+
+    pin/rm resolves ``arg`` as an IPFS path; an unparsable string answers
+    500 ``invalid path ...`` (e.g. ``path does not have enough
+    components``). A syntactically valid CID always resolves far enough
+    to reach the pin-state checks, so this shape can only mean the
+    argument is malformed (#4780).
+    """
+    msg = _kubo_error_message(resp)
+    return "invalid path" in msg or "invalid cid" in msg
+
+
+class _KuboInvalidCIDError(Exception):
+    """Kubo rejected the CID argument itself — raised only by
+    ``_ipfs_unpin_cid``; ``ipfs unpin`` renders it as a clean error.
+    Never raised for a parseable CID, so market cleanup callers (which
+    only ever pass self-generated CIDs) cannot hit it."""
+
+
 def _ipfs_is_pinned(ipfs_api: str, cid: str) -> bool:
     """Return True if the CID already carries a pin on the daemon.
 
@@ -220,16 +252,9 @@ def _ipfs_is_pinned(ipfs_api: str, cid: str) -> bool:
         # Kubo >=0.43 answers pin/ls?arg=<unpinned cid> with HTTP 500
         # {"Message": "path '<cid>' is not pinned"} — a positive
         # not-pinned answer, not an unknown state (#4768). Other error
-        # bodies stay conservative.
-        resp = e.response
-        if resp is not None:
-            try:
-                data = resp.json()
-                msg = str(data.get("Message") or "") if isinstance(data, dict) else ""
-            except (ValueError, AttributeError):
-                msg = getattr(resp, "text", "") or ""
-            if "is not pinned" in msg.lower():
-                return False
+        # bodies — including 'invalid path' — stay conservative (#4780).
+        if "is not pinned" in _kubo_error_message(e.response):
+            return False
         return True
     except (requests.RequestException, RecursionError, OverflowError, ValueError, TypeError, AttributeError):
         # Unknown pin state: treat as pinned so cleanup stays conservative.
@@ -253,6 +278,12 @@ def _ipfs_unpin_cid(ipfs_api: str, cid: str) -> bool | None:
         response.raise_for_status()
         return True
     except requests.HTTPError as e:
+        # Kubo refusing the arg itself ('invalid path ...') means the CID
+        # is malformed — a clean invalid-CID answer, checked before the
+        # pin/ls confirm so a parseable CID can never take this branch
+        # (#4780). The conservative pin-state path below is untouched.
+        if _kubo_invalid_path(e.response):
+            raise _KuboInvalidCIDError(cid) from e
         # Confirm via pin/ls before downgrading the failure: only a CID the
         # daemon positively reports absent earns the clean not-pinned path;
         # a still-pinned CID means rm genuinely failed.
@@ -544,7 +575,14 @@ def unpin(ctx, cid: str):
     ipfs_api = resolve_ipfs_api()
     daemon_not_pinned = False
     if ipfs_api:
-        unpin_result = _ipfs_unpin_cid(ipfs_api, cid)
+        try:
+            unpin_result = _ipfs_unpin_cid(ipfs_api, cid)
+        except _KuboInvalidCIDError:
+            # Kubo could not parse the argument at all — report the bad
+            # CID cleanly instead of the raw 500 + filesystem noise
+            # (#4780). No fallback: the daemon never saw a usable CID.
+            click.echo(json.dumps({"success": False, "error": f"Invalid CID: {cid}"}))
+            raise click.Abort() from None
         if unpin_result is True:
             click.echo(json.dumps({"success": True, "data": {"pinned": False, "cid": cid}}))
             return
