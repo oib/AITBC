@@ -68,6 +68,21 @@ def test_bond_create_posts_bonds(runner, mock_client):
     assert call.kwargs["json"]["required_amount"] == "10.0"
 
 
+def test_bond_create_omits_required_amount_by_default(runner, mock_client):
+    """#4782: no --required-amount → the key stays out of the body so the
+    server preserves the stored bar instead of floor-resetting it."""
+    from aitbc_cli.commands.bond import bond
+
+    result = runner.invoke(
+        bond,
+        ["create", "--provider-id", "aitbc-miner-1", "--amount", "10.0"],
+        obj={"output_format": "table", "api_key": "test-key"},
+    )
+    assert result.exit_code == 0, result.output
+    payload = mock_client.post.call_args.kwargs["json"]
+    assert "required_amount" not in payload
+
+
 def test_bond_create_with_key_signs_challenge(runner):
     """#1967: --private-key fetches the challenge and posts nonce+signature."""
     from aitbc_cli.commands.bond import bond

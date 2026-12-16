@@ -113,7 +113,9 @@ def aitbc_bond_challenge(
 def aitbc_bond_create(
     provider_id: Annotated[str, Field(description="Provider ID.")],
     amount: Annotated[str | None, Field(description="Ignored — the server verifies the on-chain BOND_LOCK amount")] = None,
-    required_amount: Annotated[str | None, Field(description="Required bond amount for this provider")] = None,
+    required_amount: Annotated[
+        str | None, Field(description="Required bond amount for this provider (omit to keep the stored bar / global floor)")
+    ] = None,
     bond_id: Annotated[str | None, Field(description="Optional on-chain/external bond identifier")] = None,
     wallet_name: Annotated[
         str | None, Field(description="Wallet that owns the provider bond (signs the #1967 ownership challenge)")

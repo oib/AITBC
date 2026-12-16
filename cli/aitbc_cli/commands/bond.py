@@ -168,7 +168,11 @@ def bond():
 )
 @click.option("--provider-id", "provider_id", required=True, help="Provider ID.")
 @click.option("--amount", default="0.0", help="Ignored — the server verifies the on-chain BOND_LOCK amount")
-@click.option("--required-amount", default="0.0", help="Required bond amount for this provider")
+@click.option(
+    "--required-amount",
+    default=None,
+    help="Required bond amount for this provider (omit to keep the stored bar / global floor)",
+)
 @click.option("--bond-id", default=None, help="Optional on-chain/external bond identifier")
 @click.option(
     "--wallet", "wallet_name", default=None, help="Wallet that owns the provider bond (signs the #1967 ownership challenge)"
@@ -197,9 +201,11 @@ def create(
     """Register a provider's on-chain performance bond with the coordinator.
 
     The coordinator row is a projection of the verified on-chain BOND_LOCK;
-    ``--amount``/``--required-amount`` in the body are ignored — the chain
-    amount wins (#1915, #2359). To add bond funds, lock a new BOND_LOCK
-    on-chain (``aitbc bond lock-onchain``) and register its ``--bond-id``.
+    ``--amount`` in the body is ignored — the chain amount wins (#1915,
+    #2359). ``--required-amount`` sets the eligibility bar; omit it to keep
+    the stored value on rebind (#4782). To add bond funds, lock a new
+    BOND_LOCK on-chain (``aitbc bond lock-onchain``) and register its
+    ``--bond-id``.
 
     Non-admin callers must prove control of the provider's registered
     wallet: pass --wallet/--private-key/--private-key-file and the CLI
@@ -209,10 +215,11 @@ def create(
     """
     try:
         client = _api_client(ctx, coordinator_url)
-        payload: dict[str, Any] = {
-            "amount": amount,
-            "required_amount": required_amount,
-        }
+        payload: dict[str, Any] = {"amount": amount}
+        # #4782: omit rather than send a default — an absent field preserves
+        # the stored required_amount on rebind; "0.0" would floor-reset it.
+        if required_amount is not None:
+            payload["required_amount"] = required_amount
         if bond_id:
             payload["bond_id"] = bond_id
         payload.update(

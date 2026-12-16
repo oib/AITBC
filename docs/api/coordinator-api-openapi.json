@@ -3952,7 +3952,7 @@
           "market-bonds"
         ],
         "summary": "Create or update a provider bond",
-        "description": "Create or top-up a provider performance bond record.\n\n#1915: the record is a projection of VERIFIED chain state, not a\nself-declaration. ``bond_id`` must name an ``active`` on-chain bond the\nchain attributes to the provider's registered wallet; ``amount`` and\n``status`` derive from that chain record (the body's ``amount`` is\nignored). ``required_amount`` is raised to the global floor if the\ncaller supplies a smaller value, and the bond is left ``PENDING`` until\nthe chain-verified amount meets that floor.\n\n#1967: non-admin callers must also prove control of the provider's\nregistered wallet \u2014 ``challenge_nonce`` + ``wallet_signature`` from\n``POST .../bonds/challenge`` \u2014 and a ``bond_id`` may back only one\nprovider (409 on a cross-provider claim).",
+        "description": "Create or top-up a provider performance bond record.\n\n#1915: the record is a projection of VERIFIED chain state, not a\nself-declaration. ``bond_id`` must name an ``active`` on-chain bond the\nchain attributes to the provider's registered wallet; ``amount`` and\n``status`` derive from that chain record (the body's ``amount`` is\nignored). ``required_amount`` is raised to the global floor if the\ncaller supplies a smaller value, and the bond is left ``PENDING`` until\nthe chain-verified amount meets that floor. An omitted ``required_amount``\npreserves the stored bar on rebind/top-up (#4782); a supplied one is\nfloor-raised and persisted.\n\n#1967: non-admin callers must also prove control of the provider's\nregistered wallet \u2014 ``challenge_nonce`` + ``wallet_signature`` from\n``POST .../bonds/challenge`` \u2014 and a ``bond_id`` may back only one\nprovider (409 on a cross-provider claim).",
         "operationId": "create_bond_v1_market_providers__provider_id__bonds_post",
         "parameters": [
           {
@@ -38332,10 +38332,12 @@
               {
                 "type": "string",
                 "pattern": "^(?!^[-+.]*$)[+-]?0*\\d*\\.?\\d*$"
+              },
+              {
+                "type": "null"
               }
             ],
-            "title": "Required Amount",
-            "default": "0.0"
+            "title": "Required Amount"
           },
           "challenge_nonce": {
             "type": "string",

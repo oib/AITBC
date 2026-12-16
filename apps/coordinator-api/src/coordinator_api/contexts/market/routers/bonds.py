@@ -42,7 +42,10 @@ router = APIRouter(prefix="/market", tags=["market-bonds"])
 class BondCreate(BaseModel):
     bond_id: str = Field(default_factory=lambda: "")
     amount: str | int | Decimal = Field(default="0.0")
-    required_amount: str | int | Decimal = Field(default="0.0")
+    # #4782: None means "not sent" — a rebind/top-up preserves the stored
+    # bar instead of resetting it to the global floor. An explicit value is
+    # still floor-raised and persisted.
+    required_amount: str | int | Decimal | None = Field(default=None)
     # #1967: proof that the caller controls the provider's registered wallet.
     # Issued by POST .../bonds/challenge; single-use, 300s TTL.
     challenge_nonce: str = Field(default="")
@@ -281,7 +284,9 @@ def create_bond(
     ``status`` derive from that chain record (the body's ``amount`` is
     ignored). ``required_amount`` is raised to the global floor if the
     caller supplies a smaller value, and the bond is left ``PENDING`` until
-    the chain-verified amount meets that floor.
+    the chain-verified amount meets that floor. An omitted ``required_amount``
+    preserves the stored bar on rebind/top-up (#4782); a supplied one is
+    floor-raised and persisted.
 
     #1967: non-admin callers must also prove control of the provider's
     registered wallet — ``challenge_nonce`` + ``wallet_signature`` from
@@ -332,10 +337,16 @@ def create_bond(
     snapshot = _bond_for_rebind(session, provider_id, bond_id)
     entry = _verified_active_chain_entry(wallet, bond_id)
     amount = units_to_ait(int(entry.get("amount") or 0))
-    required_amount = _to_decimal(body.required_amount)
     floor = _default_bond_min_amount()
-    if required_amount < floor:
-        required_amount = floor
+    if body.required_amount is None:
+        # #4782: absent means keep the stored bar — `aitbc bond top-up` never
+        # sends one, and silently lowering required_amount weakens the slash
+        # guarantee without the provider's knowledge. A fresh row (or a
+        # legacy zero) still takes the floor.
+        stored = snapshot.required_amount if snapshot is not None else None
+        required_amount = max(stored or Decimal("0"), floor)
+    else:
+        required_amount = max(_to_decimal(body.required_amount), floor)
     try:
         if snapshot is not None:
             bond = _persist_verified_binding(
