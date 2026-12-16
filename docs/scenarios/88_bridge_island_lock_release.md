@@ -206,16 +206,24 @@ stuck row — failures stay `pending` and retry every pass.
 
 ### Step 5: Island-side verification
 
-```bash
-# on an island producer (hub1 / node1) — the island chain store
-sqlite3 /var/lib/aitbc/data/bc-2-island-1/chain.db \
-  "SELECT tx_hash, block_height, sender, recipient,
-          json_extract(payload,'$.amount') AS amount
-   FROM transaction WHERE type='BRIDGE_RELEASE' ORDER BY block_height;"
+CLI reads cover both stores — no sqlite3 needed. `ISLAND_RPC` points at
+an island producer (hub1 / node1); `$PRODUCER_RPC` is the bc-2 producer
+from step 1.
 
-# bc-2 side — transfer record lifecycle
-sqlite3 /var/lib/aitbc/data/bc-2/chain.db \
-  "SELECT transfer_id,status,target_tx_hash FROM cross_chain_transfer;"
+```bash
+ISLAND_RPC=http://<island-producer>:8202/rpc
+
+# island side — transactions received by the release authority address;
+# every row is a BRIDGE_RELEASE (sender 'bridge_release', amounts 5,000
+# and 30,000,000 in payload.amount)
+aitbc transactions search \
+  --recipient 0xc1B940CE2c2a046aCEb624A5d3C63b553C555E40 \
+  --rpc-url "$ISLAND_RPC" --limit 20
+
+# bc-2 side — each lock's transfer lifecycle (repeat per lock id from
+# steps 2 and 3; the transfer id IS the lock tx hash)
+aitbc bridge status --transfer-id <lock-A-transfer-id> --rpc-url "$PRODUCER_RPC"
+aitbc bridge status --transfer-id <lock-B-transfer-id> --rpc-url "$PRODUCER_RPC"
 ```
 
 **Expected:** two `BRIDGE_RELEASE` rows sealed on `bc-2-island-1`
@@ -228,21 +236,19 @@ set to the release tx hash.
 ## Validation
 
 ```bash
-# bc-2: two locks sealed
-sqlite3 /var/lib/aitbc/data/bc-2/chain.db \
-  "SELECT tx_hash,block_height,sender,recipient,value FROM transaction \
-   WHERE type='BRIDGE_LOCK' ORDER BY block_height DESC LIMIT 5;"
+# bc-2: the two BRIDGE_LOCK rows (sender <node0-default-address>,
+# recipient 'bridge_lock', value 5,000 / 30,000,000)
+aitbc transactions search --sender <node0-default-address> \
+  --rpc-url "$PRODUCER_RPC" --limit 20
 
-# bc-2: records completed
-sqlite3 /var/lib/aitbc/data/bc-2/chain.db \
-  "SELECT transfer_id,status,target_tx_hash FROM cross_chain_transfer;"
+# bc-2: both transfer records completed with target_tx_hash set
+aitbc bridge status --transfer-id <lock-A-transfer-id> --rpc-url "$PRODUCER_RPC"
+aitbc bridge status --transfer-id <lock-B-transfer-id> --rpc-url "$PRODUCER_RPC"
 
-# island: two releases sealed + island-side record lifecycle
-sqlite3 /var/lib/aitbc/data/bc-2-island-1/chain.db \
-  "SELECT tx_hash,block_height,sender,recipient,type FROM transaction \
-   WHERE type='BRIDGE_RELEASE' ORDER BY block_height;"
-sqlite3 /var/lib/aitbc/data/bc-2-island-1/chain.db \
-  "SELECT transfer_id,status,target_tx_hash FROM cross_chain_transfer;"
+# island: the two BRIDGE_RELEASE rows sealed (same read as step 5)
+aitbc transactions search \
+  --recipient 0xc1B940CE2c2a046aCEb624A5d3C63b553C555E40 \
+  --rpc-url "$ISLAND_RPC" --limit 20
 ```
 
 **Expected:**
