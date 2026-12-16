@@ -237,7 +237,10 @@ aitbc sync bulk --source http://hub.example:8100
 
 ## Validation
 
-- Unit and soak tests pass: `50 passed` in `apps/blockchain-node/tests/consensus`.
+- Unit and soak tests pass: the Step 2 `pytest` invocation over
+  `apps/blockchain-node/tests/consensus` reports all green — assert on
+  the `passed` summary, not a pinned count (the suite grows; it was 50
+  when this line was written and 68 by the 16 Dec replay).
 - Local block production shows at least two distinct proposers over 50 blocks.
 - `poa_proposer_switches_total` > 0 in the metrics endpoint (`http://localhost:9009/metrics`).
 - ~~Reverting `MULTI_VALIDATOR_CONSENSUS_ENABLED=false` returns the node to single-proposer without corrupting the chain.~~ **Descoped 21 Nov 2026** — see Step 5 note.
