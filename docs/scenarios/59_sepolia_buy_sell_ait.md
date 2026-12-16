@@ -440,9 +440,9 @@ Verify (any host, read-only):
 
 ```bash
 aitbc exchange order my --wallet <node2-wallet>   # own orders + next nonce
+aitbc exchange trades                             # tape row names buyer+seller labels
 curl -s http://<hub>:8106/api/exchange/nodes      # registered-node board
 curl -s http://<hub>:8106/api/orders/orderbook    # remaining sell depth: 6 AIT
-curl -s http://<hub>:8106/api/trades/recent       # tape row names buyer+seller labels
 ```
 
 Expected: the buy fills against the sell — `trades` carries

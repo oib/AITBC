@@ -1157,3 +1157,100 @@ class TestOrderBook:
             result = runner.invoke(order, ["book", "--exchange-url", "http://hub.invalid"], obj={"output_format": "json"})
         assert result.exit_code != 0
         assert _OrderbookClient.instances[0].gets == ["/api/orders/orderbook"]
+
+
+# --- trades tape (CLI-EXCHANGE-TRADES-READ-1, #4792) ------------------------
+
+
+class _TradesClient:
+    """Per-path GET stub recording (path, params); 401s the canonical path."""
+
+    instances: list = []
+
+    def __init__(self, base_url=None, timeout=None, **kw):
+        self.gets: list[tuple[str, dict | None]] = []
+        _TradesClient.instances.append(self)
+
+    def get(self, path, params=None, **kw):
+        self.gets.append((path, params))
+        if path == "/api/trades/recent":
+            raise NetworkError("GET request failed: 401 Client Error for url: x")
+        if path == "/exchange-api/trades":
+            return [{"id": 7, "amount": "4", "price": "0.000083", "buyer_label": "sandbox-user1"}]
+        return []
+
+    def close(self):
+        pass
+
+
+class TestExchangeTrades:
+    def test_registered_on_exchange_group(self):
+        from aitbc_cli.commands.exchange.main import exchange
+
+        assert "trades" in exchange.commands
+
+    def test_reads_recent_trades_with_limit(self, runner):
+        from aitbc_cli.commands.exchange.hub_orders import trades
+
+        class OkClient(_TradesClient):
+            def get(self, path, params=None, **kw):
+                self.gets.append((path, params))
+                if path == "/api/trades/recent":
+                    return [{"id": 1, "amount": "4", "price": "0.000083"}]
+                return []
+
+        _TradesClient.instances.clear()
+        with patch("aitbc_cli.commands.exchange.hub_orders.AITBCHTTPClient", OkClient):
+            result = runner.invoke(
+                trades, ["--limit", "50", "--exchange-url", "http://e.invalid"], obj={"output_format": "json"}
+            )
+        assert result.exit_code == 0, result.output
+        assert _TradesClient.instances[0].gets == [("/api/trades/recent", {"limit": 50})]
+        assert json.loads(result.output)["trades"] == [{"id": 1, "amount": "4", "price": "0.000083"}]
+
+    def test_default_limit_is_20(self, runner):
+        from aitbc_cli.commands.exchange.hub_orders import trades
+
+        class OkClient(_TradesClient):
+            def get(self, path, params=None, **kw):
+                self.gets.append((path, params))
+                return []
+
+        _TradesClient.instances.clear()
+        with patch("aitbc_cli.commands.exchange.hub_orders.AITBCHTTPClient", OkClient):
+            result = runner.invoke(trades, ["--exchange-url", "http://e.invalid"], obj={"output_format": "json"})
+        assert result.exit_code == 0, result.output
+        assert _TradesClient.instances[0].gets == [("/api/trades/recent", {"limit": 20})]
+
+    def test_hub_origin_401_falls_back_to_public_alias(self, runner):
+        """Same #3967 contract as the order book: the bare hub origin 401s
+        /api/*, the /exchange-api/trades alias proxies the tape — and the
+        limit param must survive the alias."""
+        from aitbc_cli.commands.exchange.hub_orders import trades
+
+        _TradesClient.instances.clear()
+        with patch("aitbc_cli.commands.exchange.hub_orders.AITBCHTTPClient", _TradesClient):
+            result = runner.invoke(
+                trades, ["--limit", "7", "--exchange-url", "http://hub.invalid"], obj={"output_format": "json"}
+            )
+        assert result.exit_code == 0, result.output
+        assert _TradesClient.instances[0].gets == [
+            ("/api/trades/recent", {"limit": 7}),
+            ("/exchange-api/trades", {"limit": 7}),
+        ]
+        payload = json.loads(result.output)
+        assert payload["trades"][0]["buyer_label"] == "sandbox-user1"
+
+    def test_non_401_error_does_not_fall_back(self, runner):
+        from aitbc_cli.commands.exchange.hub_orders import trades
+
+        class RefusedClient(_TradesClient):
+            def get(self, path, params=None, **kw):
+                self.gets.append((path, params))
+                raise NetworkError("GET request failed: connection refused")
+
+        _TradesClient.instances.clear()
+        with patch("aitbc_cli.commands.exchange.hub_orders.AITBCHTTPClient", RefusedClient):
+            result = runner.invoke(trades, ["--exchange-url", "http://hub.invalid"], obj={"output_format": "json"})
+        assert result.exit_code != 0
+        assert _TradesClient.instances[0].gets == [("/api/trades/recent", {"limit": 20})]

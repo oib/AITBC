@@ -452,6 +452,7 @@ GENERATED_DESTRUCTIVE_AITBC_PATHS = frozenset(
         "exchange prepay deposit",
         "exchange register",
         "exchange start-trading",
+        "exchange trades",
         "exchange-island buy",
         "exchange-island cancel",
         "exchange-island sell",

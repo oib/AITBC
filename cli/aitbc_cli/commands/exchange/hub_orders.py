@@ -29,7 +29,7 @@ import subprocess
 import sys
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
-from typing import Any, NoReturn
+from typing import Any, NoReturn, cast
 
 import click
 
@@ -134,6 +134,22 @@ def _get_orderbook(client: AITBCHTTPClient) -> dict[str, Any]:
         if status != 401:
             raise
         return client.get("/exchange-api/orderbook")
+
+
+def _get_recent_trades(client: AITBCHTTPClient, limit: int) -> list[dict[str, Any]]:
+    """Fetch the public trades tape, with the same 401 alias fallback as
+    ``_get_orderbook`` — ``/exchange-api/trades`` proxies
+    ``/api/trades/recent`` on the hub nginx (its ``proxy_pass`` carries no
+    ``?``, so ``?limit=`` survives the alias)."""
+    try:
+        # /api/trades/recent answers a bare JSON array — client.get is typed
+        # for object endpoints, so the list shape is asserted here.
+        return cast("list[dict[str, Any]]", client.get("/api/trades/recent", params={"limit": limit}))
+    except NetworkError as e:
+        status = http_response_status(e) or server_answered_status(e)
+        if status != 401:
+            raise
+        return cast("list[dict[str, Any]]", client.get("/exchange-api/trades", params={"limit": limit}))
 
 
 def _chain_head(ctx) -> int:
@@ -422,6 +438,32 @@ def order_book(ctx, exchange_url):
         _exchange_unreachable(ctx, client, e)
         return
     output(book, resolve_output_format(ctx), title="Exchange order book")
+
+
+@click.command(
+    "trades",
+    epilog="""Examples:
+
+  aitbc exchange trades
+
+  aitbc exchange trades --limit 50 --exchange-url http://10.0.0.1:8106""",
+)
+@click.option("--limit", type=int, default=20, help="Max tape rows (server clamps to 1-500)")
+@click.option("--exchange-url", default=None, help="Override exchange service base URL")
+@click.pass_context
+def trades(ctx, limit, exchange_url):
+    """Show the hub exchange's recent trades tape (read-only).
+
+    Public read of matched orders — ``GET /api/trades/recent`` — the same
+    surface scenario verifies use with curl. No wallet or address needed.
+    """
+    client = _exchange_client(ctx, exchange_url)
+    try:
+        tape = _get_recent_trades(client, limit)
+    except NetworkError as e:
+        _exchange_unreachable(ctx, client, e)
+        return
+    output({"trades": tape}, resolve_output_format(ctx), title="Exchange trades")
 
 
 def _fund_wallet_address(ctx, wallet: str | None) -> tuple[str, str, Path | None]:

@@ -362,6 +362,7 @@ Regenerate with `scripts/docs/gen_cli_command_docs.py`.
 - [`aitbc exchange sell_admin status`](exchange-sell_admin-status.md) — Show the sell lane's enabled/disabled state and non-secret config
 - [`aitbc exchange start-trading`](exchange-start-trading.md) — Start trading for a specific pair with optional initial price and liquidity.
 - [`aitbc exchange status`](exchange-status.md) — Get the status and configuration of a specific registered exchange.
+- [`aitbc exchange trades`](exchange-trades.md) — Show the hub exchange's recent trades tape (read-only).
 - [`aitbc exchange verify`](exchange-verify.md) — Read-only exchange-book verifier (scripts/exchange/exchange_verify.py).
 
 ## `exchange-island`
