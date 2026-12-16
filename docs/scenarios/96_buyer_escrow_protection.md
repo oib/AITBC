@@ -104,25 +104,51 @@ Idempotent refusal is the correct shape.
 ### Step 5: Observe the expiry backstop
 
 For an escrow whose job never settles, the automatic refund fires after
-the job's `expires_at` passes: the market job sweeper detects the expiry
-within about a minute and the refund seals roughly **six minutes** after
-the expiry timestamp — the grace window is deliberate, giving normal
-settlement handlers priority.
+the job's `expires_at` passes: the market job sweeper runs about every
+five minutes, flips the expired job and its escrowed payment, and settles
+the refund on a following pass once the row is older than the
+settlement grace window — expect the refund transaction roughly 5–10
+minutes after the expiry timestamp.
 
 **The default hire window is ~30 days, so do not "wait out" a normal
 hire's expiry.** Two ways to play this leg:
 
-- **Playable (short TTL)**: create a probe job that locks a small escrow
-  with a minutes-scale expiry, then walk away and let the backstop fire:
+- **Playable (short TTL)**: `job-probe` alone does **not** lock an
+  escrow — it registers a market job whose payment row stays `pending`
+  until a matching on-chain lock exists (`market escrow status` answers
+  "No escrow found" until then). The playable leg is therefore two
+  commands: the probe creates the short-lived market job, then
+  `market escrow create` locks the chain escrow under the same job id.
+  The market sweeper's pending-payment adoption re-proves amount, buyer
+  and provider before flipping the payment to `escrowed`, and the expiry
+  backstop then refunds it:
 
   ```bash
-  aitbc market job-probe --service-type whisper --ttl-seconds 300 --amount 0.02
-  ```
+  # 1. Market job with a ~5-minute expiry. Pass a real provider address —
+  #    the escrow lock below must name the same one.
+  aitbc market job-probe --service-type whisper --ttl-seconds 300 \
+      --amount 0.02 --provider-address <provider-address>
+  # → note the printed job_id (probe_<hex>)
 
-  Confirm the escrow lock sealed — `aitbc market escrow status
-  --job-id <job-id>` should read locked/escrowed — before leaving it;
-  the backstop only refunds a locked escrow. With `--ttl-seconds 300` the expiry lands ~5
-  minutes after creation and the refund seals roughly 11 minutes in.
+  # 2. Lock the on-chain escrow for that job id. --buyer must be the
+  #    address job-probe used (the market wallet by default); --provider
+  #    must equal --provider-address above; --amount must equal the
+  #    probe's --amount. --wallet is the buyer wallet that signs the lock.
+  aitbc market escrow create --job-id <probe-job-id> \
+      --buyer <buyer-address> --provider <provider-address> \
+      --amount 0.02 --wallet <buyer-wallet>
+
+  # 3. Confirm the lock sealed:
+  aitbc market escrow status --job-id <probe-job-id>
+  # → state locked/funded. Note the chain-side expires_at reads ~30 days —
+  #   that is NOT the driver; the market job's expires_at is.
+
+  # 4. Walk away. The market sweeper runs about every 5 minutes: it adopts
+  #    the pending payment to escrowed, expires the job at expires_at,
+  #    and settles the refund on a following pass — expect the refund
+  #    transaction roughly 10–15 minutes after step 1 (about one to two
+  #    sweep intervals past the ~5-minute expiry).
+  ```
 - **Read-only observation**: on a mesh where a long-dated escrow already
   exists unsettled (e.g. an earlier failed leg), note its `expires_at`
   from `aitbc market job show` and record the expected refund timestamp —
