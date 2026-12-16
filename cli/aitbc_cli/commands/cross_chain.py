@@ -103,6 +103,13 @@ def _load_signing_wallet(
     return address, private_key
 
 
+def _release_available_cell(value: Any) -> Any:
+    """``release_available`` is tri-state: None means the serving node cannot
+    attest (it does not host the target chain store, so the release is
+    finalized elsewhere) — render "unknown", not "None" (#4769)."""
+    return "unknown" if value is None else value
+
+
 def _wait_for_terminal_status(
     client: AITBCHTTPClient, path: str, timeout_seconds: int, label: str, output_format: str = "table"
 ) -> dict[str, Any] | None:
@@ -394,7 +401,7 @@ def swap(
                 "Total Fees": swap_result.get("total_fees"),
                 "Status": swap_result.get("status"),
                 "Source Tx Hash": swap_result.get("from_tx_hash"),
-                "Release Available": swap_result.get("release_available"),
+                "Release Available": _release_available_cell(swap_result.get("release_available")),
                 "Release Note": swap_result.get("release_note"),
             },
             ctx.obj["output_format"],
@@ -599,7 +606,7 @@ def bridge(
                 "Bridge Fee": bridge_result.get("bridge_fee"),
                 "Status": bridge_result.get("status"),
                 "Source Tx Hash": bridge_result.get("source_tx_hash"),
-                "Release Available": bridge_result.get("release_available"),
+                "Release Available": _release_available_cell(bridge_result.get("release_available")),
                 "Release Note": bridge_result.get("release_note"),
             },
             ctx.obj["output_format"],

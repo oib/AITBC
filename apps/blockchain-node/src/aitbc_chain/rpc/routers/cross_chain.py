@@ -596,7 +596,7 @@ def create_cross_chain_swap(request: Request, swap_data: dict[str, Any]) -> dict
         except Exception:  # noqa: BLE001
             _logger.exception("Swap ledger register failed for %s", swap_id)
 
-    release_available, release_reason = bridge.release_availability(str(from_chain))
+    release_available, release_reason = bridge.release_availability(str(from_chain), str(to_chain))
 
     return {
         "success": True,
@@ -752,7 +752,7 @@ def create_cross_chain_bridge(request: Request, bridge_data: dict[str, Any]) -> 
     )
     bridge = _get_bridge()
     fee_units = amount_units * getattr(bridge, "BRIDGE_FEE_BASIS_POINTS", 10) // 10000
-    release_available, release_reason = bridge.release_availability(str(source_chain))
+    release_available, release_reason = bridge.release_availability(str(source_chain), str(target_chain))
     return {
         "success": True,
         "bridge_id": transfer.transfer_id,
