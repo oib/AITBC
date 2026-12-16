@@ -110,6 +110,44 @@ def _refund_orphaned_escrow(ctx: click.Context, job_id: str, contract_id: str | 
         )
 
 
+_REFUND_SYNCABLE_PAYMENT = frozenset({"escrowed", "refund_pending"})
+
+
+def _escrow_absent_failures(failures: list[str]) -> bool:
+    """True when every escrow-RPC failure is the node's 'no escrow' 404.
+
+    #4771: distinguishes the empty state — no escrow was ever bound — from
+    a real outage. Only a unanimous absence counts: one unreachable
+    endpoint means the escrow may exist where we could not look.
+    """
+    return bool(failures) and all("no escrow" in f.lower() for f in failures)
+
+
+def _payment_refund_syncable(job_result: Any) -> bool:
+    """True when ``POST /v1/market/jobs/{id}/refund`` can settle the payment.
+
+    #4771: the route only accepts ``escrowed``/``refund_pending`` payments
+    (``_guard_refund_settlement``) — a ``pending`` payment (lock proven
+    on-chain but not yet adopted), a released/refunded one, or no payment
+    at all answers 400 'has no refundable escrowed payment'. Firing that
+    doomed call prints a failure-looking warning for an empty state; the
+    settlement sweeper reconciles the mirror on its own cadence instead.
+    A response without ``payment_status`` keeps the legacy attempt.
+    """
+    if not isinstance(job_result, dict) or "payment_status" not in job_result:
+        return True
+    return job_result.get("payment_status") in _REFUND_SYNCABLE_PAYMENT
+
+
+def _refund_sync_skip_note(job_id: str, tx_hash: Any, job_result: Any) -> str:
+    """Info line for a sealed chain refund with nothing to sync market-side."""
+    status = job_result.get("payment_status") if isinstance(job_result, dict) else None
+    return (
+        f"On-chain refund sealed (tx {tx_hash}); job {job_id} has no escrowed market "
+        f"payment to sync (payment_status={status if status is not None else 'none'})."
+    )
+
+
 def _refund_registered_market_job(ctx: click.Context, job_id: str, reason: str) -> bool:
     """Cancel a registered pre-execution market job and refund its escrow.
 
@@ -160,16 +198,19 @@ def _refund_registered_market_job(ctx: click.Context, job_id: str, reason: str) 
         raise CLIError(f"market job cancelled but escrow refund failed: {'; '.join(failures)}")
     tx_hash = refund_result.get("tx_hash") or refund_result.get("refund_tx_hash")
     if tx_hash:
-        refund_payload: dict[str, Any] = {
-            "tx_hash": tx_hash,
-            "refunded_amount": refund_result.get("refunded_amount"),
-            "reason": reason,
-        }
-        refund_payload.update(signed_job_request_fields(ctx, f"/v1/market/jobs/{job_id}/refund"))
-        try:
-            client.post(f"/v1/market/jobs/{job_id}/refund", json=refund_payload)
-        except _JOBS_ERRORS as e:
-            warning(f"Could not sync market refund state for job {job_id}: {e}")
+        if _payment_refund_syncable(result):
+            refund_payload: dict[str, Any] = {
+                "tx_hash": tx_hash,
+                "refunded_amount": refund_result.get("refunded_amount"),
+                "reason": reason,
+            }
+            refund_payload.update(signed_job_request_fields(ctx, f"/v1/market/jobs/{job_id}/refund"))
+            try:
+                client.post(f"/v1/market/jobs/{job_id}/refund", json=refund_payload)
+            except _JOBS_ERRORS as e:
+                warning(f"Could not sync market refund state for job {job_id}: {e}")
+        else:
+            info(_refund_sync_skip_note(job_id, tx_hash, result))
     success(f"Cancelled pre-execution market job {job_id} and refunded its escrow")
     return True
 
