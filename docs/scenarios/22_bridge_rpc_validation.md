@@ -146,10 +146,10 @@ is unset or 0`). To replay this step, provision a node/env with
 `BRIDGE_MAX_LOCK_AMOUNT=<positive>` first; `bridge security-status`
 (step 8) prints the configured value.
 
-If the node is configured with a `bridge_max_lock_amount`, a larger lock is rejected:
+If the node is configured with a `bridge_max_lock_amount`, a larger lock is rejected. On a replay-guard node the lock must carry a real signature — the legacy `--signature 0x123` form is refused with `Bridge locks require a replay-guarded signature` *before* the cap check runs, so this step signs via `--wallet-name` (which generates `issued_at`/`nonce` itself). `--sender` is still required and must be the signing wallet's own address; the cap refusal fires before the balance check, so the wallet needs no funds:
 
 ```bash
-aitbc bridge lock   --target-chain chain2   --sender 0xabc   --recipient 0xdef   --amount 9999999999999   --signature 0x123
+aitbc bridge lock   --target-chain chain2   --sender <user1-address>   --recipient 0xdef   --amount 9999999999999   --wallet-name user1
 ```
 
 **Expected output:** HTTP 400 with `Amount ... exceeds bridge max lock amount ...` (when the max is set and the amount exceeds it). On a cap-less dev/test node the same command instead answers `Insufficient balance`/`Sender account not found` — the documented refusal is unreachable there.
