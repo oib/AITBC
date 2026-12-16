@@ -183,9 +183,9 @@ venv/bin/python aitbc-ops:scripts/ops/sepolia_balance.py \
 ### Step B1 — estimate (read-only)
 
 ```bash
-ssh node2 'curl -s -X POST http://localhost:8108/v1/bridge/withdraw/estimate \
-  -H "Content-Type: application/json" \
-  -d "{\"ait_amount\": \"10\", \"eth_address\": \"<node2-sepolia-address>\"}"'
+aitbc wallet bridge estimate --amount 10 --eth-address <node2-sepolia-address>
+# on node2 the configured wallet daemon answers; from another host add
+#   --hub-url https://<hub>   (bare origin — the bridge mount lives at the root)
 ```
 
 or MCP: `eth_bridge_withdraw_estimate(ait_amount=10, eth_address=..., role="node2")`.
@@ -545,3 +545,4 @@ settlement leg; a prepaid balance the endpoint and the ledger disagree on.
 | 4 | `aitbc wallet bridge status` reads the **local** wallet db — withdraw rows exist only on hub; remote hosts cannot reach its loopback daemon, so status checks go through `ssh hub` or MCP `host=`/`role=hub`. | ssh/MCP |
 | 5 | Faucet funding and any bridge-wallet refund send have no command — operator wallet/browser actions by design. | manual |
 | 6 | `sepolia_balance.py` reports `latest`-only; a pending-vs-sealed nonce gap (stuck outbound tx detector) is a possible follow-up flag. | — |
+| 7 | **FIXED 16 Dec** — B1's withdraw estimate had no CLI command (raw `curl`/`http call` only); `aitbc wallet bridge estimate --amount … --eth-address … [--hub-url …]` now wraps `POST /v1/bridge/withdraw/estimate`. | resolved — `wallet bridge estimate` |

@@ -258,6 +258,7 @@ GENERATED_READ_ONLY_AITBC_PATHS = frozenset(
         "version",
         "wallet address",
         "wallet balance",
+        "wallet bridge estimate",
         "wallet bridge float",
         "wallet bridge status",
         "wallet eth-balance",

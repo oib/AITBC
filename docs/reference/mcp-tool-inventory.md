@@ -118,7 +118,7 @@
 | mcp-server/aitbc_mcp_cli_tools_generated_wallet_address.py | 1 |
 | mcp-server/aitbc_mcp_cli_tools_generated_wallet_backup.py | 1 |
 | mcp-server/aitbc_mcp_cli_tools_generated_wallet_balance.py | 1 |
-| mcp-server/aitbc_mcp_cli_tools_generated_wallet_bridge.py | 8 |
+| mcp-server/aitbc_mcp_cli_tools_generated_wallet_bridge.py | 9 |
 | mcp-server/aitbc_mcp_cli_tools_generated_wallet_create.py | 1 |
 | mcp-server/aitbc_mcp_cli_tools_generated_wallet_earn.py | 1 |
 | mcp-server/aitbc_mcp_cli_tools_generated_wallet_eth_balance.py | 1 |
@@ -796,6 +796,7 @@
 | `aitbc_wallet_backup` | mcp-server/aitbc_mcp_cli_tools_generated_wallet_backup.py | generated | `aitbc wallet backup` |
 | `aitbc_wallet_balance` | mcp-server/aitbc_mcp_cli_tools_generated_wallet_balance.py | generated | `aitbc wallet balance` |
 | `aitbc_wallet_bridge_deposit` | mcp-server/aitbc_mcp_cli_tools_generated_wallet_bridge.py | generated | `aitbc wallet bridge deposit` |
+| `aitbc_wallet_bridge_estimate` | mcp-server/aitbc_mcp_cli_tools_generated_wallet_bridge.py | generated | `aitbc wallet bridge estimate` |
 | `aitbc_wallet_bridge_float` | mcp-server/aitbc_mcp_cli_tools_generated_wallet_bridge.py | generated | `aitbc wallet bridge float` |
 | `aitbc_wallet_bridge_sell_lock` | mcp-server/aitbc_mcp_cli_tools_generated_wallet_bridge.py | generated | `aitbc wallet bridge sell lock` |
 | `aitbc_wallet_bridge_sell_quote` | mcp-server/aitbc_mcp_cli_tools_generated_wallet_bridge.py | generated | `aitbc wallet bridge sell quote` |

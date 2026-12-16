@@ -370,6 +370,41 @@ def _send_eth_deposit_tx(
 
 
 @bridge.command(
+    "estimate",
+    epilog="""Examples:
+
+  aitbc wallet bridge estimate --amount 10 --eth-address 0xAbc...
+  aitbc wallet bridge estimate --amount 10 --eth-address 0xAbc... --hub-url https://hub.example   # from a shop node""",
+)
+@click.option("--amount", "amount", required=True, type=DECIMAL, help="AIT amount to estimate withdrawing.")
+@click.option("--eth-address", "eth_address", required=True, help="Destination Ethereum address.")
+@click.option(
+    "--hub-url",
+    "hub_url",
+    default=None,
+    help="Hub wallet-service base URL — bare origin, path is stripped (default: configured wallet daemon)",
+)
+@click.pass_context
+def estimate(ctx, amount: Decimal, eth_address: str, hub_url: str | None):
+    """Estimate the ETH payout for withdrawing AIT (read-only, moves nothing)."""
+    client = _hub_bridge_client(hub_url)
+    try:
+        doc = client.post(
+            "/v1/bridge/withdraw/estimate",
+            json={"ait_amount": str(amount), "eth_address": eth_address},
+        )
+    except Exception as e:
+        error(f"Failed to estimate withdrawal: {http_error_detail(e) or e}")
+        raise click.Abort() from e
+
+    if doc.get("status") != "ready":
+        error(doc.get("error") or doc.get("detail") or "Wallet service did not return a ready estimate")
+        raise click.Abort()
+
+    output({**doc, "backend": client.base_url}, ctx.obj.get("output_format", "table"))
+
+
+@bridge.command(
     epilog="""Examples:
 
   aitbc wallet bridge withdraw --amount 42 --eth-address 0xAbc...

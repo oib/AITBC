@@ -800,6 +800,7 @@ Regenerate with `scripts/docs/gen_cli_command_docs.py`.
 - [`aitbc wallet backup`](wallet-backup.md) — Export a wallet to a password-encrypted backup file at the given path.
 - [`aitbc wallet balance`](wallet-balance.md) — Check the AITBC balance of a wallet from the blockchain RPC.
 - [`aitbc wallet bridge deposit`](wallet-bridge-deposit.md) — Deposit ETH to the bridge and receive AITBC on the hub.
+- [`aitbc wallet bridge estimate`](wallet-bridge-estimate.md) — Estimate the ETH payout for withdrawing AIT (read-only, moves nothing).
 - [`aitbc wallet bridge float`](wallet-bridge-float.md) — Show the bridge ETH float: wallet balance, pending reserve across
 - [`aitbc wallet bridge sell lock`](wallet-bridge-sell-lock.md) — Sign and submit the AIT lock to the escrow address.
 - [`aitbc wallet bridge sell quote`](wallet-bridge-sell-quote.md) — Request an AIT->ETH sell quote from the hub escrow.
