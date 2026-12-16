@@ -52,8 +52,11 @@ breadcrumb: Home > Scenarios > Exchange CLI Options
   before any signature or HTTP POST
 - How `prepay deposit`'s `--max-eth` cap refuses before the wallet is
   even resolved
-- That `order book` requires credentials on the hub (401) while
-  `node list`, `order my`, and `sell_admin status` are public reads
+- That `order book` is a public read on the hub — the canonical
+  `/api/orders/orderbook` path 401s through nginx's generic `/api/`
+  mount, and the CLI falls back to the public `/exchange-api/orderbook`
+  alias (#3967) — while `node list`, `order my`, and `sell_admin
+  status` are public reads too
 - The verifier's missing-table guard: `exchange verify --rpc-url` on a
   DB without the exchange schema reports FAIL rows, not a traceback
   (the original play's drift is fixed)
@@ -186,15 +189,23 @@ My exchange orders
 }
 ```
 
-`order book` is **not** a public route on the hub — nginx/upstream
-demands credentials, so the flag is exercised as a refusal:
+`order book` is a public read like the rest of the step. On the hub the
+canonical `GET /api/orders/orderbook` falls into nginx's generic `/api/`
+mount → api-gateway → 401, and the CLI transparently retries the public
+alias `GET /exchange-api/orderbook` which proxies the exchange service
+directly (#3967) — so the flag exercises the fallback path and still
+answers the book:
 
 ```bash
 aitbc exchange order book --exchange-url https://hub.example.net
 ```
 
-**Expected output (exit 2):**
-`Cannot reach exchange: Missing authentication credentials`
+**Expected output (exit 0):** the order-book JSON — `"buys"` and
+`"sells"` ladders (up to 20 rows each, fields `id`, `order_type`,
+`amount`, `price`, `total`, `filled`, `remaining`, `status`,
+`created_at`, `node`, `expiry_height`, `funded_state`, `out_of_band`)
+plus `"levels"` per-price depth sums and, when the hub has a band
+configured, `"price_band"`.
 
 `sell_admin status` reads the sell-lane config on the hub's bridge
 mount — public, live, and free:
@@ -235,7 +246,9 @@ aitbc exchange order place --side BUY --amount 0 --price 0.0001 --wallet nosuch-
 aitbc exchange order place --side BUY --amount 1 --price 0.0001 --expires-in 720 --chain-id nosuch-chain --exchange-url http://127.0.0.1:9 --wallet nosuch-exchopts1
 ```
 
-**Expected output (exit 4):**
+**Expected output (exit 2):** wallet-not-found is `NotFoundError` — a
+missing resource, same code as bridge `status`/`proof` on a missing
+transfer (#2438/#2450):
 
 ```
 Failed to get wallet info: GET request failed: 404 Client Error: Not Found for url: http://localhost:8108/v1/wallets/nosuch-exchopts1
@@ -253,19 +266,19 @@ no signature or request is produced:
 aitbc exchange order cancel 1 --expires-in 60 --wallet nosuch-exchopts1 --chain-id nosuch-chain --exchange-url http://127.0.0.1:9
 ```
 
-**Expected output (exit 4):** the same wallet-not-found abort.
+**Expected output (exit 2):** the same wallet-not-found abort.
 
 ```bash
 aitbc exchange node register --wallet nosuch-exchopts1 --label nosuch-label --chain-id nosuch-chain --exchange-url http://127.0.0.1:9
 ```
 
-**Expected output (exit 4):** the same wallet-not-found abort.
+**Expected output (exit 2):** the same wallet-not-found abort.
 
 ```bash
 aitbc exchange node set-payout --eth-address 0x0000000000000000000000000000000000000001 --wallet nosuch-exchopts1 --chain-id nosuch-chain --exchange-url http://127.0.0.1:9
 ```
 
-**Expected output (exit 4):** the same wallet-not-found abort (the
+**Expected output (exit 2):** the same wallet-not-found abort (the
 `--eth-address` normalises to EIP-55 before the wallet is touched, so
 a malformed address refuses even earlier with `Invalid --eth-address`).
 
@@ -276,7 +289,7 @@ a malformed address refuses even earlier with `Invalid --eth-address`).
 aitbc exchange order fund 999999 --fee 0.01 --print --wallet nosuch-exchopts1 --rpc-url http://127.0.0.1:9 --exchange-url http://127.0.0.1:9
 ```
 
-**Expected output (exit 4):**
+**Expected output (exit 2):**
 
 ```
 Failed to get wallet info: GET request failed: 404 Client Error: Not Found for url: http://localhost:8108/v1/wallets/nosuch-exchopts1
@@ -301,7 +314,7 @@ Inside the cap, the wallet gate fires next:
 aitbc exchange prepay deposit --amount-eth 0.005 --max-eth 0.01 --wallet nosuch-exchopts1 --exchange-url http://127.0.0.1:9 --eth-rpc-url http://127.0.0.1:9
 ```
 
-**Expected output (exit 4):**
+**Expected output (exit 2):**
 
 ```
 Failed to get wallet info: GET request failed: 404 Client Error: Not Found for url: http://localhost:8108/v1/wallets/nosuch-exchopts1
@@ -405,9 +418,10 @@ Error creating buy order: AIT amount must be greater than 0
 aitbc exchange-island buy --ait-amount 1 --quote-currency ETH --wallet nosuch-exchopts1
 ```
 
-**Expected output (exit 4):** island credentials load, then the wallet
-lookup refuses — preceded by `Failed to get wallet info: … 404
-/v1/wallets/nosuch-exchopts1` daemon noise (same class as S75/S78):
+**Expected output (exit 2):** island credentials load, then the wallet
+lookup refuses — `NotFoundError`, the same exit-2 class as every
+wallet-not-found gate (#4773): preceded by `Failed to get wallet info: …
+404 /v1/wallets/nosuch-exchopts1` daemon noise (same class as S75/S78):
 
 ```
 Wallet 'nosuch-exchopts1' not found as a file wallet.
@@ -420,13 +434,14 @@ Error creating buy order: Wallet 'nosuch-exchopts1' not found as a file wallet.
 aitbc exchange-island sell --ait-amount 1 --quote-currency ETH --wallet nosuch-exchopts1
 ```
 
-**Expected output (exit 4):** the same wallet refusal with
+**Expected output (exit 2):** the same wallet refusal with
 `Error creating sell order:` as the last line.
 
 > On a node **without** island credentials the order flips: the
 > credentials check runs first and the refusal is
 > `Island credentials not found: … Run 'aitbc node island join' to join
-> an island first` (exit 1) — the wallet flag is still parsed but never
+> an island first` (exit 2 — `abort()` categorises "not found" to
+> `NotFoundError`) — the wallet flag is still parsed but never
 > resolved. Under `--output json` the wallet refusal prints two JSON
 > error objects back to back (inner wallet error + outer command
 > error) — a known double-document wart, not valid single-document
@@ -448,31 +463,31 @@ census groups (all outputs verified live on node0, `logger -t coderA`):
 | `--real-time` | `exchange monitor` | scratch-HOME live | ok (0) |
 | `--interval` | `exchange monitor` | scratch-HOME live | ok (0) |
 | `--exchange-url` | `exchange node list` | live hub read | ok (0) |
-| `--label` | `exchange node register` | wallet-gate refusal | expected-refusal (4) |
-| `--chain-id` | `exchange node register` | wallet-gate refusal | expected-refusal (4) |
-| `--exchange-url` | `exchange node register` | wallet-gate refusal | expected-refusal (4) |
-| `--wallet` | `exchange node set-payout` | wallet-gate refusal | expected-refusal (4) |
-| `--chain-id` | `exchange node set-payout` | wallet-gate refusal | expected-refusal (4) |
-| `--exchange-url` | `exchange node set-payout` | wallet-gate refusal | expected-refusal (4) |
-| `--exchange-url` | `exchange order book` | live 401 refusal | expected-refusal (2) |
-| `--expires-in` | `exchange order cancel` | wallet-gate refusal | expected-refusal (4) |
-| `--wallet` | `exchange order cancel` | wallet-gate refusal | expected-refusal (4) |
-| `--chain-id` | `exchange order cancel` | wallet-gate refusal | expected-refusal (4) |
-| `--exchange-url` | `exchange order cancel` | wallet-gate refusal | expected-refusal (4) |
-| `--fee` | `exchange order fund` | wallet-gate refusal | expected-refusal (4) |
-| `--print` | `exchange order fund` | wallet-gate refusal | expected-refusal (4) |
-| `--wallet` | `exchange order fund` | wallet-gate refusal | expected-refusal (4) |
-| `--rpc-url` | `exchange order fund` | wallet-gate refusal | expected-refusal (4) |
-| `--exchange-url` | `exchange order fund` | wallet-gate refusal | expected-refusal (4) |
+| `--label` | `exchange node register` | wallet-gate refusal | expected-refusal (2) |
+| `--chain-id` | `exchange node register` | wallet-gate refusal | expected-refusal (2) |
+| `--exchange-url` | `exchange node register` | wallet-gate refusal | expected-refusal (2) |
+| `--wallet` | `exchange node set-payout` | wallet-gate refusal | expected-refusal (2) |
+| `--chain-id` | `exchange node set-payout` | wallet-gate refusal | expected-refusal (2) |
+| `--exchange-url` | `exchange node set-payout` | wallet-gate refusal | expected-refusal (2) |
+| `--exchange-url` | `exchange order book` | live public read (canonical 401 → `/exchange-api/` alias fallback, #3967) | ok (0) |
+| `--expires-in` | `exchange order cancel` | wallet-gate refusal | expected-refusal (2) |
+| `--wallet` | `exchange order cancel` | wallet-gate refusal | expected-refusal (2) |
+| `--chain-id` | `exchange order cancel` | wallet-gate refusal | expected-refusal (2) |
+| `--exchange-url` | `exchange order cancel` | wallet-gate refusal | expected-refusal (2) |
+| `--fee` | `exchange order fund` | wallet-gate refusal | expected-refusal (2) |
+| `--print` | `exchange order fund` | wallet-gate refusal | expected-refusal (2) |
+| `--wallet` | `exchange order fund` | wallet-gate refusal | expected-refusal (2) |
+| `--rpc-url` | `exchange order fund` | wallet-gate refusal | expected-refusal (2) |
+| `--exchange-url` | `exchange order fund` | wallet-gate refusal | expected-refusal (2) |
 | `--address` | `exchange order my` | live hub read | ok (0) |
 | `--exchange-url` | `exchange order my` | live hub read | ok (0) |
-| `--expires-in` | `exchange order place` | wallet-gate refusal | expected-refusal (4) |
-| `--chain-id` | `exchange order place` | wallet-gate refusal | expected-refusal (4) |
-| `--exchange-url` | `exchange order place` | wallet-gate refusal | expected-refusal (4) |
-| `--wallet` | `exchange prepay deposit` | wallet-gate refusal | expected-refusal (4) |
+| `--expires-in` | `exchange order place` | wallet-gate refusal | expected-refusal (2) |
+| `--chain-id` | `exchange order place` | wallet-gate refusal | expected-refusal (2) |
+| `--exchange-url` | `exchange order place` | wallet-gate refusal | expected-refusal (2) |
+| `--wallet` | `exchange prepay deposit` | wallet-gate refusal | expected-refusal (2) |
 | `--max-eth` | `exchange prepay deposit` | cap refusal | expected-refusal (1) |
-| `--exchange-url` | `exchange prepay deposit` | cap/wallet refusal | expected-refusal (1/4) |
-| `--eth-rpc-url` | `exchange prepay deposit` | cap/wallet refusal | expected-refusal (1/4) |
+| `--exchange-url` | `exchange prepay deposit` | cap/wallet refusal | expected-refusal (1/2) |
+| `--eth-rpc-url` | `exchange prepay deposit` | cap/wallet refusal | expected-refusal (1/2) |
 | `--sandbox` | `exchange register` | scratch-HOME live | ok (0) |
 | `--description` | `exchange register` | scratch-HOME live | ok (0) |
 | `--hub-url` | `exchange sell_admin status` | live hub read + conn-refused | ok (0) / expected-refusal (1) |
@@ -488,12 +503,14 @@ census groups (all outputs verified live on node0, `logger -t coderA`):
 | `--bridge-address` | `exchange verify` | live FAIL rows | expected-refusal (1) |
 | `--settlement` | `exchange verify` | live FAIL row | expected-refusal (1) |
 | `--json` | `exchange verify` | live FAIL row | expected-refusal (1) |
-| `--wallet` | `exchange-island buy` | wallet-not-found (island creds now present on node0/node1) | expected-refusal (4) |
-| `--wallet` | `exchange-island sell` | wallet-not-found (island creds now present on node0/node1) | expected-refusal (4) |
+| `--wallet` | `exchange-island buy` | wallet-not-found (island creds now present on node0/node1) | expected-refusal (2) |
+| `--wallet` | `exchange-island sell` | wallet-not-found (island creds now present on node0/node1) | expected-refusal (2) |
 
-Exit classes: ok exit 0 (13 plays), expected-refusal exit 1/2/4
-(12 plays — the former `exchange_verify.py` `no such table: trades`
-traceback now reports FAIL rows; drift fixed).
+Exit classes: ok exit 0 (14 plays — `order book` joined the public
+reads via the `/exchange-api/` alias fallback, #3967), expected-refusal
+exit 1/2/4 (11 plays — wallet-not-found gates are `NotFoundError`/2,
+input-validation refusals stay 4; the former `exchange_verify.py`
+`no such table: trades` traceback now reports FAIL rows; drift fixed).
 
 ---
 
