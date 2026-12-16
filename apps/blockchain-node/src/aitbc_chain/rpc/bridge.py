@@ -202,7 +202,7 @@ def bridge_lock(request: Request, lock_data: dict[str, Any]) -> dict[str, Any]:
             amount=amount,
             asset=asset,
         )
-        release_available, release_reason = bridge.release_availability(str(source_chain))
+        release_available, release_reason = bridge.release_availability(str(source_chain), str(target_chain))
         return {
             "success": True,
             "transfer_id": transfer.transfer_id,

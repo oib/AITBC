@@ -53,7 +53,7 @@ class _FakeBridge:
         self.initiate_calls += 1
         return _FakeTransfer()
 
-    def release_availability(self, chain_id):
+    def release_availability(self, chain_id, target_chain=None):
         return (True, "")
 
 

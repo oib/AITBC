@@ -232,21 +232,37 @@ class BridgeValidatorMixin(BridgeBase):
         # Cache miss — load from DB
         return self.load_validator_set(chain_id, epoch)
 
-    def release_availability(self, source_chain: str) -> tuple[bool, str | None]:
+    def release_availability(self, source_chain: str, target_chain: str | None = None) -> tuple[bool | None, str | None]:
         """Report whether the release path can currently succeed for a chain.
 
         Mirrors the gates ``confirm_transfer`` → ``_validate_proof`` applies,
         so create endpoints can tell callers up front that a lock will
         confirm but never release. Returns ``(available, reason)`` —
-        ``reason`` is None when available.
+        ``reason`` is None when available; ``available`` is None when this
+        node cannot attest (see below).
 
         Fails closed identically to the verification path: a missing or
-        unreachable validator set means release is impossible; when multisig
-        is enabled, a validator set smaller than the threshold can never
-        satisfy it.
+        unreachable validator set means release is impossible *on this
+        node*; when multisig is enabled, a validator set smaller than the
+        threshold can never satisfy it.
+
+        Node-locality (#4769): validator sets and chain stores are per-node
+        service state, and the release is finalized by whichever node hosts
+        both chain stores — the finalizer skips transfers whose target
+        store it does not hold. A node without ``target_chain``'s store can
+        never confirm this release, so its local validator-set verdict says
+        nothing about whether the transfer will be released elsewhere; for
+        those nodes the honest answer is ``(None, reason)`` — unknown —
+        not a false "no validator set registered".
         """
         if not (getattr(settings, "escrow_enabled", False) or getattr(settings, "bridge_release_enabled", False)):
             return False, "release path disabled (escrow_enabled=false, bridge_release_enabled=false)"
+
+        if target_chain is not None and not self._chain_db_ready(target_chain):
+            return None, (
+                f"this node does not host the target chain store for {target_chain}; "
+                "release is finalized by nodes that do, so availability is not determinable locally"
+            )
 
         multisig_enabled = getattr(settings, "bridge_multisig_enabled", False)
         threshold = int(getattr(settings, "bridge_multisig_threshold", 3))
