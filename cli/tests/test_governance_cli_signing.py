@@ -9,6 +9,7 @@ the way the service does.
 
 from __future__ import annotations
 
+import contextlib
 import json
 from unittest.mock import MagicMock, patch
 
@@ -589,3 +590,91 @@ def test_voting_power_gets_service_path() -> None:
         result = CliRunner().invoke(governance, ["voting-power", "--address", ADDR])
     assert result.exit_code == 0, result.output
     assert captured["path"] == f"/v1/governance/voting-power/{ADDR}"
+
+
+@contextlib.contextmanager
+def _propose_patches(captured: dict, sign_calls: list | None = None):
+    """Shared patch stack for propose tests: fake service client + wallet +
+    chain RPC, capturing the posted body and the signed tx payload."""
+    sign_calls = sign_calls if sign_calls is not None else []
+
+    def _capture_sign(http_client, chain_id, private_key, signer_address, tx_type, payload):
+        sign_calls.append({"tx_type": tx_type, "payload": payload})
+        return {"signed": True}
+
+    with contextlib.ExitStack() as stack:
+        stack.enter_context(patch("aitbc_cli.commands.governance._get_client", return_value=_fake_client(captured)))
+        stack.enter_context(patch("aitbc_cli.commands.governance._wallet_signer", return_value=(ADDR, PK.to_hex())))
+        stack.enter_context(patch("aitbc_cli.commands.governance._governance_rpc", return_value=(MagicMock(), "c")))
+        stack.enter_context(patch("aitbc_cli.commands.governance._get_governance_account", return_value={"balance": 5}))
+        stack.enter_context(patch("aitbc_cli.commands.governance._sign_governance_tx", side_effect=_capture_sign))
+        stack.enter_context(patch("aitbc_cli.commands.governance.output"))
+        yield sign_calls
+
+
+def test_propose_records_and_seals_resolved_execution_payload() -> None:
+    """#4767: a non-parameter_change proposal must carry ``action`` in the
+    execution_payload — the chain defaults a missing action to
+    parameter_change, which the apply step then rejects for missing value.
+    The same resolved dict goes to the service record AND the signed tx."""
+    captured: dict = {}
+    sign_calls: list = []
+    with _propose_patches(captured, sign_calls):
+        result = CliRunner().invoke(
+            governance,
+            [
+                "propose",
+                "--title",
+                "t",
+                "--description",
+                "d",
+                "--proposer-id",
+                "x",
+                "--type",
+                "general",
+                "--params",
+                '{"note": "hi"}',
+            ],
+        )
+    assert result.exit_code == 0, result.output
+    expected = {"note": "hi", "action": "general"}
+    assert captured["json"]["execution_payload"] == expected
+    assert sign_calls[0]["payload"]["execution_payload"] == expected
+
+
+def test_propose_parameter_change_payload_passes_through() -> None:
+    """parameter_change keeps the caller's schema — no action is injected;
+    the chain reads a missing action as parameter_change anyway."""
+    captured: dict = {}
+    sign_calls: list = []
+    with _propose_patches(captured, sign_calls):
+        result = CliRunner().invoke(
+            governance,
+            [
+                "propose",
+                "--title",
+                "t",
+                "--description",
+                "d",
+                "--proposer-id",
+                "x",
+                "--params",
+                '{"parameter": "p", "value": "v"}',
+            ],
+        )
+    assert result.exit_code == 0, result.output
+    assert captured["json"]["execution_payload"] == {"parameter": "p", "value": "v"}
+    assert "action" not in sign_calls[0]["payload"]["execution_payload"]
+
+
+def test_propose_parameter_change_without_value_warns() -> None:
+    """A parameter_change payload with no ``value`` key seals fine but the
+    chain rejects the later EXECUTE — warn at propose time instead."""
+    captured: dict = {}
+    with _propose_patches(captured):
+        result = CliRunner().invoke(
+            governance,
+            ["propose", "--title", "t", "--description", "d", "--proposer-id", "x"],
+        )
+    assert result.exit_code == 0, result.output
+    assert "no 'value' key" in result.output

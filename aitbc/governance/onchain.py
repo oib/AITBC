@@ -84,6 +84,25 @@ def build_execute_tx(proposal_id: str, executor: str, chain_id: str | None = Non
     }
 
 
+def resolve_execution_payload(proposal_type: str, execution_payload: Any) -> dict[str, Any]:
+    """Return the ``execution_payload`` a PROPOSE seals and EXECUTE must echo (v13).
+
+    The chain reads ``action`` with a ``parameter_change`` default, so a
+    payload that carries no ``action`` is applied as a parameter change —
+    and rejected at apply for missing ``value`` when it is really just a
+    record (#4767). Non-``parameter_change`` proposals therefore get their
+    proposal type stamped as the action: the apply path treats unknown
+    actions as record-only executions (the on-chain proposal is marked
+    executed, nothing else is applied). An explicit ``action`` is always
+    preserved, and ``parameter_change`` payloads pass through untouched —
+    their ``parameter``/``value`` shape is the caller's contract.
+    """
+    payload = dict(execution_payload) if isinstance(execution_payload, dict) else {}
+    if proposal_type != "parameter_change" and "action" not in payload:
+        payload["action"] = proposal_type
+    return payload
+
+
 def build_parameter_change_params(schema: ParameterChangeSchema) -> dict[str, Any]:
     """Build the ``parameters`` dict for a parameter_change proposal.
 

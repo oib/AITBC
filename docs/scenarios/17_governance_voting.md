@@ -107,18 +107,21 @@ aitbc governance propose \
 
 To put the proposal on-chain, add `--wallet mywallet` (and `--password` if the wallet is encrypted). The CLI signs the `GOVERNANCE_PROPOSE` tx with that wallet and the service relays it — the returned record then carries a `tx_hash`, `block_height`, and `voting_ends_block`. `--proposer-address` is optional in that mode; it must match the wallet's address if given.
 
-> **Known limitation (bc-2 live sweep, 28 Oct):** neither the
-> client-signed `--wallet` payload nor the service's own proposer-key
-> builder emits `execution_payload`, which a `GOVERNANCE_PROPOSE` must
-> carry from state-transition v13 — on a v13-armed chain the node
-> refuses it at mempool admission (HTTP 400). The service treats the
-> relay as best-effort and only logs the failure, so the proposal is
-> still recorded but never seals (no `tx_hash`/`block_height`); a later
-> `execute` has nothing to execute — the apply check is
-> executor-allowlist + `execution_payload` match only, no timelock. The sweep sealed
-> `prop_76855f71` with a custom signer that sets `execution_payload`
-> (see [v1-v9 waivers](../decisions/v1-v9-live-exercise-waivers.md));
-> CLI support is a pending gap.
+> **`execution_payload` mechanics (v13+):** a `GOVERNANCE_PROPOSE` must
+> carry an `execution_payload` object or the node refuses it at mempool
+> admission (HTTP 400). `aitbc governance propose` sends it two ways: the
+> service record (`execution_payload` body field) and, with `--wallet`,
+> inside the signed tx — both carry the same resolved dict. The payload
+> defaults to `--params`; `--execution-payload` overrides it, and for any
+> non-`parameter_change` type the CLI stamps `"action": <type>` so the
+> chain does not read the missing action as a `parameter_change` (which
+> the apply step rejects for missing `"value"`). A `parameter_change`
+> EXECUTE needs the chain schema —
+> `{"action":"parameter_change","parameter":...,"value":...}` — pass it
+> via `--execution-payload`; the CLI warns at propose time when the
+> `value` key is absent. See
+> [v1-v9 waivers](../decisions/v1-v9-live-exercise-waivers.md) for the
+> original sweep note (`prop_76855f71`).
 
 **Expected output** (the returned `proposal_id` is used by all later steps):
 
@@ -317,6 +320,8 @@ aitbc governance execute --proposal-id prop-001 --wallet mywallet
 ```
 
 `execute` is also caller-signed — `--wallet` is required (bare invocations get `403 caller signature required`). The CLI signs a `GOVERNANCE_EXECUTE` tx and the service relays it on-chain; the executor address must be in the chain's governance-executor allowlist (consensus-enforced). `--executor-address` still works as before.
+
+The service waits for the chain to confirm the EXECUTE tx before reporting `executed` (up to `execute_confirm_timeout_seconds`, default 25s). A chain-rejected EXECUTE surfaces its reason as a 400 and leaves the proposal `succeeded` (retryable); an EXECUTE still pending at the timeout also reverts to `succeeded` with the tx hash recorded — the reconcile probe stamps `executed` if the tx seals later.
 
 > **Known limitation (bc-2 live sweep, 28 Oct):** `GOVERNANCE_EXECUTE` is authority-gated on bc-2 — no `governance_executors` key exists in any fleet store; proposals seal but cannot execute; custody resolves at the post-reset chain (the reset-harness custody gate).
 >

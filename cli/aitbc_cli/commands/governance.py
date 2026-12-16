@@ -350,6 +350,7 @@ def _proposal_request_body(
     proposer_id: str,
     proposer_address: str,
     proposal_value: dict,
+    execution_payload: dict,
     voting_days: int | None,
 ) -> dict:
     """Assemble the ``/v1/governance/proposals`` request body.
@@ -357,6 +358,8 @@ def _proposal_request_body(
     The wall-clock window is only sent as an explicit ``--voting-days``
     override; by default the service derives ``voting_ends`` from the same
     ``voting_period_blocks`` that bound the sealed block window (#770).
+    ``execution_payload`` is recorded on the proposal (#4767) — it is the
+    payload the v13 chain seals at PROPOSE and GOVERNANCE_EXECUTE must echo.
     """
     from datetime import UTC, datetime, timedelta
 
@@ -368,11 +371,31 @@ def _proposal_request_body(
         "proposer_id": proposer_id,
         "proposer_address": proposer_address,
         "proposal_value": proposal_value,
+        "execution_payload": execution_payload,
         "voting_starts": datetime.now(UTC).isoformat(),
     }
     if voting_days is not None:
         body["voting_ends"] = (datetime.now(UTC) + timedelta(days=voting_days)).isoformat()
     return body
+
+
+def _warn_parameter_change_missing_value(execution_payload_value: dict) -> None:
+    """Warn when a parameter_change payload lacks the chain-required ``value`` key.
+
+    The chain seals whatever the PROPOSE carries and rejects the later
+    GOVERNANCE_EXECUTE for a missing ``value`` — surface it at propose time
+    rather than at execute (#4767).
+    """
+    if (
+        execution_payload_value.get("action", "parameter_change") == "parameter_change"
+        and "value" not in execution_payload_value
+    ):
+        click.echo(
+            "warning: execution payload has no 'value' key — the chain will reject "
+            "GOVERNANCE_EXECUTE for this parameter_change proposal; pass "
+            '--execution-payload \'{"action":"parameter_change","parameter":...,"value":...}\'',
+            err=True,
+        )
 
 
 def _prepare_signed_proposal(
@@ -436,7 +459,9 @@ def _get_client(ctx: click.Context | None = None, url: str | None = None) -> AIT
     if not api_key:
         cfg = (ctx.obj.get("config") if ctx is not None and ctx.obj else None) or get_config()
         api_key = getattr(cfg, "api_key", None)
-    return AITBCHTTPClient(base_url=base_url, timeout=30, api_key=api_key or None)
+    # 60s headroom: execute now waits for the chain to confirm the EXECUTE tx
+    # (execute_confirm_timeout_seconds, default 25s) before answering (#4767).
+    return AITBCHTTPClient(base_url=base_url, timeout=60, api_key=api_key or None)
 
 
 _GOVERNANCE_ENV_FILE = Path("/etc/aitbc/aitbc-governance.env")
@@ -581,6 +606,14 @@ def propose(
             execution_payload_value = json.loads(execution_payload)
             if not isinstance(execution_payload_value, dict):
                 abort(ctx, "--execution-payload must be a JSON object")
+        # #4767: v13 seals this payload at PROPOSE and GOVERNANCE_EXECUTE must
+        # echo it verbatim. The chain reads a missing "action" as
+        # parameter_change, so a bare --params body would seal an apply step
+        # rejects for missing "value" — resolve the action default here so
+        # non-parameter_change proposals seal as record-only executions.
+        from aitbc.governance.onchain import resolve_execution_payload
+
+        execution_payload_value = resolve_execution_payload(proposal_type, execution_payload_value)
 
         client = _get_client(ctx)
         proposal_data = _proposal_request_body(
@@ -591,10 +624,12 @@ def propose(
             proposer_id=proposer_id,
             proposer_address=proposer_address,
             proposal_value=proposal_value,
+            execution_payload=execution_payload_value,
             voting_days=voting_days,
         )
         signer = _wallet_signer(ctx, wallet_name, password, password_file=password_file, password_stdin=password_stdin)
         if signer:
+            _warn_parameter_change_missing_value(execution_payload_value)
             signer_address, private_key = signer
             # v13 binds GOVERNANCE_EXECUTE to the sealed execution_payload — a
             # missing field 400s every propose. The params JSON is the execution

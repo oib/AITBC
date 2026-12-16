@@ -124,6 +124,16 @@ class Settings(ServiceSettings):
     # When empty, on-chain submission is skipped (local-only mode).
     proposer_private_key: str = Field(default="")
 
+    # #4767: after relaying GOVERNANCE_EXECUTE the service polls the tx
+    # until the chain confirms or rejects it instead of stamping EXECUTED
+    # on mempool admission alone. The wait must stay under the ~30 s client
+    # timeout the CLI/MCP callers use, so chains with longer block
+    # intervals simply defer: an unconfirmed EXECUTE reverts the proposal
+    # to SUCCEEDED (retryable) and the reconcile probe stamps EXECUTED when
+    # the tx seals. 0 disables the wait entirely (legacy admit-and-stamp).
+    execute_confirm_timeout_seconds: float = Field(default=25.0)
+    execute_confirm_poll_seconds: float = Field(default=1.0)
+
     # v0.10.1: Target service URLs for parameter automation (applying governance-approved
     # parameter changes to the target service's parameter API after execution).
     poolhub_url: str = Field(default="http://127.0.0.1:8210")

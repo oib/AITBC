@@ -43,6 +43,10 @@ class _Chain:
         self.submitted.append(kwargs)
         return {"transaction_hash": "0xexec", "block_height": 100}
 
+    async def get_transaction(self, tx_hash, chain_id=None):
+        # #4767: execute stamps EXECUTED only after the chain confirms the tx.
+        return {"tx_hash": tx_hash, "status": "confirmed", "block_height": 100}
+
     async def get_block_height(self, chain_id=None):
         return 10**9
 

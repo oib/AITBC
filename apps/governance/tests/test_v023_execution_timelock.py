@@ -46,6 +46,11 @@ class StubBlockchain:
         self.calls: list[str] = []
         self.submit_calls: list[dict] = []
 
+    async def get_transaction(self, tx_hash: str, chain_id: str | None = None) -> dict | None:
+        # #4767: execute stamps EXECUTED only after the chain confirms the
+        # EXECUTE tx. No block_height — the submit response's height stands.
+        return {"tx_hash": tx_hash, "status": "confirmed", "block_height": None}
+
     async def get_block_height(self, chain_id: str) -> int:
         self.calls.append(chain_id)
         if self._error is not None:
