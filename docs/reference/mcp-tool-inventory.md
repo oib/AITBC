@@ -2,12 +2,12 @@
 
 # MCP tool inventory
 
-**822 tools** across 142 modules.
+**823 tools** across 142 modules.
 
 | Kind | Tools |
 |---|---|
 | cli | 136 |
-| generated | 562 |
+| generated | 563 |
 | other | 8 |
 | rpc | 116 |
 
@@ -31,7 +31,7 @@
 | mcp-server/aitbc_mcp_cli_tools_generated_bootstrap.py | 1 |
 | mcp-server/aitbc_mcp_cli_tools_generated_bounty.py | 6 |
 | mcp-server/aitbc_mcp_cli_tools_generated_brand.py | 2 |
-| mcp-server/aitbc_mcp_cli_tools_generated_bridge.py | 18 |
+| mcp-server/aitbc_mcp_cli_tools_generated_bridge.py | 19 |
 | mcp-server/aitbc_mcp_cli_tools_generated_cluster.py | 3 |
 | mcp-server/aitbc_mcp_cli_tools_generated_coin_requests.py | 8 |
 | mcp-server/aitbc_mcp_cli_tools_generated_compliance.py | 3 |
@@ -399,6 +399,7 @@
 | `aitbc_bridge_stop` | mcp-server/aitbc_mcp_cli_tools_generated_bridge.py | generated | `aitbc bridge stop` |
 | `aitbc_bridge_store_header` | mcp-server/aitbc_mcp_cli_tools_generated_bridge.py | generated | `aitbc bridge store-header` |
 | `aitbc_bridge_unlock` | mcp-server/aitbc_mcp_cli_tools_generated_bridge.py | generated | `aitbc bridge unlock` |
+| `aitbc_bridge_validators` | mcp-server/aitbc_mcp_cli_tools_generated_bridge.py | generated | `aitbc bridge validators` |
 | `aitbc_cluster_balance` | mcp-server/aitbc_mcp_cli_tools_generated_cluster.py | generated | `aitbc cluster balance` |
 | `aitbc_cluster_status` | mcp-server/aitbc_mcp_cli_tools_generated_cluster.py | generated | `aitbc cluster status` |
 | `aitbc_cluster_sync` | mcp-server/aitbc_mcp_cli_tools_generated_cluster.py | generated | `aitbc cluster sync` |

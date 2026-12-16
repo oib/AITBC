@@ -113,13 +113,13 @@ aitbc bridge health           --rpc-url "$PRODUCER_RPC"
 aitbc bridge security-status  --rpc-url "$PRODUCER_RPC"
 aitbc bridge oracle-status    --rpc-url "$PRODUCER_RPC"
 aitbc bridge pending --chain-id bc-2 --rpc-url "$PRODUCER_RPC"
-curl -s "$PRODUCER_RPC/bridge/validators/bc-2-island-1" | python3 -m json.tool
+aitbc bridge validators --chain-id bc-2-island-1 --rpc-url "$PRODUCER_RPC"
 #   ^ the validators endpoint validates chain_id against SUPPORTED_CHAINS —
 #     on a host that does not host the island it 400s ("not in
 #     supported_chains"); probe an island producer (hub1 / node1) instead.
 # cross-wise check (on an island unit): must show bc-2's REAL 4 validators,
 # not a backfilled local set
-curl -s "http://<island-rpc>/rpc/bridge/validators/bc-2" | python3 -m json.tool
+aitbc bridge validators --chain-id bc-2 --rpc-url "http://<island-rpc>/rpc"
 ```
 
 **Expected:** `BRIDGE_LOCKS_PAUSED=false`; `release_enabled: true`;

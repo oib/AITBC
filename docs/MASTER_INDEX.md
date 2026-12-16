@@ -58,7 +58,7 @@ docs/
 ## Directory stats
 
 - **Top-level directories**: 36
-- **Markdown files under docs/**: 1501
+- **Markdown files under docs/**: 1502
 
 | Directory | Files | Description |
 |---|---|---|
@@ -73,7 +73,7 @@ docs/
 | [audit](audit/) | 1 | Documentation audit and refresh status |
 | [blockchain](blockchain/) | 16 | Blockchain node, consensus, networking |
 | [ci-cd](ci-cd/) | 1 | CI/CD pipeline and operations |
-| [cli](cli/) | 614 | Command-line interface reference |
+| [cli](cli/) | 615 | Command-line interface reference |
 | [contracts](contracts/) | 14 | Smart contract and ZK verification docs |
 | [database](database/) | 1 | Database schema, RLS, and migration docs |
 | [decisions](decisions/) | 3 | Decision log — dated choices with recorded reasons |
@@ -436,6 +436,7 @@ Inbound markdown links per document (top referrers).
 | [cli/commands/bridge-stop.md](cli/commands/bridge-stop.md) | [cli/commands/README.md](cli/commands/README.md) |
 | [cli/commands/bridge-store-header.md](cli/commands/bridge-store-header.md) | [cli/commands/README.md](cli/commands/README.md) |
 | [cli/commands/bridge-unlock.md](cli/commands/bridge-unlock.md) | [cli/commands/README.md](cli/commands/README.md) |
+| [cli/commands/bridge-validators.md](cli/commands/bridge-validators.md) | [cli/commands/README.md](cli/commands/README.md) |
 | [cli/commands/cluster-balance.md](cli/commands/cluster-balance.md) | [cli/commands/README.md](cli/commands/README.md) |
 | [cli/commands/cluster-status.md](cli/commands/cluster-status.md) | [cli/commands/README.md](cli/commands/README.md) |
 | [cli/commands/cluster-sync.md](cli/commands/cluster-sync.md) | [cli/commands/README.md](cli/commands/README.md) |
@@ -994,7 +995,7 @@ Inbound markdown links per document (top referrers).
 | [features/10-security.md](features/10-security.md) | [FEATURES.md](FEATURES.md), [cli/commands/config-check-keys.md](cli/commands/config-check-keys.md), [cli/commands/config-check.md](cli/commands/config-check.md), +21 more |
 | [features/11-cli.md](features/11-cli.md) | [FEATURES.md](FEATURES.md), [reference/feature-scenario-record-mesh.md](reference/feature-scenario-record-mesh.md) |
 | [features/12-infrastructure.md](features/12-infrastructure.md) | [FEATURES.md](FEATURES.md), [cli/commands/start.md](cli/commands/start.md), [cli/commands/system-architect.md](cli/commands/system-architect.md), +17 more |
-| [features/2-bridge-cross-chain.md](features/2-bridge-cross-chain.md) | [FEATURES.md](FEATURES.md), [agent/guides/open-island-joining-guide.md](agent/guides/open-island-joining-guide.md), [cli/commands/bridge-attest.md](cli/commands/bridge-attest.md), +36 more |
+| [features/2-bridge-cross-chain.md](features/2-bridge-cross-chain.md) | [FEATURES.md](FEATURES.md), [agent/guides/open-island-joining-guide.md](agent/guides/open-island-joining-guide.md), [cli/commands/bridge-attest.md](cli/commands/bridge-attest.md), +37 more |
 | [features/3-market.md](features/3-market.md) | [FEATURES.md](FEATURES.md), [cli/commands/ai-submit.md](cli/commands/ai-submit.md), [cli/commands/market-admin-miners.md](cli/commands/market-admin-miners.md), +47 more |
 | [features/4-governance.md](features/4-governance.md) | [FEATURES.md](FEATURES.md), [cli/commands/economics-distributed.md](cli/commands/economics-distributed.md), [cli/commands/economics-market.md](cli/commands/economics-market.md), +28 more |
 | [features/5-mining-pool-hub.md](features/5-mining-pool-hub.md) | [FEATURES.md](FEATURES.md), [cli/commands/mining-list.md](cli/commands/mining-list.md), [cli/commands/mining-start.md](cli/commands/mining-start.md), +5 more |
@@ -1011,8 +1012,8 @@ Inbound markdown links per document (top referrers).
 | [features/authorize-arbitrator.md](features/authorize-arbitrator.md) | [cli/commands/dispute-active.md](cli/commands/dispute-active.md), [cli/commands/dispute-arbitrator-authorize.md](cli/commands/dispute-arbitrator-authorize.md), [cli/commands/dispute-arbitrator-list.md](cli/commands/dispute-arbitrator-list.md), +32 more |
 | [features/auto-import.md](features/auto-import.md) | [cli/commands/config-check-keys.md](cli/commands/config-check-keys.md), [cli/commands/config-check.md](cli/commands/config-check.md), [cli/commands/config-edit.md](cli/commands/config-edit.md), +18 more |
 | [features/blockchain-registration.md](features/blockchain-registration.md) | [cli/commands/node-add.md](cli/commands/node-add.md), [cli/commands/node-bridge-approve.md](cli/commands/node-bridge-approve.md), [cli/commands/node-bridge-list-bridges.md](cli/commands/node-bridge-list-bridges.md), +24 more |
-| [features/bridge-monitoring.md](features/bridge-monitoring.md) | [cli/commands/bridge-attest.md](cli/commands/bridge-attest.md), [cli/commands/bridge-balance.md](cli/commands/bridge-balance.md), [cli/commands/bridge-confirm.md](cli/commands/bridge-confirm.md), +26 more |
-| [features/bridge-router.md](features/bridge-router.md) | [cli/commands/bridge-attest.md](cli/commands/bridge-attest.md), [cli/commands/bridge-balance.md](cli/commands/bridge-balance.md), [cli/commands/bridge-confirm.md](cli/commands/bridge-confirm.md), +35 more |
+| [features/bridge-monitoring.md](features/bridge-monitoring.md) | [cli/commands/bridge-attest.md](cli/commands/bridge-attest.md), [cli/commands/bridge-balance.md](cli/commands/bridge-balance.md), [cli/commands/bridge-confirm.md](cli/commands/bridge-confirm.md), +27 more |
+| [features/bridge-router.md](features/bridge-router.md) | [cli/commands/bridge-attest.md](cli/commands/bridge-attest.md), [cli/commands/bridge-balance.md](cli/commands/bridge-balance.md), [cli/commands/bridge-confirm.md](cli/commands/bridge-confirm.md), +36 more |
 | [features/call-contract.md](features/call-contract.md) | [cli/commands/contract-call.md](cli/commands/contract-call.md), [cli/commands/contract-deploy.md](cli/commands/contract-deploy.md), [cli/commands/contract-list.md](cli/commands/contract-list.md), +8 more |
 | [features/compute-result-cache.md](features/compute-result-cache.md) | [cli/commands/ai-accept.md](cli/commands/ai-accept.md), [cli/commands/ai-cancel.md](cli/commands/ai-cancel.md), [cli/commands/ai-distribution-stats.md](cli/commands/ai-distribution-stats.md), +15 more |
 | [features/coordinator-heartbeat.md](features/coordinator-heartbeat.md) | [cli/commands/agent-comm-collaborate.md](cli/commands/agent-comm-collaborate.md), [cli/commands/agent-comm-discover.md](cli/commands/agent-comm-discover.md), [cli/commands/agent-comm-list.md](cli/commands/agent-comm-list.md), +10 more |
@@ -1197,7 +1198,7 @@ Inbound markdown links per document (top referrers).
 | [reference/backend.md](reference/backend.md) | [README.md](README.md), [reference/README.md](reference/README.md) |
 | [reference/cli-rpc-route-map.md](reference/cli-rpc-route-map.md) | [reference/README.md](reference/README.md) |
 | [reference/faq.md](reference/faq.md) | [blockchain/governance/openclaw-dao-governance.md](blockchain/governance/openclaw-dao-governance.md), [reference/README.md](reference/README.md) |
-| [reference/feature-scenario-record-mesh.md](reference/feature-scenario-record-mesh.md) | [cli/commands/README.md](cli/commands/README.md), [cli/commands/agent-capabilities.md](cli/commands/agent-capabilities.md), [cli/commands/agent-comm-collaborate.md](cli/commands/agent-comm-collaborate.md), +506 more |
+| [reference/feature-scenario-record-mesh.md](reference/feature-scenario-record-mesh.md) | [cli/commands/README.md](cli/commands/README.md), [cli/commands/agent-capabilities.md](cli/commands/agent-capabilities.md), [cli/commands/agent-comm-collaborate.md](cli/commands/agent-comm-collaborate.md), +507 more |
 | [reference/mcp-tool-inventory.md](reference/mcp-tool-inventory.md) | [reference/README.md](reference/README.md) |
 | [reference/packages.md](reference/packages.md) | [README.md](README.md), [reference/README.md](reference/README.md) |
 | [reference/record-types.md](reference/record-types.md) | [README.md](README.md), [reference/README.md](reference/README.md) |
@@ -1508,7 +1509,7 @@ Inbound markdown links per document (top referrers).
 | [scenarios/17_governance_voting.md](scenarios/17_governance_voting.md) | [cli/commands/agent-staking-add.md](cli/commands/agent-staking-add.md), [cli/commands/agent-staking-claim.md](cli/commands/agent-staking-claim.md), [cli/commands/agent-staking-complete.md](cli/commands/agent-staking-complete.md), +31 more |
 | [scenarios/18_analytics_collection.md](scenarios/18_analytics_collection.md) | [scenarios/17_governance_voting.md](scenarios/17_governance_voting.md), [scenarios/19_security_setup.md](scenarios/19_security_setup.md), [scenarios/README.md](scenarios/README.md) |
 | [scenarios/19_security_setup.md](scenarios/19_security_setup.md) | [scenarios/18_analytics_collection.md](scenarios/18_analytics_collection.md), [scenarios/20_cross_chain_transfer.md](scenarios/20_cross_chain_transfer.md), [scenarios/README.md](scenarios/README.md) |
-| [scenarios/20_cross_chain_transfer.md](scenarios/20_cross_chain_transfer.md) | [cli/commands/bridge-attest.md](cli/commands/bridge-attest.md), [cli/commands/bridge-balance.md](cli/commands/bridge-balance.md), [cli/commands/bridge-confirm.md](cli/commands/bridge-confirm.md), +29 more |
+| [scenarios/20_cross_chain_transfer.md](scenarios/20_cross_chain_transfer.md) | [cli/commands/bridge-attest.md](cli/commands/bridge-attest.md), [cli/commands/bridge-balance.md](cli/commands/bridge-balance.md), [cli/commands/bridge-confirm.md](cli/commands/bridge-confirm.md), +30 more |
 | [scenarios/21_service_startup_connectivity.md](scenarios/21_service_startup_connectivity.md) | [scenarios/22_bridge_rpc_validation.md](scenarios/22_bridge_rpc_validation.md), [scenarios/README.md](scenarios/README.md) |
 | [scenarios/22_bridge_rpc_validation.md](scenarios/22_bridge_rpc_validation.md) | [scenarios/21_service_startup_connectivity.md](scenarios/21_service_startup_connectivity.md), [scenarios/23_mempool_eviction_order.md](scenarios/23_mempool_eviction_order.md), [scenarios/76_bridge_options.md](scenarios/76_bridge_options.md), +1 more |
 | [scenarios/23_mempool_eviction_order.md](scenarios/23_mempool_eviction_order.md) | [scenarios/22_bridge_rpc_validation.md](scenarios/22_bridge_rpc_validation.md), [scenarios/24_task_error_logging.md](scenarios/24_task_error_logging.md), [scenarios/README.md](scenarios/README.md) |
@@ -1539,7 +1540,7 @@ Inbound markdown links per document (top referrers).
 | [scenarios/56_energy_pricing.md](scenarios/56_energy_pricing.md) | [scenarios/55_dispute_lifecycle.md](scenarios/55_dispute_lifecycle.md), [scenarios/57_coin_requests.md](scenarios/57_coin_requests.md), [scenarios/README.md](scenarios/README.md) |
 | [scenarios/57_coin_requests.md](scenarios/57_coin_requests.md) | [scenarios/56_energy_pricing.md](scenarios/56_energy_pricing.md), [scenarios/58_economics_dao.md](scenarios/58_economics_dao.md), [scenarios/README.md](scenarios/README.md) |
 | [scenarios/58_economics_dao.md](scenarios/58_economics_dao.md) | [scenarios/57_coin_requests.md](scenarios/57_coin_requests.md), [scenarios/README.md](scenarios/README.md) |
-| [scenarios/59_sepolia_buy_sell_ait.md](scenarios/59_sepolia_buy_sell_ait.md) | [cli/commands/bridge-attest.md](cli/commands/bridge-attest.md), [cli/commands/bridge-balance.md](cli/commands/bridge-balance.md), [cli/commands/bridge-confirm.md](cli/commands/bridge-confirm.md), +29 more |
+| [scenarios/59_sepolia_buy_sell_ait.md](scenarios/59_sepolia_buy_sell_ait.md) | [cli/commands/bridge-attest.md](cli/commands/bridge-attest.md), [cli/commands/bridge-balance.md](cli/commands/bridge-balance.md), [cli/commands/bridge-confirm.md](cli/commands/bridge-confirm.md), +30 more |
 | [scenarios/60_edge_compute_islands.md](scenarios/60_edge_compute_islands.md) | [scenarios/61_node_mesh_management.md](scenarios/61_node_mesh_management.md), [scenarios/README.md](scenarios/README.md) |
 | [scenarios/61_node_mesh_management.md](scenarios/61_node_mesh_management.md) | [scenarios/60_edge_compute_islands.md](scenarios/60_edge_compute_islands.md), [scenarios/62_interchain_trade.md](scenarios/62_interchain_trade.md), [scenarios/README.md](scenarios/README.md) |
 | [scenarios/62_interchain_trade.md](scenarios/62_interchain_trade.md) | [scenarios/61_node_mesh_management.md](scenarios/61_node_mesh_management.md), [scenarios/63_cli_configuration.md](scenarios/63_cli_configuration.md), [scenarios/README.md](scenarios/README.md) |
@@ -1555,7 +1556,7 @@ Inbound markdown links per document (top referrers).
 | [scenarios/72_developer_registry.md](scenarios/72_developer_registry.md) | [scenarios/71_reinvest_policy.md](scenarios/71_reinvest_policy.md), [scenarios/73_contract_deploy_call.md](scenarios/73_contract_deploy_call.md), [scenarios/README.md](scenarios/README.md) |
 | [scenarios/73_contract_deploy_call.md](scenarios/73_contract_deploy_call.md) | [scenarios/72_developer_registry.md](scenarios/72_developer_registry.md), [scenarios/README.md](scenarios/README.md) |
 | [scenarios/75_market_escrow_jobs_options.md](scenarios/75_market_escrow_jobs_options.md) | [cli/commands/ai-submit.md](cli/commands/ai-submit.md), [cli/commands/market-admin-miners.md](cli/commands/market-admin-miners.md), [cli/commands/market-admin-prune-orphan-payments.md](cli/commands/market-admin-prune-orphan-payments.md), +50 more |
-| [scenarios/76_bridge_options.md](scenarios/76_bridge_options.md) | [cli/commands/bridge-attest.md](cli/commands/bridge-attest.md), [cli/commands/bridge-balance.md](cli/commands/bridge-balance.md), [cli/commands/bridge-confirm.md](cli/commands/bridge-confirm.md), +28 more |
+| [scenarios/76_bridge_options.md](scenarios/76_bridge_options.md) | [cli/commands/bridge-attest.md](cli/commands/bridge-attest.md), [cli/commands/bridge-balance.md](cli/commands/bridge-balance.md), [cli/commands/bridge-confirm.md](cli/commands/bridge-confirm.md), +29 more |
 | [scenarios/77_trade_options.md](scenarios/77_trade_options.md) | [scenarios/README.md](scenarios/README.md) |
 | [scenarios/78_market_options.md](scenarios/78_market_options.md) | [scenarios/README.md](scenarios/README.md) |
 | [scenarios/79_exchange_options.md](scenarios/79_exchange_options.md) | [scenarios/README.md](scenarios/README.md) |
@@ -1567,7 +1568,7 @@ Inbound markdown links per document (top referrers).
 | [scenarios/85_secret_forms.md](scenarios/85_secret_forms.md) | [scenarios/README.md](scenarios/README.md) |
 | [scenarios/86_bounty_lifecycle.md](scenarios/86_bounty_lifecycle.md) | [cli/commands/bounty-deploy.md](cli/commands/bounty-deploy.md), [cli/commands/bounty-dispute.md](cli/commands/bounty-dispute.md), [cli/commands/bounty-expire.md](cli/commands/bounty-expire.md), +8 more |
 | [scenarios/87_agent_staking.md](scenarios/87_agent_staking.md) | [cli/commands/agent-staking-add.md](cli/commands/agent-staking-add.md), [cli/commands/agent-staking-claim.md](cli/commands/agent-staking-claim.md), [cli/commands/agent-staking-complete.md](cli/commands/agent-staking-complete.md), +12 more |
-| [scenarios/88_bridge_island_lock_release.md](scenarios/88_bridge_island_lock_release.md) | [cli/commands/bridge-attest.md](cli/commands/bridge-attest.md), [cli/commands/bridge-balance.md](cli/commands/bridge-balance.md), [cli/commands/bridge-confirm.md](cli/commands/bridge-confirm.md), +27 more |
+| [scenarios/88_bridge_island_lock_release.md](scenarios/88_bridge_island_lock_release.md) | [cli/commands/bridge-attest.md](cli/commands/bridge-attest.md), [cli/commands/bridge-balance.md](cli/commands/bridge-balance.md), [cli/commands/bridge-confirm.md](cli/commands/bridge-confirm.md), +28 more |
 | [scenarios/89_coordinator_inflight_cap.md](scenarios/89_coordinator_inflight_cap.md) | [scenarios/07_ai_job_submission.md](scenarios/07_ai_job_submission.md), [scenarios/25_job_payment_failure.md](scenarios/25_job_payment_failure.md), [scenarios/README.md](scenarios/README.md) |
 | [scenarios/90_market_escrow_alias_binding.md](scenarios/90_market_escrow_alias_binding.md) | [scenarios/README.md](scenarios/README.md) |
 | [scenarios/91_mesh_resilience.md](scenarios/91_mesh_resilience.md) | [scenarios/README.md](scenarios/README.md) |

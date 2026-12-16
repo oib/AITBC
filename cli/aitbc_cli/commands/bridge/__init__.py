@@ -40,5 +40,5 @@ from ._helpers import (
 )
 from ._ledger import deposits
 from ._proofs import attest, get_proof, ingest_header, sign_proof, store_header
-from ._service import health, oracle_status, register_validator, security_status, start, stop
+from ._service import health, oracle_status, register_validator, security_status, start, stop, validators
 from ._transfers import balance, confirm, lock, pending, status, unlock

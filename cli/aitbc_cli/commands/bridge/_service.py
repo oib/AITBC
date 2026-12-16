@@ -121,6 +121,35 @@ def security_status(ctx, rpc_url):
 
 
 @bridge.command(
+    name="validators",
+    epilog="""Examples:
+
+  aitbc bridge validators --chain-id ait-mainnet
+
+  aitbc bridge validators --chain-id ait-mainnet --epoch 3
+
+  aitbc --output json bridge validators --chain-id ait-mainnet""",
+)
+@click.option("--chain-id", required=True, help="Chain ID whose registered validator set to list")
+@click.option("--epoch", default=None, type=int, help="Validator-set epoch (default: current)")
+@click.option("--rpc-url", default="http://localhost:8202/rpc", help="Blockchain RPC URL")
+@click.pass_context
+def validators(ctx, chain_id, epoch, rpc_url):
+    """List the bridge validator set registered for a chain."""
+
+    async def _validators():
+        client = _get_bridge_client(rpc_url)
+        async with client:
+            return await client.get_validator_set(chain_id, epoch)
+
+    try:
+        result = asyncio.run(_validators())
+        output(result, ctx.obj.get("output_format", "table"), title=f"Bridge Validators — {chain_id}")
+    except _OPS_ERRORS as e:
+        _abort_ops(ctx, "Failed to get bridge validator set", e)
+
+
+@bridge.command(
     name="register-validator",
     epilog="""Examples:
 
