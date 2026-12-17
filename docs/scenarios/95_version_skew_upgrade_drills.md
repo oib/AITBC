@@ -246,7 +246,7 @@ for i in 1 2 3; do
 done
 # alerts
 sudo -n incus exec aitbc-drill2-hub -- curl -s \
-  http://127.0.0.1:8100/explorer-api/api/alerts | python3 -m json.tool | head -80
+  http://127.0.0.1:8100/api/alerts | python3 -m json.tool | head -80
 # n3 journal for rejections
 sudo -n incus exec aitbc-drill2-n3 -- journalctl -u aitbc-blockchain-node \
   --since "15 min ago" --no-pager | grep -iE 'reject|invalid|version|signature' | tail -20

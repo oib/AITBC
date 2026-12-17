@@ -155,7 +155,7 @@ empty and production only started later, note the gap.
 ### Step 4: Fresh-chain alert baseline
 
 ```bash
-sudo -n incus exec $HUB -- curl -s http://127.0.0.1:8100/explorer-api/api/alerts | python3 -m json.tool | head -60
+sudo -n incus exec $HUB -- curl -s http://127.0.0.1:8100/api/alerts | python3 -m json.tool | head -60
 ```
 
 **Expected**: `prometheus_ok:true`; pending alerts limited to known

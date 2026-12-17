@@ -148,7 +148,7 @@ record spend in the run log, not the fleet spend-table.
 
 ```bash
 sudo -n incus exec $HUB -- curl -s \
-  http://127.0.0.1:8100/explorer-api/api/alerts | python3 -m json.tool
+  http://127.0.0.1:8100/api/alerts | python3 -m json.tool
 ```
 
 **Expected parity**: `prometheus_ok:true` and identical envelope shape

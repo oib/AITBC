@@ -216,7 +216,7 @@ advances on `aitbc-test-1`. The one-mesh rule is restored.
 sudo -n incus exec aitbc-test-hub -- \
   curl -s http://127.0.0.1:8202/rpc/head              # height advancing
 sudo -n incus exec aitbc-test-hub -- \
-  curl -s http://127.0.0.1:8100/explorer-api/api/alerts | python3 -m json.tool
+  curl -s http://127.0.0.1:8100/api/alerts | python3 -m json.tool
 ```
 
 ---
