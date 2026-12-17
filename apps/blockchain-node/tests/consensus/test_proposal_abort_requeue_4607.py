@@ -238,6 +238,36 @@ async def test_successful_proposal_does_not_requeue(monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_successful_proposal_requeues_nonce_deferred(monkeypatch):
+    """#4810: a tx withheld from ``rejected`` as nonce-ahead is
+    drained-but-unsealed — once the block is durable it must return to the
+    pool so the next proposal can seal it when the gap fills."""
+    mempool = _FakeMempool()
+    proposer = _proposer(monkeypatch, mempool)
+
+    sealed_tx = _tx("0x" + "dd" * 32, nonce=1)
+    deferred_tx = _tx("0x" + "ee" * 32, nonce=2)
+    pending = [sealed_tx, deferred_tx]
+
+    monkeypatch.setattr(proposer, "_collect_proposal_txs", _collect_returning(pending, {t.tx_hash for t in pending}))
+    # Post-filter state: the nonce-ahead tx is in neither processed nor
+    # rejected — exactly what _process_proposal_txs leaves behind for it.
+    monkeypatch.setattr(proposer, "_process_proposal_txs", lambda *_a, **_k: ([sealed_tx], set(), True))
+    monkeypatch.setattr(proposer, "_reject_if_all_invalid", lambda *_: False)
+    monkeypatch.setattr(proposer, "_assemble_proposal_block", lambda *_: (proposer._test_block, b"hash"))
+
+    async def _gates_ok(*_a, **_k):
+        return "ok"
+
+    monkeypatch.setattr(proposer, "_run_gates_released", _gates_ok)
+
+    result = await proposer._propose_block()
+
+    assert result is True
+    assert mempool.added == [deferred_tx.tx_hash]
+
+
+@pytest.mark.asyncio
 async def test_failed_requeue_parks_tx_in_outbox(monkeypatch):
     """#4659 storage-failure injection: when ``mempool.add`` raises on the
     requeue path, the tx must be recorded for durable recovery — the audit's

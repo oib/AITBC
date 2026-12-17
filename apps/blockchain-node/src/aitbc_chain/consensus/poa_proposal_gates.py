@@ -43,10 +43,48 @@ from sqlalchemy import text
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import defer
 from sqlmodel import Session, select
+import re
 import time
 
 if TYPE_CHECKING:
     from ..mempool import DatabaseMempool, InMemoryMempool
+
+
+_NONCE_AHEAD_RE = re.compile(r"^Invalid nonce for .+: expected (\d+), got (\d+)")
+
+
+def _drop_deferrable_nonce_rejections(rejected: list[tuple[Any, str]] | None) -> None:
+    """Pull nonce-ahead refusals out of ``rejected`` in place (#4810).
+
+    A drained tx refused only because its nonce sits ABOVE the sender's
+    live account nonce is premature, not invalid — the gap can still fill:
+    an unsigned protocol write (``queue_protocol_transfer`` stamps the
+    admission-time account nonce but apply rewrites it to the live value)
+    drains behind the sender's signed run and consumes the missing nonce,
+    or the predecessor simply has not arrived yet. Persisting ``rejected``
+    for it is terminal — the tx is evicted and the submitter sees a failure
+    for a tx that was only early (repro: ``wallet stake`` then ``wallet
+    send`` — the send's nonce 1 was refused ``expected 0`` while the
+    STAKE_LOCK that would have taken nonce 0 sealed right behind it).
+
+    Withholding the refusal leaves the tx in the drained-but-unsealed set
+    the caller requeues once the block is durable — the pooled-gapped-nonce
+    semantics signed-tx drain already gives same-sender gaps. Nonce-BELOW
+    refusals stay terminal (the nonce already moved past; it can never
+    seal) and so does every other reason. Runs inside
+    ``_process_proposal_txs`` so the post-gates re-apply compares filtered
+    lists on both sides and stays byte-identical.
+    """
+    if not rejected:
+        return
+    kept: list[tuple[Any, str]] = []
+    for tx, reason in rejected:
+        match = _NONCE_AHEAD_RE.match(reason)
+        if match and int(match.group(2)) > int(match.group(1)):
+            metrics_registry.increment("mempool_nonce_deferral_total")
+            continue
+        kept.append((tx, reason))
+    rejected[:] = kept
 
 
 class _ProposalGatesMixin(_PoaBaseMixin):
@@ -819,6 +857,28 @@ class _ProposalGatesMixin(_PoaBaseMixin):
                 self._logger.warning("[PROPOSE] Failed to commit rejected-tx records: %s", exc)
 
     def _process_proposal_txs(
+        self,
+        session: Session,
+        pending_txs: list[Any],
+        account_map: dict[str, Account],
+        existing_tx_map: dict[str, int],
+        next_height: int,
+        timestamp: datetime,
+        rejected: list[tuple[Any, str]] | None = None,
+    ) -> tuple[list[Any], set[str], bool]:
+        """Apply the drained transactions, then reclassify nonce-ahead refusals.
+
+        ``_drop_deferrable_nonce_rejections`` runs on every exit — including
+        the post-gates re-apply in ``_gate_reapply_matches``, which must see
+        the same filtered ``rejected`` list to stay byte-identical (#4810).
+        """
+        result = self._process_proposal_txs_apply(
+            session, pending_txs, account_map, existing_tx_map, next_height, timestamp, rejected
+        )
+        _drop_deferrable_nonce_rejections(rejected)
+        return result
+
+    def _process_proposal_txs_apply(
         self,
         session: Session,
         pending_txs: list[Any],

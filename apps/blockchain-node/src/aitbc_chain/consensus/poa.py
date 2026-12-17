@@ -382,6 +382,8 @@ def _requeue_unsealed_txs(
     rejected_txs: Iterable[tuple[Any, str]],
     mempool_hashes: set[str],
     logger: Any,
+    *,
+    when: str = "proposal abort",
 ) -> int:
     """Return drained-but-unsealed mempool txs to the pool after an abort.
 
@@ -395,12 +397,29 @@ def _requeue_unsealed_txs(
     unsigned duplicate that fails the v9 bridge-lock gate. ``mempool.add``
     re-runs admission (sealed check, nonce slot, conflicts), so a tx that
     sealed or was outbid while drained is refused rather than duplicated.
+
+    ``when`` labels the log line — the same helper also returns
+    nonce-deferred txs after a successful seal (#4810).
     """
     rejected_hashes = {tx.tx_hash for tx, _ in rejected_txs}
+    candidates = [tx for tx in pending_txs if getattr(tx, "tx_hash", None) and tx.tx_hash not in rejected_hashes]
+    return _requeue_tx_list(mempool, chain_id, candidates, mempool_hashes, logger, when=when)
+
+
+def _requeue_tx_list(
+    mempool: Any,
+    chain_id: str,
+    txs: Iterable[Any],
+    mempool_hashes: set[str],
+    logger: Any,
+    *,
+    when: str,
+) -> int:
+    """Re-add an explicit drained-tx list to the pool (#4607/#4810)."""
     requeued = 0
-    for tx in pending_txs:
+    for tx in txs:
         tx_hash = getattr(tx, "tx_hash", None)
-        if not tx_hash or tx_hash not in mempool_hashes or tx_hash in rejected_hashes:
+        if not tx_hash or tx_hash not in mempool_hashes:
             continue
         content = getattr(tx, "content", None)
         if not isinstance(content, dict):
@@ -427,8 +446,33 @@ def _requeue_unsealed_txs(
                         record_exc,
                     )
     if requeued:
-        logger.info("[PROPOSE] requeued %s unsealed txs on %s after proposal abort", requeued, chain_id)
+        logger.info("[PROPOSE] requeued %s unsealed txs on %s after %s", requeued, chain_id, when)
     return requeued
+
+
+def _requeue_unsealed_after_seal(
+    mempool: Any,
+    chain_id: str,
+    pending_txs: Iterable[Any],
+    processed_txs: Iterable[Any],
+    rejected_txs: Iterable[tuple[Any, str]],
+    mempool_hashes: set[str],
+    logger: Any,
+) -> None:
+    """Return drained-but-unsealed txs to the pool once the block is durable (#4810).
+
+    ``_process_proposal_txs`` withholds nonce-AHEAD refusals from
+    ``rejected_txs`` — those txs are premature, not invalid, and must not
+    die with the drain. Everything else unsealed (rejections aside) is
+    already filtered inside ``_requeue_unsealed_txs``.
+    """
+    pending = list(pending_txs)
+    processed = list(processed_txs)
+    if len(pending) <= len(processed):
+        return
+    sealed_hashes = {tx.tx_hash for tx in processed}
+    unsealed = [tx for tx in pending if tx.tx_hash not in sealed_hashes]
+    _requeue_unsealed_txs(mempool, chain_id, unsealed, rejected_txs, mempool_hashes, logger, when="block seal")
 
 
 def _active_consensus_domain(height: int | None, domain: str) -> str | None:
@@ -1054,6 +1098,19 @@ class _PoaBaseMixin:
                 # #2166: a duplicate of a block the import path already sealed is
                 # not re-broadcast; its txs are sealed all the same.
                 result = True if already_sealed else await self._broadcast_block(block, processed_txs)
+                # #4810: nonce-ahead txs were withheld from ``rejected_txs``
+                # by ``_process_proposal_txs`` — they are drained-but-unsealed,
+                # so return them to the pool now that the block is durable.
+                # The next proposal seals them once the nonce gap fills.
+                _requeue_unsealed_after_seal(
+                    mempool,
+                    self._config.chain_id,
+                    pending_txs,
+                    processed_txs,
+                    rejected_txs,
+                    mempool_hashes,
+                    self._logger,
+                )
                 self._logger.debug(
                     "[PROPOSE:%s] phase=broadcast done %.3fs total=%.3fs", chain, time.time() - _t5, time.time() - _t0
                 )
