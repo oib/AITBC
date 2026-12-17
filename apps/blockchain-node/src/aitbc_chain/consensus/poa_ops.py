@@ -6,7 +6,7 @@ directly."""
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, cast
 
 from . import poa as _poa
 from .pbft_certificate import strict_certificate_active, validate_commit_certificate
@@ -19,7 +19,9 @@ from ..models import Account, Block
 from .block_hash import compute_block_hash
 from aitbc.async_tasks import create_task_with_logging
 from aitbc.crypto.signature_recovery import canonical_address
-from datetime import datetime
+from datetime import UTC, datetime
+from sqlalchemy.dialects.postgresql import insert as postgresql_insert
+from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlmodel import Session, select
 import asyncio
 import json
@@ -425,22 +427,53 @@ class _OpsMixin(_PoaBaseMixin):
             return {}
 
     def _create_accounts_from_allocations(self, session: Session, allocations: list[Any]) -> None:
-        """Create Account entries from allocation data."""
-        created = 0
-        for alloc in allocations:
-            addr = alloc["address"]
-            balance = int(alloc["balance"])
-            nonce = int(alloc.get("nonce", 0))
-            existing = session.exec(
-                select(Account).where(Account.chain_id == self._config.chain_id).where(Account.address == addr)
-            ).first()
-            if existing:
-                continue
-            account = Account(chain_id=self._config.chain_id, address=addr, balance=balance, nonce=nonce)
-            session.add(account)
-            created += 1
+        """Create Account entries from allocation data.
+
+        First start races the sync importers: SyncManager is already running
+        when genesis ensure executes, and a bulk pull or gossip block apply can
+        commit the same ``(chain_id, address)`` rows in the window between this
+        seeder's existence check and its commit. The old select-then-insert
+        turned that benign overlap into an unhandled ``UNIQUE`` IntegrityError
+        that killed a producer's first start (#4805
+        NODE-STARTUP-ACCOUNT-UNIQUE-1). ``ON CONFLICT DO NOTHING`` keeps the
+        same winner the check had — an existing row (bond account or
+        sync-applied state) is left untouched — without the check-then-insert
+        window.
+        """
+        rows = [
+            {
+                "chain_id": self._config.chain_id,
+                "address": alloc["address"],
+                "balance": int(alloc["balance"]),
+                "nonce": int(alloc.get("nonce", 0)),
+                "updated_at": datetime.now(UTC),
+            }
+            for alloc in allocations
+        ]
+        if not rows:
+            return
+        dialect = session.get_bind().dialect.name
+        insert: Any
+        if dialect == "sqlite":
+            insert = sqlite_insert
+        elif dialect == "postgresql":
+            insert = postgresql_insert
+        else:
+            created = 0
+            for row in rows:
+                existing = session.exec(
+                    select(Account).where(Account.chain_id == self._config.chain_id).where(Account.address == row["address"])
+                ).first()
+                if existing:
+                    continue
+                session.add(Account(**row))
+                created += 1
+            session.commit()
+            self._logger.info("Created %s accounts from genesis allocations", created)
+            return
+        result = session.execute(insert(Account).values(rows).on_conflict_do_nothing(index_elements=["chain_id", "address"]))
         session.commit()
-        self._logger.info("Created %s accounts from genesis allocations", created)
+        self._logger.info("Created %s accounts from genesis allocations", cast(Any, result).rowcount)
 
     def _effective_min_attestations(self, block: Block, active_validators: list[str], configured_min: int) -> int:
         """Effective attestation floor — the #693 seal guard.
