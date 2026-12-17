@@ -154,14 +154,14 @@ may persist — distinguish by `labels.node`.
 
 ### Step 7: Divergence detection and recovery (conditional)
 
-If a forked node exists (drill2-r1 / #4288):
+If a forked node exists (drill2-r1 / #4288 — r1 is a **parked spare** since #4807: `sandbox-power.sh` never auto-starts it and Prometheus no longer scrapes it; relaunch it deliberately (`incus start aitbc-drill2-r1` + start its units) before running this leg):
 
 ```bash
 # detect
 sudo -n incus exec aitbc-drill2-r1 -- journalctl -u aitbc-blockchain-node \
   --no-pager -n 50 | grep -E "REJECTED|mismatch|missing_signature"
 # heights
-for c in hub n1 n2 n3 r1; do
+for c in hub n1 n2 n3 r1; do   # r1 only while the fork fixture is live
   sudo -n incus exec aitbc-drill2-$c -- \
     curl -s http://127.0.0.1:8202/rpc/head | python3 -c 'import json,sys;print(json.load(sys.stdin)["height"])'
 done
