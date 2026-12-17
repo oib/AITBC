@@ -1340,7 +1340,15 @@ def _wait_send_seal(ctx, rpc_url: str, tx_hash: str | None, wait_seal: bool):
         from ...utils.gpu_onchain import wait_for_tx
 
         click.echo("Waiting for the transaction to seal (up to 120s)…")
-        receipt = wait_for_tx(rpc_url, tx_hash, timeout=120.0)
+        terminal = wait_for_tx(rpc_url, tx_hash, timeout=120.0)
+        if terminal is not None and terminal.get("status") == "rejected":
+            # #4829: an apply-rejected tx is terminal — report the chain's
+            # reason at once instead of polling out the timeout with a bare
+            # "did not seal" while the reason sits in tx_metadata.
+            reason = terminal.get("rejected_reason") or "the chain recorded no reason"
+            error(f"Transaction rejected by the chain, will never seal: {tx_hash} — {reason}")
+            raise click.Abort()
+        receipt = terminal if terminal is not None and terminal.get("block_height") is not None else None
         if receipt is None:
             error(
                 f"Transaction submitted, not confirmed: {tx_hash} did not seal within 120s — "

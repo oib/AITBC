@@ -206,6 +206,38 @@ def test_send_wait_unsealed_aborts(runner, tmp_path, monkeypatch):
     assert tx["signature"]
 
 
+def test_send_wait_rejected_aborts_with_reason(runner, tmp_path, monkeypatch):
+    """#4829: an apply-rejected transfer is terminal — --wait must end at once
+    naming the chain's rejection reason, not poll out 120s with 'did not
+    seal' while the reason sits unread in tx_metadata."""
+    wallet_path = _write_wallet(tmp_path)
+    fake_client = _fake_http_client(get_data={"nonce": 7}, post_data={"transaction_hash": "0xbeef"})
+    monkeypatch.delenv("CHAIN_ID", raising=False)
+    with (
+        patch.object(chain_id_mod, "get_chain_id", side_effect=_serving_chain_lookup("ait-testnet")),
+        patch("aitbc_cli.commands.wallet.basic.AITBCHTTPClient", fake_client),
+        patch(
+            "aitbc_cli.utils.gpu_onchain.wait_for_tx",
+            return_value={
+                "tx_hash": "0xbeef",
+                "status": "rejected",
+                "block_height": None,
+                "rejected_reason": "Invalid nonce: expected 7, got 9",
+            },
+        ),
+    ):
+        result = runner.invoke(
+            wallet,
+            ["--wallet-path", str(wallet_path), *SEND_ARGS, "--rpc-url", "http://10.0.0.9:8202", "--wait"],
+            obj={},
+        )
+    assert result.exit_code != 0
+    assert "rejected" in result.output.lower()
+    assert "Invalid nonce: expected 7, got 9" in result.output
+    assert "0xbeef" in result.output
+    assert "did not seal" not in result.output
+
+
 def test_send_explicit_chain_id_flag_wins_over_failed_lookup(runner, tmp_path, monkeypatch):
     """wallet --chain-id beats a failed probe: signs for the explicit chain."""
     wallet_path = _write_wallet(tmp_path)

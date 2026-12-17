@@ -437,12 +437,14 @@ def release_allocation(
 
         tx_hash = result.get("transaction_hash", result.get("tx_hash"))
         if wait and tx_hash:
-            mined = wait_for_tx(rpc_url, tx_hash)
-            if mined:
+            terminal = wait_for_tx(rpc_url, tx_hash)
+            if terminal and terminal.get("block_height") is not None:
                 result["mined"] = True
-                result["block_height"] = mined.get("block_height")
+                result["block_height"] = terminal.get("block_height")
             else:
                 result["mined"] = False
+                if terminal is not None and terminal.get("rejected_reason"):
+                    result["rejected_reason"] = terminal["rejected_reason"]
 
         success(f"GPU allocation '{allocation_id}' release transaction submitted")
         output(result, resolve_output_format(ctx, format))

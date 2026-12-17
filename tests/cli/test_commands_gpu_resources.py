@@ -71,9 +71,7 @@ class TestGPUResourcesCommands:
 
         from aitbc_cli.commands.gpu_resources import gpu
 
-        result = runner.invoke(
-            gpu, ["release", "--allocation-id", "alloc_1", "--wallet", "w1", "--wait"], obj=cli_obj
-        )
+        result = runner.invoke(gpu, ["release", "--allocation-id", "alloc_1", "--wallet", "w1", "--wait"], obj=cli_obj)
 
         assert result.exit_code == 0, result.output
         mock_submit.assert_called_once()
@@ -443,9 +441,7 @@ class TestSubmitGpuDeallocate:
             patch.object(gpu_onchain, "get_buyer_nonce", return_value=7),
             patch.object(gpu_onchain, "_submit_signed_tx", side_effect=lambda _url, tx: sent.append(tx) or {"tx_hash": "0x1"}),
         ):
-            result = gpu_onchain.submit_gpu_deallocate(
-                None, "http://node:8202", "ait-test", "w1", None, "alloc_abc", **kwargs
-            )
+            result = gpu_onchain.submit_gpu_deallocate(None, "http://node:8202", "ait-test", "w1", None, "alloc_abc", **kwargs)
         return address, sent[0], result
 
     def test_transaction_shape(self):
@@ -518,6 +514,58 @@ class TestWaitForTx:
         assert result is None
         # More than the old circuit-breaker threshold of 5 failures.
         assert mock_get.call_count > 5
+
+    def test_wait_for_tx_returns_on_rejected(self):
+        """#4829: an apply-rejected tx is terminal — the poll returns the
+        rejected row (with ``rejected_reason``) at once instead of running the
+        full timeout and reporting "did not seal" for a refused transfer."""
+        from unittest.mock import MagicMock
+
+        from aitbc_cli.utils.gpu_onchain import wait_for_tx
+
+        rejected = MagicMock()
+        rejected.status_code = 200
+        rejected.json.return_value = {
+            "tx_hash": "0xabc",
+            "status": "rejected",
+            "block_height": None,
+            "rejected_reason": "Invalid nonce: expected 7, got 9",
+        }
+
+        with patch("requests.get", side_effect=[_not_found(), rejected]) as mock_get:
+            result = wait_for_tx("http://node:8202", "0xabc", timeout=5.0, poll_interval=0.01)
+
+        assert result == {
+            "tx_hash": "0xabc",
+            "status": "rejected",
+            "block_height": None,
+            "rejected_reason": "Invalid nonce: expected 7, got 9",
+        }
+        assert mock_get.call_count == 2
+
+    def test_wait_for_tx_pending_resubmission_of_rejected_hash_keeps_polling(self):
+        """#2745 shape: a live pending resubmission answers with the mempool
+        view (``state: "pending"``, no ``status``) — the poll must not mistake
+        it for the stale rejected row and must keep waiting for the seal."""
+        from unittest.mock import MagicMock
+
+        from aitbc_cli.utils.gpu_onchain import wait_for_tx
+
+        pending = MagicMock()
+        pending.status_code = 200
+        pending.json.return_value = {
+            "tx_hash": "0xabc",
+            "state": "pending",
+            "previously_rejected": True,
+        }
+        mined = MagicMock()
+        mined.status_code = 200
+        mined.json.return_value = {"tx_hash": "0xabc", "block_height": 43, "status": "confirmed"}
+
+        with patch("requests.get", side_effect=[pending, mined]):
+            result = wait_for_tx("http://node:8202", "0xabc", timeout=5.0, poll_interval=0.01)
+
+        assert result == {"tx_hash": "0xabc", "block_height": 43, "status": "confirmed"}
 
     def test_wait_for_tx_tolerates_connection_errors(self):
         """Transient connection errors are interim failures, not a poll abort."""

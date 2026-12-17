@@ -250,7 +250,15 @@ def submit_gpu_deallocate(
 
 
 def wait_for_tx(rpc_url: str, tx_hash: str, timeout: float = 120.0, poll_interval: float = 2.0) -> dict[str, Any] | None:
-    """Poll /rpc/transaction/{tx_hash} until the tx is mined or timeout.
+    """Poll /rpc/transaction/{tx_hash} until the tx reaches a terminal state.
+
+    Returns the transaction dict once it is mined (``block_height`` set) or
+    apply-rejected (``status == "rejected"``, carrying ``rejected_reason`` —
+    #4829: without the rejection branch the poll ran the full timeout and
+    reported "did not seal" for a tx the chain had already refused). Callers
+    distinguish the outcomes via ``status``/``block_height``. A live pending
+    resubmission of a previously rejected hash answers with the mempool view
+    (``state: "pending"``), so the poll correctly keeps waiting for it.
 
     Uses a plain ``requests`` call rather than :class:`AITBCHTTPClient`: the
     endpoint 404s while the transaction is still in the mempool, and routing
@@ -274,7 +282,7 @@ def wait_for_tx(rpc_url: str, tx_hash: str, timeout: float = 120.0, poll_interva
                 result = response.json()
             except ValueError:
                 result = None
-            if isinstance(result, dict) and result.get("block_height") is not None:
+            if isinstance(result, dict) and (result.get("block_height") is not None or result.get("status") == "rejected"):
                 return result
         # 404 = still pending in the mempool; other statuses are transient.
         time.sleep(poll_interval)
@@ -286,15 +294,25 @@ def apply_wait_result(result: dict[str, Any], rpc_url: str, tx_hash: str) -> dic
 
     The submit response can carry a ``warning``/``peer_relay`` pair from the
     fan-out relay (#2361) that only describes the *submit-time* relay state.
-    Once the transaction is observed sealed that warning is stale — leaving it
-    next to ``"mined": true`` contradicts itself. Drop it on a confirmed seal;
-    on timeout keep ``mined: false`` and the warning, which is then accurate.
+    Once the transaction reaches a terminal state that warning is stale —
+    leaving it next to ``"mined": true`` (or a carried ``rejected_reason``)
+    contradicts itself. Drop it on seal or rejection; on timeout keep
+    ``mined: false`` and the warning, which is then accurate.
     """
     mined = wait_for_tx(rpc_url, tx_hash)
-    if mined:
+    if mined and mined.get("block_height") is not None:
         result["mined"] = True
         result["block_height"] = mined.get("block_height")
         result.pop("warning", None)
+    elif mined is not None:
+        # Terminal rejection — the hash can never seal; carry the chain's
+        # reason instead of letting mined:false read as "still pending". The
+        # submit-time relay warning is stale for the same reason it is on a
+        # seal: the tx's fate is now known.
+        result["mined"] = False
+        result.pop("warning", None)
+        if mined.get("rejected_reason"):
+            result["rejected_reason"] = mined["rejected_reason"]
     else:
         result["mined"] = False
     return result

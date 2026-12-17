@@ -30,3 +30,40 @@ def test_apply_wait_result_keeps_warning_on_timeout():
         out = apply_wait_result(result, "http://rpc", "0xabc")
     assert out["mined"] is False
     assert "warning" in out
+
+
+def test_apply_wait_result_surfaces_rejection_reason():
+    """#4829: a terminally rejected tx must not read as mined — carry the
+    chain's rejected_reason and drop the now-stale submit-time relay warning."""
+    result = {
+        "transaction_hash": "0xabc",
+        "warning": "transaction relay outcome unknown (wait timed out); verify the tx seals",
+    }
+    with patch(
+        "aitbc_cli.utils.gpu_onchain.wait_for_tx",
+        return_value={
+            "tx_hash": "0xabc",
+            "status": "rejected",
+            "block_height": None,
+            "rejected_reason": "Invalid nonce: expected 7, got 9",
+        },
+    ):
+        out = apply_wait_result(result, "http://rpc", "0xabc")
+    assert out["mined"] is False
+    assert out["rejected_reason"] == "Invalid nonce: expected 7, got 9"
+    assert "block_height" not in out
+    assert "warning" not in out
+
+
+def test_apply_wait_result_rejection_without_reason_still_not_mined():
+    """A rejected row whose metadata carries no reason still reports
+    mined:false — never mined:true with a null block height."""
+    result = {"transaction_hash": "0xabc"}
+    with patch(
+        "aitbc_cli.utils.gpu_onchain.wait_for_tx",
+        return_value={"tx_hash": "0xabc", "status": "rejected", "block_height": None},
+    ):
+        out = apply_wait_result(result, "http://rpc", "0xabc")
+    assert out["mined"] is False
+    assert "rejected_reason" not in out
+    assert "block_height" not in out
