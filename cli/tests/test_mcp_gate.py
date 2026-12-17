@@ -34,9 +34,9 @@ READ_ONLY = {
     "aitbc_bridge_pending",
     "aitbc_bridge_security_status",
     "aitbc_bridge_status",
+    "aitbc_bridge_validators",
     "aitbc_crosschain_bridge_status",
     "aitbc_dispute_votes",
-    "aitbc_eth_transfers",
     "aitbc_exchange_sell_admin_status",
     "aitbc_exchange_island_orderbook",
     "aitbc_exchange_island_orders",
@@ -49,6 +49,7 @@ READ_ONLY = {
     "aitbc_market_exchange_list_deposits",
     "aitbc_reinvest_simulate",
     "aitbc_wallet_address",
+    "aitbc_wallet_bridge_estimate",
     "aitbc_wallet_bridge_float",
     "aitbc_wallet_bridge_status",
     "aitbc_coin_requests_list",
@@ -102,3 +103,18 @@ def test_mutating_tools_have_gates():
 
 def test_all_tools_present():
     assert len(list(_tool_names())) >= 500
+
+
+def test_read_only_exemptions_are_actually_read_only():
+    """READ_ONLY may only name tools the generator marked ``read_only_hint`` —
+    whitelisting a mutating tool would silence the gate, not fix it (#4842)."""
+    seen: dict[str, str] = {}
+    for f in sorted(MCP_DIR.glob("aitbc_mcp_cli_tools_generated_*.py")):
+        if f.name == "aitbc_mcp_cli_tools_generated.py":
+            continue
+        for m in re.finditer(r"@mcp\.tool\((.*?)\)\s*\n(?:async )?def (\w+)\(", f.read_text(), re.S):
+            seen[m.group(2)] = m.group(1)
+    missing = sorted(set(READ_ONLY) - set(seen))
+    assert missing == [], f"READ_ONLY names with no generated tool: {missing}"
+    ungated = sorted(n for n in READ_ONLY if "read_only_hint=True" not in seen[n])
+    assert ungated == [], f"READ_ONLY entries not marked read-only by the generator: {ungated}"
