@@ -22,22 +22,12 @@ import logging
 
 import pytest
 
-from aitbc_chain.metrics import MetricsRegistry
+from aitbc_chain.metrics import ALERT_PATH_COUNTERS, MetricsRegistry
 
 # The alert-path counters metrics.py pre-seeds at import time (metrics.py
-# bottom). They must never be dropped or merged.
-ALERT_COUNTERS = (
-    "sync_fork_reorg_unsafe_total",
-    "sync_fork_reorg_undone_total",
-    "sync_fork_orphaned_tx_lost_total",
-    "sync_fork_domain_rows_orphaned_total",
-    "sync_reorgs_total",
-    "sync_divergence_rejected_total",
-    "block_version_stamp_mismatch_total",
-    "bridge_finalizer_release_redrive_exhausted_total",
-    "bridge_finalizer_refunded_source_row_total",
-    "mempool_requeue_persist_failed_total",
-)
+# bottom). They must never be dropped or merged. Sourced from the module
+# constant so a newly pre-seeded counter is covered automatically.
+ALERT_COUNTERS = ALERT_PATH_COUNTERS
 
 
 def test_counter_key_growth_is_bounded() -> None:
@@ -170,19 +160,32 @@ def test_reset_clears_drop_state() -> None:
     assert reg._counters["dropped"] == 1.0
 
 
-def test_refunded_source_row_counter_preseeded_at_import() -> None:
+def test_refunded_source_row_counter_preseeded() -> None:
     """#4474: BridgeFinalizerRefundedSourceRow reads this counter — it must
-    exist from process start or the first refunded source row is invisible
+    be in the pre-seed list or the first refunded source row is invisible
     to increase()[15m] (the dead-rule-check flagged it fleet-wide)."""
-    from aitbc_chain.metrics import metrics_registry
-
-    assert "bridge_finalizer_refunded_source_row_total" in metrics_registry._counters
+    assert "bridge_finalizer_refunded_source_row_total" in ALERT_PATH_COUNTERS
 
 
-def test_persist_failed_counter_preseeded_at_import() -> None:
+def test_persist_failed_counter_preseeded() -> None:
     """#4709: MempoolRequeuePersistFailed reads increase()[10m] on this
-    counter — it must exist from process start or the first abort-requeue
+    counter — it must be in the pre-seed list or the first abort-requeue
     double-failure (a possible silent tx loss) can never fire the alert."""
-    from aitbc_chain.metrics import metrics_registry
+    assert "mempool_requeue_persist_failed_total" in ALERT_PATH_COUNTERS
 
-    assert "mempool_requeue_persist_failed_total" in metrics_registry._counters
+
+def test_preinitialise_renders_every_alert_series_at_zero() -> None:
+    """#4803: every pre-seeded series must render at 0 — that is the whole
+    point (absent-vs-zero must never be ambiguous for the dead-rule check
+    and for increase()'s first-event baseline)."""
+    from aitbc_chain.metrics import ALERT_PATH_GAUGES, preinitialise_alert_path_series
+
+    reg = MetricsRegistry()
+    preinitialise_alert_path_series(reg)
+    prom = reg.render_prometheus()
+    for name in ALERT_PATH_COUNTERS:
+        assert f"# TYPE {name} counter" in prom
+        assert f"{name} 0.0" in prom
+    for name in ALERT_PATH_GAUGES:
+        assert f"# TYPE {name} gauge" in prom
+        assert f"{name} 0.0" in prom

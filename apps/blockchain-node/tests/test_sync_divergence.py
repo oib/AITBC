@@ -15,7 +15,7 @@ import pytest
 from aitbc_chain import sync_divergence
 from aitbc_chain.main import _pull_trigger
 from aitbc_chain.metadata import chain_metadata
-from aitbc_chain.metrics import metrics_registry
+from aitbc_chain.metrics import MetricsRegistry, metrics_registry, preinitialise_alert_path_series
 from aitbc_chain.models import Account, Block
 from aitbc_chain.sync import ChainSync
 from aitbc_chain.sync_divergence import clear_divergence, report_divergence
@@ -363,3 +363,27 @@ class TestStateSyncRefusesADivergedPeer:
             ).first()
             assert account is not None
             assert account.balance == 500
+
+
+class TestAlertSeriesPreseeded:
+    """#4803: the hub dead-rule check reads /metrics at boot; a rule-referenced
+    series that only appears on first event fails it as a false positive.
+    Both divergence series must render at 0 from process start. Pins run on
+    a fresh registry — the module singleton cannot be asserted here because
+    earlier tests' reset() legitimately clears it."""
+
+    def test_both_series_render_at_zero(self) -> None:
+        reg = MetricsRegistry()
+        preinitialise_alert_path_series(reg)
+        prom = reg.render_prometheus()
+        assert "# TYPE sync_divergence_detected_total counter" in prom
+        assert "sync_divergence_detected_total 0.0" in prom
+        assert "# TYPE sync_diverged gauge" in prom
+        assert "sync_diverged 0.0" in prom
+
+    def test_preseeded_zero_still_counts_the_first_event(self) -> None:
+        """increase() needs a prior sample: pre-seeded 0 -> first detection = 1."""
+        reg = MetricsRegistry()
+        preinitialise_alert_path_series(reg)
+        reg.increment("sync_divergence_detected_total")
+        assert "sync_divergence_detected_total 1.0" in reg.render_prometheus()
