@@ -62,6 +62,7 @@ re-seeding.
 
 - redacted-host shell; `curl`, `python3 -m json.tool`
 - `~/repos/aitbc-sandbox/test/sandbox-power.sh`
+- `~/repos/aitbc-sandbox/test/mesh-lifecycle-playbook.md` — canonical mesh power-up/lock/alert-baseline semantics (#4835)
 
 ### Setup Required
 
@@ -92,6 +93,13 @@ Before starting, fix the comparison contract:
 ## Step-by-Step Workflow
 
 ### Step 1: Build the substrate matrix
+
+> Each mesh switch uses `sandbox-power.sh only <mesh>` (per S91/S92) and
+> takes the sandbox lock (#4828): `sandbox-lock: REFUSED` means another
+> session holds the mesh — wait or coordinate; override deliberately via
+> `AITBC_SANDBOX_LOCK_OVERRIDE=1` or
+> `~/repos/aitbc-sandbox/test/sandbox-lock.sh break` (recorded). See
+> `~/repos/aitbc-sandbox/test/mesh-lifecycle-playbook.md` §2.
 
 For each mesh, when it is running, record:
 
@@ -151,6 +159,12 @@ sudo -n incus exec $HUB -- curl -s \
   http://127.0.0.1:8100/api/alerts | python3 -m json.tool
 ```
 
+> **Dead-rule reseed (#4826):** each hub's dead-rule ignore-env
+> regenerates on every power-up — `aitbc_dead_rule_metric` deltas in
+> the seeded-ignore class are expected across cycles and *between*
+> meshes seeded at different times, not parity breaks. See
+> `~/repos/aitbc-sandbox/test/mesh-lifecycle-playbook.md` §4.
+
 **Expected parity**: `prometheus_ok:true` and identical envelope shape
 on all meshes. **Expected content deltas** (record, don't flag):
 drill2 carries `V9ShadowRejection`/`SyncLagHigh` on r1 (#4288); fresh
@@ -198,6 +212,8 @@ cells = result + delta classification (`identical` / `expected-substrate`
 - Every BREAK → Gitea issue (`kind/bug` or `kind/gap`, `mark/sandbox`,
   `mark/scenario`), citing S93 and the mesh pair.
 - `~/repos/aitbc-sandbox/test/sandbox-power.sh only test`
+  (sandbox lock applies — REFUSED = another holder; see
+  `~/repos/aitbc-sandbox/test/mesh-lifecycle-playbook.md` §2)
 - Confirm test mesh RUNNING, head advancing, 0 failed units.
 
 ---

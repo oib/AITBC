@@ -68,13 +68,18 @@ rebuild) before trusting it as a scenario substrate.
 
 - redacted-host shell; `curl`, `python3 -m json.tool`, `sqlite3` (read-only probes)
 - `~/repos/aitbc-sandbox/test/sandbox-power.sh`
+- `~/repos/aitbc-sandbox/test/mesh-lifecycle-playbook.md` — canonical mesh power-up/lock/alert-baseline semantics (#4835)
 - `~/repos/aitbc-sandbox/test/drill2/provision.sh` — the provisioning
   recipe this audit verifies
 
 ### Setup Required
 
 - `sandbox-power.sh only drill2` — drill2 running, all other meshes
-  stopped (one-mesh rule)
+  stopped (one-mesh rule). Takes the sandbox lock (#4828):
+  `sandbox-lock: REFUSED` = another session holds the mesh — wait or
+  coordinate; override deliberately via `AITBC_SANDBOX_LOCK_OVERRIDE=1`
+  or `~/repos/aitbc-sandbox/test/sandbox-lock.sh break` (recorded). See
+  `~/repos/aitbc-sandbox/test/mesh-lifecycle-playbook.md` §2.
 - ~10 min settle time after boot before timing-sensitive legs
 
 ---
@@ -158,6 +163,11 @@ empty and production only started later, note the gap.
 sudo -n incus exec $HUB -- curl -s http://127.0.0.1:8100/api/alerts | python3 -m json.tool | head -60
 ```
 
+> **Dead-rule reseed (#4826):** the hub's dead-rule ignore-env
+> regenerates on every power-up — `aitbc_dead_rule_metric` deltas in
+> the seeded-ignore class are expected across cycles, not findings. See
+> `~/repos/aitbc-sandbox/test/mesh-lifecycle-playbook.md` §4.
+
 **Expected**: `prometheus_ok:true`; pending alerts limited to known
 fresh-boot classes (`EscrowResidueCheckStale` until first hourly tick,
 `SyncImportPhaseSlow`/`BlockProcessingTooSlow` during catch-up). Any
@@ -232,8 +242,9 @@ finding, not noise.
   repeatability end-to-end. This wipes chain.db — it is the nuclear
   option and doubles as the ultimate freshness proof (height returns to
   ~0). Skip unless a rebuild is actually wanted.
-- `sandbox-power.sh only test`; confirm test RUNNING, head advancing,
-  0 failed units.
+- `sandbox-power.sh only test` (sandbox lock applies — REFUSED =
+  another holder; see `~/repos/aitbc-sandbox/test/mesh-lifecycle-playbook.md` §2);
+  confirm test RUNNING, head advancing, 0 failed units.
 
 ---
 

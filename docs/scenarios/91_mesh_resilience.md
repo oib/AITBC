@@ -63,6 +63,7 @@ until monitoring landed) is the canonical fixture.
 - redacted-host shell (this scenario runs on the IDE host, not inside a node)
 - `curl`, `jq`/`python3 -m json.tool`
 - `~/repos/aitbc-sandbox/test/sandbox-power.sh`
+- `~/repos/aitbc-sandbox/test/mesh-lifecycle-playbook.md` — canonical mesh power-up/lock/alert-baseline semantics (#4835)
 
 ### Setup Required
 
@@ -93,6 +94,13 @@ sudo -n incus exec aitbc-drill2-hub -- bash -c \
   'systemctl list-units "aitbc-*" --state=failed --no-legend | wc -l'
 ```
 
+> **Sandbox lock (#4828):** `only`/`start`/`stop` take a host-wide mesh
+> lock — `sandbox-lock: REFUSED` means another session holds the mesh
+> (holder pid + purpose are printed), not a bug. Wait or coordinate;
+> override deliberately via `AITBC_SANDBOX_LOCK_OVERRIDE=1` or
+> `~/repos/aitbc-sandbox/test/sandbox-lock.sh break` (recorded).
+> Canonical semantics: `~/repos/aitbc-sandbox/test/mesh-lifecycle-playbook.md` §2.
+
 **Expected**: 0 failed units; `curl http://127.0.0.1:8202/rpc/head`
 answers inside the hub. Chain `aitbc-drill-1` (fresh genesis).
 
@@ -118,6 +126,12 @@ regression, not a chain problem.
 sudo -n incus exec aitbc-drill2-hub -- curl -s \
   http://127.0.0.1:8100/api/alerts | python3 -m json.tool
 ```
+
+> **Dead-rule reseed (#4826):** the hub's dead-rule ignore-env
+> regenerates on every power-up — `aitbc_dead_rule_metric` deltas in
+> the seeded-ignore class are expected across cycles, not findings. A
+> finding is a NEW firing alert outside that class. See
+> `~/repos/aitbc-sandbox/test/mesh-lifecycle-playbook.md` §4.
 
 **Expected**: `prometheus_ok: true`. Record firing/pending — a fresh
 mesh should show only transient classes (EscrowResidueCheckStale until
@@ -192,6 +206,9 @@ consider retirement. Document which path applied.
 ```bash
 ~/repos/aitbc-sandbox/test/sandbox-power.sh only test
 ```
+
+(sandbox lock applies — REFUSED = another holder, not a bug; see
+`~/repos/aitbc-sandbox/test/mesh-lifecycle-playbook.md` §2)
 
 **Expected**: test mesh RUNNING, all others STOPPED; test hub head
 advances on `aitbc-test-1`. The one-mesh rule is restored.

@@ -63,6 +63,7 @@ evidence per mesh.
 - redacted-host shell (runs on the IDE host, not inside a node)
 - `curl`, `python3 -m json.tool`
 - `~/repos/aitbc-sandbox/test/sandbox-power.sh`
+- `~/repos/aitbc-sandbox/test/mesh-lifecycle-playbook.md` — canonical mesh power-up/lock/alert-baseline semantics (#4835)
 
 ### Setup Required
 
@@ -109,6 +110,17 @@ done
 sudo -n incus exec aitbc-drill-hub -- curl -s \
   http://127.0.0.1:8100/api/alerts | python3 -m json.tool
 ```
+
+> **Sandbox lock (#4828):** `sandbox-lock: REFUSED` means another
+> session holds the mesh — wait or coordinate; override deliberately
+> via `AITBC_SANDBOX_LOCK_OVERRIDE=1` or
+> `~/repos/aitbc-sandbox/test/sandbox-lock.sh break` (recorded).
+> Canonical semantics: `~/repos/aitbc-sandbox/test/mesh-lifecycle-playbook.md` §2.
+
+> **Dead-rule reseed (#4826):** the hub's dead-rule ignore-env
+> regenerates on every power-up — `aitbc_dead_rule_metric` deltas in
+> the seeded-ignore class are expected across cycles, not baseline
+> findings. See `~/repos/aitbc-sandbox/test/mesh-lifecycle-playbook.md` §4.
 
 **Expected**: 0 failed units, heights converged, `prometheus_ok:true`.
 Record firing/pending — transient post-restart classes are acceptable;
@@ -269,6 +281,9 @@ down, the mesh quorum is lower than assumed — record the actual
 ```bash
 ~/repos/aitbc-sandbox/test/sandbox-power.sh only test
 ```
+
+(sandbox lock applies — REFUSED = another holder, not a bug; see
+`~/repos/aitbc-sandbox/test/mesh-lifecycle-playbook.md` §2)
 
 **Expected**: test mesh RUNNING, all others STOPPED; `aitbc-test-1` head
 advancing; one-mesh rule restored.

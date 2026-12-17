@@ -64,6 +64,7 @@ S95 produces that evidence on disposable meshes.
 
 - redacted-host shell; `git` in `/opt/aitbc` (commit archaeology), `curl`, `sqlite3` (read-only)
 - `~/repos/aitbc-sandbox/test/sandbox-power.sh`
+- `~/repos/aitbc-sandbox/test/mesh-lifecycle-playbook.md` — canonical mesh power-up/lock/alert-baseline semantics (#4835)
 - `~/repos/aitbc-sandbox/test/mesh-code-sync-9f9881a02c-all.sh` (pattern
   for per-mesh code rollout — write a parameterized variant per leg)
 
@@ -77,7 +78,12 @@ S95 produces that evidence on disposable meshes.
 - Target mesh: **drill2** preferred (fresh chain `aitbc-drill-1`, own
   keys, r1 already proven healable). `drill` acceptable (clone chain).
   Never `test` — its evidence must stay canonical.
-- One-mesh rule applies: `sandbox-power.sh only drill2` first.
+- One-mesh rule applies: `sandbox-power.sh only drill2` first. Takes
+  the sandbox lock (#4828): `sandbox-lock: REFUSED` = another session
+  holds the mesh — wait or coordinate; override deliberately via
+  `AITBC_SANDBOX_LOCK_OVERRIDE=1` or
+  `~/repos/aitbc-sandbox/test/sandbox-lock.sh break` (recorded). See
+  `~/repos/aitbc-sandbox/test/mesh-lifecycle-playbook.md` §2.
 
 ---
 
@@ -252,6 +258,11 @@ sudo -n incus exec aitbc-drill2-n3 -- journalctl -u aitbc-blockchain-node \
   --since "15 min ago" --no-pager | grep -iE 'reject|invalid|version|signature' | tail -20
 ```
 
+> **Dead-rule reseed (#4826):** the hub's dead-rule ignore-env
+> regenerates on every power-up — `aitbc_dead_rule_metric` deltas in
+> the seeded-ignore class are expected across cycles, not skew
+> findings. See `~/repos/aitbc-sandbox/test/mesh-lifecycle-playbook.md` §4.
+
 **Record the skew signature**: lag-only (`SyncLagHigh`), rejection
 (`V9ShadowRejection`-class), silent divergence (height advances but
 state differs — check via a state-root or balance probe), or clean
@@ -311,7 +322,9 @@ pin is the one most likely to cross a unit-file change.
   failed units, and re-run the step-1 marker check — every
   `.deployed-tree` identical and equal to `.deployed-expected` again
   before powering down.
-- `sandbox-power.sh only test`; confirm test RUNNING, head advancing.
+- `sandbox-power.sh only test` (sandbox lock applies — REFUSED =
+  another holder; see `~/repos/aitbc-sandbox/test/mesh-lifecycle-playbook.md` §2);
+  confirm test RUNNING, head advancing.
 
 ---
 
