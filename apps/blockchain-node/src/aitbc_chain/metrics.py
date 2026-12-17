@@ -505,16 +505,26 @@ class MetricsRegistry:
 
 metrics_registry = MetricsRegistry()
 
-# Alert-path counters must exist from process start: Prometheus treats the
+# Alert-path series must exist from process start: Prometheus treats the
 # first sample of a new series as the baseline, so a counter that only
-# appears when it fires (increase() over it) never alerts on that event.
-for _alert_counter in (
+# appears when it fires (increase() over it) never alerts on that event —
+# and a rule-referenced series no scrape target exposes fails the
+# dead-rule check at boot (#4803). ``preinitialise_alert_path_series``
+# materialises counters at 0 and gauges at their healthy default; tests
+# call it on a fresh registry so pins do not depend on module-singleton
+# state surviving earlier tests' reset() calls.
+ALERT_PATH_COUNTERS = (
     "sync_fork_reorg_unsafe_total",
     "sync_fork_reorg_undone_total",
     "sync_fork_orphaned_tx_lost_total",
     "sync_fork_domain_rows_orphaned_total",
     "sync_reorgs_total",
     "sync_divergence_rejected_total",
+    # #4803: ChainDivergenceSeen reads increase(sync_divergence_detected_total[15m])
+    # and ChainDiverged reads sync_diverged == 1 — divergence is a rare event
+    # on a healthy fleet, so both series were absent from /metrics on every
+    # node nearly all the time: a structural dead-rule false positive.
+    "sync_divergence_detected_total",
     "block_version_stamp_mismatch_total",
     # #4459: exhaustion flips the record to 'failed', dropping it off the
     # confirmed-unsealed gauge — this counter is its only alert surface, so
@@ -529,8 +539,19 @@ for _alert_counter in (
     # class, the series must exist from process start or the first (and
     # possibly only) silent-loss event cannot fire it.
     "mempool_requeue_persist_failed_total",
-):
-    metrics_registry.increment(_alert_counter, 0.0)
+)
+ALERT_PATH_GAUGES = ("sync_diverged",)
+
+
+def preinitialise_alert_path_series(registry: MetricsRegistry) -> None:
+    """Materialise alert-path counters at 0 and gauges at their healthy value."""
+    for name in ALERT_PATH_COUNTERS:
+        registry.increment(name, 0.0)
+    for name in ALERT_PATH_GAUGES:
+        registry.set_gauge(name, 0.0)
+
+
+preinitialise_alert_path_series(metrics_registry)
 
 # Gossip auth rollout (#1255, #1159 design v2): signatures accepted ONLY via the
 # legacy chain-less scope fallback. Sign-on fleet-wide, then wait for this to
