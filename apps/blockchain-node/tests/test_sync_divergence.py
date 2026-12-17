@@ -8,8 +8,12 @@ comparison logged a mismatch at INFO while copying the hub's balances over ours.
 """
 
 import hashlib
+import os
+import subprocess
+import sys
 from contextlib import contextmanager
 from datetime import datetime
+from pathlib import Path
 
 import pytest
 from aitbc_chain import sync_divergence
@@ -387,3 +391,30 @@ class TestAlertSeriesPreseeded:
         preinitialise_alert_path_series(reg)
         reg.increment("sync_divergence_detected_total")
         assert "sync_divergence_detected_total 1.0" in reg.render_prometheus()
+
+    def test_module_import_seeds_the_singleton(self) -> None:
+        """#4803 respin: the load-bearing behavior is the module-level seeding
+        call — a fresh interpreter must render both series at 0.0 from the
+        untouched singleton. In-process pins cannot see this: 59 test files
+        legitimately reset() the singleton, so deleting the seeding call
+        leaves every in-process pin green (the Validator's mutation run)."""
+        repo_root = Path(__file__).resolve().parents[3]
+        src_dir = repo_root / "apps" / "blockchain-node" / "src"
+        env = dict(os.environ)
+        env["PYTHONPATH"] = os.pathsep.join(
+            [str(repo_root), str(src_dir)] + ([env["PYTHONPATH"]] if env.get("PYTHONPATH") else [])
+        )
+        code = (
+            "from aitbc_chain.metrics import metrics_registry; "
+            "prom = metrics_registry.render_prometheus(); "
+            "assert 'sync_divergence_detected_total 0.0' in prom, 'counter missing'; "
+            "assert 'sync_diverged 0.0' in prom, 'gauge missing'"
+        )
+        result = subprocess.run(
+            [sys.executable, "-c", code],
+            capture_output=True,
+            text=True,
+            env=env,
+            timeout=60,
+        )
+        assert result.returncode == 0, f"import-time seeding missing:\n{result.stdout}{result.stderr}"
