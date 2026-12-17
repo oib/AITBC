@@ -27,16 +27,23 @@ AITBC_DIR="/opt/aitbc"
 VENV_DIR="$AITBC_DIR/venv"
 DATA_DIR="/var/lib/aitbc"
 KEYSTORE_DIR="$DATA_DIR/keystore"
-CLI_PATH="$AITBC_DIR/aitbc-cli"
+# The CLI entry point varies by install: /usr/local/bin/aitbc on deployed
+# nodes, venv/bin/aitbc inside the checkout, aitbc-cli is the legacy path.
+CLI_CANDIDATES=(
+    "/usr/local/bin/aitbc"
+    "$VENV_DIR/bin/aitbc"
+    "$AITBC_DIR/aitbc-cli"
+)
 
 # Required Python packages
 REQUIRED_PACKAGES=("fastapi" "click" "uvicorn" "sqlalchemy" "pydantic")
 
-# Required services
-REQUIRED_SERVICES=("aitbc-blockchain-node.service" "aitbc-blockchain-p2p.service")
+# Required services — aitbc-blockchain-p2p is hub-only (not installed on
+# followers or sandbox meshes), so it is optional, not required.
+REQUIRED_SERVICES=("aitbc-blockchain-node.service")
 
 # Optional services
-OPTIONAL_SERVICES=("aitbc-coordinator-api.service" "aitbc-wallet.service" "aitbc-market.service")
+OPTIONAL_SERVICES=("aitbc-blockchain-p2p.service" "aitbc-coordinator-api.service" "aitbc-wallet.service" "aitbc-market.service")
 
 # Flags
 VERBOSE=false
@@ -134,13 +141,21 @@ check_python_packages() {
 check_cli() {
     log_info "Checking AITBC CLI..."
 
-    if [ ! -f "$CLI_PATH" ]; then
-        log_error "CLI not found at $CLI_PATH"
+    CLI_PATH=""
+    for candidate in "${CLI_CANDIDATES[@]}"; do
+        if [ -f "$candidate" ]; then
+            CLI_PATH="$candidate"
+            break
+        fi
+    done
+
+    if [ -z "$CLI_PATH" ]; then
+        log_error "CLI not found (tried: ${CLI_CANDIDATES[*]})"
         return 1
     fi
 
     if [ ! -x "$CLI_PATH" ]; then
-        log_error "CLI is not executable"
+        log_error "CLI is not executable: $CLI_PATH"
         if [ "$FIX" = true ]; then
             log_info "Making CLI executable..."
             chmod +x "$CLI_PATH"
@@ -238,14 +253,17 @@ check_keystore() {
     log_info "Checking keystore directory..."
 
     if [ ! -d "$KEYSTORE_DIR" ]; then
-        log_warn "Keystore directory not found at $KEYSTORE_DIR"
+        # Non-fatal: services create the keystore lazily (wallet uses
+        # WALLET_DIR, coordinator-api creates key_storage_dir on demand),
+        # so a healthy node may legitimately lack it.
+        log_warn "Keystore directory not found at $KEYSTORE_DIR (created on demand)"
         if [ "$FIX" = true ]; then
             log_info "Creating keystore directory (aitbc:aitbc 0700, non-recursive)..."
             sudo mkdir -p "$KEYSTORE_DIR"
             sudo chown aitbc:aitbc "$KEYSTORE_DIR"
             sudo chmod 700 "$KEYSTORE_DIR"
         fi
-        return 1
+        return 0
     fi
 
     log_info "Keystore directory exists at $KEYSTORE_DIR"
