@@ -339,9 +339,13 @@ height 30,400 and v13/v14 only arrive at 46,100.
 ### C.1 Happy path — quote, lock 10 AIT, release, settle
 
 ```bash
-# on node2 — quote hits the hub wallet service over HTTP
+# on node2 — quote hits the hub wallet service over HTTP.
+# --hub-url sends NO API key by design (#4779): the edge injects
+# X-API-Key for the gated bridge reads, so never point it at the bare
+# wallet port — :8108 answers "Missing API key". Use the bare edge
+# origin; on the hub itself omit --hub-url (local daemon + local key).
 aitbc wallet bridge sell quote --amount 10 \
-  --eth-address <node2-sepolia-addr> --hub-url http://<hub>:8108
+  --eth-address <node2-sepolia-addr> --hub-url https://<hub>
 # → quote_id sellq_…, eth_amount, expires_at (+15 min), escrow_address
 
 # on node2 — lock signs TRANSFER→AIT_SELL_ESCROW locally (node2's own
@@ -349,8 +353,14 @@ aitbc wallet bridge sell quote --amount 10 \
 aitbc wallet bridge sell lock --quote-id sellq_… --wallet-name <shop>
 
 # status until settled — locked → released → settled
-aitbc wallet bridge sell status --id sellq_… --hub-url http://<hub>:8108
+# (status/list are public reads — no key needed on any path)
+aitbc wallet bridge sell status --id sellq_… --hub-url https://<hub>
 ```
+
+Sandbox note: the A2 hub edge is plain HTTP on :80 — use
+`--hub-url http://<hub-container-ip>` (e.g. `http://10.103.5.113`), or
+run the quote/status commands inside `aitbc-test-hub` with no
+`--hub-url` at all.
 
 Expected ledger trace on hub (`bridge_deposits.db`, read-only inspection):
 
@@ -364,7 +374,7 @@ Expected ledger trace on hub (`bridge_deposits.db`, read-only inspection):
 ### C.2 Forced failure — stale quote parks, deadline refunds
 
 ```bash
-aitbc wallet bridge sell quote --amount 10 --eth-address <addr> --hub-url …
+aitbc wallet bridge sell quote --amount 10 --eth-address <addr> --hub-url https://<hub>   # edge origin, never :8108
 # two distinct failure legs — see below; the naive "wait out the quote"
 # path is refused client-side.
 ```
