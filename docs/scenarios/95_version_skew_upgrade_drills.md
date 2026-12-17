@@ -89,7 +89,7 @@ S95 produces that evidence on disposable meshes.
   If a migration exists, the old code may not read the new db — either
   pick a smaller window or plan to wipe the skewed node's `data/` dir
   (it resyncs from peers; on drill meshes that is acceptable).
-- **Never skew the hub/proposer first.** Pin a *follower* (n3 or r1).
+- **Never skew the hub/proposer first.** Pin a *follower* (n3 — r1 is a parked spare, see #4807).
   A stale proposer can seal blocks followers can't validate — that is
   a different, more dangerous drill (see "stretch" note in step 8).
 - **One skewed node at a time.** Two stale nodes can form a stale
@@ -125,14 +125,14 @@ S95 first run (marker said `9f9881a02c`, trees ran ~`160116e63d`
 content):
 
 ```bash
-for c in aitbc-drill2-hub aitbc-drill2-n1 aitbc-drill2-n2 aitbc-drill2-n3 aitbc-drill2-r1; do
+for c in aitbc-drill2-hub aitbc-drill2-n1 aitbc-drill2-n2 aitbc-drill2-n3; do
   echo "== $c"; sudo -n incus exec $c -- bash -c \
     'cat /opt/aitbc/.deployed-sha /opt/aitbc/.deployed-tree /opt/aitbc/.deployed-expected 2>/dev/null; \
      cd /opt/aitbc && git rev-parse --short HEAD 2>/dev/null || true'
 done
 ```
 
-All five `.deployed-tree` values must be **identical** AND equal to
+All four `.deployed-tree` values (r1 excluded — parked spare, #4807) must be **identical** AND equal to
 each node's `.deployed-expected` before the drill starts (the 8
 renderer-owned `website/` files are excluded from the hash, so hub
 branding does not skew it; `.deployed-expected` may read
@@ -148,7 +148,7 @@ byte-identical across wide commit ranges and proves nothing:
 cd /opt/aitbc && git diff --name-only <OLD>..<NEW> \
   -- apps/blockchain-node/src/aitbc_chain/ | head -5
 # e.g. app.py changed between 9f9881a02c and 160116e63d — hash it per node:
-for c in aitbc-drill2-hub aitbc-drill2-n1 aitbc-drill2-n2 aitbc-drill2-n3 aitbc-drill2-r1; do
+for c in aitbc-drill2-hub aitbc-drill2-n1 aitbc-drill2-n2 aitbc-drill2-n3; do
   printf '%s ' "$c"; sudo -n incus exec $c -- sha256sum \
     /opt/aitbc/apps/blockchain-node/src/aitbc_chain/app.py | cut -c1-16
 done
