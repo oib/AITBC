@@ -107,7 +107,7 @@ done
 
 # alert baseline
 sudo -n incus exec aitbc-drill-hub -- curl -s \
-  http://127.0.0.1:8100/explorer-api/api/alerts | python3 -m json.tool
+  http://127.0.0.1:8100/api/alerts | python3 -m json.tool
 ```
 
 **Expected**: 0 failed units, heights converged, `prometheus_ok:true`.
@@ -125,7 +125,7 @@ Wait ~6 min, then:
 
 ```bash
 sudo -n incus exec aitbc-drill-hub -- curl -s \
-  http://127.0.0.1:8100/explorer-api/api/alerts | \
+  http://127.0.0.1:8100/api/alerts | \
   python3 -c 'import json,sys;d=json.load(sys.stdin);\
 print("firing:",[(a["alertname"],a.get("labels",{}).get("instance","")) for a in d["firing"]])'
 ```
@@ -201,10 +201,10 @@ sleep 360   # > ServiceDown's 5m for-duration
 
 # positive control: the service really is down (connection refused)
 sudo -n incus exec aitbc-drill-hub -- curl -s -o /dev/null -w '%{http_code}' \
-  --max-time 5 http://127.0.0.1:8100/explorer-api/api/alerts   # → 000
+  --max-time 5 http://127.0.0.1:8100/api/alerts   # → 000
 
 # negative assertion on an INDEPENDENT surface — Prometheus itself on
-# :9090. Do NOT read :8100/explorer-api/api/alerts here: that endpoint is
+# :9090. Do NOT read :8100/api/alerts here: that endpoint is
 # served by the stopped service and can only fail, proving nothing.
 sudo -n incus exec aitbc-drill-hub -- curl -s \
   http://127.0.0.1:9090/api/v1/alerts | \
@@ -220,7 +220,7 @@ genuinely down) while the Prometheus alerts list shows **no**
 it. This is the honest coverage boundary: the scraped set is rpc `:8202`,
 node `:9009`, hub services `:8102/8104/8105/8106`, coordinator-api `:8203`,
 node-exporter `:9100`. (Reading the alerts *through* the explorer's own
-`:8100/explorer-api` endpoint would be circular — it dies with the
+`:8100/api/alerts` endpoint would be circular — it dies with the
 service; Prometheus `:9090` is the independent surface.) Journal-derived
 alerts may still fire if the stop produces error lines — that is correct
 behavior, note which fired.
