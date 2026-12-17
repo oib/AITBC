@@ -14,6 +14,7 @@ from __future__ import annotations
 
 from contextlib import contextmanager
 from datetime import datetime
+from typing import Any
 from unittest.mock import AsyncMock, patch
 
 import pytest
@@ -221,3 +222,100 @@ async def test_missing_file_refuses_without_any_rpc_call(session_factory) -> Non
         assert session.exec(select(Account).where(Account.chain_id == CHAIN_ID)).all() == []
         assert session.exec(select(ChainParameter).where(ChainParameter.chain_id == CHAIN_ID)).all() == []
         assert session.exec(select(BridgeValidator).where(BridgeValidator.chain_id == CHAIN_ID)).all() == []
+
+
+class _ConcurrentAccountCommit:
+    """Session proxy committing a competing account row at the seeder's write.
+
+    #4805 NODE-STARTUP-ACCOUNT-UNIQUE-1: on first start, SyncManager is already
+    running when genesis ensure executes, and a bulk pull or gossip block apply
+    can commit the same ``(chain_id, address)`` rows inside the window between
+    the seeder's existence check and its commit — surfacing as ``UNIQUE
+    constraint failed: account.chain_id, account.address`` and killing a
+    producer's startup. The proxy lands the competing commit after the legacy
+    SELECT has already answered "absent" (the exact interleaving), or, on the
+    fixed upsert path, immediately before the ``INSERT ... ON CONFLICT`` runs.
+    """
+
+    def __init__(self, session: Session, engine: Any, chain_id: str, address: str) -> None:
+        self._session = session
+        self._engine = engine
+        self._chain_id = chain_id
+        self._address = address
+        self.injected = False
+
+    def _inject(self) -> None:
+        if self.injected:
+            return
+        from aitbc_chain.models import Account
+
+        with Session(self._engine) as other:
+            other.add(Account(chain_id=self._chain_id, address=self._address, balance=999, nonce=7))
+            other.commit()
+        self.injected = True
+
+    def exec(self, statement: Any) -> Any:
+        result = self._session.exec(statement)
+        if "from account" in str(statement).lower():
+            self._inject()
+        return result
+
+    def execute(self, statement: Any, *args: Any, **kwargs: Any) -> Any:
+        if getattr(getattr(statement, "table", None), "name", "") == "account":
+            self._inject()
+        return self._session.execute(statement, *args, **kwargs)
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._session, name)
+
+
+def test_allocation_seed_tolerates_concurrent_account_commit(session_factory, tmp_path) -> None:
+    """The seeder must not raise when a concurrent writer commits an
+    allocation address mid-seed, and the competing row must win — the same
+    outcome the old existence check produced when it saw the row in time."""
+    from aitbc_chain.models import Account
+
+    engine = create_engine(f"sqlite:///{tmp_path / 'race.db'}", echo=False)
+    chain_metadata.create_all(engine)
+    try:
+        node = _proposer(session_factory)
+        with Session(engine) as session:
+            racer = _ConcurrentAccountCommit(session, engine, CHAIN_ID, ALLOC_A["address"])
+            node._create_accounts_from_allocations(racer, [ALLOC_A, ALLOC_B])
+        assert racer.injected, "proxy never observed an account-table statement"
+        with Session(engine) as session:
+            rows = {
+                account.address.lower(): account
+                for account in session.exec(select(Account).where(Account.chain_id == CHAIN_ID)).all()
+            }
+        assert rows[ALLOC_A["address"].lower()].balance == 999
+        assert rows[ALLOC_A["address"].lower()].nonce == 7
+        assert rows[ALLOC_B["address"].lower()].balance == ALLOC_B["balance"]
+        assert rows[ALLOC_B["address"].lower()].nonce == ALLOC_B["nonce"]
+    finally:
+        engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_first_start_tolerates_accounts_committed_before_genesis_ensure(session_factory) -> None:
+    """done_when: a first start on an empty chain.db does not raise when the
+    sync importer already committed some allocation rows — the other half of
+    the #4805 interleaving (competing commit lands before the seeder runs)."""
+    from aitbc_chain.models import Account
+
+    with session_factory() as session:
+        session.add(Account(chain_id=CHAIN_ID, address=ALLOC_A["address"], balance=999, nonce=7))
+        session.commit()
+
+    node = _proposer(session_factory)
+    with _patch_file(genesis_file=_make_genesis([ALLOC_A, ALLOC_B])):
+        await node._ensure_genesis_block()
+
+    assert _genesis_block(session_factory) is not None
+    with session_factory() as session:
+        rows = {
+            account.address.lower(): account
+            for account in session.exec(select(Account).where(Account.chain_id == CHAIN_ID)).all()
+        }
+    assert rows[ALLOC_A["address"].lower()].balance == 999
+    assert rows[ALLOC_B["address"].lower()].balance == ALLOC_B["balance"]
