@@ -290,6 +290,7 @@ DESTRUCTIVE_AITBC_PATHS = {
     "dispute file",
     "edge island bridge",
     "liquidity-stake",
+    "market admin prune-orphan-payments",
     "market gpu agreement-cancel",
     "market gpu agreement-create",
     "market gpu agreement-dispute",

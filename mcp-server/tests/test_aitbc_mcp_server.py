@@ -907,12 +907,15 @@ class TestDestructiveClassification:
 
 # Commands whose decorators wrap the callback past inspect.getsource; pinned
 # so a rename still forces a human look rather than silently skipping.
+# Dominant cause: bare @OUTPUT_FORMAT_OPTION hits update_wrapper(f, f) and
+# self-assigns __wrapped__ (#4851) — every command carrying it is in this set.
 _WRAPPER_LOOP_PATHS = {
     "blockchain block",
     "blockchain height",
     "http call",
     "market cancel",
     "market download",
+    "market escrow status",
     "market hermes",
     "market host",
     "market hosting-status",
@@ -922,6 +925,7 @@ _WRAPPER_LOOP_PATHS = {
     "market match",
     "market offer-disable",
     "market offer-list",
+    "market payment",
     "market process",
     "market provider-pin",
     "market providers",
@@ -1011,6 +1015,9 @@ _KNOWN_READ_SIGNAL_PATHS = {
     "transactions status",
     "wallet address",
     "wallet list",
+    # wallet bridge estimate POSTs to /v1/bridge/withdraw/estimate — a quote
+    # endpoint that moves nothing (#4785); client.post trips the source scan.
+    "wallet bridge estimate",
     "wallet transactions",
     "workflow list",
     "zk verify",
