@@ -1001,6 +1001,36 @@ async def residue_settle_escrow(job_id: str, body: dict[str, Any] | None = None)
     return await residue_settle(job_id, body)
 
 
+# Contract states that claim settlement. ``release_payment`` and
+# ``refund_contract`` flip the cached contract to RELEASED/REFUNDED at submit
+# time — before the settlement leg seals — so the value is a claim, not a
+# fact (#4860). Every other state is lifecycle bookkeeping with no on-chain
+# settlement attached and stays trustworthy from the contract alone.
+_SETTLEMENT_STATE_VALUES = frozenset({EscrowState.RELEASED.value, EscrowState.REFUNDED.value})
+
+
+def _reported_escrow_state(contract_state: str, db_record: Escrow | None, derived_state: str) -> str:
+    """The ``state`` field for ``GET /escrow/{job_id}``.
+
+    ``derived_state`` — the row's settlement timestamps folded through
+    ``row_state_for`` — wins whenever it exists: the row was already promoted
+    from sealed chain legs on the way in, so it is the settlement proof. A
+    contract claiming RELEASED/REFUNDED that the row has not confirmed is the
+    submit-time mark described above; it reports the row's persisted
+    lifecycle state instead, or FUNDED for a legacy row whose ``state``
+    column is NULL (or one corruptly holding a settlement value with no
+    timestamps). With no row at all — the DB probe failed — the contract is
+    the only source and its answer stands.
+    """
+    if derived_state:
+        return derived_state
+    if db_record is None or contract_state not in _SETTLEMENT_STATE_VALUES:
+        return contract_state
+    if db_record.state and db_record.state not in _SETTLEMENT_STATE_VALUES:
+        return db_record.state
+    return EscrowState.FUNDED.value
+
+
 @router.get("/escrow/{job_id}", summary="Get escrow state", dependencies=[Depends(verify_rpc_api_key)])
 async def get_escrow(job_id: str) -> dict[str, Any]:
     """Get current escrow state for a job."""
@@ -1033,8 +1063,9 @@ async def get_escrow(job_id: str) -> dict[str, Any]:
             contract = mgr.escrow_contracts.get(contract_id)
             if contract:
                 # Prefer the DB timestamps over the in-memory contract state; the
-                # in-memory state can lag behind a settled on-chain transaction.
-                state = derived_state or contract.state.value
+                # in-memory state can lag behind a settled on-chain transaction —
+                # and claim settlement early, at submit rather than at seal (#4860).
+                state = _reported_escrow_state(contract.state.value, db_record, derived_state)
                 return {
                     "job_id": job_id,
                     "contract_id": contract_id,
