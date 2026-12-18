@@ -25,6 +25,8 @@ intentionally do not live in this repository.
 - `docs/` — user, deployment, and testing docs; release logs under
   `docs/releases/`
 - `tests/` — repo-level pytest suites
+- `skills/` — agent operating skills for cloners (`SKILL.md` per skill);
+  `skills/install.sh` bootstraps them into an agent's skills directory
 
 ## Deploy a node
 
@@ -173,6 +175,16 @@ cannot be reversed. A regenerated key is a new wallet unrelated to the
 original funds. Recover from the original seed phrase/backup if it exists;
 otherwise deprecate the wallet and migrate to a fresh, safely-backed-up one.
 This is a data-integrity issue, not a code bug.
+
+## Agent skills for operators
+
+`skills/` ships `SKILL.md` operational guides (setup, node ops, CLI, market,
+wallet, troubleshooting) written for a generic deployment — hostnames are
+`<hub>`/`<nodeN>` placeholders, no secrets or fleet topology. Agents and
+operators can bootstrap them with `skills/install.sh` (symlinks into
+`~/.config/devin/skills` by default; `--target`/`--copy`/`--force` options,
+existing skills are never clobbered without `--force`). See
+`skills/README.md`.
 
 ## MCP server for agent tooling
 
