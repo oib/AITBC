@@ -295,6 +295,9 @@ DESTRUCTIVE_AITBC_PATHS = {
     "market gpu agreement-create",
     "market gpu agreement-dispute",
     "market gpu agreement-settle",
+    # job-probe POSTs a job-create to /v1/market/jobs (payment-bearing);
+    # surfaced once #4851 made its callback introspectable (#4848 audit).
+    "market job-probe",
     "monitor alerts",
     "monitor webhooks",
     "restart",

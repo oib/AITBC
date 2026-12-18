@@ -16,6 +16,12 @@ import pytest
 # The mcp-server directory is not a package, so add it to the path for tests.
 MCP_SERVER_DIR = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(MCP_SERVER_DIR))
+# The structural audit walks the checkout's real Click tree; resolve
+# aitbc_cli from this repo, not whatever an ambient editable install points
+# at (cli/tests/conftest.py does the same for the CLI suite).
+CLI_DIR = MCP_SERVER_DIR.parent / "cli"
+if str(CLI_DIR) not in sys.path:
+    sys.path.insert(0, str(CLI_DIR))
 
 import aitbc_mcp_server as mcp_server
 
@@ -907,33 +913,11 @@ class TestDestructiveClassification:
 
 # Commands whose decorators wrap the callback past inspect.getsource; pinned
 # so a rename still forces a human look rather than silently skipping.
-# Dominant cause: bare @OUTPUT_FORMAT_OPTION hits update_wrapper(f, f) and
-# self-assigns __wrapped__ (#4851) — every command carrying it is in this set.
-_WRAPPER_LOOP_PATHS = {
-    "blockchain block",
-    "blockchain height",
-    "http call",
-    "market cancel",
-    "market download",
-    "market escrow status",
-    "market hermes",
-    "market host",
-    "market hosting-status",
-    "market job-probe",
-    "market jobs",
-    "market list",
-    "market match",
-    "market offer-disable",
-    "market offer-list",
-    "market payment",
-    "market process",
-    "market provider-pin",
-    "market providers",
-    "market run",
-    "market transcribe",
-    "system check",
-    "update",
-}
+# Empty since #4851: bare @OUTPUT_FORMAT_OPTION no longer self-assigns
+# __wrapped__, so every callback in the tree is introspectable. A NEW
+# decorator that reintroduces a wrapper loop fails test_exception_lists_
+# stay_in_sync_with_tree until its paths are pinned here.
+_WRAPPER_LOOP_PATHS: set[str] = set()
 
 # Leaves whose callback source matches the mutation signal but which were
 # read and verified read-only in the TOOL-1 Phase-0 audit: pure GETs,
@@ -986,6 +970,9 @@ _KNOWN_READ_SIGNAL_PATHS = {
     "genesis verify",
     "ipfs list",
     "market gpu status",
+    # market match only GETs /rpc/transactions/market/match for price
+    # discovery; the /rpc/transaction path trips the source scan (#4851).
+    "market match",
     "market status",
     "messaging list",
     "mining list",

@@ -236,4 +236,8 @@ def OUTPUT_FORMAT_OPTION(command: Any | None = None, *, default: str | None = No
 
     if command is None:
         return decorator
-    return update_wrapper(decorator(command), command)
+    wrapped = decorator(command)
+    # click.option returns the same function object, so wrapped is command
+    # here — update_wrapper(f, f) would self-assign __wrapped__ and send
+    # inspect.unwrap into a loop (#4851).
+    return update_wrapper(wrapped, command) if wrapped is not command else wrapped
