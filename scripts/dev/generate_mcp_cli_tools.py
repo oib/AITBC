@@ -1198,10 +1198,10 @@ def render_function(spec: dict[str, Any], mode: str) -> list[str]:
     read_only = spec["mode"] == "read_only"
     open_world = path in OPEN_WORLD_HINT_PATHS
 
-    if read_only:
-        lines = [f"@mcp.tool(annotations=ToolAnnotations(read_only_hint=True, open_world_hint={open_world}))"]
-    else:
-        lines = [f"@mcp.tool(annotations=ToolAnnotations(destructive_hint=True, open_world_hint={open_world}))"]
+    # #4849: exactly one hint flag per tool, derived from the single
+    # ``spec["mode"]`` classification — never emit both.
+    hint_flag = "read_only_hint" if read_only else "destructive_hint"
+    lines = [f"@mcp.tool(annotations=ToolAnnotations({hint_flag}=True, open_world_hint={open_world}))"]
 
     lines += _render_signature(spec, func_name, read_only)
     lines += _render_options_block(spec)
