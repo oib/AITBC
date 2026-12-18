@@ -40609,11 +40609,88 @@
               }
             ],
             "title": "Message"
+          },
+          "job_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Job Id"
+          },
+          "released_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Released At"
+          },
+          "inflight": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Inflight"
+          },
+          "settlement_status": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Settlement Status"
+          },
+          "leg_amount": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Leg Amount"
+          },
+          "change_owed_amount": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Change Owed Amount"
+          },
+          "receipt_claim_tx_hash": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Receipt Claim Tx Hash"
           }
         },
         "type": "object",
         "title": "EscrowReleaseRelayResponse",
-        "description": "The chain's release result (``duplicate`` marks a replayed relay)."
+        "description": "The chain's release result (``duplicate`` marks a replayed relay).\n\n``inflight``/``settlement_status`` carry the chain's admitted-but-\nunsealed answer (#4491) through verbatim \u2014 without them a pending\nleg is indistinguishable from a settled one (#4856)."
       },
       "EvaluateCreationRequest": {
         "properties": {

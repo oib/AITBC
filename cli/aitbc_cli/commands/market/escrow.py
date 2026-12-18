@@ -863,6 +863,32 @@ def _escrow_settlement_retry(ctx, config, rpc_url: str, payload: dict, e: Except
     raise click.Abort() from e
 
 
+def _report_release_result(ctx, job_id: str, result: Any) -> None:
+    """Print a release outcome — a pending or refused settle is not 'released' (#4856).
+
+    The chain's admitted-but-unsealed answer carries ``success: false`` +
+    ``inflight``/``settlement_status: "inflight"`` with the leg's tx_hash;
+    an unsettled refusal carries ``success: false`` without it. Both must
+    not print the released headline.
+    """
+    if not isinstance(result, dict):
+        result = {"success": True, "result": result}
+    if result.get("success") is False:
+        if result.get("inflight") or result.get("settlement_status") == "inflight":
+            warning(
+                f"Escrow release for job {job_id} submitted; settlement pending seal (tx {result.get('tx_hash') or 'unknown'})"
+            )
+        else:
+            error(
+                f"Failed to release escrow for job {job_id}: "
+                f"{result.get('message') or result.get('detail') or 'release not settled'}"
+            )
+            raise click.Abort()
+    else:
+        success(f"Escrow released for job {job_id}")
+    output(result, ctx.obj.get("output_format", "table"))
+
+
 @escrow.command(
     name="release",
     epilog="""Examples:
@@ -877,16 +903,14 @@ def escrow_release(ctx, job_id: str):
         config = get_config()
         market_result, market_refusal, market_skip = _release_via_market_job(ctx, config, job_id)
         if market_result:
-            success(f"Escrow released for job {job_id}")
-            output(market_result, ctx.obj.get("output_format", "table"))
+            _report_release_result(ctx, job_id, market_result)
             return
         if market_refusal is not None:
             error(f"Failed to release escrow for job {job_id}: {market_refusal}")
             raise click.Abort()
         result, failures = _post_escrow_release(ctx, config, job_id)
         if result:
-            success(f"Escrow released for job {job_id}")
-            output(result, ctx.obj.get("output_format", "table"))
+            _report_release_result(ctx, job_id, result)
         else:
             if market_skip:
                 failures.insert(0, market_skip)

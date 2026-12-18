@@ -24,6 +24,7 @@ from aitbc.exceptions import NetworkError
 
 from coordinator_api.contexts.infrastructure.domain.user import User, Wallet
 from coordinator_api.contexts.payments.domain.escrow_release_relay import EscrowReleaseRelay
+from coordinator_api.contexts.payments.services.escrow_release_relay import EscrowReleaseRelayService
 
 BUYER = "0x08aB801150eF3496344cFA78fe025c3B48Caf435"
 OTHER_BUYER = "0x11cD222222eF3496344cFA78fe025c3B48Caf435"
@@ -394,6 +395,172 @@ class TestEscrowReleaseRelay:
         assert resp.json()["duplicate"] is True
 
 
+def _fast_settle_poll(monkeypatch) -> None:
+    """Shrink the #4856 settle-wait so pins don't sleep for real."""
+    monkeypatch.setattr("coordinator_api.contexts.payments.services.escrow_release_relay._RELEASE_SETTLE_WAIT_SECONDS", 0.3)
+    monkeypatch.setattr("coordinator_api.contexts.payments.services.escrow_release_relay._RELEASE_SETTLE_POLL_SECONDS", 0.01)
+
+
+def _inflight_release_client(*, seal_after_post_gets: int | None, released_amount: str = "1.95"):
+    """Chain mock for #4856: the release POST answers the #4491 inflight
+    payload; the escrow GET then serves the contract-cache lie —
+    ``state: "released"`` with unmarked row fields — until
+    ``seal_after_post_gets`` reads after the POST have passed, when the
+    row promotes with the sealed leg's hash. ``None`` = never seals."""
+    client = AsyncMock()
+    state = {"gets": 0, "posted": False}
+
+    inflight = {
+        "success": False,
+        "inflight": True,
+        "contract_id": "0xc1",
+        "job_id": "mkt_job_1",
+        "message": "escrow release leg submitted and admitted; settlement pending seal",
+        "released_amount": "0",
+        "refunded_amount": "0",
+        "refund_tx_hash": None,
+        "tx_hash": "0xleg1",
+        "leg_amount": released_amount,
+        "settlement_status": "inflight",
+        "released_at": None,
+    }
+
+    async def _get(url, *args, **kwargs):
+        state["gets"] += 1
+        if not state["posted"]:
+            return _escrow_state(state="funded", status="locked")
+        post_gets = state["gets"] - 1  # the entry read was get #1
+        if seal_after_post_gets is not None and post_gets >= seal_after_post_gets:
+            return _escrow_state(
+                state="released",
+                status="released",
+                released_at="2026-12-18T00:00:00+00:00",
+                release_tx_hash="0xleg1",
+                released_amount=released_amount,
+            )
+        # The lie: the in-memory contract reads RELEASED from submit time
+        # while the row is still unmarked.
+        return _escrow_state(state="released", status="locked")
+
+    async def _post(url, *args, **kwargs):
+        state["posted"] = True
+        return dict(inflight)
+
+    client.get.side_effect = _get
+    client.post = AsyncMock(side_effect=_post)
+    return client
+
+
+class TestFirstReleaseDuplicateFlag:
+    """#4856: a first release of a locked escrow reports the call that
+    settled — ``duplicate`` only for a true replay. The node's in-memory
+    contract reads RELEASED from release-submit time, so the escrow GET's
+    ``state`` alone is not settlement proof; the row fields are."""
+
+    def test_settled_on_chain_ignores_contract_state_lie(self):
+        assert EscrowReleaseRelayService._escrow_settled_on_chain(_escrow_state(state="released", status="locked")) is False
+        assert (
+            EscrowReleaseRelayService._escrow_settled_on_chain(
+                _escrow_state(state="funded", released_at="2026-12-18T00:00:00+00:00")
+            )
+            is True
+        )
+        assert (
+            EscrowReleaseRelayService._escrow_settled_on_chain(_escrow_state(state="funded", release_tx_hash="0xleg")) is True
+        )
+        assert EscrowReleaseRelayService._escrow_settled_on_chain(_escrow_state(state="funded", status="released")) is True
+        assert EscrowReleaseRelayService._escrow_settled_on_chain(_escrow_state(state="funded")) is False
+
+    def test_first_release_inflight_reports_settled_call(self, client, db_session, monkeypatch):
+        """done_when: first release of a locked escrow → duplicate false,
+        tx_hash + released_amount of the call that settled."""
+        _bind_wallet(db_session, "client-1", BUYER)
+        _fast_settle_poll(monkeypatch)
+        mock_client = _inflight_release_client(seal_after_post_gets=2)
+        with patch(PATCH_TARGET, return_value=mock_client):
+            resp = client.post("/v1/escrow/release", json=_payload(), headers=_token("client-1"))
+        assert resp.status_code == 200, resp.text
+        body = resp.json()
+        assert body["success"] is True
+        assert body["duplicate"] is False
+        assert body["tx_hash"] == "0xleg1"
+        assert body["released_amount"] == "1.95"
+        row = db_session.execute(select(EscrowReleaseRelay).where(EscrowReleaseRelay.job_id == "mkt_job_1")).scalars().first()
+        assert row is not None and row.tx_hash == "0xleg1"
+
+    def test_first_release_inflight_unsealed_reports_pending(self, client, db_session, monkeypatch):
+        """The contract-cache lie must not read as settled: a leg still
+        unsealed past the wait returns the truthful inflight answer —
+        duplicate false, the leg's tx_hash, inflight markers intact."""
+        _bind_wallet(db_session, "client-1", BUYER)
+        _fast_settle_poll(monkeypatch)
+        mock_client = _inflight_release_client(seal_after_post_gets=None)
+        with patch(PATCH_TARGET, return_value=mock_client):
+            resp = client.post("/v1/escrow/release", json=_payload(), headers=_token("client-1"))
+        assert resp.status_code == 200, resp.text
+        body = resp.json()
+        assert body["success"] is False
+        assert body["duplicate"] is False
+        assert body["tx_hash"] == "0xleg1"
+        assert body["inflight"] is True
+        assert body["settlement_status"] == "inflight"
+        # Nothing settled — no dedup row; the next call re-drives.
+        row = db_session.execute(select(EscrowReleaseRelay).where(EscrowReleaseRelay.job_id == "mkt_job_1")).scalars().first()
+        assert row is None
+
+    def test_unsettled_answer_fails_fast_without_polling(self, client, db_session, monkeypatch):
+        """A non-inflight unverified answer gets one escrow re-check — no
+        settle wait, since no leg is in flight."""
+        _bind_wallet(db_session, "client-1", BUYER)
+        _fast_settle_poll(monkeypatch)
+        mock_client = AsyncMock()
+        gets = {"n": 0}
+
+        async def _get(url, *args, **kwargs):
+            gets["n"] += 1
+            return _escrow_state(state="funded", status="locked")
+
+        mock_client.get.side_effect = _get
+        mock_client.post = AsyncMock(
+            return_value={
+                "success": False,
+                "settlement_status": "unsettled",
+                "tx_hash": None,
+                "contract_id": "0xc1",
+                "message": "escrow release could not be settled on-chain",
+            }
+        )
+        with patch(PATCH_TARGET, return_value=mock_client):
+            resp = client.post("/v1/escrow/release", json=_payload(), headers=_token("client-1"))
+        assert resp.status_code == 200, resp.text
+        body = resp.json()
+        assert body["success"] is False
+        assert body["duplicate"] is False
+        assert gets["n"] == 2  # entry read + single re-check; no polling
+
+    def test_replay_reports_filled_amounts(self, client, db_session):
+        """A true replay still answers duplicate — now with the settled
+        amounts filled from the escrow read (#4856)."""
+        _bind_wallet(db_session, "client-1", BUYER)
+        mock_client = _chain_client_mock(
+            escrow=_escrow_state(
+                state="released",
+                status="released",
+                released_at="2026-10-27T00:00:00+00:00",
+                release_tx_hash="0xoldrel",
+                released_amount="1.95",
+            )
+        )
+        with patch(PATCH_TARGET, return_value=mock_client):
+            resp = client.post("/v1/escrow/release", json=_payload(), headers=_token("client-1"))
+        assert resp.status_code == 200, resp.text
+        body = resp.json()
+        assert body["duplicate"] is True
+        assert body["tx_hash"] == "0xoldrel"
+        assert body["released_amount"] == "1.95"
+        mock_client.post.assert_not_called()
+
+
 class TestNonAdminAmountPolicy:
     """#1912: a non-admin caller may only name the escrow's FULL locked
     amount — the chain treats ``amount`` as billed and refunds the
@@ -501,7 +668,13 @@ class TestOmittedAmount:
         _bind_wallet(db_session, "client-1", BUYER)
         db_session.add(EscrowReleaseRelay(client_id="client-1", job_id="mkt_job_1", tx_hash="0xearlier", contract_id="0xc1"))
         db_session.commit()
-        mock_client = _chain_client_mock(escrow=_escrow_state(state="released"))
+        mock_client = _chain_client_mock(
+            escrow=_escrow_state(
+                state="released",
+                released_at="2026-10-27T00:00:00+00:00",
+                release_tx_hash="0xearlier",
+            )
+        )
         with patch(PATCH_TARGET, return_value=mock_client):
             resp = client.post("/v1/escrow/release", json={"job_id": "mkt_job_1"}, headers=_token("client-1"))
         assert resp.status_code == 200

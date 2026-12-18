@@ -47,7 +47,12 @@ class EscrowReleaseRelayRequest(BaseModel):
 
 
 class EscrowReleaseRelayResponse(BaseModel):
-    """The chain's release result (``duplicate`` marks a replayed relay)."""
+    """The chain's release result (``duplicate`` marks a replayed relay).
+
+    ``inflight``/``settlement_status`` carry the chain's admitted-but-
+    unsealed answer (#4491) through verbatim — without them a pending
+    leg is indistinguishable from a settled one (#4856).
+    """
 
     success: bool = True
     contract_id: str | None = None
@@ -57,6 +62,13 @@ class EscrowReleaseRelayResponse(BaseModel):
     refunded_amount: str | None = None
     refund_tx_hash: str | None = None
     message: str | None = None
+    job_id: str | None = None
+    released_at: str | None = None
+    inflight: bool | None = None
+    settlement_status: str | None = None
+    leg_amount: str | None = None
+    change_owed_amount: str | None = None
+    receipt_claim_tx_hash: str | None = None
 
 
 def _client_rate_key(request: Request) -> str:

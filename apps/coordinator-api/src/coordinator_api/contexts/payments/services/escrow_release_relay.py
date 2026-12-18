@@ -24,7 +24,9 @@ only.
 
 from __future__ import annotations
 
+import asyncio
 import logging
+import time
 from decimal import Decimal, InvalidOperation
 from typing import Annotated, Any
 
@@ -43,6 +45,13 @@ from .escrow_relay_metrics import RESULT_CHAIN_TIMEOUT, RESULT_UPSTREAM_5XX, tag
 from .payments import _find_http_status_error
 
 logger = logging.getLogger(__name__)
+
+# Bounded wait for an admitted-but-unsealed release leg (#4491 inflight):
+# the escrow row promotes to released once the leg seals, so the relay
+# polls briefly for the settled answer instead of reporting pending
+# immediately (#4856). Kept well under the CLI's 30 s relay timeout.
+_RELEASE_SETTLE_WAIT_SECONDS = 20.0
+_RELEASE_SETTLE_POLL_SECONDS = 2.0
 
 
 def _chain_detail(exc: BaseException, fallback: str) -> tuple[int | None, Any]:
@@ -192,13 +201,47 @@ class EscrowReleaseRelayService(EscrowRelayService):
             forward["amount"] = str(body.get("amount"))
         return forward
 
-    def _stored_result(self, row: EscrowReleaseRelay) -> dict[str, Any]:
-        return {
+    @staticmethod
+    def _escrow_settled_on_chain(escrow: dict[str, Any]) -> bool:
+        """True only when row-truth fields prove the release settled.
+
+        The escrow GET's ``state`` can come from the node's in-memory
+        contract, which ``release_payment`` marks RELEASED when the leg is
+        *submitted* — before it seals (#4856). ``released_at``,
+        ``release_tx_hash`` and ``status`` are row-sourced (or promoted
+        from sealed chain legs on the same read), so they only move on
+        proof. A bare ``state == "released"`` is not settlement evidence.
+        """
+        return bool(escrow.get("released_at") or escrow.get("release_tx_hash") or escrow.get("status") == "released")
+
+    @staticmethod
+    def _chain_release_inflight(chain_response: Any) -> bool:
+        """True for the chain's admitted-but-unsealed answer (#4491)."""
+        return isinstance(chain_response, dict) and (
+            chain_response.get("inflight") is True or chain_response.get("settlement_status") == "inflight"
+        )
+
+    def _stored_result(
+        self,
+        row: EscrowReleaseRelay,
+        *,
+        escrow: dict[str, Any] | None = None,
+        duplicate: bool = True,
+    ) -> dict[str, Any]:
+        result: dict[str, Any] = {
             "success": True,
             "contract_id": row.contract_id,
             "tx_hash": row.tx_hash,
-            "duplicate": True,
+            "duplicate": duplicate,
         }
+        if escrow is not None:
+            # The escrow read is the settlement truth — carry what it
+            # proves so a settled/replayed answer is as filled as a
+            # fresh one (#4856).
+            for key in ("released_amount", "refunded_amount", "refund_tx_hash", "released_at", "message"):
+                if escrow.get(key) is not None:
+                    result[key] = escrow[key]
+        return result
 
     @staticmethod
     def _chain_release_settled(chain_response: Any) -> bool:
@@ -243,18 +286,55 @@ class EscrowReleaseRelayService(EscrowRelayService):
         job_id: str,
         escrow: dict[str, Any],
         existing: EscrowReleaseRelay | None,
+        *,
+        duplicate: bool = True,
     ) -> dict[str, Any]:
-        """Record (or heal) the dedup row for an escrow already released on-chain."""
+        """Record (or heal) the dedup row for an escrow already released on-chain.
+
+        ``duplicate`` marks a true replay — the release was settled before
+        this call drove anything. A call whose own POST is what settled
+        reports ``duplicate=False`` (#4856).
+        """
         # The chain's hash is authoritative when present; a released escrow
         # that omits it must not wipe a hash the row already carries (#3009).
         tx_hash = escrow.get("release_tx_hash") or (existing.tx_hash if existing is not None else None)
         contract_id = escrow.get("contract_id")
         if existing is not None:
             await run_in_threadpool(self._fill_dedup_row, existing, tx_hash=tx_hash, contract_id=contract_id)
-            return self._stored_result(existing)
+            return self._stored_result(existing, escrow=escrow, duplicate=duplicate)
         row = EscrowReleaseRelay(client_id=client_id, job_id=job_id, tx_hash=tx_hash, contract_id=contract_id)
         stored = await run_in_threadpool(self._insert_or_existing, row)
-        return self._stored_result(stored if stored is not None else row)
+        return self._stored_result(stored if stored is not None else row, escrow=escrow, duplicate=duplicate)
+
+    async def _await_release_settle(
+        self,
+        client: AsyncAITBCHTTPClient,
+        job_id: str,
+        escrow: dict[str, Any],
+    ) -> dict[str, Any]:
+        """Poll the escrow until the admitted leg seals or the wait bound hits.
+
+        Each GET re-runs the node's settled-row promotion, so the row
+        truth fields appear as soon as the leg confirms. Probe failures
+        keep the last good read and the wait running; a definitive 4xx
+        (escrow gone, refunded) ends it early.
+        """
+        deadline = time.monotonic() + _RELEASE_SETTLE_WAIT_SECONDS
+        while time.monotonic() < deadline:
+            await asyncio.sleep(_RELEASE_SETTLE_POLL_SECONDS)
+            try:
+                escrow = await self._fetch_escrow(client, job_id)
+            except HTTPException as exc:
+                # _fetch_escrow only raises HTTPException — transport and
+                # upstream failures arrive as 502s and keep polling; a
+                # definitive 4xx (escrow gone, refunded) ends the wait.
+                if exc.status_code is not None and exc.status_code < 500:
+                    break
+                logger.debug("release settle poll failed for job_id=%s: %s", job_id, exc.detail)
+            else:
+                if self._escrow_settled_on_chain(escrow):
+                    return escrow
+        return escrow
 
     async def _ambiguous_release_result(
         self,
@@ -268,7 +348,11 @@ class EscrowReleaseRelayService(EscrowRelayService):
 
         Re-reads the escrow: if the release landed anyway (ambiguous
         post-send failure, ``success`` absent), record the dedup row from
-        the on-chain state. Otherwise return a retryable failure — no dedup
+        the on-chain state. An admitted-but-unsealed leg (#4491 inflight)
+        gets a bounded wait for the seal first — the settled answer is
+        what the caller needs, and this call's POST is what settled, so it
+        reports ``duplicate=False`` with the row's tx hash and amounts
+        (#4856). Anything else returns a retryable failure — no dedup
         row, so the next request re-attempts the chain call (#2813).
         """
         logger.warning(
@@ -278,8 +362,15 @@ class EscrowReleaseRelayService(EscrowRelayService):
             chain_response,
         )
         escrow_now = await self._fetch_escrow(client, job_id)
-        if escrow_now.get("state") == "released" or escrow_now.get("released_at"):
-            return await self._record_settled_release(client_id, job_id, escrow_now, existing)
+        if self._chain_release_inflight(chain_response):
+            escrow_now = await self._await_release_settle(client, job_id, escrow_now)
+        if self._escrow_settled_on_chain(escrow_now):
+            escrow_now = dict(escrow_now)
+            if not escrow_now.get("release_tx_hash") and isinstance(chain_response, dict):
+                # The submitted leg's hash is the settling leg even when
+                # the row has not caught up yet.
+                escrow_now["release_tx_hash"] = chain_response.get("tx_hash")
+            return await self._record_settled_release(client_id, job_id, escrow_now, existing, duplicate=False)
         failure: dict[str, Any] = dict(chain_response) if isinstance(chain_response, dict) else {}
         failure["success"] = False
         failure["duplicate"] = False
@@ -309,7 +400,7 @@ class EscrowReleaseRelayService(EscrowRelayService):
             if stored.tx_hash:
                 # Concurrent identical release: the row landed first — the chain
                 # call may or may not have sealed; return the stored result.
-                return self._stored_result(stored)
+                return self._stored_result(stored, escrow=chain_response)
             # A concurrent wedge row (no tx_hash) won the insert — heal it
             # with the verified hash and return this call's fresh result.
             await run_in_threadpool(self._fill_dedup_row, stored, tx_hash=tx_hash, contract_id=contract_id)
@@ -401,7 +492,10 @@ class EscrowReleaseRelayService(EscrowRelayService):
             await run_in_threadpool(self._check_buyer_binding, client_id, buyer)
 
         state = escrow.get("state")
-        settled_on_chain = state == "released" or bool(escrow.get("released_at"))
+        # Row-truth fields only: the node's in-memory contract reads
+        # RELEASED from release-submit time, so ``state == "released"``
+        # alone can be this call's own in-flight leg (#4856).
+        settled_on_chain = self._escrow_settled_on_chain(escrow)
 
         # Dedup row lookup happens after the escrow read because the fresh
         # escrow state is the arbiter (#3009): the node marks released_at at
