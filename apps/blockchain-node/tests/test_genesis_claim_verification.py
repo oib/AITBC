@@ -319,3 +319,30 @@ async def test_first_start_tolerates_accounts_committed_before_genesis_ensure(se
         }
     assert rows[ALLOC_A["address"].lower()].balance == 999
     assert rows[ALLOC_B["address"].lower()].balance == ALLOC_B["balance"]
+
+
+@pytest.mark.asyncio
+async def test_zero_stub_account_is_upgraded_to_genesis_allocation(session_factory) -> None:
+    """#4865: init_db creates the bond escrow/burn accounts at balance 0
+    BEFORE genesis seeding; when an allocation assigns them a balance the
+    seeder must upgrade the stub — leaving it at 0 diverges the local
+    state root from block 0 and stalls every proposer at height 0."""
+    from aitbc_chain.models import Account
+
+    with session_factory() as session:
+        session.add(Account(chain_id=CHAIN_ID, address=ALLOC_A["address"], balance=0, nonce=0))
+        session.commit()
+
+    node = _proposer(session_factory)
+    with _patch_file(genesis_file=_make_genesis([ALLOC_A, ALLOC_B])):
+        await node._ensure_genesis_block()
+
+    assert _genesis_block(session_factory) is not None
+    with session_factory() as session:
+        rows = {
+            account.address.lower(): account
+            for account in session.exec(select(Account).where(Account.chain_id == CHAIN_ID)).all()
+        }
+    assert rows[ALLOC_A["address"].lower()].balance == ALLOC_A["balance"]
+    assert rows[ALLOC_A["address"].lower()].nonce == ALLOC_A["nonce"]
+    assert rows[ALLOC_B["address"].lower()].balance == ALLOC_B["balance"]

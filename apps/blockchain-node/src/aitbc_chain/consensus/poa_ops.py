@@ -20,6 +20,7 @@ from .block_hash import compute_block_hash
 from aitbc.async_tasks import create_task_with_logging
 from aitbc.crypto.signature_recovery import canonical_address
 from datetime import UTC, datetime
+from sqlalchemy import func
 from sqlalchemy.dialects.postgresql import insert as postgresql_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlmodel import Session, select
@@ -472,6 +473,51 @@ class _OpsMixin(_PoaBaseMixin):
             self._logger.info("Created %s accounts from genesis allocations", created)
             return
         result = session.execute(insert(Account).values(rows).on_conflict_do_nothing(index_elements=["chain_id", "address"]))
+        # #4865 SANDBOX-REBUILD-GENESIS-STALL-1: ON CONFLICT DO NOTHING leaves
+        # rows init_db created before genesis seeding (the bond escrow/burn
+        # stub accounts at balance 0) untouched even when an allocation
+        # assigns them a balance — the local state root then differs from
+        # block 0's and every proposer refuses "parent state mismatch at
+        # height 0" forever. Genesis is authoritative on a fresh chain, so
+        # an all-zero stub is upgraded to the allocation; a row carrying
+        # real state keeps the #4805 winner semantics (and is warned about,
+        # since a genuine disagreement still diverges the state root).
+        alloc_addresses = [str(r["address"]) for r in rows]
+        alloc_by_address = {a.lower(): r for a, r in zip(alloc_addresses, rows, strict=False)}
+        seeded = session.exec(
+            select(Account)
+            .where(Account.chain_id == self._config.chain_id)
+            .where(func.lower(Account.address).in_([a.lower() for a in alloc_addresses]))
+        ).all()
+        for acct in seeded:
+            alloc = alloc_by_address.get(str(acct.address).lower())
+            if alloc is None:
+                continue
+            want_balance = int(alloc["balance"])
+            want_nonce = int(alloc.get("nonce", 0))
+            if acct.balance == want_balance and acct.nonce == want_nonce:
+                continue
+            if acct.balance == 0 and acct.nonce == 0:
+                acct.balance = want_balance
+                acct.nonce = want_nonce
+                acct.updated_at = datetime.now(UTC)
+                session.add(acct)
+                self._logger.info(
+                    "Genesis allocation upgraded pre-existing zero-stub account %s to balance=%s nonce=%s (#4865)",
+                    acct.address,
+                    want_balance,
+                    want_nonce,
+                )
+            else:
+                self._logger.warning(
+                    "Pre-existing account %s (balance=%s nonce=%s) disagrees with genesis allocation "
+                    "(balance=%s nonce=%s) — keeping existing row per #4805; state root may diverge",
+                    acct.address,
+                    acct.balance,
+                    acct.nonce,
+                    want_balance,
+                    want_nonce,
+                )
         session.commit()
         self._logger.info("Created %s accounts from genesis allocations", cast(Any, result).rowcount)
 
