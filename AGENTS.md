@@ -180,10 +180,11 @@ This is a data-integrity issue, not a code bug.
 
 `skills/` ships `SKILL.md` operational guides (setup, node ops, CLI, market,
 wallet, troubleshooting) written for a generic deployment — hostnames are
-`<hub>`/`<nodeN>` placeholders, no secrets or fleet topology. Agents and
-operators can bootstrap them with `skills/install.sh` (symlinks into
-`~/.config/devin/skills` by default; `--target`/`--copy`/`--force` options,
-existing skills are never clobbered without `--force`). See
+`<hub>`/`<nodeN>` placeholders, no secrets or fleet topology. Larger skills
+split detail into `references/*.md` files the routing `SKILL.md` indexes.
+Agents and operators can bootstrap them with `skills/install.sh` (symlinks
+into `~/.config/devin/skills` by default; `--target`/`--copy`/`--force`
+options, existing skills are never clobbered without `--force`). See
 `skills/README.md`.
 
 ## MCP server for agent tooling
