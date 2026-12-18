@@ -30,7 +30,9 @@ already-released legs, clamped to the sealed lock.
 
 from __future__ import annotations
 
+import asyncio
 import logging
+import time
 from datetime import UTC, datetime
 from typing import Annotated, Any, cast
 
@@ -53,6 +55,13 @@ from .escrow_relay import EscrowRelayService
 from .payments import _find_http_status_error
 
 logger = logging.getLogger(__name__)
+
+# Bounded wait for an admitted-but-unsealed refund leg (#4861): the
+# escrow row promotes to refunded once the leg seals, so the relay polls
+# briefly for the settled answer instead of reporting pending
+# immediately — the same contract as the release relay's #4856 wait.
+_REFUND_SETTLE_WAIT_SECONDS = 20.0
+_REFUND_SETTLE_POLL_SECONDS = 2.0
 
 # Refund reasons the relay forwards verbatim to the chain.
 REFUND_REASONS = frozenset({"buyer_requested", "job_failed", "timeout", "expired"})
@@ -320,13 +329,33 @@ class EscrowRefundRelayService(EscrowRelayService):
         except ValueError:
             return client_id
 
-    def _stored_result(self, row: EscrowRefundRelay) -> dict[str, Any]:
+    @staticmethod
+    def _escrow_refunded_on_chain(escrow: dict[str, Any]) -> bool:
+        """True only when row-truth fields prove the refund settled.
+
+        Same rule as the release relay's #4856 check: ``refunded_at``,
+        ``refund_tx_hash`` and ``status`` are row-sourced (or promoted
+        from sealed chain legs on the same read), so they only move on
+        proof. A bare ``state == "refunded"`` is not settlement evidence —
+        a pre-#4860 node can still serve it from the submit-time contract
+        mark while the leg is merely in flight.
+        """
+        return bool(escrow.get("refunded_at") or escrow.get("refund_tx_hash") or escrow.get("status") == "refunded")
+
+    @staticmethod
+    def _chain_refund_inflight(chain_response: Any) -> bool:
+        """True for the chain's admitted-but-unsealed answer (#4861)."""
+        return isinstance(chain_response, dict) and (
+            chain_response.get("inflight") is True or chain_response.get("settlement_status") == "inflight"
+        )
+
+    def _stored_result(self, row: EscrowRefundRelay, *, duplicate: bool = True) -> dict[str, Any]:
         return {
             "success": True,
             "contract_id": row.contract_id,
             "tx_hash": row.tx_hash,
             "refund_tx_hash": row.tx_hash,
-            "duplicate": True,
+            "duplicate": duplicate,
         }
 
     def _insert_or_existing(self, row: EscrowRefundRelay) -> EscrowRefundRelay | None:
@@ -539,16 +568,53 @@ class EscrowRefundRelayService(EscrowRelayService):
         job_id: str,
         escrow: dict[str, Any],
         existing: EscrowRefundRelay | None,
+        *,
+        duplicate: bool = True,
     ) -> dict[str, Any]:
-        """Record (or heal) the dedup row for an escrow already refunded on-chain."""
+        """Record (or heal) the dedup row for an escrow already refunded on-chain.
+
+        ``duplicate`` marks a true replay — the refund was settled before
+        this call drove anything. A call whose own POST is what settled
+        reports ``duplicate=False`` (#4861, same ruling as #4856).
+        """
         tx_hash = escrow.get("refund_tx_hash")
         contract_id = escrow.get("contract_id")
         if existing is not None:
             await run_in_threadpool(self._fill_dedup_row, existing, tx_hash=tx_hash, contract_id=contract_id)
-            return self._stored_result(existing)
+            return self._stored_result(existing, duplicate=duplicate)
         row = EscrowRefundRelay(client_id=client_id, job_id=job_id, tx_hash=tx_hash, contract_id=contract_id)
         stored = await run_in_threadpool(self._insert_or_existing, row)
-        return self._stored_result(stored if stored is not None else row)
+        return self._stored_result(stored if stored is not None else row, duplicate=duplicate)
+
+    async def _await_refund_settle(
+        self,
+        client: AsyncAITBCHTTPClient,
+        job_id: str,
+        escrow: dict[str, Any],
+    ) -> dict[str, Any]:
+        """Poll the escrow until the admitted leg seals or the wait bound hits.
+
+        Each GET re-runs the node's settled-row promotion, so the row
+        truth fields appear as soon as the leg confirms. Probe failures
+        keep the last good read and the wait running; a definitive 4xx
+        (escrow gone, released) ends it early.
+        """
+        deadline = time.monotonic() + _REFUND_SETTLE_WAIT_SECONDS
+        while time.monotonic() < deadline:
+            await asyncio.sleep(_REFUND_SETTLE_POLL_SECONDS)
+            try:
+                escrow = await self._fetch_escrow(client, job_id)
+            except HTTPException as exc:
+                # _fetch_escrow only raises HTTPException — transport and
+                # upstream failures arrive as 502s and keep polling; a
+                # definitive 4xx (escrow gone, released) ends the wait.
+                if exc.status_code is not None and exc.status_code < 500:
+                    break
+                logger.debug("refund settle poll failed for job_id=%s: %s", job_id, exc.detail)
+            else:
+                if self._escrow_refunded_on_chain(escrow):
+                    return escrow
+        return escrow
 
     async def _ambiguous_refund_result(
         self,
@@ -562,8 +628,13 @@ class EscrowRefundRelayService(EscrowRelayService):
 
         Re-reads the escrow: if the refund landed anyway (ambiguous
         post-send failure, ``success`` absent), record the dedup row from
-        the on-chain state. Otherwise return a retryable failure — no dedup
-        row, so the next request re-attempts the chain call (#2814).
+        the on-chain state. An admitted-but-unsealed leg (#4861 inflight)
+        gets a bounded wait for the seal first — the settled answer is
+        what the caller needs, and this call's POST is what settled, so it
+        reports ``duplicate=False`` with the row's tx hash (#4856 ruling
+        applied to the refund twin). Anything else returns a retryable
+        failure — no dedup row, so the next request re-attempts the chain
+        call (#2814).
         """
         logger.warning(
             "Escrow refund answer not a verified settle: client_id=%s job_id=%s response=%r",
@@ -572,8 +643,15 @@ class EscrowRefundRelayService(EscrowRelayService):
             chain_response,
         )
         escrow_now = await self._fetch_escrow(client, job_id)
-        if escrow_now.get("state") == "refunded" or escrow_now.get("refunded_at"):
-            return await self._record_settled_refund(client_id, job_id, escrow_now, existing)
+        if self._chain_refund_inflight(chain_response):
+            escrow_now = await self._await_refund_settle(client, job_id, escrow_now)
+        if self._escrow_refunded_on_chain(escrow_now):
+            escrow_now = dict(escrow_now)
+            if not escrow_now.get("refund_tx_hash") and isinstance(chain_response, dict):
+                # The submitted leg's hash is the settling leg even when
+                # the row has not caught up yet.
+                escrow_now["refund_tx_hash"] = chain_response.get("refund_tx_hash") or chain_response.get("tx_hash")
+            return await self._record_settled_refund(client_id, job_id, escrow_now, existing, duplicate=False)
         failure: dict[str, Any] = dict(chain_response) if isinstance(chain_response, dict) else {}
         failure["success"] = False
         failure["duplicate"] = False

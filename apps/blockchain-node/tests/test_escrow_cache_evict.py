@@ -106,6 +106,7 @@ async def test_refund_works_after_a_failed_release_mark():
     txn.write = AsyncMock()
     with (
         patch.object(er, "_submit_refund_tx", new_callable=AsyncMock, return_value="0xrefundhash"),
+        patch.object(er, "_settlement_tx_seal_state", new_callable=AsyncMock, return_value="sealed"),
         patch.object(er, "_to_canonical", side_effect=lambda a: a),
     ):
         result = await er._refund_settle_locked(mgr, "job-1", plan, txn)

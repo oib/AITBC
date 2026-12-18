@@ -959,7 +959,7 @@ async def release_escrow(job_id: str, request: dict[str, Any], response: Respons
     summary="Refund escrow to buyer",
     dependencies=[Depends(verify_rpc_fleet_peer_key), Depends(verify_rpc_settlement_key)],
 )
-async def refund_escrow(job_id: str, body: dict[str, Any] | None = None) -> dict[str, Any]:
+async def refund_escrow(job_id: str, body: dict[str, Any] | None = None, *, response: Response) -> dict[str, Any]:
     """Refund locked funds back to the buyer."""
     mgr = get_escrow_manager()
     if mgr is None:
@@ -978,7 +978,11 @@ async def refund_escrow(job_id: str, body: dict[str, Any] | None = None) -> dict
             # Same v2-era refusal as the release path: no route re-drive on a lock that
             # predates per-escrow custody — operator repair only.
             await _refuse_v2_lock(job_id)
-            return await _refund_settle_locked(mgr, job_id, plan, txn)
+            result = await _refund_settle_locked(mgr, job_id, plan, txn)
+            # #4861: an admitted-but-unsealed refund leg is 202 Accepted, same
+            # contract as the release path (#4491).
+            _mark_inflight_response_status(result, response)
+            return result
     except EscrowBusy:
         raise _escrow_busy(job_id) from None
 

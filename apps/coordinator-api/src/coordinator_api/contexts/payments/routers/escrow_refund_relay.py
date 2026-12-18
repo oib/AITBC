@@ -41,13 +41,22 @@ class EscrowRefundRelayRequest(BaseModel):
 
 
 class EscrowRefundRelayResponse(BaseModel):
-    """The chain's refund result (``duplicate`` marks a replayed relay)."""
+    """The chain's refund result (``duplicate`` marks a replayed relay).
+
+    ``inflight``/``settlement_status`` carry the chain's admitted-but-
+    unsealed answer (#4861): ``success`` stays false and no dedup row is
+    recorded, so the fields must survive serialization for the caller to
+    tell "pending seal" from "refused".
+    """
 
     success: bool = True
     contract_id: str | None = None
     tx_hash: str | None = None
     refund_tx_hash: str | None = None
     refunded_amount: str | None = None
+    refunded_at: str | None = None
+    inflight: bool = False
+    settlement_status: str | None = None
     message: str | None = None
     duplicate: bool = False
 

@@ -33,6 +33,7 @@ from aitbc_shared import JobPayment
 from coordinator_api.contexts.infrastructure.domain.job import Job
 from coordinator_api.contexts.infrastructure.domain.user import User, Wallet
 from coordinator_api.contexts.payments.domain.escrow_refund_relay import EscrowRefundRelay
+from coordinator_api.contexts.payments.services.escrow_refund_relay import EscrowRefundRelayService
 
 BUYER = "0x08aB801150eF3496344cFA78fe025c3B48Caf435"
 OTHER_BUYER = "0x11cD222222eF3496344cFA78fe025c3B48Caf435"
@@ -731,6 +732,154 @@ class TestEscrowRefundRelay:
             ]
         assert 429 in codes
         assert codes[-1] == 429
+
+
+def _fast_refund_settle_poll(monkeypatch) -> None:
+    """Shrink the #4861 settle-wait so pins don't sleep for real."""
+    monkeypatch.setattr("coordinator_api.contexts.payments.services.escrow_refund_relay._REFUND_SETTLE_WAIT_SECONDS", 0.3)
+    monkeypatch.setattr("coordinator_api.contexts.payments.services.escrow_refund_relay._REFUND_SETTLE_POLL_SECONDS", 0.01)
+
+
+def _inflight_refund_client(*, seal_after_post_gets: int | None):
+    """Chain mock for #4861: the refund POST answers the chain's inflight
+    payload; the escrow GET then serves the contract-cache lie —
+    ``state: "refunded"`` with unmarked row fields — until
+    ``seal_after_post_gets`` reads after the POST have passed, when the
+    row promotes with the sealed leg's hash. ``None`` = never seals."""
+    client = AsyncMock()
+    state = {"gets": 0, "posted": False}
+
+    inflight = {
+        "success": False,
+        "inflight": True,
+        "contract_id": "0xc1",
+        "job_id": "job_1",
+        "message": "escrow refund leg submitted and admitted; settlement pending seal",
+        "refund_tx_hash": "0xleg1",
+        "tx_hash": "0xleg1",
+        "refund_amount": "2.0",
+        "settlement_status": "inflight",
+        "refunded_at": None,
+    }
+
+    async def _get(url, *args, **kwargs):
+        state["gets"] += 1
+        if not state["posted"]:
+            return _escrow_state()
+        post_gets = state["gets"] - 1  # the entry read was get #1
+        if seal_after_post_gets is not None and post_gets >= seal_after_post_gets:
+            return _escrow_state(
+                state="refunded",
+                status="refunded",
+                refunded_at="2026-12-18T00:00:00+00:00",
+                refund_tx_hash="0xleg1",
+            )
+        # The lie a pre-#4861 node could still serve: the in-memory
+        # contract reads REFUNDED from submit time while the row is
+        # unmarked — no row-truth fields.
+        return _escrow_state(state="refunded")
+
+    async def _post(url, *args, **kwargs):
+        state["posted"] = True
+        return dict(inflight)
+
+    client.get.side_effect = _get
+    client.get_json.return_value = []
+    client.post = AsyncMock(side_effect=_post)
+    return client
+
+
+class TestFirstRefundDuplicateFlag:
+    """#4861: a first refund of a locked escrow reports the call that
+    settled — ``duplicate`` only for a true replay. Row-truth fields
+    (``refunded_at``/``refund_tx_hash``/``status``) are the settlement
+    proof; a bare ``state == "refunded"`` is not — a pre-fix node can
+    still serve it from the submit-time contract mark."""
+
+    def test_escrow_refunded_on_chain_ignores_contract_state_lie(self):
+        assert EscrowRefundRelayService._escrow_refunded_on_chain(_escrow_state(state="refunded")) is False
+        assert (
+            EscrowRefundRelayService._escrow_refunded_on_chain(
+                _escrow_state(state="funded", refunded_at="2026-12-18T00:00:00+00:00")
+            )
+            is True
+        )
+        assert (
+            EscrowRefundRelayService._escrow_refunded_on_chain(_escrow_state(state="funded", refund_tx_hash="0xleg")) is True
+        )
+        assert EscrowRefundRelayService._escrow_refunded_on_chain(_escrow_state(state="funded", status="refunded")) is True
+        assert EscrowRefundRelayService._escrow_refunded_on_chain(_escrow_state(state="funded")) is False
+
+    def test_first_refund_inflight_reports_settled_call(self, client, db_session, monkeypatch):
+        """done_when: first refund of a locked escrow → duplicate false,
+        refund_tx_hash of the call that settled, dedup row recorded."""
+        headers = _actor(db_session, "c-fl-if")
+        _add_job(db_session, client_id="c-fl-if", state="FAILED")
+        _fast_refund_settle_poll(monkeypatch)
+        mock_client = _inflight_refund_client(seal_after_post_gets=2)
+        with patch(PATCH_TARGET, return_value=mock_client):
+            resp = client.post("/v1/escrow/refund", json=_payload(), headers=headers)
+        assert resp.status_code == 200, resp.text
+        body = resp.json()
+        assert body["success"] is True
+        assert body["duplicate"] is False
+        assert body["refund_tx_hash"] == "0xleg1"
+        row = db_session.execute(select(EscrowRefundRelay).where(EscrowRefundRelay.job_id == "job_1")).scalars().first()
+        assert row is not None and row.tx_hash == "0xleg1"
+
+    def test_first_refund_inflight_unsealed_reports_pending(self, client, db_session, monkeypatch):
+        """The contract-cache lie must not read as settled: a leg still
+        unsealed past the wait returns the truthful inflight answer —
+        duplicate false, the leg's hash, inflight markers intact."""
+        headers = _actor(db_session, "c-fl-pend")
+        _add_job(db_session, client_id="c-fl-pend", state="FAILED")
+        _fast_refund_settle_poll(monkeypatch)
+        mock_client = _inflight_refund_client(seal_after_post_gets=None)
+        with patch(PATCH_TARGET, return_value=mock_client):
+            resp = client.post("/v1/escrow/refund", json=_payload(), headers=headers)
+        assert resp.status_code == 200, resp.text
+        body = resp.json()
+        assert body["success"] is False
+        assert body["duplicate"] is False
+        assert body["refund_tx_hash"] == "0xleg1"
+        assert body["inflight"] is True
+        assert body["settlement_status"] == "inflight"
+        # Nothing settled — no dedup row; the next call re-drives.
+        row = db_session.execute(select(EscrowRefundRelay).where(EscrowRefundRelay.job_id == "job_1")).scalars().first()
+        assert row is None
+
+    def test_unsettled_refund_answer_fails_fast_without_polling(self, client, db_session, monkeypatch):
+        """A non-inflight unverified answer gets one escrow re-check — no
+        settle wait, since no leg is in flight."""
+        headers = _actor(db_session, "c-fl-unset")
+        _add_job(db_session, client_id="c-fl-unset", state="FAILED")
+        _fast_refund_settle_poll(monkeypatch)
+        mock_client = AsyncMock()
+        gets = {"n": 0}
+
+        async def _get(url, *args, **kwargs):
+            gets["n"] += 1
+            return _escrow_state()
+
+        mock_client.get.side_effect = _get
+        mock_client.get_json.return_value = []
+        mock_client.post = AsyncMock(
+            return_value={
+                "success": False,
+                "settlement_status": "unsettled",
+                "refund_tx_hash": None,
+                "tx_hash": None,
+                "contract_id": "0xc1",
+                "message": "escrow refund could not be settled on-chain",
+            }
+        )
+        with patch(PATCH_TARGET, return_value=mock_client):
+            resp = client.post("/v1/escrow/refund", json=_payload(), headers=headers)
+        assert resp.status_code == 200, resp.text
+        body = resp.json()
+        assert body["success"] is False
+        assert body["duplicate"] is False
+        assert gets["n"] == 2  # entry read + single re-check; no polling
 
 
 def test_refund_route_registered_in_security_matrix():

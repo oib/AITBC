@@ -37,6 +37,71 @@ class _RefundPlan:
     locked_units: int | None
 
 
+async def _refund_seal_gate(tx_hash: str, job_id: str) -> str:
+    """Whether the submitted refund leg may mark the row: ``mark`` or ``unsettled``.
+
+    #4861: the refund port of the release path's ``_release_seal_gate``
+    (#4491/#3502) — mark the row only for a leg that sealed. Mempool
+    acceptance is not settlement: ``unsettled`` means the leg is provably
+    dead; a still-pending leg reports ``pending`` so the caller answers
+    with the truthful inflight result (the mutation is admitted; a 4xx
+    rejection would be a lie, and the dedup lookups adopt the in-flight
+    hash on the retry); an unavailable probe raises 503 so an outage is
+    never mistaken for "not sealed".
+    """
+    seal_state = await _er._settlement_tx_seal_state(tx_hash, job_id, "ESCROW_REFUND")
+    if seal_state == "unknown":
+        raise _er.HTTPException(
+            status_code=503,
+            detail="escrow refund seal probe unavailable; retry",
+            headers={"Retry-After": "5"},
+        )
+    if seal_state in ("rejected", "absent"):
+        return "unsettled"
+    if seal_state != "sealed":
+        return "pending"
+    return "mark"
+
+
+def _refund_inflight_result(contract_id: str, job_id: str, tx_hash: str, refund_amount: _er.Decimal) -> dict[str, _er.Any]:
+    """Report a refund leg that was admitted but has not sealed yet (#4861).
+
+    This is deliberately NOT a success payload: the row is unmarked, nothing
+    is settled, and callers must not record the refund as done — but it is
+    not a failure either: the mutation is in flight exactly once, and a
+    retry dedups to the same hash rather than double-submitting. The route
+    surfaces it as 202 Accepted; ``success`` stays false so a consumer that
+    predates the inflight contract fails safe into its old retry path
+    instead of marking a dead tx as settled.
+    """
+    return {
+        "success": False,
+        "inflight": True,
+        "contract_id": contract_id,
+        "job_id": job_id,
+        "message": "escrow refund leg submitted and admitted; settlement pending seal",
+        "refund_tx_hash": tx_hash,
+        "tx_hash": tx_hash,
+        "refund_amount": str(refund_amount),
+        "settlement_status": "inflight",
+        "refunded_at": None,
+    }
+
+
+def _refund_unsettled_result(contract_id: str, job_id: str) -> dict[str, _er.Any]:
+    """Report a refund whose leg never reached a sealed transaction."""
+    return {
+        "success": False,
+        "contract_id": contract_id,
+        "job_id": job_id,
+        "message": "Escrow refund could not be settled on-chain; the buyer was not refunded",
+        "refund_tx_hash": None,
+        "tx_hash": None,
+        "settlement_status": "unsettled",
+        "refunded_at": None,
+    }
+
+
 async def _refund_read_locked(
     mgr: _er.Any, job_id: str, body: dict[str, _er.Any] | None
 ) -> dict[str, _er.Any] | _er._RefundPlan:
@@ -133,6 +198,65 @@ async def _refund_settle_locked(
         raise
 
 
+def _clamped_refund_amount(locked_units: int | None, refund_amount: _er.Decimal, job_id: str, contract_id: str) -> _er.Decimal:
+    """Cap the refund at what the sealed lock says was locked (#4861 split for c901).
+
+    The lock is the ceiling: this pays out of the node wallet, and the
+    in-memory contract is a reconstruction of an on-chain fact rather
+    than the fact itself. It has been wrong before -- by exactly the
+    platform fee -- and a refund that overpays is money the operator
+    cannot get back, so cap it at what the chain says was locked.
+    """
+    if locked_units is None:
+        return refund_amount
+    locked_ait = _er.units_to_ait(locked_units)
+    if refund_amount <= locked_ait:
+        return refund_amount
+    _er._logger.error(
+        "Refund for job_id=%s clamped from %s to the locked %s AIT (contract_id=%s)",
+        job_id,
+        refund_amount,
+        locked_ait,
+        contract_id,
+    )
+    return locked_ait
+
+
+async def _refund_gate_terminal(
+    mgr: _er.Any,
+    contract_id: str,
+    job_id: str,
+    tx_hash: str,
+    refund_amount: _er.Decimal,
+    contract: _er.Any,
+) -> dict[str, _er.Any] | None:
+    """#4861 seal gate: the terminal result for a dead or pending leg, else None.
+
+    The row marks only for a leg that sealed — the same gate the release
+    path learned in #4491/#3502. Mempool admission is not settlement: a
+    leg the apply side rejects must never leave ``refunded``/
+    ``refund_tx_hash`` pointing at a dead hash, and a still-pending leg
+    reports the truthful inflight result while the read path and the
+    settlement sweeper promote the row from the sealed leg.
+    """
+    seal_gate = await _refund_seal_gate(tx_hash, job_id)
+    if seal_gate == "unsettled":
+        mgr.evict_contract(contract_id)
+        _er._logger.error(
+            "Escrow refund leg rejected before seal: contract_id=%s job_id=%s tx=%s buyer=%s amount=%s. "
+            "The refund was rolled back so it can be retried.",
+            contract_id,
+            job_id,
+            tx_hash,
+            contract.client_address if contract else None,
+            refund_amount,
+        )
+        return _refund_unsettled_result(contract_id, job_id)
+    if seal_gate == "pending":
+        return _refund_inflight_result(contract_id, job_id, tx_hash, refund_amount)
+    return None
+
+
 async def _refund_settle_locked_impl(
     mgr: _er.Any, job_id: str, plan: _er._RefundPlan, txn: _er.EscrowMutation
 ) -> dict[str, _er.Any]:
@@ -146,23 +270,9 @@ async def _refund_settle_locked_impl(
     if not success:
         raise _er.HTTPException(status_code=400, detail=message)
     contract = mgr.escrow_contracts.get(contract_id)
-    refund_amount = contract.refunded_amount if contract else _er.Decimal(0)
-    if locked_units is not None:
-        # The lock is the ceiling: this pays out of the node wallet, and the
-        # in-memory contract is a reconstruction of an on-chain fact rather
-        # than the fact itself. It has been wrong before -- by exactly the
-        # platform fee -- and a refund that overpays is money the operator
-        # cannot get back, so cap it at what the chain says was locked.
-        locked_ait = _er.units_to_ait(locked_units)
-        if refund_amount > locked_ait:
-            _er._logger.error(
-                "Refund for job_id=%s clamped from %s to the locked %s AIT (contract_id=%s)",
-                job_id,
-                refund_amount,
-                locked_ait,
-                contract_id,
-            )
-            refund_amount = locked_ait
+    refund_amount = _clamped_refund_amount(
+        locked_units, contract.refunded_amount if contract else _er.Decimal(0), job_id, contract_id
+    )
     tx_hash = await _er._submit_refund_tx(
         _er._to_canonical(contract.client_address) if contract else "",
         _er._to_canonical(contract.agent_address) if contract else "",
@@ -180,13 +290,12 @@ async def _refund_settle_locked_impl(
             contract.client_address if contract else None,
             refund_amount,
         )
-        return {
-            "success": False,
-            "contract_id": contract_id,
-            "job_id": job_id,
-            "message": "Escrow refund could not be settled on-chain; the buyer was not refunded",
-            "refund_tx_hash": None,
-        }
+        return _refund_unsettled_result(contract_id, job_id)
+
+    terminal = await _refund_gate_terminal(mgr, contract_id, job_id, tx_hash, refund_amount, contract)
+    if terminal is not None:
+        return terminal
+
     refunded_at = _er.datetime.now(_er.UTC)
     try:
 

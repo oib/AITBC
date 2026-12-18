@@ -243,7 +243,7 @@ async def test_refund_before_lock_seals_defers_without_marking(monkeypatch):
         patches[9],
     ):
         with pytest.raises(HTTPException) as excinfo:
-            await er.refund_escrow("job-1", {"reason": "test"})
+            await er.refund_escrow("job-1", {"reason": "test"}, response=Response())
     assert excinfo.value.status_code == 425
     assert "not yet sealed" in excinfo.value.detail
     mgr.refund_contract.assert_not_awaited()
@@ -274,7 +274,7 @@ async def test_refund_after_lock_seals_proceeds_unchanged(monkeypatch):
         patches[8] as submit_refund,
         patches[9],
     ):
-        result = await er.refund_escrow("job-1", {"reason": "test"})
+        result = await er.refund_escrow("job-1", {"reason": "test"}, response=Response())
     assert result["success"] is True
     assert result["refund_tx_hash"] == "0xrefundhash"
     submit_refund.assert_awaited_once()
@@ -308,7 +308,7 @@ async def test_refund_refused_on_keyless_node(monkeypatch):
         patches[9],
     ):
         with pytest.raises(HTTPException) as excinfo:
-            await er.refund_escrow("job-1", {"reason": "test"})
+            await er.refund_escrow("job-1", {"reason": "test"}, response=Response())
     assert excinfo.value.status_code == 503
     mgr.refund_contract.assert_not_awaited()
     submit_refund.assert_not_awaited()
@@ -344,7 +344,7 @@ async def test_refund_refusal_increments_settlement_refused_counter(monkeypatch)
         patches[9],
     ):
         with pytest.raises(HTTPException) as excinfo:
-            await er.refund_escrow("job-1", {"reason": "test"})
+            await er.refund_escrow("job-1", {"reason": "test"}, response=Response())
     assert excinfo.value.status_code == 503
     assert child._value.get() == before + 1
 
@@ -366,7 +366,7 @@ async def test_refund_refusal_increments_settlement_refused_counter(monkeypatch)
         patches[8],
         patches[9],
     ):
-        result = await er.refund_escrow("job-1", {"reason": "test"})
+        result = await er.refund_escrow("job-1", {"reason": "test"}, response=Response())
     assert result["success"] is True
     assert child._value.get() == before + 1
 
@@ -550,7 +550,7 @@ async def test_refund_gate_fails_closed_when_the_lock_probe_errors(monkeypatch):
         patch.object(er, "_submit_refund_tx", new_callable=AsyncMock, return_value="0xrefundhash") as submit_refund,
     ):
         with pytest.raises(HTTPException) as excinfo:
-            await er.refund_escrow("job-1", {"reason": "test"})
+            await er.refund_escrow("job-1", {"reason": "test"}, response=Response())
     assert excinfo.value.status_code == 503
     submit_refund.assert_not_awaited()
     assert record.refunded_at is None
@@ -617,9 +617,12 @@ async def test_busy_escrow_answers_425_with_retry_after_and_settles_nothing(monk
         patch.object(er, "escrow_mutation", _busy_mutation(escrow_txn)),
     ):
         with pytest.raises(HTTPException) as excinfo:
-            # refund_escrow has no response parameter; release_escrow requires it.
-            call_args = ("job-1", {}, Response()) if route == "release_escrow" else ("job-1", {})
-            await getattr(er, route)(*call_args)
+            # refund_escrow takes response keyword-only (optional body stays
+            # positional-or-keyword); release_escrow requires it positionally.
+            if route == "release_escrow":
+                await er.release_escrow("job-1", {}, Response())
+            else:
+                await er.refund_escrow("job-1", {}, response=Response())
     assert excinfo.value.status_code == 425
     assert excinfo.value.headers == {"Retry-After": "5"}
     mgr.release_payment.assert_not_awaited()
@@ -689,7 +692,7 @@ async def test_refund_settles_and_writes_inside_the_lock(monkeypatch):
         patch.object(er, "escrow_mutation", _recording_mutation(events)),
     ):
         submit_refund.side_effect = lambda *a, **k: events.append("submit") or "0xrefundhash"
-        result = await er.refund_escrow("job-1", {})
+        result = await er.refund_escrow("job-1", {}, response=Response())
     assert result["success"] is True
     assert events[0] == "enter:job-1"
     assert events[-1] == "exit"
@@ -748,7 +751,7 @@ async def test_refund_that_does_not_settle_evicts_the_cache_and_marks_nothing(mo
         patches[9],
     ):
         submit_refund.return_value = None
-        result = await er.refund_escrow("job-1", {"reason": "test"})
+        result = await er.refund_escrow("job-1", {"reason": "test"}, response=Response())
     assert result["success"] is False
     mgr.evict_contract.assert_called_once_with("c1")
     assert record.refunded_at is None

@@ -1034,6 +1034,33 @@ def _coordinator_escrow_refund_relay(ctx, job_id: str, reason: str) -> dict[str,
         raise
 
 
+def _report_refund_result(ctx, job_id: str, result: Any, *, relayed: bool = False) -> None:
+    """Print a refund outcome — a pending or refused settle is not 'refunded' (#4861).
+
+    The chain's admitted-but-unsealed answer carries ``success: false`` +
+    ``inflight``/``settlement_status: "inflight"`` with the leg's hash; an
+    unsettled refusal carries ``success: false`` without it. Both must not
+    print the refunded headline — same contract as ``_report_release_result``.
+    """
+    if not isinstance(result, dict):
+        result = {"success": True, "result": result}
+    if result.get("success") is False:
+        if result.get("inflight") or result.get("settlement_status") == "inflight":
+            warning(
+                f"Escrow refund for job {job_id} submitted; settlement pending seal "
+                f"(tx {result.get('refund_tx_hash') or result.get('tx_hash') or 'unknown'})"
+            )
+        else:
+            error(
+                f"Failed to refund escrow for job {job_id}: "
+                f"{result.get('message') or result.get('detail') or 'refund not settled'}"
+            )
+            raise click.Abort()
+    else:
+        success(f"Escrow {'refund relayed' if relayed else 'refunded'} for job {job_id}")
+    output(result, ctx.obj.get("output_format", "table"))
+
+
 def refund_escrow(ctx: click.Context, job_id: str, reason: str) -> dict[str, Any] | None:
     """Refund escrow back to the buyer (coordinator first, then blockchain fallback)."""
     try:
@@ -1045,14 +1072,12 @@ def refund_escrow(ctx: click.Context, job_id: str, reason: str) -> dict[str, Any
             return coordinator_result
         relay_result = _coordinator_escrow_refund_relay(ctx, job_id, reason)
         if relay_result:
-            success(f"Escrow refund relayed for job {job_id}")
-            output(relay_result, ctx.obj.get("output_format", "table"))
+            _report_refund_result(ctx, job_id, relay_result, relayed=True)
             return relay_result
         info(f"Coordinator refund unavailable for job {job_id} (no coordinator payment) — falling back to the chain rpc")
         result, failures = _post_escrow_rpc(config, f"/rpc/escrow/{job_id}/refund", {"reason": reason}, retry_seal=True)
         if result:
-            success(f"Escrow refunded for job {job_id}")
-            output(result, ctx.obj.get("output_format", "table"))
+            _report_refund_result(ctx, job_id, result)
             return result
         # Never return silently: name each refusal so a 403 API-key or a 503
         # settlement refusal is diagnosable instead of reading as "no escrow".

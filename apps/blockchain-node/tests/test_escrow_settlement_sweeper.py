@@ -663,7 +663,7 @@ async def test_v2_failed_row_refund_409(monkeypatch):
     p = _route_patches(er, mgr=mgr, scope=scope, lock_tx=V2_LOCK)
     with p[0], p[1], p[2], p[3], p[4], p[5], p[6], p[7], p[8], p[9], p[11]:
         with pytest.raises(HTTPException) as exc:
-            await er.refund_escrow("j1", {"reason": "test"})
+            await er.refund_escrow("j1", {"reason": "test"}, response=Response())
         assert exc.value.status_code == 409
     assert not session.committed
 

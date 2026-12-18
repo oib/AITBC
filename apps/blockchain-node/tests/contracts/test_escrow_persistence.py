@@ -12,6 +12,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 from aitbc.utils import ait_to_units
+from fastapi import Response
 from aitbc_chain.base_models import Escrow
 from aitbc_chain.contracts.escrow import EscrowManager, EscrowState, create_escrow_manager
 from aitbc_chain.rpc import escrow_routes
@@ -152,7 +153,7 @@ class TestEscrowRefundRoute:
         # Pre-load the refunded contract into the manager.
         asyncio.run(manager.get_or_load_contract("job-route-refund-1"))
 
-        result = asyncio.run(refund_escrow("job-route-refund-1", {}))
+        result = asyncio.run(refund_escrow("job-route-refund-1", {}, response=Response()))
 
         assert result["success"] is True
         assert result["refund_tx_hash"] == "0xalreadythere"
@@ -167,8 +168,9 @@ class TestEscrowRefundRoute:
         monkeypatch.setattr(escrow_routes, "_find_existing_lock_tx", AsyncMock(return_value=lock_row))
         monkeypatch.setattr(escrow_routes, "_find_existing_refund", AsyncMock(return_value=None))
         monkeypatch.setattr(escrow_routes, "_submit_refund_tx", AsyncMock(return_value="0xtestrefund"))
+        monkeypatch.setattr(escrow_routes, "_settlement_tx_seal_state", AsyncMock(return_value="sealed"))
 
-        result = asyncio.run(refund_escrow("job-route-refund-2", {}))
+        result = asyncio.run(refund_escrow("job-route-refund-2", {}, response=Response()))
 
         assert result["success"] is True
         assert result["refund_tx_hash"].startswith("0x")
@@ -192,7 +194,7 @@ class TestEscrowRefundRoute:
         monkeypatch.setattr(escrow_routes, "_submit_refund_tx", submit)
 
         with pytest.raises(HTTPException) as exc:
-            asyncio.run(refund_escrow("job-route-refund-3", {}))
+            asyncio.run(refund_escrow("job-route-refund-3", {}, response=Response()))
 
         assert exc.value.status_code == 425
         submit.assert_not_called()
@@ -211,7 +213,7 @@ class TestEscrowRefundRoute:
         monkeypatch.setattr(escrow_routes, "_submit_refund_tx", submit)
 
         with pytest.raises(HTTPException) as exc:
-            asyncio.run(refund_escrow("job-route-refund-4", {}))
+            asyncio.run(refund_escrow("job-route-refund-4", {}, response=Response()))
 
         assert exc.value.status_code == 503
         submit.assert_not_called()

@@ -119,7 +119,7 @@ async def test_refund_state_read_failure_returns_503(monkeypatch):
         patches[9],
     ):
         with pytest.raises(HTTPException) as excinfo:
-            await er.refund_escrow("job-1", {"reason": "test"})
+            await er.refund_escrow("job-1", {"reason": "test"}, response=Response())
     assert excinfo.value.status_code == 503
     mgr.refund_contract.assert_not_awaited()
     submit_refund.assert_not_awaited()
@@ -153,9 +153,9 @@ async def test_refund_state_read_retry_after_failure_settles(monkeypatch):
         patches[9],
     ):
         with pytest.raises(HTTPException) as excinfo:
-            await er.refund_escrow("job-1", {"reason": "test"})
+            await er.refund_escrow("job-1", {"reason": "test"}, response=Response())
         assert excinfo.value.status_code == 503
-        result = await er.refund_escrow("job-1", {"reason": "test"})
+        result = await er.refund_escrow("job-1", {"reason": "test"}, response=Response())
     assert result["success"] is True
     assert result["refund_tx_hash"] == "0xrefundhash"
     submit_refund.assert_awaited_once()

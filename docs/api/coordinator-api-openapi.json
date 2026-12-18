@@ -40329,6 +40329,33 @@
             ],
             "title": "Refunded Amount"
           },
+          "refunded_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Refunded At"
+          },
+          "inflight": {
+            "type": "boolean",
+            "title": "Inflight",
+            "default": false
+          },
+          "settlement_status": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Settlement Status"
+          },
           "message": {
             "anyOf": [
               {
@@ -40348,7 +40375,7 @@
         },
         "type": "object",
         "title": "EscrowRefundRelayResponse",
-        "description": "The chain's refund result (``duplicate`` marks a replayed relay)."
+        "description": "The chain's refund result (``duplicate`` marks a replayed relay).\n\n``inflight``/``settlement_status`` carry the chain's admitted-but-\nunsealed answer (#4861): ``success`` stays false and no dedup row is\nrecorded, so the fields must survive serialization for the caller to\ntell \"pending seal\" from \"refused\"."
       },
       "EscrowRelayRequest": {
         "properties": {
