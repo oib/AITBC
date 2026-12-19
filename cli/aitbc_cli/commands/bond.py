@@ -514,16 +514,18 @@ def release(ctx, provider_id, coordinator_url, format):
 
     The coordinator's release endpoint un-locks a LOCKED bond back to ACTIVE:
     the bond record and its amount stay posted — release is not a withdrawal,
-    and there is no endpoint that frees the bonded funds. ``status: "active"``
-    in the response therefore *is* the released state, not a failure.
+    and there is no endpoint that frees the bonded funds. The response's
+    ``status`` is the *projected* status, so a suspended bond still reports
+    ``"suspended"`` after release (#4889); the note echoes it verbatim.
     """
     try:
         client = _api_client(ctx, coordinator_url)
         result = client.post(f"/v1/market/providers/{provider_id}/bonds/release")
         if isinstance(result, dict):
+            released_status = result.get("status") or "unknown"
             result.setdefault(
                 "note",
-                "Bond lock released; the bond stays posted (status 'active'). "
+                f"Bond lock released; the bond stays posted (status '{released_status}'). "
                 "Release un-locks a locked bond — it does not withdraw the bonded amount.",
             )
         output(result, resolve_output_format(ctx, format), title="Bond Released")

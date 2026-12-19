@@ -359,3 +359,26 @@ def test_bond_lock_onchain_missing_wallet_aborts(runner):
         )
     assert result.exit_code != 0
     assert "not found" in result.output
+
+
+def test_bond_release_note_echoes_response_status(runner, mock_client):
+    """#4889: releasing a suspended bond must not claim status 'active'."""
+    from aitbc_cli.commands.bond import bond
+
+    mock_client.post.return_value = {
+        "id": "pb_1",
+        "provider_id": "aitbc-miner-1",
+        "bond_id": "bond-1",
+        "status": "suspended",
+        "amount": "10.0",
+        "required_amount": "10.0",
+        "meta": {},
+        "created_at": "",
+        "updated_at": "",
+    }
+    result = runner.invoke(
+        bond, ["release", "--provider-id", "aitbc-miner-1"], obj={"output_format": "json", "api_key": "test-key"}
+    )
+    assert result.exit_code == 0, result.output
+    assert "status 'suspended'" in result.output
+    assert "status 'active'" not in result.output

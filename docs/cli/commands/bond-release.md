@@ -2,7 +2,7 @@
 
 # `aitbc bond release`
 
-Release a previously locked provider bond. The coordinator's release endpoint un-locks a LOCKED bond back to ACTIVE: the bond record and its amount stay posted — release is not a withdrawal, and there is no endpoint that frees the bonded funds. ``status: "active"`` in the response therefore *is* the released state, not a failure.
+Release a previously locked provider bond. The coordinator's release endpoint un-locks a LOCKED bond back to ACTIVE: the bond record and its amount stay posted — release is not a withdrawal, and there is no endpoint that frees the bonded funds. The response's ``status`` is the *projected* status, so a suspended bond still reports ``"suspended"`` after release (#4889); the note echoes it verbatim.
 
 ## Usage
 
