@@ -458,7 +458,13 @@ def _spawn_offer_cli(offer: dict) -> bool:
         if MINER_WALLET_ADDRESS:
             env.setdefault("SHOP_WALLET_ADDRESS", MINER_WALLET_ADDRESS)
         result = subprocess.run(cmd, capture_output=True, text=True, timeout=120, env=env)
-        if result.returncode == 0 and _offer_publish_landed(offer, result):
+        # #4908: a refused market-service registration now exits the CLI
+        # non-zero even though the chain tx landed — the nonce slot is still
+        # consumed, so the marker must be classified before the rc check or
+        # the cycle would treat a landed publish as failed and risk a second
+        # nonce spend.
+        marker_hit = "market-registration: FAILED" in f"{result.stdout or ''}{result.stderr or ''}"
+        if (result.returncode == 0 or marker_hit) and _offer_publish_landed(offer, result):
             return True
         if result.returncode != 0:
             logger.warning(

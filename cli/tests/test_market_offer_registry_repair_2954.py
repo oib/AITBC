@@ -211,7 +211,9 @@ def test_identical_listing_with_registry_row_skips(runner, monkeypatch, router):
 
 
 def test_registration_post_failure_logs_warning(runner, monkeypatch, router, caplog):
-    """A failed registration POST surfaces as a warning, not a silent debug."""
+    """A failed registration POST surfaces as a warning — and, since #4908,
+    a non-zero exit: the on-chain listing landed but the command's contract
+    is partial success, which scripts must see as failure."""
     _patch_offer(monkeypatch, router)
     router.get_routes.update(
         {
@@ -225,7 +227,8 @@ def test_registration_post_failure_logs_warning(runner, monkeypatch, router, cap
     with caplog.at_level(logging.WARNING, logger="aitbc_cli.commands.market.offers"):
         result = runner.invoke(market, _OFFER_ARGS, obj={})
 
-    assert result.exit_code == 0, _all_output(result)
+    assert result.exit_code == 1, _all_output(result)
+    assert "market-registration: FAILED" in _all_output(result)
     assert "Market-service registration for whisper/base failed" in caplog.text
 
 

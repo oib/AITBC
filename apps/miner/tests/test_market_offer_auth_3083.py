@@ -11,12 +11,14 @@ Two halves:
    401s the registration POST. The env builder now passes both names via
    ``include``.
 
-2. ``_register_software_offer`` failures still exit the CLI with rc=0 (the
-   on-chain listing already landed — #2954 best-effort), so the miner used
-   to log "Published" while the registry row was missing. The CLI emits a
-   stable ``market-registration: FAILED`` marker; the miner greps both
-   streams (stdout in table mode, stderr in --output json mode) and logs a
-   distinct warning while still consuming the cycle's nonce slot.
+2. ``_register_software_offer`` failures exit the CLI non-zero since #4908
+   (the on-chain listing landed but the registry row was refused — a
+   partial success scripts must see as failure), so the miner classifies
+   the stable ``market-registration: FAILED`` marker *before* the return
+   code: the chain tx consumed the cycle's nonce slot either way. The CLI
+   emits the marker on the status-label stream — stdout in table mode,
+   stderr in --output json mode — and the miner greps both streams and
+   logs a distinct warning while still consuming the nonce slot.
 """
 
 from unittest.mock import Mock, patch
@@ -123,6 +125,30 @@ def test_registration_failure_marker_on_stderr_also_caught(mock_run, monkeypatch
         production_miner.publish_default_offers([])
 
     assert "market-service registration FAILED" in caplog.text
+
+
+@pytest.mark.unit
+@patch("production_miner.subprocess.run")
+def test_registration_failure_nonzero_rc_still_counts_as_landed(mock_run, monkeypatch, caplog):
+    """#4908: the CLI exits non-zero on a refused registration even though the
+    chain tx landed. The miner must classify by the marker, not the rc —
+    otherwise a landed publish looks failed and the cycle could spend a
+    second nonce."""
+    monkeypatch.setattr(production_miner, "DEFAULT_SOFTWARE_OFFERS", list(_ONE_OFFER) * 2)
+    mock_run.return_value = Mock(
+        returncode=1,
+        stdout="Software offer listed on market!\nmarket-registration: FAILED — whisper/base is listed on-chain only",
+        stderr="",
+    )
+
+    with caplog.at_level("INFO", logger="production_miner"):
+        production_miner.publish_default_offers([])
+
+    assert "market-service registration FAILED" in caplog.text
+    assert "Default offer whisper/base failed (rc=" not in caplog.text
+    # The tx landed, so the cycle's nonce slot is consumed — the sibling defers.
+    assert mock_run.call_count == 1
+    assert "Deferring default offer" in caplog.text
 
 
 @pytest.mark.unit

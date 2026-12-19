@@ -1238,7 +1238,7 @@ def _repair_identical_offer_registration(
     public_endpoint: str,
     local_endpoint: str,
     ipfs_port: int,
-) -> None:
+) -> bool | None:
     """Identical chain listing found — verify the market-service registry row.
 
     The chain listing and the ``/v1/market/offer`` registry row are written
@@ -1246,6 +1246,10 @@ def _repair_identical_offer_registration(
     exists. When it is missing, re-register anchored to the *chain*
     ``offer_id`` — never the freshly generated one, which no transaction
     carries and whose anchor resolution would fail (#2954).
+
+    Returns the registration outcome (``False`` when the registry POST was
+    refused — the caller exits non-zero per #4908), or ``None`` when no
+    registration was needed or could be attempted this cycle.
     """
     plugin_id = _compute_plugin_id(service_type, model_or_variant)
     listing_id = (identical_listing or {}).get("listing_id")
@@ -1260,10 +1264,10 @@ def _repair_identical_offer_registration(
                 plugin_id,
                 e,
             )
-            return
+            return None
     if isinstance(existing, dict) and existing and not existing.get("error"):
         info(f"Identical {service_type}/{model_or_variant} offer already active ({listing_id or 'on-chain'}); skipping")
-        return
+        return None
     chain_offer_id = _resolve_chain_offer_id(
         hub_url, wallet_address, service_type, model_or_variant, gpu["gpu_uuid"], listing_id
     )
@@ -1274,7 +1278,7 @@ def _repair_identical_offer_registration(
             service_type,
             model_or_variant,
         )
-        return
+        return None
     registered = _register_software_offer(
         hub_url,
         wallet_address=wallet_address,
@@ -1300,6 +1304,7 @@ def _repair_identical_offer_registration(
             f"Identical {service_type}/{model_or_variant} offer already active; "
             f"repaired missing market-service registration (plugin-id: {plugin_id})"
         )
+    return registered
 
 
 _OFFER_MEMPOOL_LIMIT = 500
@@ -1541,26 +1546,32 @@ def offer(
             # a separate write; verify it before treating the offer as done
             # (#2954: this early return is what left offers listed on-chain
             # yet missing from /v1/market/offer).
-            _repair_identical_offer_registration(
-                hub_url,
-                identical_listing=dedup["identical"],
-                wallet_address=wallet_address,
-                private_key=private_key,
-                provider_node_id=provider_node_id,
-                chain_id=chain_id,
-                service_type=service_type,
-                model_or_variant=model_or_variant,
-                price=price,
-                unit=unit,
-                description=description,
-                deployment_type=deployment_type,
-                gpu=gpu,
-                gpu_offer_id=gpu_offer_id,
-                disk_quota_mb=disk_quota_mb,
-                public_endpoint=public_endpoint,
-                local_endpoint=local_endpoint,
-                ipfs_port=ipfs_port,
-            )
+            if (
+                _repair_identical_offer_registration(
+                    hub_url,
+                    identical_listing=dedup["identical"],
+                    wallet_address=wallet_address,
+                    private_key=private_key,
+                    provider_node_id=provider_node_id,
+                    chain_id=chain_id,
+                    service_type=service_type,
+                    model_or_variant=model_or_variant,
+                    price=price,
+                    unit=unit,
+                    description=description,
+                    deployment_type=deployment_type,
+                    gpu=gpu,
+                    gpu_offer_id=gpu_offer_id,
+                    disk_quota_mb=disk_quota_mb,
+                    public_endpoint=public_endpoint,
+                    local_endpoint=local_endpoint,
+                    ipfs_port=ipfs_port,
+                )
+                is False
+            ):
+                # Refused registration on the identical-listing repair path —
+                # same non-zero contract as the fresh-publish path (#4908).
+                ctx.exit(1)
             return
         pending_offer = _mempool_has_pending_offer(hub_url, wallet_address, service_type, model_or_variant, gpu["gpu_uuid"])
         if pending_offer is None:
@@ -1624,7 +1635,7 @@ def offer(
         output(tx_result, ctx.obj.get("output_format", "table"))
 
         # Auto-register in hub market service so agents can discover it.
-        _register_software_offer(
+        registered = _register_software_offer(
             hub_url,
             wallet_address=wallet_address,
             private_key=private_key,
@@ -1644,7 +1655,16 @@ def offer(
             local_endpoint=local_endpoint,
             ipfs_port=ipfs_port,
         )
+        if not registered:
+            # The on-chain listing landed but the registry row was refused —
+            # a partial success scripts must see as failure (#4908). The
+            # market-registration: FAILED marker above already explains the
+            # retry path; ctx.exit raises click.exceptions.Exit, re-raised
+            # below so the generic handler doesn't relabel it an abort.
+            ctx.exit(1)
 
+    except click.exceptions.Exit:
+        raise
     except Exception as e:
         error(f"Error creating software offer: {e}")
         raise click.Abort() from e
