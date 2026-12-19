@@ -5,6 +5,7 @@ Regression tests for PaymentService refund idempotency.
 from __future__ import annotations
 
 import asyncio
+import logging
 from datetime import UTC, datetime
 from decimal import Decimal
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -164,6 +165,63 @@ class TestPaymentServiceRefund:
         service = PaymentService(payment_session)
         assert asyncio.run(service.refund_payment("client-1", job_id, payment_id, "test")) is True
         assert mock_client.post.call_args.kwargs["headers"] == {"X-Settlement-Key": "settle-test-key"}
+
+    @patch("coordinator_api.contexts.payments.services.payments.AsyncAITBCHTTPClient")
+    def test_refund_inflight_leg_logs_warning_not_error(self, mock_client_cls, payment_session, caplog):
+        """#4920: an admitted-but-unsealed refund leg (the chain's 202 inflight
+        answer, #4861) is a normal pending-seal state — WARNING, never ERROR.
+        ERROR here fired AITBCJournalErrors on routine refunds."""
+        job_id = "job-refund-inflight"
+        payment_id = "pay-refund-inflight"
+        _make_job_and_payment(payment_session, job_id, payment_id)
+
+        mock_client = AsyncMock()
+        mock_client.get.return_value = {"state": "funded"}
+        mock_client.post.return_value = {
+            "success": False,
+            "inflight": True,
+            "settlement_status": "inflight",
+            "message": "escrow refund leg submitted and admitted; settlement pending seal",
+            "refund_tx_hash": "0xinflightrefund",
+        }
+        mock_client_cls.return_value = mock_client
+
+        service = PaymentService(payment_session)
+        with caplog.at_level(logging.WARNING):
+            result = asyncio.run(service.refund_payment("client-1", job_id, payment_id, "test"))
+
+        assert result is False
+        payment = payment_session.get(JobPayment, payment_id)
+        assert payment.status == "escrowed"
+        assert not [r for r in caplog.records if r.levelno >= logging.ERROR]
+        assert any("not yet sealed" in r.getMessage() for r in caplog.records)
+
+    @patch("coordinator_api.contexts.payments.services.payments.AsyncAITBCHTTPClient")
+    def test_refund_unsettled_leg_still_logs_error(self, mock_client_cls, payment_session, caplog):
+        """#4920: a genuinely unsettled refund (no inflight marker) keeps ERROR."""
+        job_id = "job-refund-unsettled"
+        payment_id = "pay-refund-unsettled"
+        _make_job_and_payment(payment_session, job_id, payment_id)
+
+        mock_client = AsyncMock()
+        mock_client.get.return_value = {"state": "funded"}
+        mock_client.post.return_value = {
+            "success": False,
+            "settlement_status": "unsettled",
+            "message": "Escrow refund could not be settled on-chain; the buyer was not refunded",
+            "refund_tx_hash": None,
+        }
+        mock_client_cls.return_value = mock_client
+
+        service = PaymentService(payment_session)
+        with caplog.at_level(logging.WARNING):
+            result = asyncio.run(service.refund_payment("client-1", job_id, payment_id, "test"))
+
+        assert result is False
+        payment = payment_session.get(JobPayment, payment_id)
+        assert payment.status == "escrowed"
+        errors = [r.getMessage() for r in caplog.records if r.levelno >= logging.ERROR]
+        assert any("escrow refund failed" in m for m in errors)
 
     @patch("coordinator_api.contexts.payments.services.payments.AsyncAITBCHTTPClient")
     def test_refund_fails_when_payment_not_escrowed(self, mock_client_cls, payment_session):

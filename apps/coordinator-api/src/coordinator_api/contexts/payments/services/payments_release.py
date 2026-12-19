@@ -36,6 +36,7 @@ from ..acceptance import (
 
 from .payments_helpers import (
     _ops_error_types,
+    _chain_settlement_inflight,
     _computation_is_correct,
     _find_http_status_error,
     _parse_settled_at,
@@ -459,6 +460,19 @@ class PaymentReleaseMixin(PaymentCoreMixin):
                 json=release_body,
                 headers=self._settlement_headers(),
             )
+            # An admitted-but-unsealed leg (#4491 inflight, HTTP 202) is a
+            # normal pending-seal state, not a failure: the mutation is in
+            # flight exactly once and a retry dedups to the same hash.
+            # ERROR here fires AITBCJournalErrors on every routine release
+            # (#4920); WARNING keeps it visible without paging anyone.
+            if _chain_settlement_inflight(release_data):
+                logger.warning(
+                    "Escrow release for job %s admitted but not yet sealed (%s); payment %s stays escrowed",
+                    job_id,
+                    release_data.get("message"),
+                    payment_id,
+                )
+                return False
             # The RPC reports success only once the ESCROW_RELEASE transaction is
             # accepted on-chain. Leave the payment escrowed otherwise, so it can be
             # retried rather than recorded as paid with no settlement behind it.

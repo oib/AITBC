@@ -13,6 +13,7 @@ operator can reset the counter through the admin retry-release route.
 from __future__ import annotations
 
 import asyncio
+import logging
 from datetime import UTC, datetime, timedelta
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -758,6 +759,76 @@ class TestHashlessReleaseClaim:
         payment_session.refresh(payment)
         assert payment.status == "refunded"
         assert payment.refund_transaction_hash == "0xrealrefund"
+
+
+@pytest.mark.unit
+class TestInflightLegLogLevel:
+    """#4920: an admitted-but-unsealed release leg (the chain's 202 inflight
+    answer, #4491) is a normal pending-seal state — WARNING, never ERROR.
+    ERROR here fired AITBCJournalErrors on every routine release."""
+
+    @staticmethod
+    def _inflight_release(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            202,
+            json={
+                "success": False,
+                "inflight": True,
+                "contract_id": "ctr-inflight",
+                "job_id": "job-if-1",
+                "message": "escrow release leg submitted and admitted; settlement pending seal",
+                "tx_hash": "0xinflightrelease",
+                "settlement_status": "inflight",
+                "released_at": None,
+            },
+            request=request,
+        )
+
+    def test_inflight_release_logs_warning_not_error(self, payment_session, monkeypatch, caplog):
+        _held_completed_payment(payment_session, "job-if-1", "pay-if-1")
+        _scripted_transport(monkeypatch, [self._inflight_release])
+
+        service = PaymentService(payment_session)
+        with caplog.at_level(logging.WARNING):
+            result = asyncio.run(service.release_payment("client-1", "job-if-1", "pay-if-1"))
+
+        assert result is False
+        payment = payment_session.get(JobPayment, "pay-if-1")
+        assert payment.status == "escrowed"
+        assert not [r for r in caplog.records if r.levelno >= logging.ERROR]
+        assert any("not yet sealed" in r.getMessage() for r in caplog.records)
+
+    def test_unsettled_release_still_logs_error(self, payment_session, monkeypatch, caplog):
+        """The real failure shape (settlement_status=unsettled, no inflight
+        marker) keeps ERROR — only the pending-seal answer was demoted."""
+        _held_completed_payment(payment_session, "job-if-2", "pay-if-2")
+        _scripted_transport(
+            monkeypatch,
+            [
+                lambda request: httpx.Response(
+                    200,
+                    json={
+                        "success": False,
+                        "contract_id": "ctr-unsettled",
+                        "job_id": "job-if-2",
+                        "message": "Escrow release could not be settled on-chain; the provider was not paid",
+                        "tx_hash": None,
+                        "settlement_status": "unsettled",
+                    },
+                    request=request,
+                )
+            ],
+        )
+
+        service = PaymentService(payment_session)
+        with caplog.at_level(logging.WARNING):
+            result = asyncio.run(service.release_payment("client-1", "job-if-2", "pay-if-2"))
+
+        assert result is False
+        payment = payment_session.get(JobPayment, "pay-if-2")
+        assert payment.status == "escrowed"
+        errors = [r.getMessage() for r in caplog.records if r.levelno >= logging.ERROR]
+        assert any("was not settled on-chain" in m for m in errors)
 
 
 @pytest.mark.unit

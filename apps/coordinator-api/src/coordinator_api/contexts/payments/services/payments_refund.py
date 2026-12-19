@@ -28,6 +28,7 @@ from ..acceptance import (
 
 from .payments_helpers import (
     _ops_error_types,
+    _chain_settlement_inflight,
     _find_http_status_error,
     _lookup_chain_lock,
     _lookup_chain_refund,
@@ -260,6 +261,16 @@ class PaymentRefundMixin(PaymentCoreMixin):
                 json={"reason": reason},
                 headers=self._settlement_headers(),
             )
+            # An admitted-but-unsealed leg (#4861 inflight, HTTP 202) is a
+            # normal pending-seal state, not a failure — ERROR here fired
+            # AITBCJournalErrors on routine refunds (#4920).
+            if _chain_settlement_inflight(refund_data):
+                logger.warning(
+                    "Blockchain escrow refund for %s admitted but not yet sealed: %s",
+                    job_id,
+                    refund_data.get("message"),
+                )
+                return False
             if not refund_data or not refund_data.get("success"):
                 logger.error("Blockchain escrow refund failed for %s: %s", job_id, refund_data)
                 return False

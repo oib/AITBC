@@ -250,6 +250,16 @@ def _escrow_record_is_settled(record: dict[str, Any]) -> bool:
     return state in _SETTLED_ESCROW_STATES or status in _SETTLED_ESCROW_STATES
 
 
+def _chain_settlement_inflight(response: Any) -> bool:
+    """True for the chain's admitted-but-unsealed settlement answer (#4491/#4861).
+
+    The escrow release/refund routes answer ``success: false`` with
+    ``inflight: true`` / ``settlement_status: "inflight"`` while the leg
+    waits for its block to seal — a normal pending state, not a failure.
+    """
+    return isinstance(response, dict) and (response.get("inflight") is True or response.get("settlement_status") == "inflight")
+
+
 def _find_http_status_error(exc: BaseException) -> httpx.HTTPStatusError | None:
     """Unwrap the chained exception to find the HTTP refusal, if any.
 
