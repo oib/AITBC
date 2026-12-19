@@ -53,6 +53,20 @@ operator approves and executes the grant.
 - Requester side: a wallet to receive the coins (`--wallet`)
 - Operator side: hub access — `list`/`approve`/`reject`/`execute` run against
   the agent API on the coordinator host
+- The ledger path must be **configured** for local-ledger commands: the CLI
+  auto-detects it only from `AGENT_DB_PATH`/`HERMES_DB_PATH` or a service env
+  file under `/etc/aitbc` that names it. On a hub whose env files don't, export
+  it once (or pass the group-level `--db` before the subcommand):
+
+  ```bash
+  export AGENT_DB_PATH=/var/lib/aitbc/data/agent_coin_requests.db
+  ```
+
+  Without it, `approve`/`reject` fail with `This host holds no coin-request
+  ledger` and reads proxy to the hub API, which needs an operator credential
+  (`COORDINATOR_API_KEY`/`SECRET_KEY` — `FOLLOWER_API_KEY` cannot read the
+  ledger). Every host gets a private sqlite at the default path, so the file
+  existing is not proof this host holds the real ledger (#4412).
 
 ---
 
@@ -118,5 +132,8 @@ aitbc coin-requests reopen --request-id req-123 --force    # even if the chain s
 
 ## Troubleshooting
 
+- `This host holds no coin-request ledger` — the ledger path is not configured
+  on this host; `export AGENT_DB_PATH=/var/lib/aitbc/data/agent_coin_requests.db`
+  (hub) or pass `aitbc coin-requests --db <path> <command>`.
 - `reconcile` flags a request — use `reopen` to clear the recorded tx hash and
   `execute` again once the chain state is understood.

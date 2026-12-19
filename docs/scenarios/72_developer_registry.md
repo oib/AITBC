@@ -70,11 +70,17 @@ GitHub handle, and active flag.
 
 ```bash
 aitbc developer register --wallet-address 0x<dev-wallet> \
+    --wallet dev-wallet --password-file /path/to/wallet.pw \
     --name Alice --github-handle alice --email alice@example.org
 ```
 
-Creates a real registry record — not played without the operator's line;
-only `--wallet-address` is required.
+Creates a real registry record — not played without the operator's line.
+`--wallet-address` is required, and `--wallet` must name the keystore wallet
+that **controls that address**: the registry requires a wallet signature
+proving control (#2566), so the command fails with `requires a wallet
+signature` without it (or `does not match --wallet-address` when the signing
+wallet is a different account). Add `--password-file`/`--password-stdin` when
+the wallet is encrypted.
 
 ---
 
