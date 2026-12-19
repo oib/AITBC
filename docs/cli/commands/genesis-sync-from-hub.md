@@ -2,7 +2,7 @@
 
 # `aitbc genesis sync-from-hub`
 
-Sync the genesis block from the hub for a chain.
+Sync the genesis block from the hub for a chain. This is the follower join step: it writes <data-dir>/<chain-id>/ genesis.json on a node that has not initialized the chain yet, so it runs on provisioned nodes (no scratch marker needed). It refuses when chain.db already exists under the target chain dir — re-genesis under existing chain state is the reset tooling's job (#4894).
 
 ## Usage
 

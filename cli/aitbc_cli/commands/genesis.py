@@ -529,7 +529,13 @@ def _write_genesis_atomic(path: Path, genesis_data: dict[str, Any]) -> None:
 @click.option("--force", is_flag=True, help="Force overwrite existing genesis.json")
 @click.pass_context
 def sync_from_hub(ctx, chain_id: str, rpc_url: str | None, data_dir: str | None, force: bool):
-    """Sync the genesis block from the hub for a chain."""
+    """Sync the genesis block from the hub for a chain.
+
+    This is the follower join step: it writes <data-dir>/<chain-id>/
+    genesis.json on a node that has not initialized the chain yet, so it
+    runs on provisioned nodes (no scratch marker needed). It refuses when
+    chain.db already exists under the target chain dir — re-genesis under
+    existing chain state is the reset tooling's job (#4894)."""
     # Auto-detect chain_id from config if not provided
     if not chain_id:
         from ..config import get_config
@@ -551,18 +557,23 @@ def sync_from_hub(ctx, chain_id: str, rpc_url: str | None, data_dir: str | None,
     genesis_dir = Path(data_dir) / chain_id
     genesis_path = genesis_dir / "genesis.json"
 
-    # Scratch-only reset guard: syncing a genesis file replaces chain state
-    # under the data dir, so it shares the guard with the other reset tools.
-    try:
-        from aitbc.utils import reset_guard
-    except ImportError as exc:
-        error(f"reset-guard: cannot load aitbc.utils.reset_guard ({exc}) — refusing")
-        ctx.exit(1)
-    try:
-        reset_guard.assert_scratch_targets(genesis_path)
-        reset_guard.assert_not_live_chain(chain_id)
-    except reset_guard.ResetGuardError as exc:
-        error(str(exc))
+    # Join-time guard (#4894): sync-from-hub is the follower join path, so
+    # it must run on a node whose chain_id is configured — the reset
+    # guard's scratch/live-chain checks made it refuse every real use.
+    # The one state it must not touch is an already-initialized chain: a
+    # materialized chain.db means genesis.json is no longer join-time
+    # state, and re-writing it under live state is the reset tooling's
+    # job. chain.db sits next to genesis.json under <data-dir>/<chain-id>/;
+    # the legacy unscoped <data-dir>/chain.db marks an initialized chain the
+    # same way (same fallback verify uses).
+    chain_dbs = [genesis_dir / "chain.db", Path(data_dir) / "chain.db"]
+    existing_db = next((p for p in chain_dbs if p.exists()), None)
+    if existing_db is not None:
+        error(
+            f"Chain already initialized: {existing_db} exists — "
+            "sync-from-hub is for fresh followers; re-genesis under existing "
+            "chain state goes through the reset tooling."
+        )
         ctx.exit(1)
 
     # Check if genesis.json already exists

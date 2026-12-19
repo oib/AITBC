@@ -35,7 +35,7 @@ The closed economic loop these plays sit on (tokens → job → GPU → escrow �
 |---|----------|-------|-----------|
 | 01 | [Wallet Basics](./01_wallet_basics.md) | Create, manage, backup wallets | `aitbc wallet` |
 | 02 | [Transaction Sending](./02_transaction_sending.md) | Send and track transactions | `aitbc transactions` |
-| 03 | [Genesis Deployment](./03_genesis_deployment.md) | Initialize and verify a chain | `aitbc genesis` |
+| 03 | [Genesis Deployment](./03_genesis_deployment.md) | Verify, inspect, and sync chain genesis | `aitbc genesis` |
 | 04 | [Messaging Basics](./04_messaging_basics.md) | Agent-to-agent messaging | `aitbc messaging`, `aitbc agent-msg` |
 | 05 | [Island Creation](./05_island_creation.md) | Create and join blockchain islands | `aitbc node island` |
 | 06 | [Basic Trading](./06_basic_trading.md) | Buy/sell on the island exchange | `aitbc exchange-island` |

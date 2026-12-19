@@ -266,18 +266,18 @@ def runner():
     return CliRunner()
 
 
-def test_sync_from_hub_refusal_exits_1(no_scratch, runner, tmp_path):
-    """A reset-guard refusal exits 1 and writes nothing."""
-    from aitbc_cli.core.main import cli
+def test_sync_from_hub_carries_no_reset_guard(no_scratch):
+    """#4894: sync-from-hub is the follower join path — the reset guard
+    (scratch marker + live chain-id) made it refuse on every provisioned
+    node. It must not call reset_guard at all; the only remaining refusal
+    is an initialized chain (chain.db), pinned in test_genesis_audit.py."""
+    import inspect
 
-    data_dir = tmp_path / "data"
-    result = runner.invoke(
-        cli,
-        ["genesis", "sync-from-hub", "--chain-id", "bc-2", "--data-dir", str(data_dir)],
-    )
-    assert result.exit_code == 1
-    assert "reset-guard" in result.output or "AITBC_RESET_SCRATCH" in result.output
-    assert not (data_dir / "bc-2" / "genesis.json").exists()
+    from aitbc_cli.commands import genesis as genesis_cmd
+
+    callback = genesis_cmd.sync_from_hub.callback
+    assert callback is not None
+    assert "reset_guard" not in inspect.getsource(callback)
 
 
 def test_sync_from_hub_existing_no_force_exits_1(scratch, runner):

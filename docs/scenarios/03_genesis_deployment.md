@@ -3,10 +3,10 @@
 **Level**: Beginner
 **Prerequisites**: [Scenario 02 — Transaction Sending](./02_transaction_sending.md)
 **Estimated Time**: 20 minutes
-**Last Updated**: 2026-12-05
-**Version**: 1.1
+**Last Updated**: 2026-12-19
+**Version**: 1.2
 
-**Legs**: 6
+**Legs**: 3
 
 ## Navigation Path
 
@@ -27,26 +27,27 @@ breadcrumb: Home > Scenarios > Genesis Deployment
 
 ## Scenario Overview
 
-> **Stale-mechanism note**: this scenario predates the bc-2 reset work and is
-> kept as history until it is rewritten (#290). It walks the legacy
-> `unified_genesis.py` path via `aitbc genesis init`, which cannot emit the
-> canonical bc-2 genesis document. The only supported builder is
-> `apps/blockchain-node/src/aitbc_chain/genesis_builder.py`, driven by
-> `scripts/genesis/build-genesis.py`; the `bc-2` chain id below is an
-> old-chain example.
+> **Mechanism note**: creating chain genesis is operator tooling, not a
+> playbook step — `aitbc genesis init` is retired (it cannot emit the
+> canonical bc-2 genesis document) and refuses unconditionally; the only
+> builder is `apps/blockchain-node/src/aitbc_chain/genesis_builder.py`,
+> driven by `scripts/genesis/build-genesis.py`. `aitbc genesis reset` is
+> destructive scratch-only tooling behind `AITBC_RESET_SCRATCH` and is not
+> a scenario step either. What a node operator or agent runs day-to-day is
+> covered here: verifying the deployed genesis, inspecting it, and syncing
+> it to a fresh follower.
 
-This scenario demonstrates how to initialize a blockchain's genesis block, verify its integrity, and inspect genesis configuration. The genesis block is the first block in a chain and defines the initial state — including token allocations, the proposer, and the chain ID.
+This scenario demonstrates how to verify a blockchain's genesis block, inspect genesis configuration, and sync the genesis document to a follower node that has not initialized the chain yet.
 
 ### Use Case
 
-Before an AI agent can send transactions or participate in consensus, a blockchain must be initialized with a genesis block. This scenario covers running the genesis generation script, verifying that the genesis block and accounts are correctly stored in the database, and inspecting genesis metadata.
+Before an AI agent can send transactions or participate in consensus, a blockchain must be initialized with a genesis block — built by the operator with `scripts/genesis/build-genesis.py`. This scenario covers verifying that the genesis block and accounts are correctly stored, inspecting genesis metadata, and pulling the genesis document onto a fresh follower with `aitbc genesis sync-from-hub`.
 
 ### What You'll Learn
 
-- How to initialize a genesis block with `aitbc genesis init`
 - How to verify genesis integrity with `aitbc genesis verify`
 - How to inspect genesis configuration with `aitbc genesis info`
-- How to sync genesis from a hub node with `aitbc genesis sync-from-hub`
+- How to sync genesis from a hub node with `aitbc genesis sync-from-hub` — the follower join step, which runs on provisioned nodes and refuses only when the target chain is already initialized
 
 ---
 
@@ -60,8 +61,8 @@ Before an AI agent can send transactions or participate in consensus, a blockcha
 ### Tools Required
 
 - AITBC CLI (`aitbc`) installed and on `$PATH`
-- The genesis generation script at `/opt/aitbc/apps/blockchain-node/scripts/unified_genesis.py`
-- Write access to `/var/lib/aitbc/data/` (for genesis files and database)
+- A deployed chain whose genesis was built by the operator (`scripts/genesis/build-genesis.py`)
+- Read access to `/var/lib/aitbc/data/` — write access too on a follower running `sync-from-hub`
 
 ### Setup Required
 
@@ -72,45 +73,7 @@ Before an AI agent can send transactions or participate in consensus, a blockcha
 
 ## Step-by-Step Workflow
 
-### Step 1: Initialize the Genesis Block
-
-The `init` command runs the unified genesis generation script (`unified_genesis.py`). It creates the genesis block, allocates initial token balances, and optionally creates a genesis wallet with a secure random key.
-
-```bash
-# Initialize genesis with auto-detected chain ID and a genesis wallet
-aitbc genesis init --chain-id bc-2 --create-wallet
-```
-
-You will be prompted for a wallet password (or provide it with `--password`).
-
-**Expected output:**
-
-```
-Running genesis generation for bc-2...
-Genesis generation completed successfully
-```
-
-**Key options:**
-
-| Option | Description |
-|--------|-------------|
-| `--chain-id` | Chain ID (auto-detected from config if not provided) |
-| `--create-wallet` | Create a genesis wallet with a secure random key |
-| `--password` | Wallet password (auto-generated if not provided) |
-| `--proposer` | Proposer address (defaults to genesis wallet) |
-| `--force` | Force overwrite existing genesis |
-| `--register-service` | Register genesis wallet with the wallet service |
-| `--service-url` | Wallet service URL (default: `http://localhost:8108`) |
-
-### Step 2: Force Re-Initialize Genesis
-
-If a genesis already exists, use `--force` to overwrite it:
-
-```bash
-aitbc genesis init --chain-id bc-2 --create-wallet --force
-```
-
-### Step 3: Verify Genesis Integrity
+### Step 1: Verify Genesis Integrity
 
 The `verify` command checks three things:
 
@@ -140,7 +103,7 @@ address     0x0000000000000000000000000000000000000000
 public_key  -----BEGIN PUBLI...
 ```
 
-### Step 4: Inspect Genesis Information
+### Step 2: Inspect Genesis Information
 
 The `info` command displays detailed genesis block data including block hash, parent hash, proposer, timestamp, and the first 5 token allocations.
 
@@ -173,9 +136,9 @@ If the chain ID is not provided, it is auto-detected from the running blockchain
 aitbc genesis info --rpc-url http://localhost:8202
 ```
 
-### Step 5: Sync Genesis from a Hub Node
+### Step 3: Sync Genesis from a Hub Node
 
-For follower nodes joining an existing network, use `sync-from-hub` to fetch the genesis block from a hub's RPC endpoint:
+For follower nodes joining an existing network, use `sync-from-hub` to fetch the genesis block from a hub's RPC endpoint. This is the join step: it runs on a provisioned node — no scratch marker is needed — and writes `<data-dir>/<chain-id>/genesis.json`. It refuses when `chain.db` already exists under the target chain dir, because an initialized chain is past the join window; re-genesis under existing state is operator reset tooling, not this command.
 
 ```bash
 aitbc genesis sync-from-hub \
@@ -195,11 +158,13 @@ timestamp     2026-06-25T12:00:00Z
 file_path     /var/lib/aitbc/data/bc-2/genesis.json
 ```
 
-Use `--force` to overwrite an existing genesis file:
+Use `--force` to overwrite an existing `genesis.json` (the previous file is backed up first). `--force` does not bypass the initialized-chain refusal.
 
 ```bash
 aitbc genesis sync-from-hub --chain-id bc-2 --force
 ```
+
+> **Not a playbook step**: `aitbc genesis reset` wipes the local chain database and regenerates genesis state. It is destructive operator tooling — it stops services, requires `AITBC_RESET_SCRATCH` confinement and a non-live chain id, and refuses on a provisioned node's own chain by design.
 
 ---
 
@@ -295,25 +260,13 @@ asyncio.run(main())
 
 ---
 
-
----
-
-<!-- PLAY3 coverage extension: uncovered CLI leaves folded into this scenario (issue #438) -->
-
-### Step 6: Reset genesis state
-
-`aitbc genesis reset --chain-id ait-testnet --yes` is wipes the local chain database and regenerates genesis state — destructive.
-
----
-
 ## Expected Outcomes
 
 After completing this scenario, you should be able to:
 
-- Initialize a genesis block with `aitbc genesis init` and a genesis wallet
 - Verify genesis integrity (config file, database block, wallet) with `aitbc genesis verify`
 - Inspect genesis block details and token allocations with `aitbc genesis info`
-- Sync genesis from a hub node for follower deployment with `aitbc genesis sync-from-hub`
+- Sync genesis from a hub node to a fresh follower with `aitbc genesis sync-from-hub`
 - Register an agent with the coordinator after chain initialization
 
 ---
@@ -332,9 +285,6 @@ aitbc genesis info --chain-id bc-2
 # Verify the genesis file exists
 ls -la /var/lib/aitbc/data/bc-2/genesis.json
 
-# Verify the genesis wallet exists
-ls -la /var/lib/aitbc/keystore/genesis.json
-
 # Check the blockchain node is running and reporting the correct chain ID
 curl -fsS http://localhost:8202/health | python3 -m json.tool
 ```
@@ -350,5 +300,5 @@ curl -fsS http://localhost:8202/health | python3 -m json.tool
 
 ---
 
-*Last updated: 2026-08-20*
+*Last updated: 2026-12-19*
 *Version: 1.2*

@@ -293,6 +293,56 @@ def test_sync_from_hub_rejects_wrong_chain_id(scratch, monkeypatch):
     assert not (data_dir / "bc-2" / "genesis.json").exists()
 
 
+def test_sync_from_hub_needs_no_scratch_marker(tmp_path, monkeypatch):
+    """#4894: sync-from-hub is the follower join path — it must run on a
+    provisioned node (chain_id configured in /etc/aitbc, no
+    AITBC_RESET_SCRATCH). The reset guard made it refuse every real use."""
+    from aitbc_cli.commands import genesis as genesis_cmd
+
+    monkeypatch.delenv("AITBC_RESET_SCRATCH", raising=False)
+    data_dir = tmp_path / "data"
+    doc = {
+        "chain_id": "bc-2",
+        "genesis_hash": "0x1",
+        "allocations": [{"address": "0x1"}],
+    }
+    monkeypatch.setattr(genesis_cmd.httpx, "Client", _fake_httpx_client(doc))
+    result = CliRunner().invoke(
+        genesis_cmd.sync_from_hub,
+        ["--chain-id", "bc-2", "--data-dir", str(data_dir), "--rpc-url", "http://hub.example"],
+        obj={},
+    )
+    assert result.exit_code == 0, result.output
+    assert (data_dir / "bc-2" / "genesis.json").exists()
+
+
+def test_sync_from_hub_refuses_initialized_chain(tmp_path, monkeypatch):
+    """#4894: a materialized chain.db means the chain is initialized —
+    genesis.json is no longer join-time state and re-writing it under live
+    state is the reset tooling's job. Refuses even with --force."""
+    from aitbc_cli.commands import genesis as genesis_cmd
+
+    monkeypatch.delenv("AITBC_RESET_SCRATCH", raising=False)
+    data_dir = tmp_path / "data"
+    chain_dir = data_dir / "bc-2"
+    chain_dir.mkdir(parents=True)
+    (chain_dir / "chain.db").write_bytes(b"SQLite format 3\x00")
+    doc = {
+        "chain_id": "bc-2",
+        "genesis_hash": "0x1",
+        "allocations": [{"address": "0x1"}],
+    }
+    monkeypatch.setattr(genesis_cmd.httpx, "Client", _fake_httpx_client(doc))
+    result = CliRunner().invoke(
+        genesis_cmd.sync_from_hub,
+        ["--chain-id", "bc-2", "--data-dir", str(data_dir), "--rpc-url", "http://hub.example", "--force"],
+        obj={},
+    )
+    assert result.exit_code == 1
+    assert "already initialized" in result.output
+    assert not (chain_dir / "genesis.json").exists()
+
+
 # ------------------------------------------------------------------ #2543
 
 
