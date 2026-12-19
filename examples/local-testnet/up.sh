@@ -8,7 +8,8 @@
 # their root disks. `down.sh` is the only reset.
 #
 # Knobs (env vars, all optional):
-#   INCUS                incus CLI override (default: incus; e.g. "incus --project raid1")
+#   INCUS                incus binary path override   (default: incus — path only, no args;
+#                                                        project selection is INCUS_PROJECT's job)
 #   INCUS_PROJECT        incus project for the mesh        (default aitbc-lt)
 #   INCUS_BRIDGE         dedicated bridge for the mesh     (default aitbc-ltbr0)
 #   BRIDGE_SUBNET        bridge subnet cidr                (default 10.103.8.0/24)

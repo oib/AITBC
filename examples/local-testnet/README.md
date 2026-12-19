@@ -23,8 +23,8 @@ Every node holds a key in `VALIDATOR_SET` and runs multi-validator consensus
 - ~6 GB free disk for the image + root disks, a few GB RAM while running
 - The mesh gets its own Incus project (`aitbc-lt`), bridge (`aitbc-ltbr0`,
   `10.103.8.0/24`, NAT for provisioning egress) and storage volume
-  (`aitbc-lt-config`) — nothing touches the `raid1` sandbox or other
-  projects.
+  (`aitbc-lt-config`) — nothing touches other Incus projects or
+  sandboxes on the host.
 
 The image is Debian 13's Python 3.13.5 because `requirements.txt` marks
 every dependency `python_full_version == "3.13.5"` — that is the interpreter
@@ -97,7 +97,7 @@ All are environment variables read by `up.sh`; set them on the invocation:
 | `BRIDGE_SUBNET`      | `10.103.8.0/24`                      | bridge subnet (gw = first address)      |
 | `INCUS_POOL`         | `local`                              | storage pool for disks + config volume  |
 | `IMAGE_ALIAS`        | `aitbc-local-testnet`                | published image alias                   |
-| `INCUS`              | `incus`                              | incus CLI override (e.g. with --project)|
+| `INCUS`              | `incus`                              | incus binary path (path only — no args; project is `INCUS_PROJECT`)|
 | `HUB_RPC_PORT`       | `8202`                               | host port for the hub RPC               |
 | `FOLLOWER_1_RPC_PORT`| `8203`                               | host port for follower-1 RPC            |
 | `FOLLOWER_2_RPC_PORT`| `8204`                               | host port for follower-2 RPC            |
