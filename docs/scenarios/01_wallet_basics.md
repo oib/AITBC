@@ -467,6 +467,10 @@ aitbc wallet multisig-propose --wallet ops-multisig --to-address 0xRecipient --a
 ### Step 22: Sign a multisig proposal
 
 Adds the wallet's signature to a pending multisig transaction record.
+`--tx-id` is the `mstx_...` id printed by `multisig-propose` in Step 21
+(not a sequence number), and `--signer` is one of the **signer addresses**
+from Step 20 — a wallet name is refused with `'<name>' is not an
+authorized signer` (#4880).
 
 **Local bookkeeping only** — the signature is stored on the local
 record, not submitted on chain. Excluded from real-legs close criteria.
@@ -474,8 +478,11 @@ record, not submitted on chain. Excluded from real-legs close criteria.
 Cost: 0 units — local signature record only.
 
 ```bash
-aitbc wallet multisig-sign --wallet ops-multisig --tx-id 1 --signer my-agent-wallet
+aitbc wallet multisig-sign --wallet ops-multisig --tx-id mstx_d0d90388651cf0a9 --signer 0xSignerA
 ```
+
+The 2-of-3 threshold needs a second signature — repeat with `--signer
+0xSignerB` (same `tx-id`) to reach `approved`.
 
 ### Step 23: Request a payment
 
