@@ -94,6 +94,37 @@ def _abort_read_error(ctx: click.Context, prefix: str, e: Exception) -> None:
     abort(ctx, f"{prefix}: {e}", from_exception=e)
 
 
+def _agent_metadata(agent: dict[str, Any]) -> dict[str, Any]:
+    """Metadata view for status output across record shapes (#4874).
+
+    Full records (the agent itself or an admin, #3424) carry ``metadata``;
+    the public directory projection (#3131) carries the allowlisted subset
+    under ``profile`` instead. Anything else yields ``{}`` so absent fields
+    render N/A rather than fabricated defaults.
+    """
+    metadata = agent.get("metadata")
+    if not isinstance(metadata, dict):
+        metadata = agent.get("profile")
+    return metadata if isinstance(metadata, dict) else {}
+
+
+def _meta_display(metadata: dict[str, Any], key: str) -> Any:
+    """Value for a metadata key, ``"N/A"`` when the record does not carry it."""
+    value = metadata.get(key)
+    return "N/A" if value is None else value
+
+
+def _reputation_display(metadata: dict[str, Any]) -> str:
+    """Reputation as ``%.3f``; ``"N/A"`` when the record does not carry it."""
+    value = metadata.get("reputation")
+    if value is None:
+        return "N/A"
+    try:
+        return f"{float(value):.3f}"
+    except (TypeError, ValueError):
+        return str(value)
+
+
 def _lookup_registered_agent(client: AITBCHTTPClient, agent_id: str, signing: tuple[str, str] | None) -> dict[str, Any]:
     """Best-effort ``GET /v1/agents/{agent_id}`` for the register pre-flight (#2410).
 
@@ -464,20 +495,28 @@ def status(ctx, agent_id, output_format, signing_agent_id, wallet_name, password
         if not agent:
             abort(ctx, f"Agent {agent_id} not found")
 
-        metadata = agent.get("metadata", {}) or {}
+        # #3424/#3131: reads that are not the agent itself or an admin get
+        # the public directory projection — allowlisted metadata under
+        # ``profile``, no endpoints or queue metrics. ``identity_verified``
+        # exists only on that projection, so it marks the reduced view.
+        public_view = "identity_verified" in agent
+        metadata = _agent_metadata(agent)
         status_data = [
             {"Metric": "Agent ID", "Value": agent.get("agent_id", "N/A")},
-            {"Metric": "Name", "Value": metadata.get("name", "N/A")},
+            {"Metric": "Name", "Value": _meta_display(metadata, "name")},
             {"Metric": "Chain ID", "Value": agent.get("chain_id", "N/A")},
             {"Metric": "Status", "Value": agent.get("status", "N/A")},
-            {"Metric": "Reputation", "Value": f"{float(metadata.get('reputation', 0)):.3f}"},
-            {"Metric": "Capabilities", "Value": ", ".join(agent.get("capabilities", []))},
-            {"Metric": "Message Queue Size", "Value": metadata.get("message_queue_size", 0)},
-            {"Metric": "Active Collaborations", "Value": metadata.get("active_collaborations", 0)},
+            {"Metric": "Reputation", "Value": _reputation_display(metadata)},
+            {"Metric": "Capabilities", "Value": ", ".join(agent.get("capabilities") or [])},
+            {"Metric": "Message Queue Size", "Value": _meta_display(metadata, "message_queue_size")},
+            {"Metric": "Active Collaborations", "Value": _meta_display(metadata, "active_collaborations")},
             {"Metric": "Last Seen", "Value": agent.get("last_heartbeat", "N/A")},
-            {"Metric": "Endpoint", "Value": agent.get("endpoints", {}).get("http", "N/A")},
-            {"Metric": "Version", "Value": metadata.get("version", "N/A")},
+            {"Metric": "Endpoint", "Value": (agent.get("endpoints") or {}).get("http", "N/A")},
+            {"Metric": "Version", "Value": _meta_display(metadata, "version")},
         ]
+        if public_view:
+            auth = "unsigned" if headers is None else "signed"
+            status_data.append({"Metric": "View", "Value": f"public ({auth} request)"})
 
         output(status_data, _fmt(ctx, output_format), title=f"Agent Status: {agent_id}")
     except CLIError:

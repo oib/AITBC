@@ -138,7 +138,7 @@ agent_train_02    Training Agent   active    0.65         training, gpu_compute 
 
 ### Step 4: Check Agent Status
 
-Get detailed status for a single agent, including message queue size and active collaborations.
+Get detailed status for a single agent, including message queue size and active collaborations. The unsigned read returns the public view: name/reputation/version come from the allowlisted profile, while endpoint and queue metrics are withheld and show `N/A`.
 
 ```bash
 aitbc agent-comm status --agent-id agent_infer_01
@@ -156,11 +156,12 @@ Chain ID                 bc-2
 Status                   active
 Reputation               0.700
 Capabilities             inference, gpu_compute, model_serving
-Message Queue Size       0
-Active Collaborations    0
-Last Seen                2026-06-25 10:16:00
-Endpoint                 http://<agent-node>:8107
+Message Queue Size       N/A
+Active Collaborations    N/A
+Last Seen                2026-06-25T10:16:00+00:00
+Endpoint                 N/A
 Version                  1.2.0
+View                     public (unsigned request)
 ```
 
 ### Step 5: View Network Overview
