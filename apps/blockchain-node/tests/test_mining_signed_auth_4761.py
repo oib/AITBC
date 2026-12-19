@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import json
 import secrets
+import threading
 import time
 from contextlib import contextmanager
 from datetime import UTC, datetime
@@ -89,6 +90,7 @@ def client(monkeypatch, tmp_path):
 
 def _proof(action: str, payload: dict[str, Any], *, address: str = ADDRESS, private_key: str = PRIVATE_KEY, **overrides: Any):
     """Build ``(headers, body_or_headers)`` pieces for one signed mining request."""
+    chain_id = str(overrides.pop("chain_id", resolve_chain_id()))
     proof = new_mining_proof_fields()
     proof.update(overrides)
     signature = sign_mining_request(
@@ -98,7 +100,7 @@ def _proof(action: str, payload: dict[str, Any], *, address: str = ADDRESS, priv
         payload=payload,
         issued_at=int(proof["issued_at"]),
         nonce=str(proof["nonce"]),
-        chain_id=resolve_chain_id(),
+        chain_id=chain_id,
     )
     return signature, proof
 
@@ -268,6 +270,18 @@ class TestBadProofRejected:
         resp = tc.get("/rpc/mining/status", headers=headers)
         assert resp.status_code == 403
 
+    def test_wrong_chain_id_in_signature_is_403(self, client):
+        """#4885: domain separation — proof must target this node's chain_id."""
+        tc, _engine = client
+        resp = _post(
+            tc,
+            "/rpc/mining/start",
+            ACTION_MINING_START,
+            START_PAYLOAD,
+            chain_id="wrong-chain-id",
+        )
+        assert resp.status_code == 403
+
     def test_malformed_address_with_proof_is_401(self, client):
         tc, _engine = client
         signature, proof = _proof(ACTION_MINING_STATUS, {})
@@ -312,3 +326,113 @@ class TestSignedPayloadMatchesPostedFields:
         }
         msg = json.dumps(sign_data, sort_keys=True, separators=(",", ":")).encode()
         assert verify_signature(keccak(msg), signature, ADDRESS)
+
+
+class _LoopbackClientMiddleware:
+    """Force ASGI scope client to loopback so TRUST_X_WALLET_ADDRESS can apply."""
+
+    def __init__(self, app):
+        self.app = app
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] == "http":
+            scope = dict(scope)
+            scope["client"] = ("127.0.0.1", 0)
+        await self.app(scope, receive, send)
+
+
+class TestConcurrentNonceAdmission:
+    """#4885: threaded races on the same nonce admit exactly one request."""
+
+    def test_concurrent_get_same_nonce_single_200(self, client):
+        tc, _engine = client
+        signature, proof = _proof(ACTION_MINING_STATUS, {})
+        headers = {
+            "X-Wallet-Address": ADDRESS,
+            "X-Wallet-Signature": signature,
+            "X-Wallet-Issued-At": str(proof["issued_at"]),
+            "X-Wallet-Nonce": str(proof["nonce"]),
+        }
+        status_codes: list[int] = []
+        lock = threading.Lock()
+
+        def one_get() -> None:
+            code = tc.get("/rpc/mining/status", headers=headers).status_code
+            with lock:
+                status_codes.append(code)
+
+        threads = [threading.Thread(target=one_get) for _ in range(8)]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join()
+        assert status_codes.count(200) == 1
+        assert status_codes.count(403) == len(status_codes) - 1
+
+    def test_concurrent_post_same_nonce_single_200(self, client):
+        tc, _engine = client
+        signature, proof = _proof(ACTION_MINING_START, START_PAYLOAD)
+        body = {**START_PAYLOAD, "signature": signature, **proof}
+        post_headers = {"X-Wallet-Address": ADDRESS}
+        status_codes: list[int] = []
+        lock = threading.Lock()
+
+        def one_post() -> None:
+            code = tc.post("/rpc/mining/start", json=body, headers=post_headers).status_code
+            with lock:
+                status_codes.append(code)
+
+        threads = [threading.Thread(target=one_post) for _ in range(8)]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join()
+        assert status_codes.count(200) == 1
+        assert status_codes.count(403) == len(status_codes) - 1
+
+
+class TestLegacyLoopbackTrustHeader:
+    """#4885: TRUST_X_WALLET_ADDRESS from loopback without signed proof."""
+
+    @pytest.fixture
+    def loopback_client(self, monkeypatch, tmp_path):
+        monkeypatch.setattr(rpc_utils, "_nonce_db_path", lambda: tmp_path / "admin_nonces.db")
+        engine = create_engine(
+            "sqlite:///:memory:",
+            poolclass=StaticPool,
+            connect_args={"check_same_thread": False},
+        )
+        chain_metadata.create_all(engine)
+
+        @contextmanager
+        def scope(chain_id: str = ""):
+            with Session(engine) as session:
+                yield session
+
+        monkeypatch.setattr(rpc_router, "session_scope", scope)
+
+        app = FastAPI()
+        app.include_router(rpc_router.router, prefix="/rpc")
+        wrapped = _LoopbackClientMiddleware(app)
+        return TestClient(wrapped, raise_server_exceptions=False), engine
+
+    def test_bare_header_accepted_from_loopback_when_trust_enabled(self, loopback_client, monkeypatch):
+        monkeypatch.setenv("TRUST_X_WALLET_ADDRESS", "true")
+        tc, _engine = loopback_client
+        resp = tc.get("/rpc/mining/status", headers={"X-Wallet-Address": ADDRESS})
+        assert resp.status_code == 200, resp.text
+
+    def test_partial_proof_does_not_downgrade_to_trusted_header(self, loopback_client, monkeypatch):
+        """#4885: issued_at+nonce without a signature is a partial proof —
+        the request must NOT fall back to the TRUST_X_WALLET legacy path
+        even from loopback; ``_mining_caller_address`` rejects it 401."""
+        monkeypatch.setenv("TRUST_X_WALLET_ADDRESS", "true")
+        tc, _engine = loopback_client
+        _signature, proof = _proof(ACTION_MINING_STATUS, {})
+        headers = {
+            "X-Wallet-Address": ADDRESS,
+            "X-Wallet-Issued-At": str(proof["issued_at"]),
+            "X-Wallet-Nonce": str(proof["nonce"]),
+        }
+        resp = tc.get("/rpc/mining/status", headers=headers)
+        assert resp.status_code == 401
