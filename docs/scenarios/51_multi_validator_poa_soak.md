@@ -193,18 +193,21 @@ aitbc network subscribers
 
 ### Step 10: Subscribe to network events
 
-Streams network events for a bounded duration.
+Streams network events for a bounded duration. `--chain-id` is required
+unless `SUPPORTED_CHAINS` in `/etc/aitbc/node.env` already names the chain
+(the live fleet chain id is `bc-2` — see scenario 15):
 
 ```bash
-aitbc network subscribe --duration 30
+aitbc network subscribe --chain-id bc-2 --duration 30
 ```
 
 ### Step 11: Test a peer connection
 
-Probes connectivity to a peer.
+Probes connectivity to a peer — the peer's node API base (port **8202**,
+see Step 4) answers `/health`:
 
 ```bash
-aitbc network test --peer http://node1.example:8100
+aitbc network test --peer http://node1.example:8202
 ```
 
 ### Step 12: Show sync status
@@ -217,21 +220,22 @@ aitbc sync status
 
 ### Step 13: Run a bulk sync import
 
-Bulk-imports blocks from a source node.
+Bulk-imports blocks from a source node — `--source` is the node's bare API
+base (it appends `/rpc/head` and `/rpc/blocks-range` itself):
 
 Cost: 0 units — data import only.
 
 ```bash
-aitbc sync bulk --source http://hub.example:8100
+aitbc sync bulk --source http://hub.example:8202
 ```
 
 ### Step 14: Force sync from a peer
 
-`aitbc network force-sync --peer-url http://node1.example:8100 --admin-private-key 0xK` is forces resync via the admin key — key operation.
+`aitbc network force-sync --peer-url http://node1.example:8202 --admin-private-key 0xK` is forces resync via the admin key — key operation.
 
 ### Step 15: Set the sync source
 
-`aitbc network set-sync-source --url http://hub.example:8100` is rewrites the node's sync-source env and restarts — env/service control.
+`aitbc network set-sync-source --url http://hub.example:8202` is rewrites the node's sync-source env and restarts — env/service control.
 
 ---
 

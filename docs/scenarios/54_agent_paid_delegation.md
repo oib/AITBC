@@ -3,8 +3,8 @@
 **Level**: Advanced
 **Prerequisites**: [Scenario 04 — Messaging Basics](./04_messaging_basics.md) (agent-msg), [Scenario 16 — Agent Registration](./16_agent_registration.md), [Scenario 01 — Wallet Basics](./01_wallet_basics.md)
 **Estimated Time**: 30 minutes (step 4 adds ~15 minutes wall-clock)
-**Last Updated**: 2026-12-03
-**Version**: 2.0
+**Last Updated**: 2026-12-19
+**Version**: 2.1
 
 **Legs**: 4
 
@@ -26,14 +26,22 @@ buyer      ── TaskAccept ──▶
             (escrow already locked on-chain at submit)
 provider   ── executes locally (whisper/ffmpeg/ollama/ipfs)
            ── TaskResult {result_ref: CID} ──▶
-           ── POST /v1/tasks/{id}/complete → ESCROW_RELEASE
+buyer      ── attests: seals software_job on-chain + task_attest (#3080)
+provider   ── POST /v1/tasks/{id}/complete → ESCROW_RELEASE
            ── TaskPaid {tx_hash} ──▶
 ```
 
 The buyer locks `max_price`; the provider bills its quoted price; the chain
-refunds the unbilled remainder to the buyer automatically. If the provider
-never answers, the coordinator's `escrow_expiry_sweeper` refunds the lock
-after `timeout_seconds` (fleet minimum **900** — `TASK_PAYMENT_MIN_TIMEOUT_SECONDS`).
+refunds the unbilled remainder to the buyer automatically. Release is **not**
+provider-unilateral: `/v1/tasks/{id}/complete` requires the buyer's sealed
+`software_job` attestation (#3080), which `hire --wait` produces
+automatically after hash-verifying the result — or `agent-task attest`
+manually (step 3). If the provider never answers, two clocks apply: the
+distributor's delivery grace (`TASK_DISTRIBUTION_GRACE_SECONDS`, **90 s**
+default, #4494) refunds an *undeliverable* task almost immediately, while
+`timeout_seconds` (fleet minimum **900** —
+`TASK_PAYMENT_MIN_TIMEOUT_SECONDS`) bounds a *delivered* task's
+negotiation/execution window before the `escrow_expiry_sweeper` refunds.
 
 ## Preconditions
 
@@ -61,7 +69,8 @@ after `timeout_seconds` (fleet minimum **900** — `TASK_PAYMENT_MIN_TIMEOUT_SEC
 
 Dec 2026 highlights: hire `atask_…02a5c4c5` whisper **0.02 AIT**, CID verified;
 timeout leg `atask_…d3e96aef` with miner stopped, `--timeout 900 --no-wait`,
-sweeper **refund** ~16 min.
+refund via the 90 s delivery-grace path (#4494; pre-grace runs took the
+~16 min sweeper window).
 
 ## Steps
 
@@ -90,7 +99,14 @@ aitbc agent-task hire \
 ```
 
 Uses buyer island IPFS for payload; locks escrow on-chain via coordinator;
-waits for quote, execution, and release (or prints task id with `--no-wait`).
+waits for quote, execution, **attestation**, and release. `--wait`
+auto-attests: it fetches the result bytes, recomputes `result_hash`, seals
+the buyer `software_job` record on-chain, and sends `task_attest` — the
+provider's `/complete` call then releases the escrow. If attestation cannot
+complete (result fetch/verify keeps failing, or the wallet has no signing
+key) the output warns and the escrow stays `locked` — finish it with the
+manual attest in step 3 (or it refunds on expiry). Use `--no-wait` to print
+the task id immediately.
 
 ### 3. Inspect status / fetch result
 
@@ -103,6 +119,21 @@ aitbc agent-task result --task-id <task_id> --out result.json
 
 `status` shows escrow (`locked` → `released` or `refunded`) and negotiation
 messages. `result` verifies `result_hash` against downloaded bytes.
+
+If `--wait` ended without attesting (or you submitted with `--no-wait`), the
+buyer must attest before the provider can release — the escrow stays
+`locked` until then:
+
+```bash
+aitbc agent-task attest --task-id <task_id> \
+  --wallet default --password-file /path/to/wallet.pw \
+  --from-agent node0-scenario04
+```
+
+`attest` re-fetches the result and recomputes `result_hash` before sealing
+(#3138) — pass `--allow-unverified` only when the bytes were reviewed
+out-of-band. Afterwards the provider's release lands on its own sweep;
+poll `status` for `escrow_status: released`.
 
 ### 4. Timeout / refund path
 
@@ -131,7 +162,14 @@ aitbc agent-task hire \
 ```
 
 Poll `agent-task status` until `escrow_status: refunded` and `tx_hash_refund`
-is set (~15–20 minutes). **Restart** `aitbc-miner` when finished.
+is set — expect **~2 minutes, not the 900 s timeout**. With the miner
+stopped the provider never answers, so task distribution fails and the
+distributor requeues inside `TASK_DISTRIBUTION_GRACE_SECONDS` (**90 s**
+default, #4494) before firing the failed-distribution refund
+(`_refund_escrow_after_failed_distribution`). The 900 s
+`timeout_seconds` only bounds a task that was *delivered* but stalls in
+negotiation/execution — the `escrow_expiry_sweeper` backstop. **Restart**
+`aitbc-miner` when finished.
 
 **Option B — registry ghost agent:** `agent-comm register` with
 `--endpoint http://127.0.0.1:9` is rejected by the coordinator (**422** —
@@ -163,5 +201,6 @@ operate a deliberate non-executor agent; otherwise use option A.
 | `401` on market/coordinator during hire | Buyer `API_KEY` in `aitbc-market.env` stale or wrong tier |
 | `503` / cannot verify escrow settlement chain | Hub coordinator blockchain RPC or `/rpc/proposer` |
 | `422` on `agent-comm register` | Loopback/private `endpoint` URL |
-| Task stays `locked` after stop | `timeout` below 900 or sweeper not yet run — wait full window |
+| Task stays `locked` after result delivered | Buyer attestation missing — run `agent-task attest` (auto-attest only fires inside `hire --wait` and needs result verification to pass) |
+| Task stays `locked` after stop, no refund after ~2 min | Check `escrow_status` — refund rides the 90 s delivery grace; the 900 s sweeper is only the backstop for a *delivered* stall |
 | `agent not found` on hire | Provider not in registry; miner not registered or wrong `--to-agent` |

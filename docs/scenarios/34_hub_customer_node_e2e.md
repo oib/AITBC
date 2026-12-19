@@ -173,17 +173,17 @@ aitbc ai submit --prompt "Cross-node paid job test" \
   --wait --timeout 180
 ```
 
-**Expected output:** `payment_status: escrowed`, then `COMPLETED` with `payment_status: pending_acceptance` while the customer acceptance window is open.
+**Expected output:** `payment_status: escrowed`, then `COMPLETED` with `payment_status: pending_acceptance` while the customer acceptance window is open — the wait loop then auto-accepts, so the job ends `payment_status: released`. Confirm with `aitbc ai status --job-id "$JOB_ID"`.
 
-> **`--wait` auto-accepts:** when the job reaches `COMPLETED` with payment `escrowed`/`pending_acceptance`, the wait loop already POSTs `/v1/jobs/{id}/accept` — the explicit step below is for jobs submitted *without* `--wait` (or when the auto-accept fails). Running `ai accept` on an already-accepted job is a no-op/conflict, not an error in the flow.
+> **`--wait` auto-accepts:** when the job reaches `COMPLETED` with payment `escrowed`/`pending_acceptance`, the wait loop already POSTs `/v1/jobs/{id}/accept` — running `ai accept` afterwards returns **409 `job has no payment awaiting acceptance`**, which is the expected no-op, not a flow error. The explicit `accept` below is only for jobs submitted *without* `--wait` or when the auto-accept failed (status still `pending_acceptance`).
 >
 > **Telemetry gap fixed:** `--buyer-address` is carried in the escrow payload and the job record now echoes it — `buyer_address` is read back from the payment `meta_data` (`jobs.py`), so `ai status`/`ai results` report the real buyer address instead of `null`.
 
-Release the escrow explicitly (needed only for non-`--wait` submissions) with the `accept` command. The release travels via the coordinator's buyer-bound JWT relay `POST /v1/escrow/release` (see [escrow-relays runbook](../ops/escrow-relays.md)) — the CLI-uses-relay path is **planned** under ESCROW-RELEASE-2; until it lands the call uses the settlement node's rpc directly:
+Release the escrow explicitly **only if `ai status` still shows `pending_acceptance`** (non-`--wait` submission or a lost auto-accept race) with the `accept` command. The release travels via the coordinator's buyer-bound JWT relay `POST /v1/escrow/release` (see [escrow-relays runbook](../ops/escrow-relays.md)) — the CLI-uses-relay path is **planned** under ESCROW-RELEASE-2; until it lands the call uses the settlement node's rpc directly:
 
 ```bash
-aitbc ai accept --job-id "$JOB_ID"
-aitbc ai status --job-id "$JOB_ID"
+aitbc ai status --job-id "$JOB_ID"   # skip the next line if already 'released'
+aitbc ai accept --job-id "$JOB_ID"  # only while payment_status is pending_acceptance
 ```
 
 **Expected output:** `payment_status: released` after the customer accepts the result.
