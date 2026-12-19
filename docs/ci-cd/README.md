@@ -12,5 +12,6 @@ Linear) — deleted. The real pipeline:
   (regenerate with `scripts/ci/render-c901-watch-list.py`).
 - **CLI docs drift**: `scripts/generate_cli_docs.py --check`
 - **Docs generation**: `scripts/docs/gen_master_index.py --check`
+- **Verification sources**: [verification-sources.md](verification-sources.md) — canonical forge vs public mirror, and where release confidence comes from (#4886)
 
 Contributing workflow: [CONTRIBUTING.md](../CONTRIBUTING.md).

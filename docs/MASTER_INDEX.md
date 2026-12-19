@@ -2,7 +2,7 @@
 
 **Complete catalog of all documentation files and directories**
 
-**Last Updated**: 2026-12-16
+**Last Updated**: 2026-12-19
 
 ---
 
@@ -58,7 +58,7 @@ docs/
 ## Directory stats
 
 - **Top-level directories**: 36
-- **Markdown files under docs/**: 1504
+- **Markdown files under docs/**: 1505
 
 | Directory | Files | Description |
 |---|---|---|
@@ -72,7 +72,7 @@ docs/
 | [archive](archive/) | 76 | Historical documents and archive |
 | [audit](audit/) | 1 | Documentation audit and refresh status |
 | [blockchain](blockchain/) | 16 | Blockchain node, consensus, networking |
-| [ci-cd](ci-cd/) | 1 | CI/CD pipeline and operations |
+| [ci-cd](ci-cd/) | 2 | CI/CD pipeline and operations |
 | [cli](cli/) | 617 | Command-line interface reference |
 | [contracts](contracts/) | 14 | Smart contract and ZK verification docs |
 | [database](database/) | 1 | Database schema, RLS, and migration docs |
@@ -296,6 +296,7 @@ Inbound markdown links per document (top referrers).
 | [blockchain/governance/openclaw-dao-governance.md](blockchain/governance/openclaw-dao-governance.md) | [README.md](README.md) |
 | [blockchain/operational-features.md](blockchain/operational-features.md) | [blockchain/3_operations.md](blockchain/3_operations.md), [blockchain/7_multichain.md](blockchain/7_multichain.md), [blockchain/README.md](blockchain/README.md), +1 more |
 | [ci-cd/README.md](ci-cd/README.md) | — |
+| [ci-cd/verification-sources.md](ci-cd/verification-sources.md) | [ci-cd/README.md](ci-cd/README.md) |
 | [cli-option-uncovered.md](cli-option-uncovered.md) | [README.md](README.md) |
 | [cli/CLICK_CLI.md](cli/CLICK_CLI.md) | [cli/README.md](cli/README.md) |
 | [cli/CLI_DEVELOPER_GUIDE.md](cli/CLI_DEVELOPER_GUIDE.md) | [cli/README.md](cli/README.md) |
