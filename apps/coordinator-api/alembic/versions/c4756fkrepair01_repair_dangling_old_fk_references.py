@@ -14,6 +14,13 @@ chains never corrupt; this revision repairs databases that already ran the
 buggy upgrade. It is a no-op on PostgreSQL (that code path never renamed
 tables) and on SQLite databases without dangling ``*_old`` references.
 
+The rebuild below follows the same rename-and-recreate pattern as
+d38eb9f3a80b, so it must also preserve the table's user triggers: they
+follow ``ALTER TABLE … RENAME`` onto the ``_aitbc_fkrepair_*`` table and
+would be dropped with it. They are captured from ``sqlite_master`` before
+the rename and recreated verbatim once the new table holds the copied
+rows (GitHub audit F-03, #4883).
+
 Revision ID: c4756fkrepair01
 Revises: b6f2payuniq001
 Create Date: 2026-12-15
@@ -58,13 +65,30 @@ def _corrupted_tables(bind: sa.engine.Connection) -> list[tuple[str, str, dict[s
     return out
 
 
+def _table_triggers(bind: sa.engine.Connection, name: str) -> list[tuple[str, str]]:
+    """Return ``(name, sql)`` for user triggers bound to ``name``.
+
+    Captured before the rename while ``tbl_name`` still points at ``name``;
+    ``sql IS NOT NULL`` skips internal schema objects whose text cannot be
+    replayed.
+    """
+    return [
+        (row[0], row[1])
+        for row in bind.execute(
+            sa.text("SELECT name, sql FROM sqlite_master WHERE type='trigger' AND tbl_name=:t AND sql IS NOT NULL"),
+            {"t": name},
+        ).fetchall()
+    ]
+
+
 def _rebuild_table(bind: sa.engine.Connection, name: str, create_sql: str, fixes: dict[str, str]) -> None:
-    """Recreate ``name`` with corrected REFERENCES targets, preserving rows and indexes."""
+    """Recreate ``name`` with corrected REFERENCES targets, preserving rows, indexes, and triggers."""
     tmp = f"{_TMP_PREFIX}{name}"
     index_rows = bind.execute(
         sa.text("SELECT name, sql FROM sqlite_master WHERE type='index' AND tbl_name=:t AND sql IS NOT NULL"),
         {"t": name},
     ).fetchall()
+    trigger_rows = _table_triggers(bind, name)
 
     new_sql = create_sql
     for bad, good in fixes.items():
@@ -86,6 +110,12 @@ def _rebuild_table(bind: sa.engine.Connection, name: str, create_sql: str, fixes
     for _, index_sql in index_rows:
         bind.execute(sa.text(index_sql))
     bind.execute(sa.text(f'DROP TABLE "{tmp}"'))
+    # Triggers must be recreated only after the tmp table is gone: their names
+    # are schema-global and the renamed copies still hold them until the drop.
+    # Replaying after the data copy also keeps INSERT triggers from firing on
+    # the migrated rows.
+    for _trigger_name, trigger_sql in trigger_rows:
+        bind.execute(sa.text(trigger_sql))
 
 
 def upgrade() -> None:
