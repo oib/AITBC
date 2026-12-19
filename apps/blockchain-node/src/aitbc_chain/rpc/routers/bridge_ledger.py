@@ -11,8 +11,8 @@ Auth: the existing rpc API key (``BLOCKCHAIN_RPC_API_KEY``, ``X-API-Key``)
 via ``verify_rpc_api_key`` — the same dependency the escrow routes use.
 """
 
-from datetime import datetime
-from typing import Any
+from datetime import UTC, datetime
+from typing import Any, cast
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, Field
@@ -141,18 +141,31 @@ def ledger_register_route(request: Request, body: LedgerRegisterRequest) -> dict
 
     A re-register of an existing row returns it unchanged — the service
     never regresses a status the relayer already advanced.
+
+    #4882: the insert is a database-level ``ON CONFLICT DO NOTHING`` upsert,
+    not check-then-insert — two concurrent registers of the same
+    ``transfer_id`` can both observe "no row" on a pre-read and race to
+    insert, and the loser used to surface an IntegrityError as a 503. With
+    the conflict clause the loser's insert is a no-op and it re-reads the
+    winner's row, so every caller gets a successful idempotent response.
+    On conflict the stored row always wins wholesale: intake fields are
+    immutable on replay and lifecycle status is owned exclusively by the
+    monotonic ``/{transfer_id}/status`` writeback, so a replay can never
+    overwrite terminal state.
     """
     _validate_ledger_chain_id(body.source_chain, "source_chain")
     _validate_ledger_chain_id(body.target_chain, "target_chain")
     try:
+        from sqlalchemy.dialects.sqlite import insert as sqlite_insert
+        from sqlalchemy.engine import CursorResult
+
         from ...base_models import CrossChainTransfer
         from ...database import session_scope
 
         with session_scope() as session:
-            record = session.get(CrossChainTransfer, body.transfer_id)
-            created = False
-            if record is None:
-                record = CrossChainTransfer(
+            result = session.execute(
+                sqlite_insert(CrossChainTransfer)
+                .values(
                     transfer_id=body.transfer_id,
                     source_chain=body.source_chain,
                     target_chain=body.target_chain,
@@ -165,10 +178,11 @@ def ledger_register_route(request: Request, body: LedgerRegisterRequest) -> dict
                     lock_time=body.lock_time,
                     release_amount=body.release_amount,
                 )
-                session.add(record)
-                session.commit()
-                session.refresh(record)
-                created = True
+                .on_conflict_do_nothing(index_elements=["transfer_id"])
+            )
+            created = cast(CursorResult[Any], result).rowcount == 1
+            session.commit()
+            record = session.get(CrossChainTransfer, body.transfer_id)
             return {"transfer": _row(record), "created": created}
     except HTTPException:
         raise
@@ -325,17 +339,21 @@ def ledger_swap_register_route(request: Request, body: LedgerSwapRegisterRequest
 
     Same write-through semantics as ``/register``: a re-register returns the
     stored row unchanged — quote fields are immutable and live status is
-    always re-derived from the linked transfer, never from this row.
+    always re-derived from the linked transfer, never from this row. The
+    insert is likewise a database-level ``ON CONFLICT DO NOTHING`` upsert
+    (#4882) so concurrent duplicate registers cannot race into a 503.
     """
     try:
+        from sqlalchemy.dialects.sqlite import insert as sqlite_insert
+        from sqlalchemy.engine import CursorResult
+
         from ...base_models import CrossChainSwap
         from ...database import session_scope
 
         with session_scope() as session:
-            record = session.get(CrossChainSwap, body.swap_id)
-            created = False
-            if record is None:
-                record = CrossChainSwap(
+            result = session.execute(
+                sqlite_insert(CrossChainSwap)
+                .values(
                     swap_id=body.swap_id,
                     transfer_id=body.transfer_id,
                     chain_id=body.chain_id,
@@ -354,13 +372,14 @@ def ledger_swap_register_route(request: Request, body: LedgerSwapRegisterRequest
                     recipient=body.recipient,
                     status=body.status or "pending",
                     error=body.error,
-                    created_at=body.created_at,
+                    created_at=body.created_at or datetime.now(UTC),
                     completed_at=body.completed_at,
                 )
-                session.add(record)
-                session.commit()
-                session.refresh(record)
-                created = True
+                .on_conflict_do_nothing(index_elements=["swap_id"])
+            )
+            created = cast(CursorResult[Any], result).rowcount == 1
+            session.commit()
+            record = session.get(CrossChainSwap, body.swap_id)
             return {"swap": _swap_row(record), "created": created}
     except HTTPException:
         raise

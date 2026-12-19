@@ -10310,7 +10310,7 @@
           "bridge-ledger"
         ],
         "summary": "Register a pending transfer (idempotent upsert)",
-        "description": "Upsert the intake transfer row keyed on ``transfer_id``.\n\nA re-register of an existing row returns it unchanged \u2014 the service\nnever regresses a status the relayer already advanced.",
+        "description": "Upsert the intake transfer row keyed on ``transfer_id``.\n\nA re-register of an existing row returns it unchanged \u2014 the service\nnever regresses a status the relayer already advanced.\n\n#4882: the insert is a database-level ``ON CONFLICT DO NOTHING`` upsert,\nnot check-then-insert \u2014 two concurrent registers of the same\n``transfer_id`` can both observe \"no row\" on a pre-read and race to\ninsert, and the loser used to surface an IntegrityError as a 503. With\nthe conflict clause the loser's insert is a no-op and it re-reads the\nwinner's row, so every caller gets a successful idempotent response.\nOn conflict the stored row always wins wholesale: intake fields are\nimmutable on replay and lifecycle status is owned exclusively by the\nmonotonic ``/{transfer_id}/status`` writeback, so a replay can never\noverwrite terminal state.",
         "operationId": "ledger_register_route_rpc_bridge_ledger_register_post",
         "requestBody": {
           "content": {
@@ -10653,7 +10653,7 @@
           "bridge-ledger"
         ],
         "summary": "Register a swap quote row (idempotent upsert)",
-        "description": "Upsert the intake swap row keyed on ``swap_id`` (#4754).\n\nSame write-through semantics as ``/register``: a re-register returns the\nstored row unchanged \u2014 quote fields are immutable and live status is\nalways re-derived from the linked transfer, never from this row.",
+        "description": "Upsert the intake swap row keyed on ``swap_id`` (#4754).\n\nSame write-through semantics as ``/register``: a re-register returns the\nstored row unchanged \u2014 quote fields are immutable and live status is\nalways re-derived from the linked transfer, never from this row. The\ninsert is likewise a database-level ``ON CONFLICT DO NOTHING`` upsert\n(#4882) so concurrent duplicate registers cannot race into a 503.",
         "operationId": "ledger_swap_register_route_rpc_bridge_ledger_swap_register_post",
         "requestBody": {
           "content": {
@@ -23435,7 +23435,7 @@
           "bridge-ledger"
         ],
         "summary": "Register a pending transfer (idempotent upsert)",
-        "description": "Upsert the intake transfer row keyed on ``transfer_id``.\n\nA re-register of an existing row returns it unchanged \u2014 the service\nnever regresses a status the relayer already advanced.",
+        "description": "Upsert the intake transfer row keyed on ``transfer_id``.\n\nA re-register of an existing row returns it unchanged \u2014 the service\nnever regresses a status the relayer already advanced.\n\n#4882: the insert is a database-level ``ON CONFLICT DO NOTHING`` upsert,\nnot check-then-insert \u2014 two concurrent registers of the same\n``transfer_id`` can both observe \"no row\" on a pre-read and race to\ninsert, and the loser used to surface an IntegrityError as a 503. With\nthe conflict clause the loser's insert is a no-op and it re-reads the\nwinner's row, so every caller gets a successful idempotent response.\nOn conflict the stored row always wins wholesale: intake fields are\nimmutable on replay and lifecycle status is owned exclusively by the\nmonotonic ``/{transfer_id}/status`` writeback, so a replay can never\noverwrite terminal state.",
         "operationId": "ledger_register_route_v1_bridge_ledger_register_post",
         "requestBody": {
           "content": {
@@ -23778,7 +23778,7 @@
           "bridge-ledger"
         ],
         "summary": "Register a swap quote row (idempotent upsert)",
-        "description": "Upsert the intake swap row keyed on ``swap_id`` (#4754).\n\nSame write-through semantics as ``/register``: a re-register returns the\nstored row unchanged \u2014 quote fields are immutable and live status is\nalways re-derived from the linked transfer, never from this row.",
+        "description": "Upsert the intake swap row keyed on ``swap_id`` (#4754).\n\nSame write-through semantics as ``/register``: a re-register returns the\nstored row unchanged \u2014 quote fields are immutable and live status is\nalways re-derived from the linked transfer, never from this row. The\ninsert is likewise a database-level ``ON CONFLICT DO NOTHING`` upsert\n(#4882) so concurrent duplicate registers cannot race into a 503.",
         "operationId": "ledger_swap_register_route_v1_bridge_ledger_swap_register_post",
         "requestBody": {
           "content": {

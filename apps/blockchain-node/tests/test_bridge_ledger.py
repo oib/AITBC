@@ -9,6 +9,7 @@ fallback when it is unset.
 
 from __future__ import annotations
 
+import threading
 from contextlib import contextmanager
 from datetime import UTC, datetime
 
@@ -616,3 +617,108 @@ class TestSwapLedgerClient:
     def test_fetch_swap_outage_returns_none(self, monkeypatch):
         monkeypatch.setattr(bridge_ledger, "_request", lambda *a, **k: None)
         assert bridge_ledger.fetch_swap("swap_abc") is None
+
+
+class TestConcurrentRegisterUpsert:
+    """#4882: concurrent duplicate registers ride the DB-level upsert — every
+    caller gets a successful idempotent response and exactly one row lands,
+    with no IntegrityError surfacing as a 503."""
+
+    @staticmethod
+    def _race_engine(tmp_path):
+        # File-backed DB with real per-session connections: the race needs
+        # distinct SQLite connections contending on the same rows, which the
+        # shared-connection :memory: fixtures cannot express.
+        engine = create_engine(
+            f"sqlite:///{tmp_path / 'ledger_race.db'}",
+            connect_args={"check_same_thread": False, "timeout": 30},
+        )
+        chain_metadata.create_all(engine)
+        return engine
+
+    @staticmethod
+    def _per_call_scope(engine):
+        @contextmanager
+        def _scope(chain_id: str = "", **kwargs):
+            with Session(engine) as session:
+                yield session
+
+        return _scope
+
+    @staticmethod
+    def _hammer(route, body, n: int = 12):
+        barrier = threading.Barrier(n)
+        results: list[dict] = []
+        errors: list[BaseException] = []
+        lock = threading.Lock()
+
+        def one() -> None:
+            barrier.wait()
+            try:
+                result = route(None, body)
+            except BaseException as exc:  # noqa: BLE001
+                with lock:
+                    errors.append(exc)
+            else:
+                with lock:
+                    results.append(result)
+
+        threads = [threading.Thread(target=one) for _ in range(n)]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join(timeout=120)
+        return results, errors
+
+    def test_concurrent_transfer_register_one_row_all_success(self, tmp_path, monkeypatch):
+        engine = self._race_engine(tmp_path)
+        try:
+            monkeypatch.setattr("aitbc_chain.database.session_scope", self._per_call_scope(engine))
+            results, errors = self._hammer(ledger_register_route, _register_body("0xrace"))
+
+            assert errors == []
+            assert len(results) == 12
+            assert sum(1 for r in results if r["created"]) == 1
+            assert {r["transfer"]["transfer_id"] for r in results} == {"0xrace"}
+            with Session(engine) as session:
+                rows = session.exec(select(CrossChainTransfer).where(CrossChainTransfer.transfer_id == "0xrace")).all()
+            assert len(rows) == 1
+        finally:
+            engine.dispose()
+
+    def test_concurrent_swap_register_one_row_all_success(self, tmp_path, monkeypatch):
+        engine = self._race_engine(tmp_path)
+        try:
+            monkeypatch.setattr("aitbc_chain.database.session_scope", self._per_call_scope(engine))
+            results, errors = self._hammer(ledger_swap_register_route, _swap_body("swap_race"))
+
+            assert errors == []
+            assert len(results) == 12
+            assert sum(1 for r in results if r["created"]) == 1
+            assert {r["swap"]["swap_id"] for r in results} == {"swap_race"}
+            with Session(engine) as session:
+                rows = session.exec(select(CrossChainSwap).where(CrossChainSwap.swap_id == "swap_race")).all()
+            assert len(rows) == 1
+        finally:
+            engine.dispose()
+
+    def test_replay_returns_stored_row_for_changed_payload(self, ledger_db):
+        """Intake fields are immutable on replay: a re-register carrying a
+        different payload still returns the originally stored row."""
+        first = ledger_register_route(None, _register_body())
+        changed = _register_body()
+        changed.amount = 999
+        changed.recipient = "0xOTHER"
+        again = ledger_register_route(None, changed)
+        assert again["created"] is False
+        assert again["transfer"]["amount"] == first["transfer"]["amount"]
+        assert again["transfer"]["recipient"] == "0xRECIPIENT"
+
+    def test_replay_never_overwrites_terminal_status(self, ledger_db):
+        """A register replay after the relayer reached a terminal status must
+        not regress it — status is owned by the monotonic /status writeback."""
+        (ledger_register_route(None, _register_body()))
+        (ledger_status_route(None, "0xabc", LedgerStatusRequest(status="completed")))
+        again = ledger_register_route(None, _register_body())
+        assert again["created"] is False
+        assert again["transfer"]["status"] == "completed"
