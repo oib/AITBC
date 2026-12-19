@@ -72,6 +72,7 @@ def pending_nonce_floor(
     limit: int = 500,
     *,
     require_nonce_view: bool = False,
+    mempool_path: str = "/rpc/mempool",
 ) -> int | None:
     """Lowest signable nonce: the first nonce at or above ``sealed_nonce``
     that no pending mempool transaction occupies.
@@ -94,6 +95,10 @@ def pending_nonce_floor(
     ``NonceClassificationError`` instead of falling back — a retry never
     signs on an ambiguous view.
 
+    ``mempool_path`` is the route relative to the client's base URL —
+    ``/rpc/mempool`` for the bare service origin every other caller uses,
+    ``/mempool`` for clients whose base already ends in ``/rpc`` (#4907).
+
     Returns None when the mempool probe itself failed (non-200, unreachable,
     malformed answer) — distinct from a successful probe that found nothing
     pending, which returns ``sealed_nonce`` (#2479). Callers that add a
@@ -106,7 +111,7 @@ def pending_nonce_floor(
         query = f"limit={limit}&nonce_view=true&sender={sender_address}"
         if chain_id:
             query += f"&chain_id={chain_id}"
-        data = client.get(f"/rpc/mempool?{query}")
+        data = client.get(f"{mempool_path}?{query}")
         transactions = _nonce_mempool_entries(data, require_nonce_view)
         occupied = {
             int(tx["nonce"])

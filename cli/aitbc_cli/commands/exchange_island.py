@@ -7,7 +7,7 @@ import hashlib
 import json
 from datetime import UTC, datetime
 from decimal import Decimal
-from typing import Any, cast
+from typing import Any, Protocol, cast
 
 import click
 import httpx
@@ -182,6 +182,34 @@ def _sign_exchange_tx(tx_data: dict[str, Any], private_key: str) -> str:
     return sig.to_hex()
 
 
+class _NonceProbeClient(Protocol):
+    """Structural surface ``_pending_aware_nonce`` needs — satisfied by
+    ``AITBCHTTPClient`` and test stubs alike."""
+
+    base_url: str
+
+    def get(self, *args: Any, **kwargs: Any) -> Any: ...
+
+
+def _pending_aware_nonce(client: _NonceProbeClient, address: str, sealed_nonce: int, chain_id: str) -> int:
+    """Advance the sealed nonce past the sender's pending mempool slots (#4907).
+
+    ``/account`` reports the sealed nonce only — a just-submitted buy still
+    sits in the mempool, so a back-to-back sell re-signs the occupied
+    (sender, nonce) slot and the node refuses with "nonce slot … already
+    occupied". The shared ``pending_nonce_floor`` probe reads the same
+    node's rejection-aware nonce view. A failed probe falls back to the
+    sealed nonce — the pre-#2395 behaviour — rather than blocking the
+    send.
+    """
+    from ..utils.nonce import pending_nonce_floor
+
+    base = getattr(client, "base_url", "") or ""
+    mempool_path = "/mempool" if base.rstrip("/").endswith("/rpc") else "/rpc/mempool"
+    floor = pending_nonce_floor(client, address, sealed_nonce, chain_id, mempool_path=mempool_path)
+    return floor if floor is not None else sealed_nonce
+
+
 def _build_exchange_tx(
     ctx,
     side: str,
@@ -216,7 +244,7 @@ def _build_exchange_tx(
     if nonce is None:
         abort(ctx, f"Account lookup for {address} returned no nonce — refusing to sign at a guessed nonce")
         raise AssertionError("unreachable: abort always raises")
-    nonce = int(nonce)
+    nonce = _pending_aware_nonce(http_client, address, int(nonce), chain_id)
 
     pair = f"AIT/{quote_currency}"
     order_id = f"exchange_{side}_{datetime.now(UTC).strftime('%Y%m%d%H%M%S')}_{hashlib.sha256(f'{address}{ait_amount}{quote_currency}'.encode()).hexdigest()[:8]}"
@@ -970,7 +998,7 @@ def cancel(ctx, order_id: str, wallet: str | None, password: str | None, passwor
         if nonce is None:
             abort(ctx, f"Account lookup for {address} returned no nonce — refusing to sign at a guessed nonce")
             raise AssertionError("unreachable: abort always raises")
-        nonce = int(nonce)
+        nonce = _pending_aware_nonce(http_client, address, int(nonce), chain_id)
 
         cancel_payload: dict[str, Any] = {
             "action": "cancel",
