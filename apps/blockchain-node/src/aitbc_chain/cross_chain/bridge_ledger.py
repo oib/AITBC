@@ -53,40 +53,73 @@ def _headers() -> dict[str, str]:
 
 def _request(method: str, path: str, **kwargs: Any) -> httpx.Response | None:
     """Fire one request at the ledger service; None on any failure."""
+    response, _kind, _detail = _request_status(method, path, **kwargs)
+    return response
+
+
+def _request_status(method: str, path: str, **kwargs: Any) -> tuple[httpx.Response | None, str, str]:
+    """Fire one request; classify the outcome for the outbox replay (#4881).
+
+    Returns ``(response, kind, detail)``:
+
+    - ``ok`` — 2xx response returned;
+    - ``permanent`` — the ledger deliberately rejected the write with a 4xx
+      that retrying can never fix (400 validation/monotonic-order, 401/403
+      auth, 422). 404, 408 and 429 stay ``transient``: a 404 on a status
+      writeback is propagation lag while the register is still parked, and
+      408/429 are retryable by definition;
+    - ``transient`` — transport failure, timeout, or 5xx — worth retrying.
+
+    ``detail`` carries the HTTP status or exception text for dead-letter
+    reasons and logs. The fire-and-log contract is unchanged: nothing here
+    raises.
+    """
     url = ledger_url()
     if not url:
-        return None
+        return None, "transient", "ledger url unset"
     try:
         with httpx.Client(timeout=_TIMEOUT_SECONDS, headers=_headers()) as client:
             response = client.request(method, f"{url}{path}", **kwargs)
         response.raise_for_status()
-        return response
+        return response, "ok", ""
+    except httpx.HTTPStatusError as e:
+        status = e.response.status_code
+        detail = f"http {status}"
+        kind = "permanent" if 400 <= status < 500 and status not in (404, 408, 429) else "transient"
+        logger.warning("Bridge ledger %s %s failed: %s", method, path, e)
+        return None, kind, detail
     # fire-and-log: a ledger outage never fails the caller
     except Exception as e:  # noqa: BLE001
         logger.warning("Bridge ledger %s %s failed: %s", method, path, e)
-        return None
+        return None, "transient", str(e)[:200]
 
 
 def register_transfer(record: CrossChainTransfer) -> bool:
     """Idempotent upsert of a pending row into the shared ledger.
 
     Called by intake after the local row commit — write-through cache
-    semantics: failure only logs, the local row stays the fallback copy.
+    semantics: failure parks in ``bridge_ledger_outbox`` for retry (#4881),
+    or dead-letters immediately when the ledger permanently rejects.
     """
-    payload = {
-        "transfer_id": record.transfer_id,
-        "source_chain": record.source_chain,
-        "target_chain": record.target_chain,
-        "sender": record.sender,
-        "recipient": record.recipient,
-        "amount": record.amount,
-        "asset": record.asset,
-        "status": record.status,
-        "source_tx_hash": record.source_tx_hash,
-        "lock_time": record.lock_time.isoformat() if record.lock_time else None,
-        "release_amount": record.release_amount,
-    }
-    return _request("POST", "/rpc/bridge/ledger/register", json=payload) is not None
+    from .bridge_ledger_outbox import (
+        _OP_REGISTER_TRANSFER,
+        park_or_dead_letter,
+        transfer_payload_from_record,
+    )
+
+    payload = transfer_payload_from_record(record)
+    response, kind, detail = _request_status("POST", "/rpc/bridge/ledger/register", json=payload)
+    if response is not None:
+        return True
+    park_or_dead_letter(
+        _OP_REGISTER_TRANSFER,
+        record.transfer_id,
+        payload,
+        error=f"register transfer failed: {detail}",
+        kind=kind,
+        detail=detail,
+    )
+    return False
 
 
 def fetch_pending(target_chain: str) -> list[dict[str, Any]] | None:
@@ -119,29 +152,21 @@ def register_swap(record: CrossChainSwap) -> bool:
     status is always re-derived from the linked transfer row, so nothing
     here ever claims a terminal state the bridge did not reach.
     """
-    payload = {
-        "swap_id": record.swap_id,
-        "transfer_id": record.transfer_id,
-        "chain_id": record.chain_id,
-        "from_chain": record.from_chain,
-        "to_chain": record.to_chain,
-        "from_token": record.from_token,
-        "to_token": record.to_token,
-        "amount": record.amount,
-        "amount_units": record.amount_units,
-        "expected_amount": record.expected_amount,
-        "min_amount": record.min_amount,
-        "rate": record.rate,
-        "total_fees": record.total_fees,
-        "slippage_tolerance": record.slippage_tolerance,
-        "user_address": record.user_address,
-        "recipient": record.recipient,
-        "status": record.status,
-        "error": record.error,
-        "created_at": record.created_at.isoformat() if record.created_at else None,
-        "completed_at": record.completed_at.isoformat() if record.completed_at else None,
-    }
-    return _request("POST", "/rpc/bridge/ledger/swap/register", json=payload) is not None
+    from .bridge_ledger_outbox import _OP_REGISTER_SWAP, park_or_dead_letter, swap_payload_from_record
+
+    payload = swap_payload_from_record(record)
+    response, kind, detail = _request_status("POST", "/rpc/bridge/ledger/swap/register", json=payload)
+    if response is not None:
+        return True
+    park_or_dead_letter(
+        _OP_REGISTER_SWAP,
+        record.swap_id,
+        payload,
+        error=f"register swap failed: {detail}",
+        kind=kind,
+        detail=detail,
+    )
+    return False
 
 
 def fetch_swap(swap_id: str) -> dict[str, Any] | None:
@@ -186,10 +211,25 @@ def write_status(
     confirm_time: datetime | None = None,
 ) -> bool:
     """Monotonic status writeback after relay/finalize — fire-and-log."""
+    from .bridge_ledger_outbox import _OP_WRITE_STATUS, park_or_dead_letter
+
     payload = {
         "status": status,
         "target_tx_hash": target_tx_hash,
         "proof_hash": proof_hash,
         "confirm_time": confirm_time.isoformat() if confirm_time else None,
     }
-    return _request("POST", f"/rpc/bridge/ledger/{transfer_id}/status", json=payload) is not None
+    response, kind, detail = _request_status("POST", f"/rpc/bridge/ledger/{transfer_id}/status", json=payload)
+    if response is not None:
+        return True
+    entity_id = f"{transfer_id}:{status}:{target_tx_hash or ''}"
+    outbox_payload = {"transfer_id": transfer_id, **payload}
+    park_or_dead_letter(
+        _OP_WRITE_STATUS,
+        entity_id,
+        outbox_payload,
+        error=f"status writeback failed: {detail}",
+        kind=kind,
+        detail=detail,
+    )
+    return False

@@ -259,11 +259,11 @@ class TestIntakeWriteThrough:
         monkeypatch.setattr(settings, "bridge_ledger_url", "http://ledger.test")
         calls = []
 
-        def _fake_request(method, path, **kwargs):
+        def _fake_request_status(method, path, **kwargs):
             calls.append((method, path, kwargs))
-            return object()  # non-None = success
+            return object(), "ok", ""  # non-None response = success
 
-        monkeypatch.setattr(bridge_ledger, "_request", _fake_request)
+        monkeypatch.setattr(bridge_ledger, "_request_status", _fake_request_status)
         with Session(engine) as session:
             session.add(Account(chain_id="chain-a", address="0xsender", balance=10_000, nonce=0))
             session.commit()
@@ -283,7 +283,7 @@ class TestIntakeWriteThrough:
     def test_no_register_when_ledger_url_unset(self, bridge, engine, development, monkeypatch):
         monkeypatch.setattr(settings, "bridge_ledger_url", "")
         calls = []
-        monkeypatch.setattr(bridge_ledger, "_request", lambda *a, **k: calls.append((a, k)) or object())
+        monkeypatch.setattr(bridge_ledger, "_request_status", lambda *a, **k: calls.append((a, k)) or (object(), "ok", ""))
         with Session(engine) as session:
             session.add(Account(chain_id="chain-a", address="0xsender", balance=10_000, nonce=0))
             session.commit()
@@ -298,7 +298,7 @@ class TestIntakeWriteThrough:
         def _boom(method, path, **kwargs):
             raise ConnectionError("ledger down")
 
-        monkeypatch.setattr(bridge_ledger, "_request", _boom)
+        monkeypatch.setattr(bridge_ledger, "_request_status", _boom)
         with Session(engine) as session:
             session.add(Account(chain_id="chain-a", address="0xsender", balance=10_000, nonce=0))
             session.commit()
@@ -560,11 +560,11 @@ class TestSwapLedgerClient:
     def test_register_swap_posts_payload(self, monkeypatch):
         calls = []
 
-        def _fake_request(method, path, **kwargs):
+        def _fake_request_status(method, path, **kwargs):
             calls.append((method, path, kwargs))
-            return object()
+            return object(), "ok", ""
 
-        monkeypatch.setattr(bridge_ledger, "_request", _fake_request)
+        monkeypatch.setattr(bridge_ledger, "_request_status", _fake_request_status)
         assert bridge_ledger.register_swap(self._record()) is True
         assert len(calls) == 1
         method, path, kwargs = calls[0]

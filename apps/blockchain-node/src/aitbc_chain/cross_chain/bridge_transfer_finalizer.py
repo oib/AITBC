@@ -903,6 +903,21 @@ class BridgeTransferFinalizerMixin(BridgeBase):
             return
 
         try:
+            from .bridge_ledger_outbox import retry_bridge_ledger_outbox
+
+            # Outbox replay gets its own sub-timeout (#4881 respin): during a
+            # ledger outage each parked row can burn a full request timeout,
+            # so an unbounded pass would starve the relay/finalize phases
+            # that move value. min(pass deadline, now + replay timeout).
+            replay_timeout = float(getattr(settings, "bridge_ledger_outbox_replay_timeout_seconds", 30.0))
+            outbox_deadline = time.monotonic() + max(1.0, replay_timeout)
+            if deadline is not None:
+                outbox_deadline = min(outbox_deadline, deadline)
+            retry_bridge_ledger_outbox(deadline=outbox_deadline)
+        except _OPS_ERRORS:
+            logger.exception("Bridge ledger outbox retry failed")
+
+        try:
             stored = self._sync_local_chain_headers(chain_id, deadline)
             if stored:
                 logger.debug("Stored %s bridge headers for chain %s", stored, chain_id)

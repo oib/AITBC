@@ -122,6 +122,17 @@ class BridgeConfig(BaseModel):
     # relayer keeps its local status='pending' scan — byte-for-byte today's
     # behaviour; intake does no write-through register.
     bridge_ledger_url: str = ""
+    # Failed shared-ledger HTTP writes park in bridge_ledger_outbox (#4881).
+    bridge_ledger_outbox_max_attempts: int = 25
+    bridge_ledger_outbox_ttl_seconds: int = 86400
+    bridge_ledger_outbox_retry_base_seconds: float = 2.0
+    bridge_ledger_outbox_retry_max_seconds: float = 300.0
+    # Per-pass wall-clock budget for outbox replay inside the bridge
+    # finalizer pass (#4881 respin): during a ledger outage each parked row
+    # can burn a full request timeout, so replay gets its own sub-deadline
+    # (min of this and the pass deadline) instead of starving the
+    # value-moving relay/finalize phases it runs before.
+    bridge_ledger_outbox_replay_timeout_seconds: float = 30.0
 
     # GAP-47: cross-chain swap quote table. Comma-separated
     # "from_chain::to_chain=rate" or "chain:token::chain:token=rate" entries

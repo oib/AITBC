@@ -735,6 +735,9 @@ _CALL_RE = re.compile(r"\b([A-Za-z_]\w*)\s*\(")
 #: against ``route.dependant``). Format: ``"METHOD /rpc/path"``.
 _KEY_GATED_ROUTES = frozenset(
     {
+        "POST /rpc/bridge/ledger/outbox/dead-letter/{dead_id}/requeue",
+        "POST /rpc/bridge/ledger/outbox/dead-letter/{dead_id}/resolve",
+        "POST /rpc/bridge/ledger/reconcile",
         "POST /rpc/bridge/ledger/register",
         "POST /rpc/bridge/ledger/swap/register",
         "POST /rpc/bridge/ledger/{transfer_id}/status",

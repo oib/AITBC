@@ -10797,6 +10797,408 @@
         }
       }
     },
+    "/rpc/bridge/ledger/outbox/dead-letter": {
+      "get": {
+        "tags": [
+          "rpc",
+          "bridge-ledger"
+        ],
+        "summary": "List bridge-ledger outbox dead-letter rows (read-only)",
+        "description": "Inspect archived outbox rows: payload, attempts, terminal reason,\nresolution state.\n\nRead-only \u2014 listing never mutates the store. Rows are newest-archive\nfirst; ``limit`` is clamped server-side.",
+        "operationId": "outbox_dead_letter_route_rpc_bridge_ledger_outbox_dead_letter_get",
+        "security": [
+          {
+            "APIKeyHeader": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "default": 200,
+              "title": "Limit"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Outbox Dead Letter Route Rpc Bridge Ledger Outbox Dead Letter Get"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden: missing or invalid API key",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Outbox store error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Local chain store unavailable \u2014 outbox state cannot be read or written / Escrow RPC is not configured for authentication",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/rpc/bridge/ledger/outbox/dead-letter/{dead_id}/requeue": {
+      "post": {
+        "tags": [
+          "rpc",
+          "bridge-ledger"
+        ],
+        "summary": "Deliberately requeue a dead-lettered ledger op",
+        "description": "Move one dead-lettered op back to the outbox.\n\nRequires ``confirm=true`` \u2014 the explicit operator acknowledgement. The\nop gets a fresh attempts/TTL clock and is delivered only by the normal\n``retry_bridge_ledger_outbox`` replay; an unknown ``dead_id`` answers\n404, an already-resolved row 400s, and nothing auto-admits.",
+        "operationId": "outbox_dead_letter_requeue_route_rpc_bridge_ledger_outbox_dead_letter__dead_id__requeue_post",
+        "security": [
+          {
+            "APIKeyHeader": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "dead_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "Dead Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/LedgerDeadLetterRequeueRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Outbox Dead Letter Requeue Route Rpc Bridge Ledger Outbox Dead Letter  Dead Id  Requeue Post"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "confirm=true is required \u2014 dead-letter recovery must be a deliberate operator action",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden: missing or invalid API key",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not Found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Outbox store error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Local chain store unavailable \u2014 outbox state cannot be read or written / Escrow RPC is not configured for authentication",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/rpc/bridge/ledger/outbox/dead-letter/{dead_id}/resolve": {
+      "post": {
+        "tags": [
+          "rpc",
+          "bridge-ledger"
+        ],
+        "summary": "Deliberately write off a dead-lettered ledger op",
+        "description": "Resolve one dead-lettered op as a terminal non-event \u2014 no replay.\n\n``resolution='write_off'`` stamps ``resolved_at``/``resolution``/\n``resolution_reason`` on the dead-letter row, which stays in the store\nfor audit; only UNRESOLVED rows count toward\n``bridge_ledger_outbox_dead_pending``. This is the deliberate answer\nfor a monotonic-400 the ledger rejected because a newer status already\nlanded \u2014 requeueing that row can only dead-letter it again. Requires\n``confirm=true``; an unknown ``dead_id`` answers 404, a double resolve\n400s.",
+        "operationId": "outbox_dead_letter_resolve_route_rpc_bridge_ledger_outbox_dead_letter__dead_id__resolve_post",
+        "security": [
+          {
+            "APIKeyHeader": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "dead_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "Dead Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/LedgerDeadLetterResolveRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Outbox Dead Letter Resolve Route Rpc Bridge Ledger Outbox Dead Letter  Dead Id  Resolve Post"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "confirm=true is required \u2014 dead-letter resolution must be a deliberate operator action",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden: missing or invalid API key",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not Found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Outbox store error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Local chain store unavailable \u2014 outbox state cannot be read or written / Escrow RPC is not configured for authentication",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/rpc/bridge/ledger/reconcile": {
+      "post": {
+        "tags": [
+          "rpc",
+          "bridge-ledger"
+        ],
+        "summary": "Reconcile local bridge rows against the shared ledger",
+        "description": "Operator-invoked status/proof-aware drift check.\n\nScans every known chain's local bridge rows against the shared ledger:\ndefinitive 404s are re-parked, ledger-behind status/proof drift gets\nits ``write_status`` re-parked, ledger-ahead rows are reported as\nno-ops, and unreachable rows are counted and never acted on. Bounded\nby ``limit`` (server-capped) and ``timeout_seconds`` (default 60,\nclamped 5\u2013300) \u2014 ``truncated``/``deadline_hit`` report an incomplete\nsweep honestly. Dead letters are counted, never auto-resolved \u2014\nrecovery stays deliberate via the dead-letter routes.",
+        "operationId": "ledger_reconcile_route_rpc_bridge_ledger_reconcile_post",
+        "security": [
+          {
+            "APIKeyHeader": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "default": 200,
+              "title": "Limit"
+            }
+          },
+          {
+            "name": "timeout_seconds",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Timeout Seconds"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Ledger Reconcile Route Rpc Bridge Ledger Reconcile Post"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden: missing or invalid API key",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Outbox store error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Shared bridge ledger is not configured (BRIDGE_LEDGER_URL unset) / Local chain store unavailable \u2014 outbox state cannot be read or written / Escrow RPC is not configured for authentication",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/rpc/mempool/requeue/dead-letter": {
       "get": {
         "tags": [
@@ -24100,6 +24502,408 @@
         }
       }
     },
+    "/v1/bridge/ledger/outbox/dead-letter": {
+      "get": {
+        "tags": [
+          "v1",
+          "bridge-ledger"
+        ],
+        "summary": "List bridge-ledger outbox dead-letter rows (read-only)",
+        "description": "Inspect archived outbox rows: payload, attempts, terminal reason,\nresolution state.\n\nRead-only \u2014 listing never mutates the store. Rows are newest-archive\nfirst; ``limit`` is clamped server-side.",
+        "operationId": "outbox_dead_letter_route_v1_bridge_ledger_outbox_dead_letter_get",
+        "security": [
+          {
+            "APIKeyHeader": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "default": 200,
+              "title": "Limit"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Outbox Dead Letter Route V1 Bridge Ledger Outbox Dead Letter Get"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden: missing or invalid API key",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Outbox store error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Local chain store unavailable \u2014 outbox state cannot be read or written / Escrow RPC is not configured for authentication",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/bridge/ledger/outbox/dead-letter/{dead_id}/requeue": {
+      "post": {
+        "tags": [
+          "v1",
+          "bridge-ledger"
+        ],
+        "summary": "Deliberately requeue a dead-lettered ledger op",
+        "description": "Move one dead-lettered op back to the outbox.\n\nRequires ``confirm=true`` \u2014 the explicit operator acknowledgement. The\nop gets a fresh attempts/TTL clock and is delivered only by the normal\n``retry_bridge_ledger_outbox`` replay; an unknown ``dead_id`` answers\n404, an already-resolved row 400s, and nothing auto-admits.",
+        "operationId": "outbox_dead_letter_requeue_route_v1_bridge_ledger_outbox_dead_letter__dead_id__requeue_post",
+        "security": [
+          {
+            "APIKeyHeader": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "dead_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "Dead Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/LedgerDeadLetterRequeueRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Outbox Dead Letter Requeue Route V1 Bridge Ledger Outbox Dead Letter  Dead Id  Requeue Post"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "confirm=true is required \u2014 dead-letter recovery must be a deliberate operator action",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden: missing or invalid API key",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not Found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Outbox store error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Local chain store unavailable \u2014 outbox state cannot be read or written / Escrow RPC is not configured for authentication",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/bridge/ledger/outbox/dead-letter/{dead_id}/resolve": {
+      "post": {
+        "tags": [
+          "v1",
+          "bridge-ledger"
+        ],
+        "summary": "Deliberately write off a dead-lettered ledger op",
+        "description": "Resolve one dead-lettered op as a terminal non-event \u2014 no replay.\n\n``resolution='write_off'`` stamps ``resolved_at``/``resolution``/\n``resolution_reason`` on the dead-letter row, which stays in the store\nfor audit; only UNRESOLVED rows count toward\n``bridge_ledger_outbox_dead_pending``. This is the deliberate answer\nfor a monotonic-400 the ledger rejected because a newer status already\nlanded \u2014 requeueing that row can only dead-letter it again. Requires\n``confirm=true``; an unknown ``dead_id`` answers 404, a double resolve\n400s.",
+        "operationId": "outbox_dead_letter_resolve_route_v1_bridge_ledger_outbox_dead_letter__dead_id__resolve_post",
+        "security": [
+          {
+            "APIKeyHeader": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "dead_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "Dead Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/LedgerDeadLetterResolveRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Outbox Dead Letter Resolve Route V1 Bridge Ledger Outbox Dead Letter  Dead Id  Resolve Post"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "confirm=true is required \u2014 dead-letter resolution must be a deliberate operator action",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden: missing or invalid API key",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not Found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Outbox store error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Local chain store unavailable \u2014 outbox state cannot be read or written / Escrow RPC is not configured for authentication",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/bridge/ledger/reconcile": {
+      "post": {
+        "tags": [
+          "v1",
+          "bridge-ledger"
+        ],
+        "summary": "Reconcile local bridge rows against the shared ledger",
+        "description": "Operator-invoked status/proof-aware drift check.\n\nScans every known chain's local bridge rows against the shared ledger:\ndefinitive 404s are re-parked, ledger-behind status/proof drift gets\nits ``write_status`` re-parked, ledger-ahead rows are reported as\nno-ops, and unreachable rows are counted and never acted on. Bounded\nby ``limit`` (server-capped) and ``timeout_seconds`` (default 60,\nclamped 5\u2013300) \u2014 ``truncated``/``deadline_hit`` report an incomplete\nsweep honestly. Dead letters are counted, never auto-resolved \u2014\nrecovery stays deliberate via the dead-letter routes.",
+        "operationId": "ledger_reconcile_route_v1_bridge_ledger_reconcile_post",
+        "security": [
+          {
+            "APIKeyHeader": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "default": 200,
+              "title": "Limit"
+            }
+          },
+          {
+            "name": "timeout_seconds",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Timeout Seconds"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Ledger Reconcile Route V1 Bridge Ledger Reconcile Post"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden: missing or invalid API key",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Outbox store error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Shared bridge ledger is not configured (BRIDGE_LEDGER_URL unset) / Local chain store unavailable \u2014 outbox state cannot be read or written / Escrow RPC is not configured for authentication",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/v1/mempool/requeue/dead-letter": {
       "get": {
         "tags": [
@@ -29024,6 +29828,42 @@
         ],
         "title": "LeaveIslandResponse",
         "description": "Response model for leaving an island"
+      },
+      "LedgerDeadLetterRequeueRequest": {
+        "properties": {
+          "confirm": {
+            "type": "boolean",
+            "title": "Confirm",
+            "description": "must be true \u2014 dead-letter recovery is a deliberate operator action, never implicit",
+            "default": false
+          }
+        },
+        "type": "object",
+        "title": "LedgerDeadLetterRequeueRequest"
+      },
+      "LedgerDeadLetterResolveRequest": {
+        "properties": {
+          "resolution": {
+            "type": "string",
+            "title": "Resolution",
+            "description": "terminal resolution \u2014 'write_off' acknowledges a confirmed non-event",
+            "default": "write_off"
+          },
+          "reason": {
+            "type": "string",
+            "title": "Reason",
+            "description": "operator justification recorded on the dead-letter row",
+            "default": ""
+          },
+          "confirm": {
+            "type": "boolean",
+            "title": "Confirm",
+            "description": "must be true \u2014 dead-letter resolution is a deliberate operator action, never implicit",
+            "default": false
+          }
+        },
+        "type": "object",
+        "title": "LedgerDeadLetterResolveRequest"
       },
       "LedgerRegisterRequest": {
         "properties": {

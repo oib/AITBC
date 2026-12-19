@@ -410,3 +410,150 @@ def ledger_swap_read_route(request: Request, swap_id: str) -> dict[str, Any]:
     except Exception as e:
         _logger.exception("Ledger swap read failed for %s: %s", swap_id, e)
         raise HTTPException(status_code=503, detail="Ledger store unavailable") from e
+
+
+# ---------------------------------------------------------------------------
+# Source-node outbox operator surface (#4881)
+#
+# These routes manage THIS node's ``bridge_ledger_outbox`` /
+# ``bridge_ledger_outbox_dead`` tables — the durable replay queue for failed
+# writes to a (possibly remote) shared ledger. They are key-gated like the
+# rest of the router and never touch the ledger store directly.
+# ---------------------------------------------------------------------------
+
+
+class LedgerDeadLetterRequeueRequest(BaseModel):
+    confirm: bool = Field(
+        default=False,
+        description="must be true — dead-letter recovery is a deliberate operator action, never implicit",
+    )
+
+
+class LedgerDeadLetterResolveRequest(BaseModel):
+    resolution: str = Field(
+        default="write_off",
+        description="terminal resolution — 'write_off' acknowledges a confirmed non-event",
+    )
+    reason: str = Field(default="", description="operator justification recorded on the dead-letter row")
+    confirm: bool = Field(
+        default=False,
+        description="must be true — dead-letter resolution is a deliberate operator action, never implicit",
+    )
+
+
+def _outbox_store_error(exc: Exception) -> HTTPException:
+    """Map a fail-closed local-store refusal to an honest 503 (#4881)."""
+    from ...database import ChainDbMissingError, ForeignChainDbError
+
+    if isinstance(exc, (ChainDbMissingError, ForeignChainDbError)):
+        return HTTPException(status_code=503, detail="Local chain store unavailable — outbox state cannot be read or written")
+    return HTTPException(status_code=500, detail="Outbox store error")
+
+
+@router.get("/outbox/dead-letter", summary="List bridge-ledger outbox dead-letter rows (read-only)")
+@rate_limit(rate=60, per=60)
+def outbox_dead_letter_route(request: Request, limit: int = 200) -> dict[str, Any]:
+    """Inspect archived outbox rows: payload, attempts, terminal reason,
+    resolution state.
+
+    Read-only — listing never mutates the store. Rows are newest-archive
+    first; ``limit`` is clamped server-side.
+    """
+    from ...cross_chain import bridge_ledger_outbox as outbox
+
+    try:
+        rows = outbox.list_dead_letters(limit=limit)
+    except Exception as e:
+        raise _outbox_store_error(e) from e
+    return {"count": len(rows), "dead_letters": rows}
+
+
+@router.post("/outbox/dead-letter/{dead_id}/requeue", summary="Deliberately requeue a dead-lettered ledger op")
+@rate_limit(rate=10, per=60)
+def outbox_dead_letter_requeue_route(request: Request, dead_id: int, body: LedgerDeadLetterRequeueRequest) -> dict[str, Any]:
+    """Move one dead-lettered op back to the outbox.
+
+    Requires ``confirm=true`` — the explicit operator acknowledgement. The
+    op gets a fresh attempts/TTL clock and is delivered only by the normal
+    ``retry_bridge_ledger_outbox`` replay; an unknown ``dead_id`` answers
+    404, an already-resolved row 400s, and nothing auto-admits.
+    """
+    if not body.confirm:
+        raise HTTPException(
+            status_code=400,
+            detail="confirm=true is required — dead-letter recovery must be a deliberate operator action",
+        )
+    from ...cross_chain import bridge_ledger_outbox as outbox
+
+    try:
+        result: dict[str, Any] = outbox.requeue_dead_letter(dead_id, confirm=True)
+    except KeyError as e:
+        raise HTTPException(status_code=404, detail=str(e)) from e
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e)) from e
+    except Exception as e:
+        raise _outbox_store_error(e) from e
+    return result
+
+
+@router.post("/outbox/dead-letter/{dead_id}/resolve", summary="Deliberately write off a dead-lettered ledger op")
+@rate_limit(rate=10, per=60)
+def outbox_dead_letter_resolve_route(request: Request, dead_id: int, body: LedgerDeadLetterResolveRequest) -> dict[str, Any]:
+    """Resolve one dead-lettered op as a terminal non-event — no replay.
+
+    ``resolution='write_off'`` stamps ``resolved_at``/``resolution``/
+    ``resolution_reason`` on the dead-letter row, which stays in the store
+    for audit; only UNRESOLVED rows count toward
+    ``bridge_ledger_outbox_dead_pending``. This is the deliberate answer
+    for a monotonic-400 the ledger rejected because a newer status already
+    landed — requeueing that row can only dead-letter it again. Requires
+    ``confirm=true``; an unknown ``dead_id`` answers 404, a double resolve
+    400s.
+    """
+    if not body.confirm:
+        raise HTTPException(
+            status_code=400,
+            detail="confirm=true is required — dead-letter resolution must be a deliberate operator action",
+        )
+    from ...cross_chain import bridge_ledger_outbox as outbox
+
+    try:
+        result: dict[str, Any] = outbox.resolve_dead_letter(
+            dead_id, resolution=body.resolution, reason=body.reason, confirm=True
+        )
+    except KeyError as e:
+        raise HTTPException(status_code=404, detail=str(e)) from e
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e)) from e
+    except Exception as e:
+        raise _outbox_store_error(e) from e
+    return result
+
+
+@router.post("/reconcile", summary="Reconcile local bridge rows against the shared ledger")
+@rate_limit(rate=10, per=60)
+def ledger_reconcile_route(
+    request: Request,
+    limit: int = 200,
+    timeout_seconds: float | None = None,
+) -> dict[str, Any]:
+    """Operator-invoked status/proof-aware drift check.
+
+    Scans every known chain's local bridge rows against the shared ledger:
+    definitive 404s are re-parked, ledger-behind status/proof drift gets
+    its ``write_status`` re-parked, ledger-ahead rows are reported as
+    no-ops, and unreachable rows are counted and never acted on. Bounded
+    by ``limit`` (server-capped) and ``timeout_seconds`` (default 60,
+    clamped 5–300) — ``truncated``/``deadline_hit`` report an incomplete
+    sweep honestly. Dead letters are counted, never auto-resolved —
+    recovery stays deliberate via the dead-letter routes.
+    """
+    from ...cross_chain import bridge_ledger as ledger_client
+    from ...cross_chain import bridge_ledger_outbox as outbox
+
+    if not ledger_client.ledger_enabled():
+        raise HTTPException(status_code=503, detail="Shared bridge ledger is not configured (BRIDGE_LEDGER_URL unset)")
+    try:
+        return outbox.reconcile_bridge_ledger(limit=limit, timeout_seconds=timeout_seconds)
+    except Exception as e:
+        raise _outbox_store_error(e) from e
