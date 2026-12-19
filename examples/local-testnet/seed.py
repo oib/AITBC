@@ -28,7 +28,11 @@ from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[2]
 ENVDIR = Path(os.environ.get("AITBC_EXAMPLE_ENVDIR", "/etc/aitbc-local"))
-CHAIN_ID = os.environ.get("CHAIN_ID", "aitbc-local-1")
+# compose.yaml feeds the host's CHAIN_ID knob through SEED_CHAIN_ID: under
+# podman-compose an `environment:` entry that interpolates a variable of the
+# same name resolves to its own raw text and stays literal. CHAIN_ID is kept
+# as a fallback for manual runs.
+CHAIN_ID = os.environ.get("SEED_CHAIN_ID") or os.environ.get("CHAIN_ID") or "aitbc-local-1"
 
 sys.path.insert(0, str(REPO))
 sys.path.insert(0, str(REPO / "apps" / "blockchain-node" / "src"))

@@ -63,6 +63,14 @@ the running process:
   typo'd filename produces a boot with defaults, not an error.
 - **Settings are read once at import.** A value verified in a file but set
   after process start is not in effect.
+- **Compose `${VAR}` self-references stay literal under podman-compose.** An
+  `environment:` entry like `CHAIN_ID: ${CHAIN_ID:-default}` resolves the
+  variable against the service's own keys first, finds its own raw text, and
+  passes `${CHAIN_ID:-default}` to the container verbatim — the default never
+  applies and the app sees a garbage value. Feed the knob through a
+  differently-named container variable (`SEED_CHAIN_ID: ${CHAIN_ID:-...}`)
+  and let the entrypoint prefer it. Verify the *effective* env inside the
+  container (`podman exec … env`), not the compose file.
 
 When an example pins an unusual value, the pin should trace to a consumer.
 Every unexplained line is a claim someone must re-verify on the next

@@ -57,7 +57,11 @@ services:
     entrypoint: ["/opt/aitbc/venv/bin/python", "/opt/aitbc/examples/local-testnet/seed.py"]
     environment:
       AITBC_EXAMPLE_ENVDIR: /etc/aitbc-local
-      CHAIN_ID: ${CHAIN_ID:-aitbc-local-1}
+      # Host knob is CHAIN_ID; the container var is SEED_CHAIN_ID on purpose —
+      # podman-compose resolves ${VAR} inside `environment:` against the
+      # service's own keys first, so a self-named reference (CHAIN_ID:
+      # ${CHAIN_ID:-...}) stays literal instead of using the default.
+      SEED_CHAIN_ID: ${CHAIN_ID:-aitbc-local-1}
     volumes:
       - aitbc-config:/etc/aitbc-local
     restart: "no"
