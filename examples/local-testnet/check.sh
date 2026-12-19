@@ -59,12 +59,40 @@ while :; do
     sleep 10
 done
 echo
+echo "waiting for head-hash agreement (one identical non-empty hash on all validators)..."
+DEADLINE=$(( $(date +%s) + TIMEOUT ))
+while :; do
+    hashes=()
+    all_present=1
+    for n in "${NODES[@]}"; do
+        body=$(get_json "http://127.0.0.1:${PORTS[$n]}/rpc/head")
+        h=$(printf '%s' "$body" | json_field hash 2>/dev/null || echo "")
+        hashes+=("$n=${h:-none}")
+        [ -n "$h" ] || all_present=0
+    done
+    if [ "$all_present" -eq 1 ]; then
+        agree=1
+        first="${hashes[0]#*=}"
+        for entry in "${hashes[@]}"; do
+            [ "${entry#*=}" = "$first" ] || { agree=0; break; }
+        done
+        [ "$agree" -eq 1 ] && break
+    fi
+    if [ "$(date +%s)" -ge "$DEADLINE" ]; then
+        echo "FAIL: validators did not converge to one head hash:" >&2
+        printf '  %s\n' "${hashes[@]}" >&2
+        exit 1
+    fi
+    printf '  %s\r' "waiting: ${hashes[*]}   "
+    sleep 5
+done
+echo
 summary=()
 for n in "${NODES[@]}"; do
     body=$(get_json "http://127.0.0.1:${PORTS[$n]}/rpc/head")
     h=$(printf '%s' "$body" | json_field height 2>/dev/null || echo "?")
     hash=$(printf '%s' "$body" | json_field hash 2>/dev/null || echo "?")
     summary+=("$n=h$h")
-    printf '  %-12s height=%s hash=%.18s…\n' "$n" "$h" "$hash"
+    printf '  %-12s height=%s hash=%s\n' "$n" "$h" "$hash"
 done
-echo "smoke OK — ${summary[*]}"
+echo "smoke OK — converged head ${hashes[0]#*=} — ${summary[*]}"

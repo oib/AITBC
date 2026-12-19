@@ -40,9 +40,11 @@ cd examples/local-testnet
 ./down.sh --purge   # also remove the image, bridge and project
 ```
 
-`up.sh` blocks until every validator reports ready **and** has sealed at
-least one block — typically one to three minutes after the instances start
-(the image build adds several more on first run: apt + repo clone + venv).
+`up.sh` blocks until every validator reports ready, has sealed at least
+one block, **and all four report the same head hash** — identical hashes
+are the convergence proof; matching heights alone are not. Typically one
+to three minutes after the instances start (the image build adds several
+more on first run: apt + repo clone + venv).
 Watch boot progress with
 `incus --project aitbc-lt exec hub -- journalctl -u aitbc-local-node -f`.
 
@@ -115,7 +117,7 @@ their old rootfs until `down.sh` + `up.sh` recreates them.
 | `seed.py`       | throwaway keys, genesis build, per-node env rendering             |
 | `node-start.sh` | per-instance supervisor (redis + node + RPC, unit env order)      |
 | `up.sh`         | incus project/bridge/profile/image/volume orchestration + smoke   |
-| `check.sh`      | readiness + sealed-block convergence check                        |
+| `check.sh`      | readiness + sealed-block + identical-head-hash convergence check   |
 | `down.sh`       | deletes instances + config volume — destroys state **and** keys   |
 
 ## How it maps to a real deployment
@@ -168,12 +170,15 @@ immutability.
 - **Seed fails**: it needs the repo's pinned Python 3.13.5 — `provision.sh`
   asserts this at image build time, so a seed failure is usually a git
   fetch problem (`AITBC_REPO_URL`/`AITBC_REF`).
-- **Blocks not sealing**: `check.sh` prints per-node heights; if heights
-  stall at 0, check `journalctl -u aitbc-local-node` for attestation or
-  gossip errors — the validators must resolve each other by instance name
-  on `aitbc-ltbr0`, which Incus DNS does automatically. `Not a validator`
-  handshake rejections mean the nodes loaded different validator sets —
-  only `./down.sh` + `./up.sh` reseeds.
+- **Blocks not sealing**: `check.sh` prints per-node heights and head
+  hashes; if heights stall at 0, check `journalctl -u aitbc-local-node`
+  for attestation or gossip errors — the validators must resolve each
+  other by instance name on `aitbc-ltbr0`, which Incus DNS does
+  automatically. `Not a validator` handshake rejections mean the nodes
+  loaded different validator sets — only `./down.sh` + `./up.sh`
+  reseeds. If heights advance but `check.sh` reports diverging head
+  hashes, the mesh is forked (mixed genesis or split validator sets) —
+  same fix: `./down.sh` + `./up.sh` for a fresh seed.
 - **Stale code after `AITBC_REF` moves**: the image clones inside the
   build, so bumping the ref rebuilds — but *existing instances keep their
   old rootfs* until recreated. For a code change, `./down.sh && ./up.sh`;

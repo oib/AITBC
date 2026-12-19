@@ -18,7 +18,8 @@ is not correctness. The only meaningful smoke check is **convergence**:
 
 A mesh where three nodes converge and one silently stalls is a broken mesh,
 not a mostly-working one. `check.sh` in the example fails if *any* node
-lags — that is the point.
+lags **or the head hashes diverge** — matching heights are not convergence;
+only one identical non-empty hash across every validator is.
 
 ## Poll with a deadline, never a fixed sleep
 
