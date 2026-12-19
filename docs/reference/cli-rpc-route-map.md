@@ -138,6 +138,9 @@ association is keyword-based best-effort; `—` means unmatched.
 | `aitbc exchange order fund` | `/rpc/proposer` | `get_proposer_route` (core.py) | —
 | `aitbc exchange order fund` | `/rpc/transaction` | `submit_transaction_route` (core.py) | —
 | `aitbc exchange order place` | `/rpc/proposer` | `get_proposer_route` (core.py) | —
+| `aitbc exchange-island buy` | `/rpc/mempool` | `get_mempool_api_route` (core.py) | —
+| `aitbc exchange-island cancel` | `/rpc/mempool` | `get_mempool_api_route` (core.py) | —
+| `aitbc exchange-island sell` | `/rpc/mempool` | `get_mempool_api_route` (core.py) | —
 | `aitbc genesis info` | `/rpc/proposer` | `get_proposer_route` (core.py) | —
 | `aitbc governance execute` | `/rpc/governance/sealed-proposal/{proposal_id}` | `get_sealed_governance_proposal_route` (core.py) | —
 | `aitbc governance execute` | `/rpc/proposer` | `get_proposer_route` (core.py) | —
