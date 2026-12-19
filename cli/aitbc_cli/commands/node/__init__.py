@@ -21,6 +21,7 @@ from .island import (
     list_islands_command,
 )
 from .main import node
+from .mempool import dead_letter_command, requeue_command
 from .monitor import monitor_command, test_command
 
 
@@ -316,6 +317,57 @@ def reject(ctx, request_id, reason):
 def list_bridges(ctx):
     """List all bridge connections and their current status."""
     list_bridges_command(ctx)
+
+
+# Mempool dead-letter group (#4884)
+@node.group(
+    epilog="""Examples:
+
+  aitbc node mempool dead-letter
+
+  aitbc node mempool requeue <tx_hash> --confirm"""
+)
+def mempool():
+    """Inspect and recover mempool abort-requeue dead-letter rows."""
+    pass
+
+
+@mempool.command(
+    name="dead-letter",
+    epilog="""Examples:
+
+  aitbc node mempool dead-letter
+
+  aitbc node mempool dead-letter --chain-id ait-mainnet --limit 50""",
+)
+@click.option("--chain-id", "chain_id", default=None, help="Chain id (defaults to the node's own chain)")
+@click.option("--limit", type=click.IntRange(min=1, max=1000), default=200, help="Maximum rows to list")
+@click.option("--node-url", default=None, help="Node RPC URL (default: context rpc_url or http://localhost:8202)")
+@click.pass_context
+def dead_letter(ctx, chain_id, limit, node_url):
+    """List dead-lettered requeue rows — read-only inspect."""
+    dead_letter_command(ctx, chain_id, limit, node_url)
+
+
+@mempool.command(
+    epilog="""Examples:
+
+  aitbc node mempool requeue <tx_hash> --confirm
+
+  aitbc node mempool requeue <tx_hash> --chain-id ait-mainnet --confirm""",
+)
+@click.argument("tx_hash")
+@click.option("--chain-id", "chain_id", default=None, help="Chain id (defaults to the node's own chain)")
+@click.option("--node-url", default=None, help="Node RPC URL (default: context rpc_url or http://localhost:8202)")
+@click.option(
+    "--confirm",
+    is_flag=True,
+    help="Required acknowledgement — the tx returns to the requeue outbox for normal admission",
+)
+@click.pass_context
+def requeue(ctx, tx_hash, chain_id, node_url, confirm):
+    """Requeue one dead-lettered tx back to the outbox (needs --confirm)."""
+    requeue_command(ctx, tx_hash, chain_id, node_url, confirm)
 
 
 # Chain group

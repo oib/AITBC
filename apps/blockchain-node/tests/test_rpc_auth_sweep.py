@@ -778,6 +778,7 @@ _KEY_GATED_ROUTES = frozenset(
         "POST /rpc/islands/join",
         "POST /rpc/islands/leave",
         "DELETE /rpc/lease/{node_id}",
+        "POST /rpc/mempool/requeue/dead-letter/requeue",
         "POST /rpc/subscribe",
     }
 )

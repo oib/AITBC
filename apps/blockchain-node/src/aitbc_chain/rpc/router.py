@@ -164,6 +164,13 @@ try:
 except ImportError as e:
     _import_failed("Bridge ledger sub-router", e)
 
+try:
+    from .routers.mempool_requeue import router as mempool_requeue_router
+
+    router.include_router(mempool_requeue_router)
+except ImportError as e:
+    _import_failed("Mempool requeue sub-router", e)
+
 
 @router.get("/security-status", summary="Bridge security status (runbook alias)")
 @rate_limit(rate=100, per=60)

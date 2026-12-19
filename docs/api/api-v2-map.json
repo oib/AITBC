@@ -1939,6 +1939,20 @@
           ]
         },
         {
+          "public": "/api/v2/chain/rpc/mempool/requeue/dead-letter",
+          "upstream": "/rpc/mempool/requeue/dead-letter",
+          "methods": [
+            "GET"
+          ]
+        },
+        {
+          "public": "/api/v2/chain/rpc/mempool/requeue/dead-letter/requeue",
+          "upstream": "/rpc/mempool/requeue/dead-letter/requeue",
+          "methods": [
+            "POST"
+          ]
+        },
+        {
           "public": "/api/v2/chain/rpc/messaging/dm-keys/{address}",
           "upstream": "/rpc/messaging/dm-keys/{address}",
           "methods": [
@@ -3260,6 +3274,20 @@
           "upstream": "/v1/mempool",
           "methods": [
             "GET"
+          ]
+        },
+        {
+          "public": "/api/v2/chain/v1/mempool/requeue/dead-letter",
+          "upstream": "/v1/mempool/requeue/dead-letter",
+          "methods": [
+            "GET"
+          ]
+        },
+        {
+          "public": "/api/v2/chain/v1/mempool/requeue/dead-letter/requeue",
+          "upstream": "/v1/mempool/requeue/dead-letter/requeue",
+          "methods": [
+            "POST"
           ]
         },
         {

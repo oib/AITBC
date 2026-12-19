@@ -100,6 +100,11 @@ def test_retry_failure_bumps_attempts_then_drops(tmp_path, monkeypatch):
 
     assert pool.retry_requeue_outbox(CHAIN) == 0
     assert _outbox_rows(db_path) == []
+    conn = sqlite3.connect(db_path)
+    dl = conn.execute("SELECT tx_hash, terminal_reason FROM mempool_requeue_dead_letter").fetchall()
+    conn.close()
+    assert len(dl) == 1
+    assert dl[0][0] == tx_hash
     assert pool.list_transactions(CHAIN) == []
 
 
@@ -116,9 +121,12 @@ def test_retry_drops_expired_rows(tmp_path):
     conn.commit()
     conn.close()
 
-    # TTL (3600s) exceeded — dropped even though admission would succeed.
+    # TTL (3600s) exceeded — archived to dead-letter even though admission would succeed.
     assert pool.retry_requeue_outbox(CHAIN) == 0
     assert _outbox_rows(db_path) == []
+    conn = sqlite3.connect(db_path)
+    assert conn.execute("SELECT COUNT(*) FROM mempool_requeue_dead_letter").fetchone()[0] == 1
+    conn.close()
     assert pool.list_transactions(CHAIN) == []
 
 

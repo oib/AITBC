@@ -607,6 +607,8 @@ Regenerate with `scripts/docs/gen_cli_command_docs.py`.
 - [`aitbc node island list`](node-island-list.md) — List all known islands (alias for list-islands).
 - [`aitbc node island list-islands`](node-island-list-islands.md) — List all known islands from the node's island manager.
 - [`aitbc node list`](node-list.md) — List all configured nodes and their connection settings.
+- [`aitbc node mempool dead-letter`](node-mempool-dead-letter.md) — List dead-lettered requeue rows — read-only inspect.
+- [`aitbc node mempool requeue`](node-mempool-requeue.md) — Requeue one dead-lettered tx back to the outbox (needs --confirm).
 - [`aitbc node monitor`](node-monitor.md) — Monitor activity for a specific node.
 - [`aitbc node node-info`](node-node-info.md) — Get detailed information about a configured node.
 - [`aitbc node remove`](node-remove.md) — Remove a node from the local configuration.

@@ -615,6 +615,21 @@ class DatabaseMempool(_DbAdmissionMixin, _DbReservationMixin, _DbRequeueMixin):
                         "ON mempool_requeue_outbox(chain_id, created_at)"
                     )
                 )  # type: ignore[call-overload]
+                session.exec(
+                    text("""
+                    CREATE TABLE IF NOT EXISTS mempool_requeue_dead_letter (
+                        chain_id TEXT NOT NULL,
+                        tx_hash TEXT NOT NULL,
+                        content TEXT NOT NULL,
+                        created_at DOUBLE PRECISION NOT NULL,
+                        attempts INTEGER NOT NULL,
+                        last_error TEXT,
+                        terminal_reason TEXT NOT NULL,
+                        archived_at DOUBLE PRECISION NOT NULL,
+                        PRIMARY KEY (chain_id, tx_hash)
+                    )
+                """)
+                )  # type: ignore[call-overload]
                 session.commit()
 
     @staticmethod

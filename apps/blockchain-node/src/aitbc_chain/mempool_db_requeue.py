@@ -5,10 +5,13 @@ whose proposal-abort ``mempool.add()`` requeue raised — the #4607 residual
 the Audit Director flagged. A failed requeue parks the tx in
 ``mempool_requeue_outbox`` instead of losing it, and
 ``retry_requeue_outbox`` re-admits parked rows through full ``add``
-admission at the next proposal selection. Rows are dropped after
+admission at the next proposal selection. Rows are archived to
+``mempool_requeue_dead_letter`` after
 ``mempool_requeue_outbox_max_attempts`` failed retries or
 ``mempool_requeue_outbox_ttl_seconds`` so permanent admission refusals
-(sealed, outbid, pool full) cannot squat forever. Import
+(sealed, outbid, pool full) cannot squat forever; an operator inspects the
+dead-letter store and may deliberately requeue a row back to the outbox —
+it is then admitted only through the normal ``add`` path. Import
 ``aitbc_chain.mempool`` first (it wires these mixins into the class); this
 module is not meant to be imported directly."""
 
@@ -101,6 +104,140 @@ class _DbRequeueMixin:
             )
             session.commit()
 
+    def _archive_requeue_row(self, chain_id: str, tx_hash: str, reason: str) -> None:
+        """Move an exhausted outbox row to the dead-letter store (#4884)."""
+        now = time.time()
+        try:
+            with Session(self._engine) as session:
+                row = session.execute(
+                    text(
+                        "SELECT content, created_at, attempts, last_error FROM mempool_requeue_outbox "
+                        "WHERE chain_id=:chain_id AND tx_hash=:tx_hash"
+                    ),
+                    {"chain_id": chain_id, "tx_hash": tx_hash},
+                ).first()
+                if not row:
+                    return
+                content, created_at, attempts, last_error = row
+                session.execute(
+                    text(
+                        "INSERT INTO mempool_requeue_dead_letter "
+                        "(chain_id, tx_hash, content, created_at, attempts, last_error, terminal_reason, archived_at) "
+                        "VALUES (:chain_id, :tx_hash, :content, :created_at, :attempts, :last_error, :reason, :archived_at) "
+                        "ON CONFLICT(chain_id, tx_hash) DO UPDATE SET "
+                        "content=excluded.content, attempts=excluded.attempts, last_error=excluded.last_error, "
+                        "terminal_reason=excluded.terminal_reason, archived_at=excluded.archived_at"
+                    ),
+                    {
+                        "chain_id": chain_id,
+                        "tx_hash": tx_hash,
+                        "content": content,
+                        "created_at": created_at,
+                        "attempts": attempts,
+                        "last_error": last_error,
+                        "reason": reason[:200],
+                        "archived_at": now,
+                    },
+                )
+                session.execute(
+                    text("DELETE FROM mempool_requeue_outbox WHERE chain_id=:chain_id AND tx_hash=:tx_hash"),
+                    {"chain_id": chain_id, "tx_hash": tx_hash},
+                )
+                session.commit()
+            metrics_registry.increment(f"mempool_requeue_dead_letter_total_{chain_id}")
+        except Exception as exc:  # noqa: BLE001
+            logger.error(
+                "[MEMPOOL] failed to archive requeue outbox row %s on %s: %s",
+                tx_hash,
+                chain_id,
+                exc,
+            )
+
+    def list_requeue_dead_letters(self, chain_id: str, *, limit: int = 200) -> list[dict[str, Any]]:
+        """Read-only inspect of the dead-letter store (#4884).
+
+        Returns each archived row's payload and exhaustion history so an
+        operator can decide whether a requeue is warranted. Never mutates.
+        """
+        limit = max(1, min(int(limit), 1000))
+        with Session(self._engine) as session:
+            rows = session.execute(
+                text(
+                    "SELECT tx_hash, content, created_at, attempts, last_error, terminal_reason, archived_at "
+                    "FROM mempool_requeue_dead_letter WHERE chain_id=:chain_id "
+                    "ORDER BY archived_at DESC LIMIT :limit"
+                ),
+                {"chain_id": chain_id, "limit": limit},
+            ).all()
+        return [
+            {
+                "tx_hash": tx_hash,
+                "content": json.loads(content),
+                "created_at": created_at,
+                "attempts": attempts,
+                "last_error": last_error,
+                "terminal_reason": terminal_reason,
+                "archived_at": archived_at,
+            }
+            for tx_hash, content, created_at, attempts, last_error, terminal_reason, archived_at in rows
+        ]
+
+    def requeue_dead_letter(self, chain_id: str, tx_hash: str, *, confirm: bool = False) -> dict[str, Any]:
+        """Deliberately return a dead-lettered tx to the requeue outbox (#4884).
+
+        Operator recovery path: requires ``confirm=True`` — the caller's
+        explicit acknowledgement that this tx should get another admission
+        cycle. The row moves back to ``mempool_requeue_outbox`` with a fresh
+        attempts/TTL clock and is admitted ONLY by the normal
+        ``retry_requeue_outbox`` → ``add`` path, so it passes through full
+        admission validation; this method never calls ``add`` itself and can
+        never auto-admit. Every requeue is logged and counted.
+        """
+        if not confirm:
+            raise ValueError("requeue_dead_letter requires confirm=True — dead-letter recovery must be deliberate")
+        with self._lock:
+            with Session(self._engine) as session:
+                row = session.execute(
+                    text(
+                        "SELECT content, terminal_reason FROM mempool_requeue_dead_letter "
+                        "WHERE chain_id=:chain_id AND tx_hash=:tx_hash"
+                    ),
+                    {"chain_id": chain_id, "tx_hash": tx_hash},
+                ).first()
+                if row is None:
+                    raise KeyError(f"no dead-letter row for {tx_hash} on {chain_id}")
+                content, terminal_reason = row
+                session.execute(
+                    text("DELETE FROM mempool_requeue_dead_letter WHERE chain_id=:chain_id AND tx_hash=:tx_hash"),
+                    {"chain_id": chain_id, "tx_hash": tx_hash},
+                )
+                session.execute(
+                    text(
+                        "INSERT INTO mempool_requeue_outbox "
+                        "(chain_id, tx_hash, content, created_at, attempts, last_error) "
+                        "VALUES (:chain_id, :tx_hash, :content, :created_at, 0, :error) "
+                        "ON CONFLICT(chain_id, tx_hash) DO UPDATE SET "
+                        "content=excluded.content, attempts=0, last_error=excluded.last_error, "
+                        "created_at=excluded.created_at"
+                    ),
+                    {
+                        "chain_id": chain_id,
+                        "tx_hash": tx_hash,
+                        "content": content,
+                        "created_at": time.time(),
+                        "error": f"operator_requeue (was {terminal_reason})"[:500],
+                    },
+                )
+                session.commit()
+        logger.warning(
+            "[MEMPOOL] operator requeued dead-letter tx %s on %s (terminal_reason=%s)",
+            tx_hash,
+            chain_id,
+            terminal_reason,
+        )
+        metrics_registry.increment(f"mempool_requeue_dead_letter_requeued_total_{chain_id}")
+        return {"tx_hash": tx_hash, "chain_id": chain_id, "terminal_reason": terminal_reason, "requeued": True}
+
     def _bump_requeue_attempt(self, chain_id: str, tx_hash: str, error: Exception) -> None:
         try:
             with Session(self._engine) as session:
@@ -166,13 +303,15 @@ class _DbRequeueMixin:
             for tx_hash, content, attempts, created_at in rows:
                 age = now - float(created_at)
                 if attempts + 1 > max_attempts or (ttl and age > ttl):
-                    self._drop_requeue_row(chain_id, tx_hash)
+                    reason = "max_attempts" if attempts + 1 > max_attempts else "ttl_exceeded"
+                    self._archive_requeue_row(chain_id, tx_hash, reason)
                     logger.warning(
-                        "[MEMPOOL] dropping requeue outbox row %s on %s (attempts=%s age=%.0fs)",
+                        "[MEMPOOL] archived requeue outbox row %s on %s to dead-letter (attempts=%s age=%.0fs reason=%s)",
                         tx_hash,
                         chain_id,
                         attempts,
                         age,
+                        reason,
                     )
                     metrics_registry.increment(f"mempool_requeue_dropped_total_{chain_id}")
                     continue

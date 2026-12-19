@@ -10797,6 +10797,184 @@
         }
       }
     },
+    "/rpc/mempool/requeue/dead-letter": {
+      "get": {
+        "tags": [
+          "rpc",
+          "mempool-ops"
+        ],
+        "summary": "List mempool requeue dead-letter rows (read-only)",
+        "description": "Inspect archived requeue rows: payload, attempts, terminal reason.\n\nRead-only \u2014 listing never mutates the store. Rows are newest-archive\nfirst; ``limit`` is clamped server-side.",
+        "operationId": "list_dead_letter_route_rpc_mempool_requeue_dead_letter_get",
+        "security": [
+          {
+            "APIKeyHeader": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "chain_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Chain Id"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "default": 200,
+              "title": "Limit"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response List Dead Letter Route Rpc Mempool Requeue Dead Letter Get"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden: missing or invalid API key",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Mempool requeue dead-letter requires the database mempool backend / Escrow RPC is not configured for authentication",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/rpc/mempool/requeue/dead-letter/requeue": {
+      "post": {
+        "tags": [
+          "rpc",
+          "mempool-ops"
+        ],
+        "summary": "Deliberately requeue a dead-lettered tx (confirm required)",
+        "description": "Move one dead-lettered tx back to the requeue outbox.\n\nRequires ``confirm=true`` in the body \u2014 the explicit operator\nacknowledgement. The row gets a fresh attempts/TTL clock and is admitted\nonly through the normal ``add`` admission path on the next proposal\nselection; an unknown ``tx_hash`` answers 404 and nothing auto-admits.",
+        "operationId": "requeue_dead_letter_route_rpc_mempool_requeue_dead_letter_requeue_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RequeueDeadLetterRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "type": "object",
+                  "title": "Response Requeue Dead Letter Route Rpc Mempool Requeue Dead Letter Requeue Post"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "confirm=true is required \u2014 dead-letter recovery must be a deliberate operator action",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden: missing or invalid API key",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not Found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Mempool requeue dead-letter requires the database mempool backend / Escrow RPC is not configured for authentication",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "APIKeyHeader": []
+          }
+        ]
+      }
+    },
     "/rpc/security-status": {
       "get": {
         "tags": [
@@ -23922,6 +24100,184 @@
         }
       }
     },
+    "/v1/mempool/requeue/dead-letter": {
+      "get": {
+        "tags": [
+          "v1",
+          "mempool-ops"
+        ],
+        "summary": "List mempool requeue dead-letter rows (read-only)",
+        "description": "Inspect archived requeue rows: payload, attempts, terminal reason.\n\nRead-only \u2014 listing never mutates the store. Rows are newest-archive\nfirst; ``limit`` is clamped server-side.",
+        "operationId": "list_dead_letter_route_v1_mempool_requeue_dead_letter_get",
+        "security": [
+          {
+            "APIKeyHeader": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "chain_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Chain Id"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "default": 200,
+              "title": "Limit"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response List Dead Letter Route V1 Mempool Requeue Dead Letter Get"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden: missing or invalid API key",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Mempool requeue dead-letter requires the database mempool backend / Escrow RPC is not configured for authentication",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/mempool/requeue/dead-letter/requeue": {
+      "post": {
+        "tags": [
+          "v1",
+          "mempool-ops"
+        ],
+        "summary": "Deliberately requeue a dead-lettered tx (confirm required)",
+        "description": "Move one dead-lettered tx back to the requeue outbox.\n\nRequires ``confirm=true`` in the body \u2014 the explicit operator\nacknowledgement. The row gets a fresh attempts/TTL clock and is admitted\nonly through the normal ``add`` admission path on the next proposal\nselection; an unknown ``tx_hash`` answers 404 and nothing auto-admits.",
+        "operationId": "requeue_dead_letter_route_v1_mempool_requeue_dead_letter_requeue_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RequeueDeadLetterRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "type": "object",
+                  "title": "Response Requeue Dead Letter Route V1 Mempool Requeue Dead Letter Requeue Post"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "confirm=true is required \u2014 dead-letter recovery must be a deliberate operator action",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden: missing or invalid API key",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not Found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Mempool requeue dead-letter requires the database mempool backend / Escrow RPC is not configured for authentication",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "APIKeyHeader": []
+          }
+        ]
+      }
+    },
     "/v1/security-status": {
       "get": {
         "tags": [
@@ -29132,6 +29488,39 @@
         "type": "object",
         "title": "MarketDeleteRequest",
         "description": "Request to delete a market listing"
+      },
+      "RequeueDeadLetterRequest": {
+        "properties": {
+          "tx_hash": {
+            "type": "string",
+            "minLength": 1,
+            "title": "Tx Hash",
+            "description": "tx hash of the dead-lettered row"
+          },
+          "chain_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Chain Id",
+            "description": "chain the row was parked on (defaults to this node's chain)"
+          },
+          "confirm": {
+            "type": "boolean",
+            "title": "Confirm",
+            "description": "must be true \u2014 dead-letter recovery is a deliberate operator action, never implicit",
+            "default": false
+          }
+        },
+        "type": "object",
+        "required": [
+          "tx_hash"
+        ],
+        "title": "RequeueDeadLetterRequest"
       },
       "RevokeArbitratorRequest": {
         "properties": {

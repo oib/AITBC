@@ -576,6 +576,8 @@ GENERATED_DESTRUCTIVE_AITBC_PATHS = frozenset(
         "node island create",
         "node island join",
         "node island leave",
+        "node mempool dead-letter",
+        "node mempool requeue",
         "node node-info",
         "node remove",
         "node test",
