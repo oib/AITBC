@@ -138,14 +138,16 @@ def test_get_proposal_still_reads(runner):
 
 
 def _message_patches(tmp_path, prober, nonce=7):
+    # Unencrypted file wallet (#4916): the key is a plain hex string, so the
+    # command reads it directly — decrypt_private_key is deliberately NOT
+    # patched; calling it on this shape is the "Unsupported cipher" bug.
     wallet = tmp_path / "w.json"
-    wallet.write_text(json.dumps({"address": ACCOUNT}))
+    wallet.write_text(json.dumps({"address": ACCOUNT, "private_key": "ab" * 32}))
     client = MagicMock()
     client.get.return_value = {} if nonce is None else {"nonce": nonce}
     client.post.return_value = {"transaction_hash": "0xtx"}
     return (
         patch.dict("os.environ", {"AITBC_WALLET_DIR": str(tmp_path)}),
-        patch("aitbc_cli.commands.operations.decrypt_private_key", return_value="ab" * 32),
         patch("aitbc_cli.commands.operations.AITBCHTTPClient", return_value=client),
         prober,
         client,
@@ -168,7 +170,7 @@ MESSAGE_ARGS = [
 
 def test_message_aborts_when_chain_probe_fails(runner, tmp_path):
     *patches, probe, client = _message_patches(tmp_path, _failing_probe())
-    with patches[0], patches[1], patches[2], probe:
+    with patches[0], patches[1], probe:
         result = _invoke_ops(runner, MESSAGE_ARGS)
     assert result.exit_code != 0
     client.post.assert_not_called()
@@ -177,7 +179,7 @@ def test_message_aborts_when_chain_probe_fails(runner, tmp_path):
 def test_message_env_chain_id_wins(runner, tmp_path, monkeypatch):
     monkeypatch.setenv("CHAIN_ID", "env-chain")
     *patches, probe, client = _message_patches(tmp_path, _failing_probe())
-    with patches[0], patches[1], patches[2], probe as prober_cls:
+    with patches[0], patches[1], probe as prober_cls:
         result = _invoke_ops(runner, MESSAGE_ARGS)
     assert result.exit_code == 0, result.output
     prober_cls.assert_not_called()
@@ -188,7 +190,7 @@ def test_message_env_chain_id_wins(runner, tmp_path, monkeypatch):
 
 def test_message_aborts_when_nonce_missing(runner, tmp_path):
     *patches, probe, client = _message_patches(tmp_path, _ok_probe(), nonce=None)
-    with patches[0], patches[1], patches[2], probe:
+    with patches[0], patches[1], probe:
         result = _invoke_ops(runner, MESSAGE_ARGS)
     assert result.exit_code != 0
     client.post.assert_not_called()
@@ -198,7 +200,7 @@ def test_message_root_chain_id_flag_wins(runner, tmp_path):
     """The root --chain-id flag reaches `operations agent message` via ctx:
     the payload is signed with the flag value and no probe runs."""
     *patches, probe, client = _message_patches(tmp_path, _failing_probe())
-    with patches[0], patches[1], patches[2], probe as prober_cls:
+    with patches[0], patches[1], probe as prober_cls:
         result = _invoke_ops(runner, MESSAGE_ARGS, chain_id_explicit="flag-chain")
     assert result.exit_code == 0, result.output
     prober_cls.assert_not_called()

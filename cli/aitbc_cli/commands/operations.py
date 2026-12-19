@@ -242,6 +242,30 @@ def deregister(agent_id: str):
         return
 
 
+def _message_private_key_bytes(keystore_path: Path, keystore_data: dict[str, Any], password: str) -> bytes:
+    """Private-key bytes for ``agent message``.
+
+    Unencrypted wallets store the key as a plain string — read it directly
+    like ``transactions send`` does (#4916);
+    :func:`decrypt_private_key` only understands encrypted keystore formats
+    and reported "Unsupported cipher" for these files.
+    """
+    raw_private_key = keystore_data.get("private_key")
+    private_key_hex: str
+    if keystore_data.get("encrypted") and isinstance(raw_private_key, dict):
+        private_key_hex = decrypt_private_key(keystore_path, password)
+    elif keystore_data.get("encrypted_private_key"):
+        private_key_hex = decrypt_private_key(keystore_path, password)
+    else:
+        private_key_hex = raw_private_key if isinstance(raw_private_key, str) else ""
+        if not private_key_hex:
+            abort(None, "Wallet does not contain private key")
+            return b""  # unreachable (abort raises) — mypy narrowing
+    if private_key_hex.startswith("0x"):
+        private_key_hex = private_key_hex[2:]
+    return bytes.fromhex(private_key_hex)
+
+
 @agent.command(
     epilog="""Examples:
 
@@ -289,13 +313,11 @@ def message(
     )
 
     try:
-        # Decrypt wallet
-        private_key_hex = decrypt_private_key(keystore_path, password)
-        private_key_bytes = bytes.fromhex(private_key_hex)
-
-        # Get sender address
         with open(keystore_path) as f:
             keystore_data = json.load(f)
+        private_key_bytes = _message_private_key_bytes(keystore_path, keystore_data, password)
+
+        # Get sender address
         sender_address = keystore_data["address"]
 
         # Create transaction with message as payload
