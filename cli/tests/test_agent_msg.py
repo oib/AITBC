@@ -94,7 +94,7 @@ def test_send_success(runner, mock_client):
     assert payload["content"] == {"message": "hello"}
     assert payload["priority"] == "high"
     assert payload["message_type"] == "direct"
-    assert payload["encrypt"] is True
+    assert payload["encrypt"] is False
 
 
 def test_send_idempotent(runner, mock_client):

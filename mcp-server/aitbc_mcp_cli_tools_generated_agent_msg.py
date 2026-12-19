@@ -279,7 +279,9 @@ def aitbc_agent_msg_send(
     message_id: Annotated[str | None, Field(description="Client-provided message ID for idempotent sends")] = None,
     message_type: Annotated[str | None, Field(description="Message type")] = None,
     ttl: Annotated[int | None, Field(description="Time to live in seconds")] = None,
-    encrypt: Annotated[bool | None, Field(description="Encrypt the message")] = None,
+    encrypt: Annotated[
+        bool | None, Field(description="Encrypt the message (coordinators without encryption support reject encrypt=true)")
+    ] = None,
     wallet_name: Annotated[
         str | None,
         Field(

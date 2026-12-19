@@ -124,7 +124,7 @@ PONG received from hub-coordinator
 
 ### Step 3: Send a Message over HTTP
 
-`aitbc agent-msg send` posts to `/api/v1/agent/messages/send`. For a simple unencrypted message, pass `--no-encrypt`.
+`aitbc agent-msg send` posts to `/api/v1/agent/messages/send`. Messages are sent unencrypted by default (`--no-encrypt`); pass `--encrypt` only against a coordinator that supports message encryption.
 
 In `AGENT_MSG_SIGNATURE_MODE=enforce` (the default) the coordinator rejects unsigned or mis-signed envelopes with 403: `--from-agent` must be a **registered agent bound to the signing wallet's address**, so pass `--wallet` (the CLI fills `signer`/`signature`/`timestamp`/`nonce` automatically). Use `--no-sign` only against a coordinator running `disabled`/`advisory`.
 

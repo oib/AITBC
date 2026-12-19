@@ -26,7 +26,7 @@ aitbc agent-msg send [OPTIONS] MESSAGE
 | `--message-id` | text | — | no | Client-provided message ID for idempotent sends |
 | `--message-type` | text | `direct` | no | Message type |
 | `--ttl` | integer | `300` | no | Time to live in seconds |
-| `--encrypt`, `--no-encrypt` | flag | `true` | no | Encrypt the message |
+| `--encrypt`, `--no-encrypt` | flag | `false` | no | Encrypt the message (coordinators without encryption support reject encrypt=true) |
 | `--wallet` | text | — | no | Wallet signing the message envelope (default: $AITBC_DEFAULT_WALLET); must be the sender's bound identity |
 | `--password-stdin` | flag | `false` | no | Read the wallet password from one line of standard input |
 | `--password-file` | file | — | no | Path to a file containing only the wallet password (mode 0600, owned by you) |

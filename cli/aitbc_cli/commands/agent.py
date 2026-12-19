@@ -314,7 +314,12 @@ def _resolve_agent_id(from_agent: str | None) -> str | None:
 @click.option("--message-id", help="Client-provided message ID for idempotent sends")
 @click.option("--message-type", default="direct", show_default=True, help="Message type")
 @click.option("--ttl", type=int, default=300, show_default=True, help="Time to live in seconds")
-@click.option("--encrypt/--no-encrypt", default=True, show_default=True, help="Encrypt the message")
+@click.option(
+    "--encrypt/--no-encrypt",
+    default=False,
+    show_default=True,
+    help="Encrypt the message (coordinators without encryption support reject encrypt=true)",
+)
 @click.option(
     "--wallet",
     "wallet_name",
