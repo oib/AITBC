@@ -35,7 +35,7 @@ from ..utils.energy_quote import (
     verify_quote_against_oracle,
 )
 from ..utils.http_client import AITBCHTTPClient, NetworkError, auth_client_kwargs, get_logger
-from ..utils.error_handling import CLIError
+from ..utils.error_handling import CLIError, abort
 
 # Expected failure surface for the command handlers below: filesystem/JSON,
 # data-shape, runtime, optional-dependency imports, HTTP-client errors and
@@ -245,8 +245,11 @@ def operator_info(ctx):
 @click.pass_context
 def operator_verify(ctx, quote_file, check_oracle):
     """Verify an energy quote's operator signature and freshness."""
-    with open(quote_file) as f:
-        quote_dict = json.load(f)
+    try:
+        with open(quote_file, encoding="utf-8") as f:
+            quote_dict = json.load(f)
+    except (OSError, json.JSONDecodeError, UnicodeDecodeError) as e:
+        abort(ctx, f"Cannot read energy quote file {quote_file}: {e}")
 
     config = get_config()
     parsed = parse_quote(quote_dict)

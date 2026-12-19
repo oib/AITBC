@@ -206,6 +206,45 @@ def test_operator_verify_malformed_quote_is_clean_clierror(runner, tmp_path):
     assert not isinstance(result.exception, TypeError)
 
 
+def test_operator_verify_empty_quote_file_is_clean_error(runner, tmp_path):
+    """#4915: an empty --quote-file must give a one-line error, not a
+    ``json.decoder.JSONDecodeError`` traceback."""
+    quote_file = tmp_path / "quote.json"
+    quote_file.write_text("")
+    config = _config()
+    with (
+        patch("aitbc_cli.commands.energy.get_config", return_value=config),
+        patch("aitbc_cli.config.get_config", return_value=config),
+    ):
+        result = runner.invoke(
+            energy,
+            ["operator", "verify", "--quote-file", str(quote_file)],
+            obj={"output_format": "table"},
+        )
+    assert result.exit_code != 0
+    assert "Cannot read energy quote file" in result.output
+    assert not isinstance(result.exception, json.JSONDecodeError)
+
+
+def test_operator_verify_non_json_quote_file_is_clean_error(runner, tmp_path):
+    """#4915: non-JSON content gets the same one-line file error."""
+    quote_file = tmp_path / "quote.json"
+    quote_file.write_text("this is not json")
+    config = _config()
+    with (
+        patch("aitbc_cli.commands.energy.get_config", return_value=config),
+        patch("aitbc_cli.config.get_config", return_value=config),
+    ):
+        result = runner.invoke(
+            energy,
+            ["operator", "verify", "--quote-file", str(quote_file)],
+            obj={"output_format": "table"},
+        )
+    assert result.exit_code != 0
+    assert "Cannot read energy quote file" in result.output
+    assert not isinstance(result.exception, json.JSONDecodeError)
+
+
 def test_parse_quote_empty_dict_raises_validation_error():
     """parse_quote({}) raises CLIError (ValidationError), not TypeError."""
     from aitbc_cli.utils.energy_quote import parse_quote
