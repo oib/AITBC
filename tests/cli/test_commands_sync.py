@@ -129,3 +129,33 @@ class TestSyncCommands:
         )
 
         assert result.exit_code == 0, result.output
+
+    @patch("aitbc_cli.commands.sync.subprocess.run")
+    def test_sync_bulk_failed_source_exits_nonzero_with_url(self, mock_run, runner):
+        """#4913: a failed bulk sync must not print 'completed' — the CLI
+        propagates the subprocess failure and names the source URL."""
+        from unittest.mock import MagicMock
+
+        mock_run.return_value = MagicMock(returncode=1)
+
+        from aitbc_cli.commands.sync import sync
+
+        result = runner.invoke(sync, ["bulk", "--source", "http://dead.example:8100"])
+
+        assert result.exit_code != 0
+        assert "Bulk sync failed" in result.output
+        assert "http://dead.example:8100" in result.output
+        assert "Bulk sync completed" not in result.output
+
+    @patch("aitbc_cli.commands.sync.subprocess.run")
+    def test_sync_bulk_success_still_completes(self, mock_run, runner):
+        from unittest.mock import MagicMock
+
+        mock_run.return_value = MagicMock(returncode=0)
+
+        from aitbc_cli.commands.sync import sync
+
+        result = runner.invoke(sync, ["bulk", "--source", "http://hub.example:8202"])
+
+        assert result.exit_code == 0, result.output
+        assert "Bulk sync completed." in result.output

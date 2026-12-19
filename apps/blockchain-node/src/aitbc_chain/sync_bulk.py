@@ -30,6 +30,16 @@ from .sync_divergence import clear_divergence, report_divergence
 logger = get_logger(__name__)
 
 
+class BulkSyncSourceError(RuntimeError):
+    """The bulk-sync source could not be reached or used (strict mode).
+
+    Raised only when ``bulk_import_from`` runs with ``strict=True`` — the
+    one-shot ``sync_cli`` path — so an operator invocation can exit
+    non-zero instead of printing a false "completed". The daemon's
+    periodic sync keeps the swallow-and-retry behaviour.
+    """
+
+
 class BulkSyncMixin(SyncBase):
     """Fetch and import blocks in bulk from remote peers."""
 
@@ -211,6 +221,7 @@ class BulkSyncMixin(SyncBase):
         remote_height: int,
         remote_hash: str,
         _reorg_attempted: bool,
+        strict: bool = False,
     ) -> int | None:
         """Handle the peer-not-ahead case (divergence or already up to date).
 
@@ -233,7 +244,7 @@ class BulkSyncMixin(SyncBase):
                 if await self._resolve_fork_with_peer(source_url, local_height, remote_height):
                     self._last_bulk_sync_time = 0
                     try:
-                        return await self.bulk_import_from(source_url, _reorg_attempted=True)
+                        return await self.bulk_import_from(source_url, _reorg_attempted=True, strict=strict)
                     finally:
                         self._reconcile_pending_orphans()
             report_divergence(self._chain_id, divergence)
@@ -264,6 +275,7 @@ class BulkSyncMixin(SyncBase):
         local_height: int,
         remote_height: int,
         _reorg_attempted: bool,
+        strict: bool = False,
     ) -> int | None:
         """Import and validate the first block of the gap.
 
@@ -298,7 +310,7 @@ class BulkSyncMixin(SyncBase):
             if not _reorg_attempted and await self._resolve_fork_with_peer(source_url, local_height, remote_height):
                 self._last_bulk_sync_time = 0  # a reorg is not rate-limited catch-up
                 try:
-                    return await self.bulk_import_from(source_url, _reorg_attempted=True)
+                    return await self.bulk_import_from(source_url, _reorg_attempted=True, strict=strict)
                 finally:
                     self._reconcile_pending_orphans()
             div = self.detect_divergence(source_url, local_height, first_block.get("parent_hash", ""))
@@ -306,22 +318,42 @@ class BulkSyncMixin(SyncBase):
                 report_divergence(self._chain_id, div)
         return 0
 
-    async def bulk_import_from(self, source_url: str, _reorg_attempted: bool = False) -> int:
-        """Import blocks from a remote source via RPC."""
+    @staticmethod
+    def _raise_source_error_if_strict(strict: bool, error: BulkSyncSourceError) -> None:
+        """Raise ``error`` in strict mode; no-op in the daemon's lenient mode.
+
+        Kept as a helper so ``bulk_import_from`` stays under the complexity
+        ratchet — the strict/lenient choice is one decision, not two inline
+        branches per failure site.
+        """
+        if strict:
+            raise error
+
+    async def bulk_import_from(self, source_url: str, _reorg_attempted: bool = False, *, strict: bool = False) -> int:
+        """Import blocks from a remote source via RPC.
+
+        ``strict`` is for one-shot operator invocations (``sync_cli``):
+        failures to even reach the source raise :class:`BulkSyncSourceError`
+        instead of silently returning 0, so the caller can exit non-zero.
+        """
         self._logger.info("Starting bulk import from source: %s", source_url)
         normalized_url = self._normalize_bulk_source_url(source_url)
         if normalized_url is None:
+            self._raise_source_error_if_strict(strict, BulkSyncSourceError(f"bulk sync source is unusable: {source_url!r}"))
             return 0
         source_url = normalized_url
         local_height = self._local_head_height()
         remote = await self._fetch_remote_head(source_url)
         if remote is None:
+            self._raise_source_error_if_strict(
+                strict, BulkSyncSourceError(f"bulk sync could not fetch remote head from {source_url}")
+            )
             return 0
         remote_height, remote_hash = remote
         # Register/update peer capability for parallel sync
         peer_id = source_url  # In v0.6.2, peer_id IS the URL
         self.register_sync_peer(peer_id, source_url, (0, remote_height), has_state=True)
-        handled = await self._handle_not_ahead(source_url, local_height, remote_height, remote_hash, _reorg_attempted)
+        handled = await self._handle_not_ahead(source_url, local_height, remote_height, remote_hash, _reorg_attempted, strict)
         if handled is not None:
             return handled
         gap_size = remote_height - local_height
@@ -357,7 +389,7 @@ class BulkSyncMixin(SyncBase):
         start_height = local_height + 1
 
         first_block_result = await self._import_first_bulk_block(
-            source_url, start_height, local_height, remote_height, _reorg_attempted
+            source_url, start_height, local_height, remote_height, _reorg_attempted, strict
         )
         if first_block_result is not None:
             return first_block_result

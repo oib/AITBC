@@ -90,7 +90,7 @@ def bulk(ctx, source, import_url, batch_size, poll_interval):
     try:
         result = subprocess.run(cmd, env=env, capture_output=False)
         if result.returncode != 0:
-            abort(ctx, "Bulk sync failed. Check logs for details.")
+            abort(ctx, f"Bulk sync failed for source {source}. Check logs for details.")
         click.echo("Bulk sync completed.")
     except (OSError, subprocess.SubprocessError, ValueError, TypeError, AttributeError, RuntimeError) as e:
         abort(ctx, f"Error during bulk sync: {e}", from_exception=e)

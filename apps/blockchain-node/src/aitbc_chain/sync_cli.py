@@ -40,6 +40,25 @@ def _apply_env_files(env_files: list[str]) -> None:
     os.environ["AITBC_CHAIN_ENV_FILE"] = ",".join(merged)
 
 
+async def _bulk_import_or_exit(sync, source: str, logger) -> int:
+    """Run the one-shot bulk import; a failed source fetch exits non-zero.
+
+    strict=True makes bulk_import_from raise BulkSyncSourceError instead of
+    silently returning 0, so this path cannot print a false "complete"
+    (#4913). The daemon's periodic sync keeps the swallow-and-retry path.
+    The import stays lazy: aitbc_chain.config snapshots env files at import
+    time, so --env-file must be applied first.
+    """
+    from aitbc_chain.sync_bulk import BulkSyncSourceError
+
+    try:
+        imported: int = await sync.bulk_import_from(source, strict=True)
+        return imported
+    except BulkSyncSourceError as e:
+        logger.error("Bulk sync failed: %s", e)
+        raise SystemExit(1) from e
+
+
 async def main() -> None:
     parser = argparse.ArgumentParser(description="Bulk import blocks from a leader to catch up quickly")
     parser.add_argument("--source", default=os.getenv("AITBC_SYNC_SOURCE", "http://127.0.0.1:8202"), help="Source RPC URL")
@@ -80,7 +99,7 @@ async def main() -> None:
         poll_interval=args.poll_interval,
     )
     try:
-        imported = await sync.bulk_import_from(args.source)
+        imported = await _bulk_import_or_exit(sync, args.source, logger)
         logger.info("Bulk sync complete", extra={"blocks_imported": imported})
     finally:
         await sync.close()
