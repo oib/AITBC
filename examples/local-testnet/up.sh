@@ -114,7 +114,7 @@ else
     ic exec --env CHAIN_ID="$CHAIN_ID" --env AITBC_EXAMPLE_ENVDIR=/etc/aitbc-local "$TPL" \
         -- /opt/aitbc/venv/bin/python /opt/aitbc/examples/local-testnet/seed.py
 
-    ic publish "$TPL" "$IMAGE"
+    ic publish "$TPL" --alias "$IMAGE"
     ic delete "$TPL" --force
     echo "$want_ref" > "$STAMP"
 fi
@@ -133,7 +133,9 @@ for n in "${NODES[@]}"; do
     echo "creating instance $n (${IP[$n]}, rpc 127.0.0.1:${RPORT[$n]})"
     ic init "$IMAGE" "$n"
     ic config device add "$n" eth0 nic name=eth0 network="$BRIDGE" ipv4.address="${IP[$n]}"
-    ic config device add "$n" rpc proxy listen="tcp:127.0.0.1:${RPORT[$n]}" connect="tcp:127.0.0.1:8202"
+    # proxy dials `connect` from the host netns: the target must be the
+    # instance's bridge IP, not 127.0.0.1 (that would hairpin to the host).
+    ic config device add "$n" rpc proxy listen="tcp:127.0.0.1:${RPORT[$n]}" connect="tcp:${IP[$n]}:8202"
     ic config device add "$n" config disk source="$VOLUME" pool="$POOL" path=/etc/aitbc-local
     ic start "$n"
 done
