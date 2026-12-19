@@ -845,6 +845,9 @@ def _run_ipfs_hosting(
     output_record["days"] = days
     output_record["escrow_contract_id"] = contract_id
     output_record["escrow_job_id"] = escrow_job_id
+    # #4917: hosting-status --rental-id wants THIS id — name it explicitly so
+    # JSON consumers do not have to guess between market/escrow/coordinator ids.
+    output_record["market_job_id"] = job_id
     output_record["payment_id"] = escrow.get("payment_id")
     output_record["escrow_tracked"] = bool(escrow.get("tracked"))
     output_record["access_key"] = access_key
@@ -1092,7 +1095,11 @@ def _download_hosting_status(
 
   aitbc market hosting-status --rental-id <job-id> --wait --timeout 150
 
-``provider_confirmed=true`` is the market-authoritative provider-signed pin
+  aitbc market --wallet <buyer-or-provider> hosting-status --rental-id <market-job-id>
+
+``--rental-id`` wants the market job id — the ``market job`` /
+``market_job_id`` (``sw_job_...``) printed by ``aitbc market host`` — not
+the ``escrow_job_id``. ``provider_confirmed=true`` is the market-authoritative provider-signed pin
 attestation. Retrieval success is a separate signal and does not prove
 provider hosting.""",
 )
@@ -1147,8 +1154,12 @@ def hosting_status(
 
     if status is None:
         error(
-            f"Could not read authorized hosting status for {rental_id}: "
-            "use the job access credential or a buyer/provider wallet"
+            f"Could not read authorized hosting status for {rental_id}: the job may not "
+            "exist, the credential may not match its buyer/provider, or the id may be the "
+            "escrow job id — --rental-id wants the market job id (the 'market job' / "
+            "market_job_id printed by `aitbc market host`). Authenticate with the job's "
+            "--access-key/--access-secret, or a buyer/provider wallet via "
+            "`aitbc market --wallet <name> hosting-status --rental-id <id>`"
         )
         raise click.Abort()
 
