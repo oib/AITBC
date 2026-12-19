@@ -14,7 +14,7 @@ aitbc governance propagate [OPTIONS]
 
 | Option | Type | Default | Required | Description |
 |---|---|---|---|---|
-| `--proposal-id` | text | — | yes | The Proposal id. |
+| `--proposal-id` | non-empty-string | — | yes | The Proposal id. |
 | `--target-chains` | text | — | yes | Comma-separated list of target chain IDs |
 | `--wallet` | text | — | no | Wallet that signs the call — must be the proposal's proposer_address (service-enforced, #1178) |
 | `--password-stdin` | flag | `false` | no | Read the wallet password from one line of standard input |

@@ -15,7 +15,7 @@ from aitbc.config.hub import normalize_hub_base
 from aitbc.exceptions import AITBCError
 from aitbc.utils.units import DEFAULT_TX_FEE_AIT
 from ..config import get_config
-from ..utils import output
+from ..utils import NONEMPTY, output
 from ..utils.error_handling import CLIError, NotFoundError, abort
 from ..utils.http_client import (
     AITBCHTTPClient,
@@ -705,7 +705,7 @@ def propose(ctx, parameter, current, proposed, unit, proposer_id):
 
   aitbc economics vote --proposal-id prop-123 --vote against --voting-power 10"""
 )
-@click.option("--proposal-id", "proposal_id", required=True, help="The Proposal-id.")
+@click.option("--proposal-id", "proposal_id", required=True, type=NONEMPTY, help="The Proposal-id.")
 @click.option("--vote", type=click.Choice(["for", "against", "abstain"]), required=True, help="Vote choice")
 @click.option("--voting-power", default=1.0, help="Voting power to apply")
 @click.pass_context
@@ -736,7 +736,7 @@ def vote(ctx, proposal_id, vote, voting_power):
 
   aitbc --output json economics status --proposal-id prop-123"""
 )
-@click.option("--proposal-id", "proposal_id", required=True, help="The Proposal-id.")
+@click.option("--proposal-id", "proposal_id", required=True, type=NONEMPTY, help="The Proposal-id.")
 @click.pass_context
 def status(ctx, proposal_id):
     """Show the status of an OpenClaw DAO economic parameter proposal by proposal ID."""

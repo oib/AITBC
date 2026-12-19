@@ -14,7 +14,7 @@ aitbc operations governance execute [OPTIONS]
 
 | Option | Type | Default | Required | Description |
 |---|---|---|---|---|
-| `--proposal-id` | text | — | yes | The Proposal id. |
+| `--proposal-id` | non-empty-string | — | yes | The Proposal id. |
 | `--format` | choice | — | no | Output format |
 
 ## Examples

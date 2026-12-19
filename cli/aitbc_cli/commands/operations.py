@@ -20,7 +20,7 @@ from aitbc.utils.units import DEFAULT_TX_FEE_UNITS
 from aitbc.utils.validation import validate_address
 
 from ..config import get_config
-from ..utils import error, info, output, resolve_output_format, success
+from ..utils import NONEMPTY, error, info, output, resolve_output_format, success
 from ..utils.error_handling import CLIError, abort
 from ..utils.http_client import AITBCHTTPClient, NetworkError, auth_headers, get_logger
 from ..utils.wallet import decrypt_private_key
@@ -372,7 +372,7 @@ def governance():
 
   aitbc operations governance vote --proposal-id prop-1 --vote for --wallet wallet-1 --voting-power 100"""
 )
-@click.option("--proposal-id", "proposal_id", required=True, help="The Proposal id.")
+@click.option("--proposal-id", "proposal_id", required=True, type=NONEMPTY, help="The Proposal id.")
 @click.option("--vote", type=click.Choice(["for", "against", "abstain"]), required=True, help="Vote option")
 @click.option("--wallet", required=True, help="Wallet name for signing")
 @click.option("--voting-power", type=int, default=0, help="Voting power to use")
@@ -460,7 +460,7 @@ def vote(
 
   aitbc operations governance proposal --proposal-id prop-1 --title 'Change fee' --description 'Lower fee' --wallet wallet-1 --voting-days 14"""
 )
-@click.option("--proposal-id", required=True, help="Proposal ID")
+@click.option("--proposal-id", required=True, type=NONEMPTY, help="Proposal ID")
 @click.option("--title", required=True, help="Proposal title")
 @click.option("--description", required=True, help="Proposal description")
 @click.option("--category", default="general", help="Proposal category")
@@ -573,7 +573,7 @@ def proposal(
 
   aitbc operations governance get-proposal --proposal-id prop-1 --format json"""
 )
-@click.option("--proposal-id", "proposal_id", required=True, help="The Proposal id.")
+@click.option("--proposal-id", "proposal_id", required=True, type=NONEMPTY, help="The Proposal id.")
 @click.option("--format", type=click.Choice(["table", "json"]), default=None, help="Output format")
 @click.pass_context
 def get_proposal(ctx, proposal_id: str, format: str):
@@ -750,7 +750,7 @@ def delegate(
 
   aitbc operations governance execute --proposal-id prop-1 --format json"""
 )
-@click.option("--proposal-id", "proposal_id", required=True, help="The Proposal id.")
+@click.option("--proposal-id", "proposal_id", required=True, type=NONEMPTY, help="The Proposal id.")
 @click.option("--format", type=click.Choice(["table", "json"]), default=None, help="Output format")
 @click.pass_context
 def execute(ctx, proposal_id: str, format: str):

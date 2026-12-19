@@ -14,7 +14,7 @@ aitbc economics status [OPTIONS]
 
 | Option | Type | Default | Required | Description |
 |---|---|---|---|---|
-| `--proposal-id` | text | — | yes | The Proposal-id. |
+| `--proposal-id` | non-empty-string | — | yes | The Proposal-id. |
 
 ## Examples
 

@@ -14,7 +14,7 @@ aitbc economics vote [OPTIONS]
 
 | Option | Type | Default | Required | Description |
 |---|---|---|---|---|
-| `--proposal-id` | text | — | yes | The Proposal-id. |
+| `--proposal-id` | non-empty-string | — | yes | The Proposal-id. |
 | `--vote` | choice | — | yes | Vote choice |
 | `--voting-power` | float | `1.0` | no | Voting power to apply |
 

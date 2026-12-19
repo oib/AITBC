@@ -14,7 +14,7 @@ aitbc operations governance vote [OPTIONS]
 
 | Option | Type | Default | Required | Description |
 |---|---|---|---|---|
-| `--proposal-id` | text | — | yes | The Proposal id. |
+| `--proposal-id` | non-empty-string | — | yes | The Proposal id. |
 | `--vote` | choice | — | yes | Vote option |
 | `--wallet` | text | — | yes | Wallet name for signing |
 | `--voting-power` | integer | `0` | no | Voting power to use |

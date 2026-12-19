@@ -14,7 +14,7 @@ aitbc governance execute [OPTIONS]
 
 | Option | Type | Default | Required | Description |
 |---|---|---|---|---|
-| `--proposal-id` | text | — | yes | The Proposal id. |
+| `--proposal-id` | non-empty-string | — | yes | The Proposal id. |
 | `--executor-address` | text | — | no | Executor wallet address (for on-chain execution) |
 | `--wallet` | text | — | no | Wallet to sign the on-chain GOVERNANCE_EXECUTE tx (client-signed submission) |
 | `--password-stdin` | flag | `false` | no | Read the wallet password from one line of standard input |

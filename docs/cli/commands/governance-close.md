@@ -14,7 +14,7 @@ aitbc governance close [OPTIONS]
 
 | Option | Type | Default | Required | Description |
 |---|---|---|---|---|
-| `--proposal-id` | text | — | yes | The Proposal id. |
+| `--proposal-id` | non-empty-string | — | yes | The Proposal id. |
 | `--wallet` | text | — | no | Wallet to sign the close request (required by the service) |
 | `--password-stdin` | flag | `false` | no | Read the wallet password from one line of standard input |
 | `--password-file` | file | — | no | Path to a file containing only the wallet password (mode 0600, owned by you) |

@@ -9,7 +9,7 @@ import httpx
 
 from aitbc.exceptions import AITBCError
 from ..config import get_config
-from ..utils import output, resolve_output_format
+from ..utils import NONEMPTY, output, resolve_output_format
 from ..utils.http_client import AITBCHTTPClient, NetworkError, auth_client_kwargs, service_root_url
 from ..utils.error_handling import CLIError, abort
 
@@ -162,7 +162,7 @@ def list_grants(
 
   aitbc grant vote --grant-id grant-123 --vote for --voting-power 100"""
 )
-@click.option("--grant-id", "grant_id", required=True, help="The Grant id.")
+@click.option("--grant-id", "grant_id", required=True, type=NONEMPTY, help="The Grant id.")
 @click.option("--vote", type=click.Choice(["for", "against", "abstain"]), required=True, help="Vote choice")
 @click.option(
     "--voting-power", type=float, default=0.0, help="Deprecated — ignored; power comes from your governance profile (#2356)"
@@ -193,7 +193,7 @@ def vote(ctx, grant_id: str, vote: str, voting_power: float, format: str):
 
   aitbc grant disburse --grant-id grant-123 --milestone-id ms-1 --amount 500"""
 )
-@click.option("--grant-id", "grant_id", required=True, help="The Grant id.")
+@click.option("--grant-id", "grant_id", required=True, type=NONEMPTY, help="The Grant id.")
 @click.option("--milestone-id", default=None, help="Milestone to disburse")
 @click.option("--amount", default=None, help="Amount to disburse (decimal string)")
 @click.option("--format", type=click.Choice(["table", "json"]), default=None, help="Output format")

@@ -14,7 +14,7 @@ aitbc governance vote [OPTIONS]
 
 | Option | Type | Default | Required | Description |
 |---|---|---|---|---|
-| `--proposal-id` | text | — | yes | Proposal ID to vote on |
+| `--proposal-id` | non-empty-string | — | yes | Proposal ID to vote on |
 | `--voter-id` | text | — | yes | Voter profile ID |
 | `--vote` | choice | — | yes | Vote choice |
 | `--voter-address` | text | — | no | Voter wallet address (for on-chain voting power) |

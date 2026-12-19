@@ -30,7 +30,7 @@ import httpx
 from aitbc.exceptions import AITBCError
 from ..auth import ExpiredAdminToken
 from ..config import get_config
-from ..utils import DECIMAL, output, resolve_output_format
+from ..utils import DECIMAL, NONEMPTY, output, resolve_output_format
 from ..utils.error_handling import CLIError, abort
 from ..utils.http_client import (
     AITBCHTTPClient,
@@ -671,7 +671,7 @@ def propose(
 
   aitbc governance vote --proposal-id prop-123 --vote against --voting-power 100"""
 )
-@click.option("--proposal-id", required=True, help="Proposal ID to vote on")
+@click.option("--proposal-id", required=True, type=NONEMPTY, help="Proposal ID to vote on")
 @click.option("--voter-id", required=True, help="Voter profile ID")
 @click.option("--vote", type=click.Choice(["for", "against", "abstain"]), required=True, help="Vote choice")
 @click.option("--voter-address", default="", help="Voter wallet address (for on-chain voting power)")
@@ -793,7 +793,7 @@ def list(ctx, status: str | None, category: str | None, proposer_id: str | None,
 
   aitbc governance execute --proposal-id prop-123 --executor-address 0x..."""
 )
-@click.option("--proposal-id", "proposal_id", required=True, help="The Proposal id.")
+@click.option("--proposal-id", "proposal_id", required=True, type=NONEMPTY, help="The Proposal id.")
 @click.option("--executor-address", default="", help="Executor wallet address (for on-chain execution)")
 @click.option(
     "--wallet",
@@ -869,7 +869,7 @@ def execute(
 
   aitbc governance close --proposal-id prop-123 --format json"""
 )
-@click.option("--proposal-id", "proposal_id", required=True, help="The Proposal id.")
+@click.option("--proposal-id", "proposal_id", required=True, type=NONEMPTY, help="The Proposal id.")
 @click.option("--wallet", "wallet_name", default=None, help="Wallet to sign the close request (required by the service)")
 @wallet_password_options
 @click.option("--format", type=click.Choice(["table", "json"]), default=None, help="Output format")
@@ -933,7 +933,7 @@ def status(ctx, format: str):
 
   aitbc governance get --proposal-id prop-123 --format json"""
 )
-@click.option("--proposal-id", "proposal_id", required=True, help="The Proposal id.")
+@click.option("--proposal-id", "proposal_id", required=True, type=NONEMPTY, help="The Proposal id.")
 @click.option("--format", type=click.Choice(["table", "json"]), default=None, help="Output format")
 @click.pass_context
 def get(ctx, proposal_id: str, format: str):
@@ -1141,7 +1141,7 @@ def voting_power(ctx, address: str, format: str):
 
   aitbc governance proposal show --proposal-id prop-123 --format json""",
 )
-@click.option("--proposal-id", "proposal_id", required=True, help="The Proposal id.")
+@click.option("--proposal-id", "proposal_id", required=True, type=NONEMPTY, help="The Proposal id.")
 @click.option("--format", type=click.Choice(["table", "json"]), default=None, help="Output format")
 @click.pass_context
 def proposal_show(ctx, proposal_id: str, format: str):
@@ -1175,7 +1175,7 @@ def proposal_show(ctx, proposal_id: str, format: str):
 
   aitbc governance propagate --proposal-id prop-123 --target-chains ait-side-1"""
 )
-@click.option("--proposal-id", "proposal_id", required=True, help="The Proposal id.")
+@click.option("--proposal-id", "proposal_id", required=True, type=NONEMPTY, help="The Proposal id.")
 @click.option("--target-chains", required=True, help="Comma-separated list of target chain IDs")
 @click.option(
     "--wallet",
@@ -1233,7 +1233,7 @@ def propagate(
 
   aitbc governance aggregate-votes --proposal-id prop-123 --format json""",
 )
-@click.option("--proposal-id", "proposal_id", required=True, help="The Proposal id.")
+@click.option("--proposal-id", "proposal_id", required=True, type=NONEMPTY, help="The Proposal id.")
 @click.option(
     "--wallet",
     "wallet_name",
@@ -1278,7 +1278,7 @@ def aggregate_votes(
 
   aitbc governance execute-cross-chain --proposal-id prop-123 --format json""",
 )
-@click.option("--proposal-id", "proposal_id", required=True, help="The Proposal id.")
+@click.option("--proposal-id", "proposal_id", required=True, type=NONEMPTY, help="The Proposal id.")
 @click.option(
     "--wallet",
     "wallet_name",

@@ -14,7 +14,7 @@ aitbc operations governance proposal [OPTIONS]
 
 | Option | Type | Default | Required | Description |
 |---|---|---|---|---|
-| `--proposal-id` | text | — | yes | Proposal ID |
+| `--proposal-id` | non-empty-string | — | yes | Proposal ID |
 | `--title` | text | — | yes | Proposal title |
 | `--description` | text | — | yes | Proposal description |
 | `--category` | text | `general` | no | Proposal category |

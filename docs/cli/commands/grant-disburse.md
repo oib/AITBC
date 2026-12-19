@@ -14,7 +14,7 @@ aitbc grant disburse [OPTIONS]
 
 | Option | Type | Default | Required | Description |
 |---|---|---|---|---|
-| `--grant-id` | text | — | yes | The Grant id. |
+| `--grant-id` | non-empty-string | — | yes | The Grant id. |
 | `--milestone-id` | text | — | no | Milestone to disburse |
 | `--amount` | text | — | no | Amount to disburse (decimal string) |
 | `--format` | choice | — | no | Output format |

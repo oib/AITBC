@@ -14,7 +14,7 @@ aitbc grant vote [OPTIONS]
 
 | Option | Type | Default | Required | Description |
 |---|---|---|---|---|
-| `--grant-id` | text | — | yes | The Grant id. |
+| `--grant-id` | non-empty-string | — | yes | The Grant id. |
 | `--vote` | choice | — | yes | Vote choice |
 | `--voting-power` | float | `0.0` | no | Deprecated — ignored; power comes from your governance profile (#2356) |
 | `--format` | choice | — | no | Output format |
