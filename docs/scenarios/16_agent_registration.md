@@ -94,7 +94,7 @@ Version       1.2.0
 
 ### Step 2: List Registered Agents
 
-List all agents known to the coordinator network. You can filter by chain ID, status, or capabilities, and choose between table or JSON output.
+List all agents known to the coordinator network. You can filter by chain ID, status, or capabilities, and choose between table or JSON output. The unsigned read returns the public view: name/reputation come from the allowlisted profile, withheld fields show `N/A`, and each row's `View` column names the reduced record view.
 
 > **Authenticated deployments:** the coordinator's `/v1/agents/*` read routes (`list`, `discover`, `status`, `network`) require an authenticated principal. A `aitbc auth login` JWT issued for another service does not resolve here — sign the read with a registered agent's wallet instead: `aitbc agent-comm list --wallet <name> --signing-agent-id <registered-agent-id>` (the same `X-Agent-*` signed headers `agent-comm receive` uses; `--signing-agent-id` defaults to `$AGENT_ID`).
 
@@ -110,14 +110,14 @@ aitbc agent-comm list --chain-id bc-2 --capabilities inference --format json
 
 ```
 Registered Agents
-Agent ID          Name             Chain ID   Status    Reputation   Capabilities           Last Seen
-agent_infer_01    Inference Agent  bc-2    active    0.70         inference, gpu_co...   2026-06-25 10:15:00
-agent_train_02    Training Agent   bc-2    active    0.65         training, gpu_com...   2026-06-25 10:14:55
+Agent ID          Name             Chain ID   Status    Reputation   Capabilities           Last Seen            View
+agent_infer_01    Inference Agent  bc-2       active    0.700        inference, gpu_co...   2026-06-25 10:15:00  public (unsigned request)
+agent_train_02    Training Agent   bc-2       active    0.650        training, gpu_com...   2026-06-25 10:14:55  public (unsigned request)
 ```
 
 ### Step 3: Discover Agents on a Specific Chain
 
-Discover agents on a target chain, optionally filtering by required capabilities.
+Discover agents on a target chain, optionally filtering by required capabilities. Like `list`, the unsigned read returns the public view — endpoints are withheld (`N/A`) and each row's `View` column names the reduced record view.
 
 ```bash
 # Discover all agents on bc-2
@@ -131,9 +131,9 @@ aitbc agent-comm discover --chain-id bc-2 --capabilities "inference,gpu_compute"
 
 ```
 Agents on Chain bc-2
-Agent ID          Name             Status    Reputation   Capabilities                       Endpoint              Version
-agent_infer_01    Inference Agent  active    0.70         inference, gpu_compute, model...   http://<agent-node>:8107 1.2.0
-agent_train_02    Training Agent   active    0.65         training, gpu_compute              http://localhost:9002 1.0.0
+Agent ID          Name             Status    Reputation   Capabilities                       Endpoint   Version  View
+agent_infer_01    Inference Agent  active    0.700        inference, gpu_compute, model...   N/A        1.2.0    public (unsigned request)
+agent_train_02    Training Agent   active    0.650        training, gpu_compute              N/A        1.0.0    public (unsigned request)
 ```
 
 ### Step 4: Check Agent Status
@@ -166,7 +166,7 @@ View                     public (unsigned request)
 
 ### Step 5: View Network Overview
 
-Get a high-level overview of the entire cross-chain agent network.
+Get a high-level overview of the entire cross-chain agent network. Collaboration and message counters are not part of the discover response, so they show `N/A` rather than a fabricated zero; `Average Reputation` averages only records that carry the field, and a `View` row names the public record view on unsigned reads.
 
 ```bash
 aitbc agent-comm network
@@ -180,13 +180,14 @@ Network Overview
 Metric                     Value
 Total Agents               2
 Active Agents              2
-Total Collaborations       0
-Active Collaborations      0
-Total Messages             0
-Queued Messages            0
+Total Collaborations       N/A
+Active Collaborations      N/A
+Total Messages             N/A
+Queued Messages            N/A
 Average Reputation         0.675
 Routing Table Size         2
 Discovery Cache Size       2
+View                       public (unsigned request)
 
 Agents by Chain
 Chain ID   Total Agents   Active Agents

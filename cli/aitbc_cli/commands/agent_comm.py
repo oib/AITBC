@@ -380,26 +380,31 @@ def list_agents(
 
         agent_data = []
         for agent in agents:
-            metadata = agent.get("metadata", {}) or {}
-            last_seen = agent.get("last_heartbeat", "")
-            if isinstance(last_seen, str) and last_seen:
+            # #4878: the discover endpoint returns the #3131 public projection
+            # (metadata under ``profile``) to non-self/non-admin reads — render
+            # absent fields as N/A and name the view, never fabricate values.
+            metadata = _agent_metadata(agent)
+            last_seen = agent.get("last_heartbeat") or "N/A"
+            if isinstance(last_seen, str):
                 try:
                     last_seen = datetime.fromisoformat(last_seen).strftime("%Y-%m-%d %H:%M:%S")
                 except ValueError:
                     pass
-            agent_data.append(
-                {
-                    "Agent ID": agent.get("agent_id"),
-                    "Name": metadata.get("name", agent.get("agent_id")),
-                    "Chain ID": agent.get("chain_id", ""),
-                    "Status": agent.get("status", ""),
-                    "Reputation": f"{float(metadata.get('reputation', 0.5)):.2f}",
-                    "Capabilities": ", ".join(agent.get("capabilities", [])[:3]),
-                    "Last Seen": last_seen,
-                }
-            )
+            row = {
+                "Agent ID": agent.get("agent_id"),
+                "Name": _meta_display(metadata, "name"),
+                "Chain ID": agent.get("chain_id") or "N/A",
+                "Status": agent.get("status") or "N/A",
+                "Reputation": _reputation_display(metadata),
+                "Capabilities": ", ".join((agent.get("capabilities") or [])[:3]),
+                "Last Seen": last_seen,
+            }
+            if "identity_verified" in agent:
+                auth = "unsigned" if headers is None else "signed"
+                row["View"] = f"public ({auth} request)"
+            agent_data.append(row)
 
-        output(agent_data, _fmt(ctx, output_format), title="Registered Agents")
+        output(agent_data, _fmt(ctx, output_format), title="Registered Agents", disable_numparse=True)
     except CLIError:
         raise
     except _OPS_ERRORS as e:
@@ -445,20 +450,27 @@ def discover(
             output({"message": f"No agents found on chain {chain_id}"}, _fmt(ctx, output_format))
             return
 
-        agent_data = [
-            {
+        agent_data = []
+        for agent in agents:
+            # #4878: same public-projection handling as ``list`` — ``profile``
+            # is the metadata source, withheld fields render N/A, View names
+            # the reduced record view.
+            metadata = _agent_metadata(agent)
+            row = {
                 "Agent ID": agent.get("agent_id"),
-                "Name": agent.get("metadata", {}).get("name", agent.get("agent_id")),
-                "Status": agent.get("status", ""),
-                "Reputation": f"{float(agent.get('metadata', {}).get('reputation', 0.5)):.2f}",
-                "Capabilities": ", ".join(agent.get("capabilities", [])),
-                "Endpoint": agent.get("endpoints", {}).get("http", ""),
-                "Version": agent.get("metadata", {}).get("version", "1.0.0"),
+                "Name": _meta_display(metadata, "name"),
+                "Status": agent.get("status") or "N/A",
+                "Reputation": _reputation_display(metadata),
+                "Capabilities": ", ".join(agent.get("capabilities") or []),
+                "Endpoint": (agent.get("endpoints") or {}).get("http") or "N/A",
+                "Version": _meta_display(metadata, "version"),
             }
-            for agent in agents
-        ]
+            if "identity_verified" in agent:
+                auth = "unsigned" if headers is None else "signed"
+                row["View"] = f"public ({auth} request)"
+            agent_data.append(row)
 
-        output(agent_data, _fmt(ctx, output_format), title=f"Agents on Chain {chain_id}")
+        output(agent_data, _fmt(ctx, output_format), title=f"Agents on Chain {chain_id}", disable_numparse=True)
     except CLIError:
         raise
     except _OPS_ERRORS as e:
@@ -566,21 +578,36 @@ def network(ctx, output_format, signing_agent_id, wallet_name, password, passwor
             agents_by_chain[chain_id] = agents_by_chain.get(chain_id, 0) + 1
             if agent.get("status") == "active":
                 active_by_chain[chain_id] = active_by_chain.get(chain_id, 0) + 1
-            rep = float(agent.get("metadata", {}).get("reputation", 0))
-            reputation_sum += rep
-            reputation_count += 1
+            # #4878: average only over records that actually carry reputation —
+            # the public projection withholds it for some agents, and an
+            # absent value must not drag the mean toward 0.
+            rep = _agent_metadata(agent).get("reputation")
+            if rep is not None:
+                try:
+                    reputation_sum += float(rep)
+                    reputation_count += 1
+                except (TypeError, ValueError):
+                    pass
 
         overview_data = [
             {"Metric": "Total Agents", "Value": total},
             {"Metric": "Active Agents", "Value": active},
-            {"Metric": "Total Collaborations", "Value": 0},
-            {"Metric": "Active Collaborations", "Value": 0},
-            {"Metric": "Total Messages", "Value": 0},
-            {"Metric": "Queued Messages", "Value": 0},
-            {"Metric": "Average Reputation", "Value": f"{reputation_sum / max(1, reputation_count):.3f}"},
+            # The discover response carries no collaboration/message counters —
+            # these were hardcoded 0, i.e. fabricated values in every view.
+            {"Metric": "Total Collaborations", "Value": "N/A"},
+            {"Metric": "Active Collaborations", "Value": "N/A"},
+            {"Metric": "Total Messages", "Value": "N/A"},
+            {"Metric": "Queued Messages", "Value": "N/A"},
+            {
+                "Metric": "Average Reputation",
+                "Value": f"{reputation_sum / reputation_count:.3f}" if reputation_count else "N/A",
+            },
             {"Metric": "Routing Table Size", "Value": total},
             {"Metric": "Discovery Cache Size", "Value": total},
         ]
+        if any("identity_verified" in a for a in agents):
+            auth = "unsigned" if headers is None else "signed"
+            overview_data.append({"Metric": "View", "Value": f"public ({auth} request)"})
         chain_data = [
             {
                 "Chain ID": chain_id,
