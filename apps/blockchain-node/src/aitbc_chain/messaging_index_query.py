@@ -1183,6 +1183,14 @@ def _moderation_fields(
         m["hidden_by"] = {"action_tx_hash": h[0], "moderator": h[1], "block_height": h[2][0]} if h else None
         after_lock = _in_interval(pos, st.topic_intervals) or (mkey in descendants and _in_interval(pos, descendants[mkey]))
         m["after_lock"] = bool(after_lock)
+        # Prospective lock state for a NEW reply to this message (#4898):
+        # the reply inherits every interval held by this message's locked
+        # ancestors (``descendants``) plus this message's own intervals as
+        # a lock root — the same derivation as ``after_lock`` evaluated at
+        # the tip, where only an open interval (end ``None``) suppresses.
+        ivs = list(descendants.get(mkey) or [])
+        ivs += st.thread_intervals.get(mkey) or []
+        m["thread_locked"] = any(iv[1] is None for iv in ivs)
         p = pinned.get(mkey)
         m["pinned"] = p is not None
         m["pinned_by"] = {"action_tx_hash": p[0], "moderator": p[1], "block_height": p[2][0]} if p else None

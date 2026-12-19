@@ -105,13 +105,49 @@ from aitbc.messaging_client import (
     action_state_matches as _action_state_matches,
     action_state_probe as _action_state_probe,
     action_wait_route as _action_wait_route,
+    fetch_message as _fetch_message,
     poll_read as _poll_read,
     sealed_block as _sealed_block,
+    topic_lock_probe as _topic_lock_probe,
     topic_moderators_probe as _topic_moderators_probe,
     wait_hint as _wait_hint,
 )
 
 _CAPPED_WAIT_SECONDS = 30.0
+
+
+def _guard_locked_post(ctx: click.Context, rpc_url: str, topic: str, reply_to: str | None, *, confirm: bool) -> None:
+    """Warn on dry run / refuse on ``--confirm`` when the post would be
+    hidden as ``after_lock`` (#4898).
+
+    A message sealed while its topic or an ancestor thread is locked is
+    stored on-chain but hidden from reads — and the fee is still charged.
+    The topic check reads the moderation route's ``locked`` field; the
+    thread check reads the parent message's ``thread_locked`` field.
+    Unreachable routes and fields an older node omits produce no reason —
+    the send proceeds exactly as before rather than blocking on an
+    unverifiable read.
+    """
+    reason = None
+    if _topic_lock_probe(rpc_url, topic) is True:
+        reason = (
+            f"Topic '{topic}' is locked — the post would seal but be hidden "
+            "(after_lock) while the fee is still charged. A moderator must "
+            f"`messaging unlock --topic {topic}` before posting."
+        )
+    elif reply_to:
+        parent = _fetch_message(rpc_url, reply_to)
+        if isinstance(parent, dict) and parent.get("thread_locked") is True:
+            reason = (
+                f"Reply target {reply_to} sits in a locked thread — the reply "
+                "would seal but be hidden (after_lock) while the fee is still "
+                "charged. A moderator must unlock the thread before replying."
+            )
+    if reason is None:
+        return
+    if confirm:
+        abort(ctx, reason)
+    warning(f"{reason} --confirm would refuse this post.")
 
 
 def _presend_expectations(
@@ -429,6 +465,10 @@ def send(
         )
     except ValueError as e:
         abort(ctx, f"Invalid message envelope: {e}", from_exception=e)
+
+    # #4898: learn BEFORE signing that the post would be hidden — a locked
+    # topic/thread still seals the tx and charges the fee.
+    _guard_locked_post(ctx, resolved_rpc, canonical_topic, reply_to, confirm=confirm)
 
     if not confirm:
         click.echo("DRY RUN — nothing signed, nothing sent. Re-run with --confirm to sign and submit once:", err=True)

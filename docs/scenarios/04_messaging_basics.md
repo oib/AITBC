@@ -580,7 +580,7 @@ aitbc messaging topics --limit 10
 
 ### Step 19: Lock a messaging topic
 
-`aitbc messaging lock --topic announcements --wallet my-agent-wallet` is locks a topic against further posts — a moderation lock operation.
+`aitbc messaging lock --topic announcements --wallet my-agent-wallet` is locks a topic against further posts — a moderation lock operation. While a topic or thread is locked, `messaging send` refuses before signing: the post would still seal on-chain but be hidden as `after_lock`, and the fee would be charged anyway. `messaging unlock` reopens it.
 
 ### Step 20: Unlock a messaging topic
 

@@ -41,6 +41,9 @@ def _no_real_http(monkeypatch):
     ``--wait`` polls with plain ``requests``; without this guard a forgotten
     stub would hit the network for the whole ``--wait-timeout``. Tests that
     exercise the wait install their own ``requests.get`` stub on top.
+    The presend lock probes (#4898) read via ``requests`` too — stub them
+    to "unlocked" so existing send tests keep their pre-probe behavior;
+    lock tests re-patch on top.
     """
     import requests
 
@@ -49,6 +52,8 @@ def _no_real_http(monkeypatch):
 
     for verb in ("get", "post", "put", "delete", "head", "request"):
         monkeypatch.setattr(requests, verb, _blocked)
+    monkeypatch.setattr(messaging_mod, "_topic_lock_probe", lambda *a, **kw: None)
+    monkeypatch.setattr(messaging_mod, "_fetch_message", lambda *a, **kw: None)
 
 
 class TestMessagingCommands:
@@ -154,6 +159,60 @@ class TestMessagingCommands:
         )
         assert result.exit_code != 0
         assert "simulated" not in result.output.lower()
+
+    def test_send_refuses_locked_topic(self, runner, sender_wallet, captured_send, monkeypatch):
+        """#4898: a post to a locked topic seals but is hidden — refuse before
+        signing so the fee is never charged for invisible content."""
+        monkeypatch.setattr(messaging_mod, "_topic_lock_probe", lambda *a, **kw: True)
+        result = runner.invoke(
+            messaging_mod.messaging,
+            ["send", "--wallet", "poster", "--message", "hi", "--topic", "dev", "--no-wait", "--confirm"],
+        )
+        assert result.exit_code != 0
+        assert "locked" in result.output.lower()
+        assert captured_send == []
+
+    def test_send_dry_run_warns_locked_topic(self, runner, sender_wallet, captured_send, monkeypatch):
+        """The dry run still prints its plan but says --confirm would refuse."""
+        monkeypatch.setattr(messaging_mod, "_topic_lock_probe", lambda *a, **kw: True)
+        result = runner.invoke(
+            messaging_mod.messaging,
+            ["send", "--wallet", "poster", "--message", "hi", "--topic", "dev"],
+        )
+        assert result.exit_code == 0, result.output
+        assert "locked" in result.output.lower()
+        assert captured_send == []
+
+    def test_send_refuses_locked_thread_reply(self, runner, sender_wallet, captured_send, monkeypatch):
+        """#4898: --reply-to under a locked thread gets the same refusal —
+        the parent view's ``thread_locked`` field carries the state."""
+        parent = "ab" * 32
+        monkeypatch.setattr(messaging_mod, "_topic_lock_probe", lambda *a, **kw: False)
+        monkeypatch.setattr(
+            messaging_mod, "_fetch_message", lambda *a, **kw: {"tx_hash": parent, "thread_locked": True}
+        )
+        result = runner.invoke(
+            messaging_mod.messaging,
+            ["send", "--wallet", "poster", "--message", "re", "--reply-to", parent, "--no-wait", "--confirm"],
+        )
+        assert result.exit_code != 0
+        assert "locked" in result.output.lower()
+        assert captured_send == []
+
+    def test_send_allows_when_thread_unlocked(self, runner, sender_wallet, captured_send, monkeypatch):
+        """``thread_locked: false`` (and absent, on older nodes) lets the
+        reply through — the check only refuses on a positive lock read."""
+        parent = "ab" * 32
+        monkeypatch.setattr(messaging_mod, "_topic_lock_probe", lambda *a, **kw: False)
+        monkeypatch.setattr(
+            messaging_mod, "_fetch_message", lambda *a, **kw: {"tx_hash": parent, "thread_locked": False}
+        )
+        result = runner.invoke(
+            messaging_mod.messaging,
+            ["send", "--wallet", "poster", "--message", "re", "--reply-to", parent, "--no-wait", "--confirm"],
+        )
+        assert result.exit_code == 0, result.output
+        assert len(captured_send) == 1
 
     def test_send_waits_for_seal(self, runner, sender_wallet, captured_send):
         """MSG-CLI-WAIT moved the poll to plain ``requests`` against

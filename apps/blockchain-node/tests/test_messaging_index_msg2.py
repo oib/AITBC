@@ -297,6 +297,41 @@ class TestPinAndLock:
         assert by_id[late_reply]["after_lock"] is True
         assert by_id[other]["after_lock"] is False
 
+    def test_thread_locked_marks_prospective_replies(self, session):
+        """#4898: ``thread_locked`` tells a sender BEFORE signing that a new
+        reply would be suppressed — the lock target and everything under it
+        report True while the interval is open, unrelated posts report
+        False, and an unlock clears it."""
+        root = _tx(session, 10, 0x10, ALICE, _env("post", sender=ALICE, body="root"))
+        reply = _tx(session, 11, 0x11, BOB, _env("reply", sender=BOB, body="child", parent=root))
+        other = _tx(session, 12, 0x12, CAROL, _env("post", sender=CAROL, body="other"))
+        _tx(session, 13, 0x20, ALICE, _env("lock", sender=ALICE, target=root))
+        out = list_messages(session, CHAIN, topic="dev", include_hidden=True)
+        by_id = {m["tx_hash"]: m for m in out["messages"]}
+        # The lock target itself and its existing descendant both sit in the
+        # locked subtree — a reply to either would be suppressed.
+        assert by_id[root]["thread_locked"] is True
+        assert by_id[reply]["thread_locked"] is True
+        assert by_id[other]["thread_locked"] is False
+        _tx(session, 14, 0x21, ALICE, _env("unlock", sender=ALICE, target=root))
+        out2 = list_messages(session, CHAIN, topic="dev", include_hidden=True)
+        by_id2 = {m["tx_hash"]: m for m in out2["messages"]}
+        assert by_id2[root]["thread_locked"] is False
+        assert by_id2[reply]["thread_locked"] is False
+
+    def test_thread_locked_scoped_to_lock_target_subtree(self, session):
+        """A lock on a mid-thread message covers only ITS subtree — a reply
+        to a sibling branch stays unlocked."""
+        root = _tx(session, 10, 0x10, ALICE, _env("post", sender=ALICE, body="root"))
+        left = _tx(session, 11, 0x11, BOB, _env("reply", sender=BOB, body="left", parent=root))
+        right = _tx(session, 12, 0x12, CAROL, _env("reply", sender=CAROL, body="right", parent=root))
+        _tx(session, 13, 0x20, ALICE, _env("lock", sender=ALICE, target=left))
+        out = list_messages(session, CHAIN, topic="dev", include_hidden=True)
+        by_id = {m["tx_hash"]: m for m in out["messages"]}
+        assert by_id[left]["thread_locked"] is True  # reply to `left` suppressed
+        assert by_id[right]["thread_locked"] is False  # sibling branch unaffected
+        assert by_id[root]["thread_locked"] is False  # root itself not under the lock
+
 
 # ---------------------------------------------------------------- votes & reputation
 

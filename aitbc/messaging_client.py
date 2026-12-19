@@ -125,6 +125,21 @@ def topic_moderators_probe(rpc_url: str, topic: str) -> set[str] | None:
     return {str(m).lower() for m in data.get("moderators") or []}
 
 
+def topic_lock_probe(rpc_url: str, topic: str) -> bool | None:
+    """Topic lock state from the moderation route: ``True``/``False``, or
+    ``None`` when the read failed or an older node omits the field (#4898).
+
+    A post sealed while the topic is locked is stored but suppressed as
+    ``after_lock`` — the fee is still charged — so ``messaging send``
+    refuses before signing when this answers ``True``.
+    """
+    data = poll_read(f"{rpc_url.rstrip('/')}{MSG_RPC_PREFIX}/topics/{topic}/moderation")
+    if not isinstance(data, dict):
+        return None
+    locked = data.get("locked")
+    return locked if isinstance(locked, bool) else None
+
+
 def sealed_block(data: Any, want: str, is_action: bool) -> Any:
     """Return the sealed block height from a read-route body, or ``None``.
 
