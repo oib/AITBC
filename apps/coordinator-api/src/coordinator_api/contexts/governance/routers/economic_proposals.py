@@ -132,6 +132,15 @@ async def vote_on_proposal(
     voter_id = user["sub"]
     profile = await run_in_threadpool(GovernanceService(session).get_or_create_profile, voter_id, 0.0)
     voting_power = effective_voting_power(profile)
+    # Same contract as grants vote (#2356): a zero-power vote must not return
+    # 200, record the voter and add 0.0 to the tally — that burns the
+    # voter's one vote on a no-op. Reject it so the caller stakes/delegates
+    # first; the voter stays unrecorded and can vote once they have power.
+    if voting_power <= 0:
+        raise HTTPException(
+            status_code=http_status.HTTP_400_BAD_REQUEST,
+            detail="voter has no voting power — stake AITBC or receive delegation via a governance profile first",
+        )
     try:
         return await run_in_threadpool(service.vote, proposal_id, payload.vote, voting_power, voter_id=voter_id)
     except ProposalNotFoundError as e:

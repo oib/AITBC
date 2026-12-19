@@ -136,17 +136,55 @@ class TestVote:
         resp = client.post(f"{BASE}/{p.id}/votes", json={"vote": "maybe"}, headers=_client())
         assert resp.status_code == 400
 
-    def test_vote_accumulates_power(self, client: TestClient, db_session: Session) -> None:
+    def test_vote_zero_power_rejected(self, client: TestClient, db_session: Session) -> None:
+        """#4902: a zero-power vote must not return 200, record the voter and
+        add 0.0 to the tally — same contract as grants vote (#2356)."""
+        from coordinator_api.contexts.governance.domain.economic_proposal import EconomicProposalVote
+        from sqlmodel import select as sm_select
+
         p = _seed_proposal(db_session)
-        # default profile voting_power is 0 -> vote accepted but adds nothing
         resp = client.post(f"{BASE}/{p.id}/votes", json={"vote": "for"}, headers=_client())
-        assert resp.status_code == 200
+        assert resp.status_code == 400
+        assert "no voting power" in resp.json()["detail"]
+        # the voter was NOT burned — no vote row, tally untouched
+        rows = (
+            db_session.execute(
+                sm_select(EconomicProposalVote).where(EconomicProposalVote.proposal_id == p.id)  # type: ignore[arg-type]
+            )
+            .scalars()
+            .all()
+        )
+        assert rows == []
         db_session.expire_all()
         row = db_session.get(EconomicParameterProposal, p.id)
         assert row is not None and row.votes_for == 0.0
 
-    def test_vote_missing_proposal_404(self, client: TestClient) -> None:
-        """Unknown proposal id is a missing resource — 404, not 400 (#2449)."""
+    def test_zero_power_voter_can_vote_once_empowered(self, client: TestClient, db_session: Session) -> None:
+        """#4902 done_when: the rejected zero-power vote must not consume the
+        voter's one vote — after gaining power the same voter succeeds."""
+        from coordinator_api.contexts.governance.services.governance_service import GovernanceService
+
+        p = _seed_proposal(db_session)
+        assert client.post(f"{BASE}/{p.id}/votes", json={"vote": "for"}, headers=_client()).status_code == 400
+        # the rejected vote already created client-1's profile at power 0 —
+        # simulate the stake landing by raising it on the existing row
+        profile = GovernanceService(db_session).get_or_create_profile("client-1", 0.0)
+        profile.voting_power = 2.5
+        db_session.add(profile)
+        db_session.commit()
+        resp = client.post(f"{BASE}/{p.id}/votes", json={"vote": "for"}, headers=_client())
+        assert resp.status_code == 200
+        db_session.expire_all()
+        row = db_session.get(EconomicParameterProposal, p.id)
+        assert row is not None and row.votes_for == 2.5
+
+    def test_vote_missing_proposal_404(self, client: TestClient, db_session: Session) -> None:
+        """Unknown proposal id is a missing resource — 404, not 400 (#2449).
+        The voter needs power first: #4902 rejects zero-power votes before
+        the service's not-found check, same ordering as grants vote."""
+        from coordinator_api.contexts.governance.services.governance_service import GovernanceService
+
+        GovernanceService(db_session).get_or_create_profile("client-1", 1.0)
         resp = client.post(f"{BASE}/nope/votes", json={"vote": "for"}, headers=_client())
         assert resp.status_code == 404
         assert "not found" in resp.json()["detail"]

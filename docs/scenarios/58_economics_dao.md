@@ -114,3 +114,8 @@ printing a fabricated table.
 
 - `401 Unauthorized` on `propose`/`vote`/`status` — run `aitbc auth login` or
   pass a coordinator API key.
+- `400 voter has no voting power` on `vote` — the caller's governance
+  profile carries no stake or delegation yet; `--voting-power` is ignored
+  by design (weight always comes from the profile). Stake AITBC or receive
+  a delegation, then vote again — the rejected vote does not consume the
+  caller's one vote.
