@@ -186,7 +186,7 @@ Live validation of the product path (paid job + `ESCROW_RELEASE` + shop offer) i
 | 63 | [CLI Configuration](./63_cli_configuration.md) | Config keys, export/import, environments, profiles, secrets | `aitbc config` |
 | 64 | [Operations Admin](./64_operations_admin.md) | Legacy umbrella group: agent registry, governance (deprecated surface; `operations ai` removed — use `aitbc ai`) | `aitbc operations` |
 | 65 | [Simulated Workloads](./65_simulate_workloads.md) | Local simulators: wallets, price, network, AI jobs; server-side gap documented | `aitbc simulate` |
-| 66 | [Coordinator Workflows](./66_coordinator_workflows.md) | List, dry-run, execute, monitor, and stop coordinator workflows | `aitbc workflow` |
+| 66 | [Coordinator Workflows](./66_coordinator_workflows.md) | Register, list, dry-run, and attempt coordinator workflows; the real-run execution gate (HTTP 501) and conditional status/stop documented | `aitbc workflow` |
 | 67 | [DAO Grants](./67_dao_grants.md) | Grant proposals, voting, milestone disbursement | `aitbc grant` |
 | 68 | [RPC Performance](./68_rpc_performance.md) | Real RPC latency benchmark; tuner leaves documented as a CLI gap | `aitbc performance` |
 | 69 | [Cluster Ops](./69_cluster_ops.md) | Cluster status/sync/balance (stub output documented) | `aitbc cluster` |
