@@ -64,4 +64,4 @@ UNIT
 
 systemctl enable aitbc-local-node.service
 
-echo "provisioned: python $(python3 -V 2>&1) repo=${AITBC_REF @Q} (${AITBC_REPO_URL})"
+echo "provisioned: python $(python3 -V 2>&1) repo=${AITBC_REF@Q} (${AITBC_REPO_URL})"
