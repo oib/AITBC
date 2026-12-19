@@ -490,6 +490,9 @@ work/
 Dockerfile
 docker-compose.yml
 .dockerignore
+# The local-testnet example is the sanctioned exception: it ships a
+# Dockerfile + compose.yaml so a fresh clone can run a validator mesh.
+!examples/local-testnet/Dockerfile
 
 # Contract toolchain
 contracts/node_modules

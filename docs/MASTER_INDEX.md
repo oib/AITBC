@@ -58,7 +58,7 @@ docs/
 ## Directory stats
 
 - **Top-level directories**: 36
-- **Markdown files under docs/**: 1507
+- **Markdown files under docs/**: 1508
 
 | Directory | Files | Description |
 |---|---|---|
@@ -88,7 +88,7 @@ docs/
 | [market](market/) | 17 | Market, exchange, and trading docs |
 | [meta](meta/) | 4 | Documentation standards, template, and compliance |
 | [mining](mining/) | 7 | Mining operations and GPU provider docs |
-| [ops](ops/) | 25 | Operational runbooks and key handling |
+| [ops](ops/) | 26 | Operational runbooks and key handling |
 | [policy](policy/) | 1 | Operator-approved policies (content, terms) |
 | [reference](reference/) | 16 | Quick lookup: ports, glossary, FAQ |
 | [releases](releases/) | 290 | Release notes, changelogs, and status |
@@ -1176,6 +1176,7 @@ Inbound markdown links per document (top referrers).
 | [ops/explorer-api-nginx-limits.md](ops/explorer-api-nginx-limits.md) | [README.md](README.md) |
 | [ops/faucet-runbook.md](ops/faucet-runbook.md) | [README.md](README.md) |
 | [ops/follower-api-key.md](ops/follower-api-key.md) | [README.md](README.md) |
+| [ops/local-testnet-ops-patterns.md](ops/local-testnet-ops-patterns.md) | — |
 | [ops/manual-refund-runbook.md](ops/manual-refund-runbook.md) | [README.md](README.md) |
 | [ops/mcp-agent-economics-tools.md](ops/mcp-agent-economics-tools.md) | [README.md](README.md), [decisions/README.md](decisions/README.md) |
 | [ops/messaging-explorer-nginx.md](ops/messaging-explorer-nginx.md) | [ops/messaging-nginx-limits.md](ops/messaging-nginx-limits.md) |
