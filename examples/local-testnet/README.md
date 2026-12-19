@@ -134,4 +134,12 @@ immutability.
 - **Blocks not sealing**: `check.sh` prints per-node heights; if heights
   stall at 0, check `$COMPOSE logs` for attestation or gossip errors —
   the validators must resolve each other by service name on the compose
-  network, which they do automatically.
+  network, which they do automatically. `Not a validator` handshake
+  rejections mean the nodes loaded different validator sets — only
+  `./down.sh` + `./up.sh` reseeds.
+- **Stale code after `AITBC_REF` moves**: the image clones inside the
+  build, and the clone layer caches on the fetch *command*, not on remote
+  state — rebuilding after upstream advances can silently reuse the old
+  checkout. Pin `AITBC_REF` to a commit sha for reproducibility, or force
+  a fresh build (`podman builder prune` / `docker builder prune`, or
+  `$COMPOSE build --no-cache` where supported) before `up`.

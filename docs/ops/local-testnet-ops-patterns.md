@@ -40,6 +40,14 @@ consequences:
 - Every boot-time write must be if-absent, never overwrite: installing
   genesis, migrating state, rotating keys. A restart that rewrites
   immutable artifacts corrupts the node it was meant to heal.
+- One-shot producers must be idempotent even when the runner only promises
+  to run them once: podman-compose has been observed starting a
+  `service_completed_successfully` dependency again after dependents are
+  already up. `seed.py` treats a populated config volume as done and
+  refuses a mismatched `CHAIN_ID` rather than regenerating keys under live
+  validators — any re-run that rewrites shared secrets splits the mesh
+  onto different validator sets ("Not a validator" on every gossip
+  handshake, consensus never reaches quorum).
 
 Distinguish `/health` (process is up) from `/ready` (the node can serve).
 Gate orchestration on the stricter one.

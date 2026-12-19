@@ -214,7 +214,34 @@ def render_node_env(node_dir: Path, name: str, mode: str, peer_rpc: str, ctx: di
     )
 
 
+def _existing_chain_id() -> str | None:
+    env_file = ENVDIR / "env" / NODE_NAMES[0] / "blockchain.env"
+    if not env_file.is_file():
+        return None
+    for line in env_file.read_text().splitlines():
+        if line.startswith("CHAIN_ID="):
+            return line.split("=", 1)[1].strip().strip("'\"")
+    return None
+
+
 def main() -> None:
+    # Idempotent: compose runners disagree on whether a
+    # service_completed_successfully dependency may start the one-shot more
+    # than once, and `up` re-runs must not regenerate keys — a second pass
+    # would overwrite env files and genesis under live validators and split
+    # the mesh onto different validator sets. A populated config volume is
+    # the seed; `down.sh -v` is the only reset.
+    if (ENVDIR / "genesis.json").is_file() and all((ENVDIR / "env" / name).is_dir() for name in NODE_NAMES):
+        existing = _existing_chain_id()
+        if existing and existing != CHAIN_ID:
+            print(
+                f"refused: config volume already seeded for chain_id={existing}, not {CHAIN_ID} — run ./down.sh first",
+                file=sys.stderr,
+            )
+            sys.exit(1)
+        print(f"already seeded chain_id={existing or CHAIN_ID} — leaving keys/genesis in place")
+        return
+
     ENVDIR.mkdir(parents=True, exist_ok=True)
 
     keys = {name: new_keypair() for name in ("treasury", "authority", "user")}
