@@ -33,7 +33,7 @@ This scenario demonstrates two real CLI surfaces:
 - `aitbc governance` — talks to the **governance service** on port 8105 (`propose`, `vote`, `close`, `execute`, `list`, `get`, `status`). This is the canonical group.
 - `aitbc operations governance` — talks to **blockchain RPC** `/rpc/governance/*` for a wallet-signed path. The `aitbc operations` group is **deprecated and hidden** from `aitbc --help`; it is kept here only for `delegate`, which has no `aitbc governance` equivalent (`voting-power`, `stake`, and `unstake` are canonical under `aitbc governance` since #4759, and on-chain staking has `aitbc stake`).
 
-Live two-node validation so far has proven `aitbc governance status`. Propose/vote/execute against the service are live: with `--wallet <name>` the CLI signs the `GOVERNANCE_*` transaction with your own key and the service verifies and relays it to the chain (client-signed submission, GAP-50). Without `--wallet` the service falls back to its configured proposer key, which only works for that one address. Execution of a passed parameter-change proposal into a running service is still the open P1.7 piece (see [DESIGN_CYCLE.md](../DESIGN_CYCLE.md)). Two CLI gaps surfaced by the bc-2 live sweep (28 Oct) are flagged inline at Steps 1 and 3.
+Live two-node validation so far has proven `aitbc governance status`. Propose/vote/execute against the service are live: `--wallet <name>` makes the CLI sign the `GOVERNANCE_*` transaction with your own key and the service verifies and relays it to the chain (client-signed submission, GAP-50). Every governance write is caller-signed (#1091): without `--wallet` the service answers `403 caller signature required` — there is no service-side proposer-key fallback anymore. Execution of a passed parameter-change proposal into a running service is still the open P1.7 piece (see [DESIGN_CYCLE.md](../DESIGN_CYCLE.md)). Two CLI gaps surfaced by the bc-2 live sweep (28 Oct) are flagged inline at Steps 1 and 3.
 
 > **Write auth and placement (#2411):** mutating `/v1/governance/*` routes require the service API key (`X-Api-Key`). The CLI resolves it in order: `--api-key` flag → `GOVERNANCE_API_KEY` env → `/etc/aitbc/aitbc-governance.env` on the local node (the same file the service unit reads) → configured generic `api_key`. A `401` names the expected credential (`Missing`/`Invalid GOVERNANCE_API_KEY`); `aitbc config check-keys` reports `GOVERNANCE_API_KEY` as a required key, sourced from the same env file. On-chain submission (`GOVERNANCE_ENABLE_ONCHAIN_SUBMISSION=true`) is enabled **only on the hub** — a customer node's local `:8105` records service-side state but seals no `GOVERNANCE_*` transactions, so `tx_hash`/`block_height` fields stay empty there; run write legs that must seal on the hub.
 
@@ -92,7 +92,7 @@ aitbc governance list
 
 ### Step 1: Create a Governance Proposal
 
-Create a new proposal via the governance service. `aitbc governance propose` takes a title, description, and a proposer profile ID; the service assigns the proposal ID. The category defaults to `general`. The voting window is governed by the service's `voting_period_blocks` (read live from `/v1/governance/status`): the client-signed `GOVERNANCE_PROPOSE` payload seals `voting_ends_block = start_height + voting_period_blocks`, matching what the service stores and enforces (#770). `--voting-days` is only a wall-clock override for the service's `voting_ends` timestamp — it does not change the sealed block window. Proposals sealed before this fix carry `voting_ends_block = start + voting_days × 43200` (a 2 s-block assumption); the chain treats the sealed value as informational and the service's stored value governs execution, so they remain valid as-is.
+Create a new proposal via the governance service. `aitbc governance propose` takes a title, description, and a proposer profile ID; the service assigns the proposal ID. Propose is caller-signed — `--wallet` is required (a bare invocation is refused `403 caller signature required`), and `--proposer-id`/`--proposer-address` must be the **signing wallet's address**, not a wallet name: the service binds both identity fields to the signing address and answers `403 ... does not match the signing address` on a mismatch (#4891). With `--wallet` the CLI fills them from the signer, so pass the wallet's address for `--proposer-id` and either omit `--proposer-address` or set it to the same address. The category defaults to `general`. The voting window is governed by the service's `voting_period_blocks` (read live from `/v1/governance/status`): the client-signed `GOVERNANCE_PROPOSE` payload seals `voting_ends_block = start_height + voting_period_blocks`, matching what the service stores and enforces (#770). `--voting-days` is only a wall-clock override for the service's `voting_ends` timestamp — it does not change the sealed block window. Proposals sealed before this fix carry `voting_ends_block = start + voting_days × 43200` (a 2 s-block assumption); the chain treats the sealed value as informational and the service's stored value governs execution, so they remain valid as-is.
 
 ```bash
 aitbc governance propose \
@@ -100,12 +100,13 @@ aitbc governance propose \
     --description "Proposal to raise the block gas limit from 15M to 30M to support higher throughput" \
     --type "parameter_change" \
     --category "parameter_change" \
-    --proposer-id mywallet \
+    --proposer-id 0xabc123... \
     --proposer-address 0xabc123... \
+    --wallet mywallet \
     --voting-days 7
 ```
 
-To put the proposal on-chain, add `--wallet mywallet` (and `--password` if the wallet is encrypted). The CLI signs the `GOVERNANCE_PROPOSE` tx with that wallet and the service relays it — the returned record then carries a `tx_hash`, `block_height`, and `voting_ends_block`. `--proposer-address` is optional in that mode; it must match the wallet's address if given.
+`--wallet mywallet` (add `--password` if the wallet is encrypted) makes the CLI sign the `GOVERNANCE_PROPOSE` tx with that wallet and the service relays it — the returned record then carries a `tx_hash`, `block_height`, and `voting_ends_block`. `--proposer-address` is optional in that mode; it must match the wallet's address if given.
 
 > **`execution_payload` mechanics (v13+):** a `GOVERNANCE_PROPOSE` must
 > carry an `execution_payload` object or the node refuses it at mempool
@@ -374,7 +375,9 @@ async def main():
             "--title", "Reduce Transaction Fee to 0.001 AIT",
             "--description", "Lower fees to encourage microtransactions",
             "--type", "parameter_change",
-            "--proposer-id", "mywallet",
+            # --proposer-id must be the --wallet signing address, not a name (#4891)
+            "--proposer-id", "0xabc123...",
+            "--wallet", "mywallet",
             "--voting-days", "5",
             "--format", "json",
         ],
@@ -453,7 +456,7 @@ if wait_for_proposal_pass("prop-002"):
 
 ### Step 9: Show a proposal
 
-Prints one proposal's sealed on-chain record — a read-only chain RPC lookup, so no `--wallet` is needed. A service-recorded-but-unsealed proposal (every CLI `propose` without a sealing signer — see the Step 1 limitation) answers a definitive `HTTP 404 — No sealed GOVERNANCE_PROPOSE`; use `aitbc governance get` for the service-side record instead.
+Prints one proposal's sealed on-chain record — a read-only chain RPC lookup, so no `--wallet` is needed. A service-recorded-but-unsealed proposal (its signed `GOVERNANCE_PROPOSE` never sealed — e.g. a relay failure) answers a definitive `HTTP 404 — No sealed GOVERNANCE_PROPOSE`; use `aitbc governance get` for the service-side record instead.
 
 ```bash
 aitbc governance proposal show --proposal-id 1
