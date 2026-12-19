@@ -4,6 +4,8 @@ This module provides functions for auto-detecting and validating chain IDs
 from blockchain nodes, supporting multichain operations.
 """
 
+import re
+
 from aitbc.exceptions import AITBCError
 
 from .http_client import AITBCHTTPClient, NetworkError, get_logger
@@ -40,6 +42,25 @@ def validate_chain_id(chain_id: str) -> bool:
     # Basic format validation - chain IDs should be non-empty strings
     # Actual chain validity is determined by the blockchain node
     return bool(chain_id and isinstance(chain_id, str) and len(chain_id) > 0)
+
+
+# Strict chain-id shape for filesystem use — the same pattern
+# aitbc_chain's own chain-id checks use (multi_chain_manager /
+# rpc/subscription _CHAIN_ID_RE) plus the ".." exclusion. Anything else
+# (separators, leading dot, dot-dot, overlong, empty) must never reach a
+# Path() join: chain ids become directory names under the data dir.
+_CHAIN_ID_PATH_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
+
+
+def chain_id_path_component(chain_id: str) -> str:
+    """Return ``chain_id`` when it is safe to use as a single path component.
+
+    Raises :class:`ValueError` for anything that could escape or reshape
+    the data-dir path (``..``, ``/``, leading ``.``, overlong, non-str).
+    """
+    if not isinstance(chain_id, str) or not _CHAIN_ID_PATH_RE.fullmatch(chain_id) or ".." in chain_id:
+        raise ValueError(f"invalid chain id for filesystem use: {chain_id!r}")
+    return chain_id
 
 
 def _probe_endpoint(http_client: AITBCHTTPClient, endpoint: str, errors: list[str]) -> str | None:

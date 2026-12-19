@@ -138,18 +138,18 @@ aitbc genesis info --rpc-url http://localhost:8202
 
 ### Step 3: Sync Genesis from a Hub Node
 
-For follower nodes joining an existing network, use `sync-from-hub` to fetch the genesis block from a hub's RPC endpoint. This is the join step: it runs on a provisioned node — no scratch marker is needed — and writes `<data-dir>/<chain-id>/genesis.json`. It refuses when `chain.db` already exists under the target chain dir, because an initialized chain is past the join window; re-genesis under existing state is operator reset tooling, not this command.
+For follower nodes joining an existing network, use `sync-from-hub` to fetch the genesis document from the **hub's** base URL — the host that serves `/agent/genesis.json` publicly (see the open-island joining guide). Do not point `--rpc-url` at `localhost`: on a fresh follower that is the node being provisioned, not the hub. This is the join step: it runs on a provisioned node — no scratch marker is needed — and writes `<data-dir>/<chain-id>/genesis.json`. It refuses when `chain.db` already exists under the target chain dir, because an initialized chain is past the join window; re-genesis under existing state is operator reset tooling, not this command.
 
 ```bash
 aitbc genesis sync-from-hub \
   --chain-id bc-2 \
-  --rpc-url http://localhost:8202
+  --rpc-url http://hub.example.net
 ```
 
 **Expected output:**
 
 ```
-Fetching genesis document from hub: http://localhost:8202
+Fetching genesis document from hub: http://hub.example.net
 Chain ID: bc-2
 ✓ Genesis synced successfully: /var/lib/aitbc/data/bc-2/genesis.json
 chain_id      bc-2
@@ -161,7 +161,7 @@ file_path     /var/lib/aitbc/data/bc-2/genesis.json
 Use `--force` to overwrite an existing `genesis.json` (the previous file is backed up first). `--force` does not bypass the initialized-chain refusal.
 
 ```bash
-aitbc genesis sync-from-hub --chain-id bc-2 --force
+aitbc genesis sync-from-hub --chain-id bc-2 --rpc-url http://hub.example.net --force
 ```
 
 > **Not a playbook step**: `aitbc genesis reset` wipes the local chain database and regenerates genesis state. It is destructive operator tooling — it stops services, requires `AITBC_RESET_SCRATCH` confinement and a non-live chain id, and refuses on a provisioned node's own chain by design.

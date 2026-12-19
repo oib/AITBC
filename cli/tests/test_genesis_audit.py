@@ -4,8 +4,10 @@ Covers #2542 (sync-from-hub placeholder/force clobber), #2543 (verify never
 cross-checks file vs DB), #2526 (re.sub replacement-template corruption),
 #2528 (_chown_aitbc misses LookupError), #2529 (wallet created_at '+00:00Z'
 and group-readable key), #2571 (reset script stderr lost via check=True),
-#2572 (wallet DBs cleared before the wallet precondition, no backup), and
-#2593 (key-bearing env file created with umask then chmod'ed, non-atomic).
+#2572 (wallet DBs cleared before the wallet precondition, no backup),
+#2593 (key-bearing env file created with umask then chmod'ed, non-atomic),
+and the #4894 validator rework (chain-id path-component escape on
+sync-from-hub/verify/info).
 """
 
 from __future__ import annotations
@@ -341,6 +343,59 @@ def test_sync_from_hub_refuses_initialized_chain(tmp_path, monkeypatch):
     assert result.exit_code == 1
     assert "already initialized" in result.output
     assert not (chain_dir / "genesis.json").exists()
+
+
+@pytest.mark.parametrize("bad_id", ["../escaped", "..", "a/b", ".hidden", "x" * 200])
+def test_sync_from_hub_rejects_unsafe_chain_id(scratch, monkeypatch, bad_id):
+    """#4894 rework: --chain-id is a path component under --data-dir; values
+    that could escape it (the validator's '../escaped' repro) must be
+    refused before any directory or file is touched."""
+    from aitbc_cli.commands import genesis as genesis_cmd
+
+    data_dir = scratch / "data"
+    doc = {"chain_id": "bc-2", "genesis_hash": "0x1", "allocations": [{"address": "0x1"}]}
+    monkeypatch.setattr(genesis_cmd.httpx, "Client", _fake_httpx_client(doc))
+    result = CliRunner().invoke(
+        genesis_cmd.sync_from_hub,
+        ["--chain-id", bad_id, "--data-dir", str(data_dir), "--rpc-url", "http://hub.example"],
+        obj={},
+    )
+    assert result.exit_code == 1
+    assert "invalid chain id" in result.output
+    # refused before mkdir: neither the escaped dir nor any genesis.json
+    # may exist anywhere under scratch
+    assert not (scratch / "escaped").exists()
+    assert not data_dir.exists() or not any(data_dir.rglob("genesis.json"))
+
+
+def test_verify_rejects_unsafe_chain_id(scratch):
+    """Same path-component rule on the verify read path."""
+    from aitbc_cli.commands import genesis as genesis_cmd
+
+    data_dir = scratch / "data"
+    result = CliRunner().invoke(
+        genesis_cmd.verify,
+        ["--chain-id", "../escaped", "--data-dir", str(data_dir)],
+        obj={},
+    )
+    assert result.exit_code == 1
+    assert "invalid chain id" in result.output
+    assert not (scratch / "escaped").exists()
+
+
+def test_info_rejects_unsafe_chain_id(scratch):
+    """Same path-component rule on the info read path."""
+    from aitbc_cli.commands import genesis as genesis_cmd
+
+    data_dir = scratch / "data"
+    result = CliRunner().invoke(
+        genesis_cmd.info,
+        ["--chain-id", "../escaped", "--data-dir", str(data_dir)],
+        obj={},
+    )
+    assert result.exit_code == 1
+    assert "invalid chain id" in result.output
+    assert not (scratch / "escaped").exists()
 
 
 # ------------------------------------------------------------------ #2543

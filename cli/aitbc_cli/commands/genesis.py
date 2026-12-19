@@ -15,6 +15,7 @@ import click
 import httpx
 
 from ..utils import error, genesis_reset, output, success, warning
+from ..utils.chain_id import chain_id_path_component
 from ..utils.error_handling import abort
 from ..utils.wallet_secret import resolve_new_wallet_password, wallet_password_options
 
@@ -164,6 +165,14 @@ def verify(ctx, chain_id: str, data_dir: str):
 
         config = get_config()
         chain_id = getattr(config, "chain_id", os.getenv("CHAIN_ID", ""))
+
+    # chain_id becomes a path component under data_dir — reject anything
+    # that could escape it (#4894 validator rework).
+    try:
+        chain_id = chain_id_path_component(chain_id)
+    except ValueError as e:
+        error(str(e))
+        ctx.exit(1)
 
     genesis_data = _verify_genesis_config(ctx, chain_id, data_dir)
     db_verified, db_genesis_hash = _verify_genesis_db(ctx, chain_id, data_dir)
@@ -396,6 +405,14 @@ def info(ctx, chain_id: str, data_dir: str | None, rpc_url: str | None):
     if not data_dir:
         data_dir = "/var/lib/aitbc/data"
 
+    # chain_id becomes a path component under data_dir — reject anything
+    # that could escape it (#4894 validator rework).
+    try:
+        chain_id = chain_id_path_component(chain_id)
+    except ValueError as e:
+        error(str(e))
+        ctx.exit(1)
+
     import json
 
     genesis_path = Path(data_dir) / chain_id / "genesis.json"
@@ -542,6 +559,14 @@ def sync_from_hub(ctx, chain_id: str, rpc_url: str | None, data_dir: str | None,
 
         config = get_config()
         chain_id = getattr(config, "chain_id", os.getenv("CHAIN_ID", ""))
+
+    # chain_id becomes a path component under data_dir — an unvalidated
+    # value like "../escaped" writes outside it (#4894 validator rework).
+    try:
+        chain_id = chain_id_path_component(chain_id)
+    except ValueError as e:
+        error(str(e))
+        ctx.exit(1)
 
     # Auto-detect rpc_url from config if not provided
     if not rpc_url:
