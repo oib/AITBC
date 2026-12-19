@@ -22,6 +22,7 @@ import click
 import httpx
 
 from aitbc.exceptions import AITBCError
+from aitbc.utils.units import format_ait, units_to_ait
 from ..utils import DECIMAL, output, resolve_output_format
 from ..utils.error_handling import CLIError, abort
 from ..utils.http_client import AITBCHTTPClient
@@ -46,6 +47,24 @@ _OPS_ERRORS = (
     AITBCError,
     httpx.HTTPError,
 )
+
+
+# Amount-bearing keys the agent-staking RPCs return in base units
+# (36,000,000 = 1 AIT): stake/create ``amount``, top-up ``amount`` (the
+# delta) + ``added_amount`` + ``new_total``, and complete's released
+# ``amount``. Display-only rewrite (#4876) — the signed wire body, node
+# accounting and RPC contract are unchanged.
+_STAKE_AMOUNT_FIELDS = ("amount", "added_amount", "new_total")
+
+
+def _stake_amounts_ait(result: dict[str, Any], fmt: str) -> dict[str, Any]:
+    """Render stake amounts in AIT for CLI output (text: ``5 AIT``; json: ``"5"``)."""
+    shown = dict(result)
+    for key in _STAKE_AMOUNT_FIELDS:
+        value = shown.get(key)
+        if isinstance(value, int) and not isinstance(value, bool):
+            shown[key] = str(units_to_ait(value)) if fmt == "json" else format_ait(value)
+    return shown
 
 
 @click.group(
@@ -91,7 +110,15 @@ def stake(ctx, stake_id, agent_wallet, user_address, amount: Decimal, lock_perio
         "lock_period": lock_period,
         "metadata": metadata,
     }
-    post_signed(ctx, "/rpc/agent-staking/stake", fields, default_user_field="user_address", title="Agent Stake", **kw)
+    post_signed(
+        ctx,
+        "/rpc/agent-staking/stake",
+        fields,
+        default_user_field="user_address",
+        title="Agent Stake",
+        result_transform=_stake_amounts_ait,
+        **kw,
+    )
 
 
 @agent_staking.command(
@@ -113,6 +140,7 @@ def add(ctx, stake_id, amount: Decimal, user_address, **kw):
         fields,
         default_user_field="user_address",
         title="Stake Top-Up",
+        result_transform=_stake_amounts_ait,
         **kw,
     )
 
@@ -135,6 +163,7 @@ def unbond(ctx, stake_id, user_address, **kw):
         fields,
         default_user_field="user_address",
         title="Unbond",
+        result_transform=_stake_amounts_ait,
         **kw,
     )
 
@@ -157,6 +186,7 @@ def complete(ctx, stake_id, user_address, **kw):
         fields,
         default_user_field="user_address",
         title="Stake Release",
+        result_transform=_stake_amounts_ait,
         **kw,
     )
 

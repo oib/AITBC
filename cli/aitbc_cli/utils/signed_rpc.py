@@ -15,6 +15,7 @@ import json
 import os
 import re
 import uuid
+from collections.abc import Callable
 from decimal import Decimal
 from typing import Any
 
@@ -178,6 +179,7 @@ def post_signed(
     as_json: bool = False,
     title: str | None = None,
     default_user_field: str | None = None,
+    result_transform: Callable[[dict[str, Any], str], dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     """Sign ``fields`` with the operator wallet and POST to ``path``.
 
@@ -186,6 +188,12 @@ def post_signed(
     When ``default_user_field`` names a field that is still ``None``, it is
     filled with the signing wallet's address — the staker/creator defaults
     to the operator, while an explicit ``--user-address`` still wins.
+
+    ``result_transform`` is a display seam (#4876): it receives the node's
+    result dict and the resolved output format (``"json"`` or the text
+    format) and returns the payload to render/return — e.g. base-unit
+    amounts rewritten as AIT. The signed body and node contract are
+    untouched.
     """
     rpc = resolve_rpc_url(ctx, rpc_url)
     address, private_key = load_operator_wallet(ctx, wallet_name, wallet_path, password, password_file, password_stdin)
@@ -199,8 +207,10 @@ def post_signed(
         result = AITBCHTTPClient(base_url=rpc, timeout=30).post(path, json=body)
     except (AITBCError, ValueError, TypeError, KeyError, AttributeError) as e:
         _abort_request_error(ctx, path, e)
-    output(result, "json" if as_json else resolve_output_format(ctx), title=title)
-    return result
+    fmt = "json" if as_json else resolve_output_format(ctx)
+    shown = result_transform(result, fmt) if result_transform is not None else result
+    output(shown, fmt, title=title)
+    return shown
 
 
 def post_signed_resolved(
@@ -218,6 +228,7 @@ def post_signed_resolved(
     as_json: bool = False,
     title: str | None = None,
     default_user_field: str | None = None,
+    result_transform: Callable[[dict[str, Any], str], dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     """Two-phase signed POST for resolved-value protocol transfers (#2472).
 
@@ -228,6 +239,10 @@ def post_signed_resolved(
     post, so nothing executes twice). Phase 2 re-signs the same fields plus
     the resolved ``to``/``amount`` so ``payload.auth`` binds both legs and
     the transfer becomes gossip-admissible.
+
+    ``result_transform`` is the same display seam as ``post_signed`` — it
+    receives the outcome dict and the resolved output format and returns
+    the payload to render/return.
     """
     rpc = resolve_rpc_url(ctx, rpc_url)
     address, private_key = load_operator_wallet(ctx, wallet_name, wallet_path, password, password_file, password_stdin)
@@ -247,11 +262,13 @@ def post_signed_resolved(
         _abort_request_error(ctx, path, e)
 
     resolved = probe_result.get("resolved") if isinstance(probe_result, dict) else None
+    fmt = "json" if as_json else resolve_output_format(ctx)
     if not isinstance(resolved, dict) or "to" not in resolved or "amount" not in resolved:
         # Legacy node (executed) or nothing left to resolve — the probe
         # response is the outcome.
-        output(probe_result, "json" if as_json else resolve_output_format(ctx), title=title)
-        return probe_result
+        shown = result_transform(probe_result, fmt) if result_transform is not None else probe_result
+        output(shown, fmt, title=title)
+        return shown
 
     body = {k: v for k, v in fields.items() if v is not None}
     body["chain_id"] = cid
@@ -263,8 +280,9 @@ def post_signed_resolved(
         result = client.post(path, json=body)
     except (AITBCError, ValueError, TypeError, KeyError, AttributeError) as e:
         _abort_request_error(ctx, path, e)
-    output(result, "json" if as_json else resolve_output_format(ctx), title=title)
-    return result
+    shown = result_transform(result, fmt) if result_transform is not None else result
+    output(shown, fmt, title=title)
+    return shown
 
 
 def get_json(
