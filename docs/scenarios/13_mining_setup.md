@@ -246,20 +246,62 @@ print(start_mining("miner-wallet", threads=4))
 print(mining_status())
 ```
 
-### Example 2: Post directly to the blockchain RPC
+### Example 2: Post directly to the blockchain RPC (signed)
+
+The `/rpc/mining/*` routes reject unsigned requests on hardened nodes —
+`X-Wallet-Address` alone gets a 401. The proof is the same one the CLI
+builds: POSTs carry `signature`/`issued_at`/`nonce` in the JSON body,
+GETs carry them as `X-Wallet-Signature`/`X-Wallet-Issued-At`/
+`X-Wallet-Nonce` headers, all bound to the node's `chain_id` (#4761).
+Use the shared helpers from `aitbc.blockchain.mining_auth` (available in
+the node venv) so the signed dict cannot drift from the server's:
 
 ```python
+import json
+import os
 import requests
 
-rpc = "http://localhost:8202"
-wallet_address = "0x1a2b3c4d5e6f..."
+from aitbc.blockchain.mining_auth import (
+    ACTION_MINING_START,
+    ACTION_MINING_STATUS,
+    new_mining_proof_fields,
+    sign_mining_request,
+)
 
-r = requests.post(f"{rpc}/rpc/mining/start",
-                  json={"miner_address": wallet_address, "threads": 4, "enabled": True},
-                  timeout=30)
+rpc = "http://localhost:8202"
+wallet_path = os.path.expanduser("~/.aitbc/wallets/miner-wallet.json")
+wallet = json.loads(open(wallet_path).read())
+address = wallet["address"]
+private_key = wallet["private_key"]  # unencrypted wallet file — encrypted wallets go through Example 1's CLI path
+
+chain_id = requests.get(f"{rpc}/rpc/info", timeout=30).json()["chain_id"]
+
+def sign(action, payload):
+    proof = new_mining_proof_fields()
+    signature = sign_mining_request(
+        private_key, action=action, address=address, payload=payload,
+        issued_at=int(proof["issued_at"]), nonce=str(proof["nonce"]),
+        chain_id=chain_id,
+    )
+    return signature, proof
+
+# POST: proof fields ride in the JSON body alongside the business payload
+payload = {"miner_address": address, "threads": 4, "enabled": True}
+signature, proof = sign(ACTION_MINING_START, payload)
+body = {**payload, "signature": signature,
+        "issued_at": proof["issued_at"], "nonce": proof["nonce"]}
+r = requests.post(f"{rpc}/rpc/mining/start", json=body,
+                  headers={"X-Wallet-Address": address}, timeout=30)
 print(r.json())
 
-status = requests.get(f"{rpc}/rpc/mining/status", timeout=30).json()
+# GET: no body, so the proof rides in headers; signed payload is {}
+signature, proof = sign(ACTION_MINING_STATUS, {})
+status = requests.get(f"{rpc}/rpc/mining/status",
+                      headers={"X-Wallet-Address": address,
+                               "X-Wallet-Signature": signature,
+                               "X-Wallet-Issued-At": str(proof["issued_at"]),
+                               "X-Wallet-Nonce": str(proof["nonce"])},
+                      timeout=30).json()
 print(status)
 ```
 
