@@ -106,6 +106,42 @@ def _format_pending_amount(tx: dict[str, Any]) -> str:
         return str(raw)
 
 
+def _is_raw_money(value: Any) -> bool:
+    """True when ``value`` looks like raw compute-units, not an AIT string."""
+    if value is None or isinstance(value, bool):
+        return False
+    if isinstance(value, str):
+        return not value.endswith(" AIT")
+    return isinstance(value, (int, float))
+
+
+def _normalize_status_tx(obj: Any) -> Any:
+    """Render ``value``/``fee``/``amount`` fields as AIT in ``status`` output.
+
+    ``transactions status`` used to dump the RPC/explorer JSON unchanged, so
+    amounts printed as raw compute-units while ``transactions search`` shows
+    ``"1 AIT"`` with a ``*_units`` twin (#4895, same class as #4876). Walks
+    nested dicts/lists so ``payload.amount`` is covered too; non-numeric
+    values and already-formatted ``" N AIT"`` strings pass through untouched.
+    """
+    if isinstance(obj, dict):
+        out: dict[str, Any] = {}
+        for key, val in obj.items():
+            if key in ("value", "fee", "amount") and _is_raw_money(val):
+                try:
+                    out[key] = format_ait(val)
+                    out[f"{key}_units"] = val
+                    continue
+                except (ArithmeticError, TypeError, ValueError):
+                    # non-numeric payload field stays as-is
+                    pass
+            out[key] = _normalize_status_tx(val)
+        return out
+    if isinstance(obj, list):
+        return [_normalize_status_tx(item) for item in obj]
+    return obj
+
+
 def _find_pending_tx(http_client: AITBCHTTPClient, tx_hash: str) -> dict[str, Any] | None:
     """Return the mempool entry for ``tx_hash`` decorated with
     ``status: "pending"``, or None when the tx is neither sealed nor pending.
@@ -1153,7 +1189,7 @@ def status(tx_hash: str, rpc_url: str | None, use_explorer: bool):
             http_client = AITBCHTTPClient(base_url=config.explorer_api_url, timeout=30)
             result = http_client.get(f"/api/transactions/by-hash/{tx_hash}")
             success(f"Transaction status for {tx_hash} (via Explorer)")
-            click.echo(json.dumps(result, indent=2))
+            click.echo(json.dumps(_normalize_status_tx(result), indent=2))
         except NetworkError as e:
             if http_response_status(e) == 404:
                 abort(None, f"Transaction {tx_hash} not found", from_exception=e)
@@ -1169,13 +1205,13 @@ def status(tx_hash: str, rpc_url: str | None, use_explorer: bool):
             http_client = AITBCHTTPClient(base_url=rpc_url, timeout=30)
             result = http_client.get(f"/rpc/transaction/{tx_hash}")
             success(f"Transaction status for {tx_hash}")
-            click.echo(json.dumps(result, indent=2))
+            click.echo(json.dumps(_normalize_status_tx(result), indent=2))
         except NetworkError as e:
             if http_response_status(e) == 404:
                 pending_tx = _find_pending_tx_anywhere(tx_hash, _pending_probe_urls(rpc_url))
                 if pending_tx is not None:
                     success(f"Transaction status for {tx_hash}")
-                    click.echo(json.dumps(pending_tx, indent=2))
+                    click.echo(json.dumps(_normalize_status_tx(pending_tx), indent=2))
                     return
                 abort(
                     None,
