@@ -1756,6 +1756,8 @@ def transcribe_job(
         wallet_address, private_key, _ = get_market_wallet(ctx, require_private_key=True)
         private_key = cast(str, private_key)
         _run_whisper(ctx, offer, audio_file, wallet_address, private_key, language, task, fmt, output_format)
+    except (click.Abort, CLIError):  # refusal already printed — don't wrap (#4921, #2438 shape)
+        raise
     except Exception as e:
         error(f"Error transcribing audio: {e}")
         raise click.Abort() from e
@@ -1796,6 +1798,8 @@ def process_video(
         _run_ffmpeg(
             ctx, offer, input_file, wallet_address, private_key, output_container, codec, resolution, bitrate, output_format
         )
+    except (click.Abort, CLIError):  # refusal already printed — don't wrap (#4921: empty "Error processing video: ")
+        raise
     except Exception as e:
         error(f"Error processing video: {e}")
         raise click.Abort() from e
@@ -1852,6 +1856,8 @@ def hermes_job(
         # fallback) — see run_job (#455).
         node_wallet = proposer_id or None
         _run_hermes(ctx, offer, prompt, max_time, wallet_address, private_key, output_format, track, node_wallet=node_wallet)
+    except (click.Abort, CLIError):  # refusal already printed — don't wrap (#4921, #2438 shape)
+        raise
     except Exception as e:
         error(f"Error running Hermes job: {e}")
         raise click.Abort() from e
