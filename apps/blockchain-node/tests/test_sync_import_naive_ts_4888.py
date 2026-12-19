@@ -12,7 +12,9 @@ stayed stuck at height 75 while the rest of the mesh moved on.
 These pins drive the real ``ChainSync.import_block`` with the exact JSON
 shape bulk sync delivers — a naive ISO timestamp — for blocks carrying
 LIQUIDITY_CLAIM and LIQUIDITY_WITHDRAW, the two transitions that read
-``block_time`` as ``now``.
+``block_time`` as ``now``. Two further pins call ``apply_liquidity_*``
+directly with a naive ``block_time`` — the non-import caller shape
+(proposer repair re-apply hands DB-read naive rows to the same gate).
 """
 
 from __future__ import annotations
@@ -28,6 +30,7 @@ from aitbc_chain.consensus.block_hash import compute_block_hash
 from aitbc_chain.database import prod_parity_sessionmaker
 from aitbc_chain.metadata import chain_metadata
 from aitbc_chain.state.liquidity import pool_main_address
+from aitbc_chain.state.liquidity_transition import apply_liquidity_claim, apply_liquidity_withdraw
 from aitbc_chain.sync import ChainSync
 from sqlmodel import Session, create_engine, select
 
@@ -181,3 +184,59 @@ def test_liquidity_claim_block_with_aware_header_timestamp_still_imports(tmp_pat
     res = _import(factory, _block([tx], naive=False), [tx])
     assert res.accepted, res.reason
     assert _tx_statuses(engine)[tx["tx_hash"]] == "confirmed"
+
+
+NAIVE_BLOCK_TIME = (T0 + timedelta(hours=1)).replace(tzinfo=None)
+
+
+def _direct_tx_data() -> dict[str, Any]:
+    return {
+        "from": ADDR_A,
+        "to": ADDR_A,
+        "fee": 100,
+        "payload": {"pool_id": "main", "stake_id": STAKE_ID},
+    }
+
+
+def test_v18_apply_time_direct_claim_normalizes_naive_block_time(tmp_path):
+    """Pin-gap cover for the non-import layer (#4888): proposer repair
+    re-apply (``poa_lifecycle``) and RPC estimate callers hand
+    ``apply_liquidity_*`` a DB-read naive ``block_time`` straight into
+    ``_v18_apply_time`` — the import-boundary pin never sees it. The
+    transition must normalize naive→UTC itself; pre-fix this raised the
+    same ``can't subtract offset-naive and offset-aware`` TypeError."""
+    engine, _factory = _make_db(tmp_path, "claim-naive-direct")
+    with Session(engine) as session:
+        ok, msg = apply_liquidity_claim(
+            session,
+            CHAIN,
+            _direct_tx_data(),
+            "0x" + "f1" * 32,
+            None,
+            block_version=24,
+            block_time=NAIVE_BLOCK_TIME,
+        )
+        assert ok, msg
+        session.commit()
+
+
+def test_v18_apply_time_direct_withdraw_normalizes_naive_block_time(tmp_path):
+    """Same non-import pin on the withdraw side: ``_withdraw_lock_error``
+    compares ``now`` against the aware ``locked_until`` — naive ``now``
+    raised ``can't compare offset-naive and offset-aware``."""
+    engine, _factory = _make_db(tmp_path, "withdraw-naive-direct")
+    with Session(engine) as session:
+        ok, msg = apply_liquidity_withdraw(
+            session,
+            CHAIN,
+            _direct_tx_data(),
+            "0x" + "f2" * 32,
+            None,
+            block_version=24,
+            block_time=NAIVE_BLOCK_TIME,
+        )
+        assert ok, msg
+        session.commit()
+    with Session(engine) as session:
+        stake = session.get(LiquidityStake, (STAKE_ID, CHAIN))
+        assert stake is not None and stake.status == "withdrawn"
