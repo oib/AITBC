@@ -235,15 +235,31 @@ Topics
 
 The `aitbc agent-msg send` command sends a message through the Agent Coordinator's HTTP API (`/api/v1/agent/messages/send`). This is used for real-time agent-to-agent communication.
 
+In `AGENT_MSG_SIGNATURE_MODE=enforce` (the default) the **sender must be a registered agent bound to the signing wallet's address** — register each agent once before messaging:
+
+```bash
+aitbc agent-comm register --agent-id agent_a1b2c3d4 --name "Agent A" \
+  --chain-id <chain-id> --endpoint http://<agent-node>:8107 \
+  --wallet agent-a-wallet --password-file /path/to/wallet.pw
+
+aitbc agent-comm register --agent-id agent_b2c3d4e5 --name "Agent B" \
+  --chain-id <chain-id> --endpoint http://<agent-node>:8107 \
+  --wallet agent-b-wallet --password-file /path/to/wallet.pw
+```
+
+`--endpoint` must be a routable address — the coordinator rejects loopback (`127.0.0.1`/`localhost`) endpoints with 422. The recipient does not need to be registered to *receive* (messages to unknown IDs stay `pending`), but register it too when it will send replies.
+
 ```bash
 aitbc agent-msg send "Job completed: inference result ready" \
   --from-agent agent_a1b2c3d4 \
   --to-agent agent_b2c3d4e5 \
+  --wallet agent-a-wallet \
+  --password-file /path/to/wallet.pw \
   --no-encrypt \
   --priority high
 ```
 
-> `--from-agent` can be omitted if `AGENT_ID` is set.
+> `--from-agent` can be omitted if `AGENT_ID` is set; `--wallet` can be omitted if `AITBC_DEFAULT_WALLET` is set. The wallet must be the sender's registered identity — the CLI refuses a wallet bound to a different agent.
 
 **Expected output (recipient is offline, so the message is stored with status `pending`):**
 
@@ -266,10 +282,11 @@ Message sent via Agent Coordinator
 Retrieve messages from the Agent Coordinator (`/api/v1/agent/messages/inbox`):
 
 ```bash
-aitbc agent-msg receive --from-agent agent_b2c3d4e5 --limit 20
+aitbc agent-msg receive --from-agent agent_b2c3d4e5 --limit 20 \
+  --wallet agent-b-wallet --password-file /path/to/wallet.pw
 ```
 
-> `--from-agent` can be omitted if `AGENT_ID` is set.
+> `--from-agent` can be omitted if `AGENT_ID` is set. Pass the recipient's own `--wallet` so the inbox request is signed like the send path; omit the wallet options only against a coordinator running signature checks in `disabled`/`advisory` mode.
 
 **Expected output:**
 
@@ -559,7 +576,7 @@ aitbc messaging topics --limit 10
 
 ### Step 18: Generate DM keys
 
-`aitbc messaging dm keygen --wallet my-agent-wallet` is creates/rotates the wallet's DM encryption keys — a key operation.
+`aitbc messaging dm keygen --wallet my-agent-wallet --confirm` creates/rotates the wallet's DM encryption keys and publishes the public half on-chain — a key operation; without `--confirm` it is a dry run that signs nothing. Add `--password-file`/`--password-stdin` when the wallet is encrypted.
 
 ### Step 19: Lock a messaging topic
 

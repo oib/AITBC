@@ -69,10 +69,7 @@ A node-operating agent wants to exercise the mining bookkeeping surface — reco
 - Create a wallet (Scenario 01): `aitbc wallet create --name miner-wallet`
 - Confirm the wallet file exists and has an `address` field
 - Start a blockchain node with RPC listening on `http://localhost:8202`
-- The mining RPC authenticates via the `X-Wallet-Address` header, which the node
-  only trusts from loopback clients **and** only when `TRUST_X_WALLET_ADDRESS=true`
-  is set in the node's env. On nodes without it (e.g. hub) every mining command
-  answers 401 — run this scenario on a node where the flag is enabled (node0).
+- Every `aitbc mining` command loads a keystore wallet and **signs the request with its private key** (#4761): pass `--wallet <name>` (default: first wallet found in the keystore) and `--password-file`/`--password-stdin` when that wallet is encrypted. A bare `X-Wallet-Address` header is only accepted when the node sets `TRUST_X_WALLET_ADDRESS=true`; signed requests work on any node, so this scenario does not depend on that flag.
 
 ---
 
@@ -82,11 +79,13 @@ All commands below are grounded in `cli/aitbc_cli/commands/mining.py`. The defau
 
 ### Step 1: Start mining into a wallet
 
-`aitbc mining start --wallet-name <wallet_name>` loads `<wallet_name>.json` from the keystore, reads its `address`, and posts `{miner_address, threads, enabled: true}` to `POST /rpc/mining/start`, which upserts a row in the node's chain.db `miner_registry` table. Options: `--threads` (default `1`), `--rpc-url`.
+`aitbc mining start --wallet-name <wallet_name>` loads `<wallet_name>.json` from the keystore, reads its `address` and private key, signs the request, and posts `{miner_address, threads, enabled: true}` plus the signature proof to `POST /rpc/mining/start`, which upserts a row in the node's chain.db `miner_registry` table. Options: `--threads` (default `1`), `--rpc-url`, `--password-file`/`--password-stdin` for encrypted wallets.
 
 ```bash
 aitbc mining start --wallet-name miner-wallet --threads 4
 ```
+
+Add `--password-file /path/to/wallet.pw` (or `--password-stdin`) when `miner-wallet` is encrypted — the command loads the private key to sign the request.
 
 **Expected output:**
 
@@ -105,10 +104,10 @@ aitbc mining start --wallet-name miner-wallet --threads 4 --rpc-url http://node-
 
 ### Step 2: Check mining status
 
-`aitbc mining status` calls `GET /rpc/mining/status` and prints the JSON result.
+`aitbc mining status` calls `GET /rpc/mining/status` and prints the JSON result. Like every mining command it signs the request with a wallet key — `--wallet` selects which (default: first wallet found), and an encrypted wallet needs `--password-file`/`--password-stdin`.
 
 ```bash
-aitbc mining status
+aitbc mining status --wallet miner-wallet --password-file /path/to/wallet.pw
 ```
 
 **Expected output** (real shape — bookkeeping only, `simulated: true` because no PoW mining exists):
@@ -138,10 +137,11 @@ There are no `hashrate` or `blocks_mined` fields — nothing is actually mined.
 ### Step 3: List active miners on the node
 
 `aitbc mining list` calls `GET /rpc/mining/miners` and shows **enabled rows only** by
-default; pass `--all` for the full registry including disabled miners.
+default; pass `--all` for the full registry including disabled miners. It takes the
+same `--wallet`/`--password-file` signing options as `status`.
 
 ```bash
-aitbc mining list
+aitbc mining list --wallet miner-wallet --password-file /path/to/wallet.pw
 ```
 
 **Expected output** (same `miner_registry` rows as `status`):
@@ -190,7 +190,7 @@ names a miner row owned by a different wallet the RPC answers 403.
 Verify it stopped:
 
 ```bash
-aitbc mining status
+aitbc mining status --wallet miner-wallet --password-file /path/to/wallet.pw
 ```
 
 ```json
@@ -283,13 +283,14 @@ After completing this scenario, you should be able to:
 ls ~/.aitbc/wallets/miner-wallet.json
 
 # Mining is running
-aitbc mining status
+aitbc mining status --wallet miner-wallet --password-file /path/to/wallet.pw
 
 # At least one miner appears
-aitbc mining list
+aitbc mining list --wallet miner-wallet --password-file /path/to/wallet.pw
 
 # Stop and confirm
-aitbc mining stop && aitbc mining status
+aitbc mining stop --wallet miner-wallet --password-file /path/to/wallet.pw \
+  && aitbc mining status --wallet miner-wallet --password-file /path/to/wallet.pw
 ```
 
 ---
