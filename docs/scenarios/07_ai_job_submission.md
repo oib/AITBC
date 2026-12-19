@@ -3,8 +3,8 @@
 **Level**: Beginner
 **Prerequisites**: Scenario 02 Transaction Sending, Scenario 06 Basic Trading
 **Estimated Time**: 20 minutes
-**Last Updated**: 2026-08-21
-**Version**: 1.3
+**Last Updated**: 2026-12-19
+**Version**: 1.4
 
 **Legs**: 10
 
@@ -76,6 +76,11 @@ An AI agent needs to run an inference or training workload on the the network. I
 
 Submit a job with a wallet, job type, prompt, and payment amount. The coordinator URL defaults to your CLI config; override with `--coordinator-url`.
 
+A **paid** submit without `--offer-id` must name the provider it pays:
+pass `--provider-address <provider-address>` (the provider's wallet
+address) or set `SHOP_WALLET_ADDRESS` in the environment — the
+coordinator rejects the submit with `ValidationError` otherwise.
+
 ```bash
 # Submit an inference job paying 5.0 AIT from wallet "agent-wallet"
 aitbc ai submit \
@@ -84,6 +89,7 @@ aitbc ai submit \
   --prompt "Summarize the latest AITBC block headers" \
   --payment 5.0 \
   --currency AITBC \
+  --provider-address <provider-address> \
   --coordinator-url http://localhost:8203 \
   --format json
 ```
@@ -417,5 +423,5 @@ aitbc ai jobs --status completed --limit 5
 
 ---
 
-*Last updated: 2026-08-20*
-*Version: 1.2*
+*Last updated: 2026-12-19 (--provider-address on the paid submit)*
+*Version: 1.4*

@@ -3,8 +3,8 @@
 **Level**: Intermediate
 **Prerequisites**: [Scenario 25 Job Submission with Payment Failure](./25_job_payment_failure.md)
 **Estimated Time**: 10 minutes
-**Last Updated**: 2026-08-21
-**Version**: 1.3
+**Last Updated**: 2026-12-19
+**Version**: 1.4
 
 **Legs**: 3
 
@@ -75,8 +75,19 @@ aitbc market list --service-type ollama
 
 ### Step 3: Optional — publish an offer if the list is empty
 
+`market offer` publishes as the resolved **market wallet**: the `market`
+group's `--wallet`/`--wallet-path`, then `SHOP_WALLET_ADDRESS`, then the
+configured default. That wallet's address becomes the offer's
+`provider_address`, and the market-service registry binds the offer to
+that provider — publish with the provider wallet consistently (the same
+wallet the node/miner uses for its offers). Re-publishing the same offer
+from a different wallet is refused with HTTP 403 `belongs to provider
+0x…`; if the registry write is refused the command prints
+`market-registration: FAILED` and exits non-zero even though the
+on-chain listing landed.
+
 ```bash
-aitbc market offer --service-type ollama --model-or-variant llama3.2:3b --price 0.001 --unit per_1k_tokens --gpu-device 0
+aitbc market --wallet <provider-wallet> offer --service-type ollama --model-or-variant llama3.2:3b --price 0.001 --unit per_1k_tokens --gpu-device 0
 aitbc market list --service-type ollama
 ```
 
@@ -116,5 +127,5 @@ print('PASS: B14 N+1 fix verified')
 
 ---
 
-*Last updated: 2026-08-21*
-*Version: 1.3*
+*Last updated: 2026-12-19 (market offer provider-wallet rule)*
+*Version: 1.4*

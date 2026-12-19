@@ -3,8 +3,8 @@
 **Level**: Beginner
 **Prerequisites**: Scenario 01 Wallet Basics, Scenario 09 GPU Listing
 **Estimated Time**: 25 minutes
-**Last Updated**: 2026-12-03
-**Version**: 1.2
+**Last Updated**: 2026-12-19
+**Version**: 1.3
 
 **Legs**: 19
 
@@ -224,8 +224,10 @@ aitbc agent register-identity --agent-id agent_a1b2c3d4 --agent-address 0x1a2b3c
 # Fetch the on-chain identity record
 aitbc agent get-identity --agent-id agent_a1b2c3d4 --format table
 
-# Verify the identity with a verifier address
-aitbc agent verify-identity --agent-id agent_a1b2c3d4 --verifier-address 0xverifieraddress123 --format json
+# Verify the identity — --wallet is required and must control
+# --verifier-address (the node rejects unsigned verifies; the CLI
+# refuses a wallet whose address does not match)
+aitbc agent verify-identity --agent-id agent_a1b2c3d4 --verifier-address 0xverifieraddress123 --wallet <verifier-wallet> --format json
 ```
 
 ### Step 7: Manage agent configuration
@@ -405,26 +407,32 @@ aitbc agent capabilities
 
 ### Step 11: Read the agent inbox
 
-Shows messages waiting in the agent's coordinator inbox.
+Shows messages waiting in the agent's coordinator inbox. The request is
+signed with `--wallet` (the wallet this agent registered with, e.g. the
+Step 4 wallet) — unsigned reads get HTTP 401.
 
 ```bash
-aitbc agent inbox --limit 10
+aitbc agent inbox --agent-id <agent-id> --limit 10 --wallet <agent-wallet>
 ```
 
 ### Step 12: List saved workflows
 
-Lists workflows stored on the coordinator.
+Lists workflows stored on the coordinator. Workflow routes authenticate
+with the coordinator API key — pass the global `--api-key` **before** the
+command (or `aitbc auth login` / `api_key` config); agent wallet signing
+does not apply, and a plain client credential gets HTTP 403.
 
 ```bash
-aitbc agent workflow list-workflows
+aitbc --api-key <api-key> agent workflow list-workflows
 ```
 
 ### Step 13: Check a workflow run
 
-Shows the state of a workflow execution.
+Shows the state of a workflow execution. Same `--api-key` requirement as
+step 12.
 
 ```bash
-aitbc agent workflow workflow-status --workflow-id wf-001
+aitbc --api-key <api-key> agent workflow workflow-status --workflow-id wf-001
 ```
 
 ### Step 14: Check an agent wallet balance
@@ -437,32 +445,34 @@ aitbc agent-wallet balance --agent-id agent-001
 
 ### Step 15: Subscribe an agent to a topic
 
-Registers a coordinator-side topic subscription for the agent.
+Registers a coordinator-side topic subscription for the agent. Signed
+with `--wallet` like the inbox — unsigned subscribes get HTTP 401.
 
 Cost: 0 units — subscription record only.
 
 ```bash
-aitbc agent subscribe --agent-id agent-001 --topic announcements
+aitbc agent subscribe --agent-id agent-001 --topic announcements --wallet <agent-wallet>
 ```
 
 ### Step 16: Create a workflow
 
-Stores a named multi-step workflow on the coordinator.
+Stores a named multi-step workflow on the coordinator. Same global
+`--api-key` requirement as step 12 — placed before `agent`.
 
 Cost: 0 units — workflow record only.
 
 ```bash
-aitbc agent workflow create-workflow --name daily-report --steps-file steps.json
+aitbc --api-key <api-key> agent workflow create-workflow --name daily-report --steps-file steps.json
 ```
 
 ### Step 17: Execute a workflow
 
-Runs a stored workflow.
+Runs a stored workflow. Same global `--api-key` requirement as step 12.
 
 Cost: step costs as defined by the workflow, in units (UNITS_PER_AIT = 36_000_000).
 
 ```bash
-aitbc agent workflow execute --workflow-id wf-001
+aitbc --api-key <api-key> agent workflow execute --workflow-id wf-001
 ```
 
 ### Step 18: Rebalance an agent wallet
@@ -530,5 +540,5 @@ cat ~/.aitbc/agents/my-provider.json
 
 ---
 
-*Last updated: 2026-11-21 (agent status signed-header path #2342)*
-*Version: 1.2*
+*Last updated: 2026-12-19 (verify-identity/inbox/subscribe --wallet, workflow --api-key)*
+*Version: 1.3*
