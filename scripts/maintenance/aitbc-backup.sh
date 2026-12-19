@@ -145,6 +145,14 @@ PG_DBS=(
     "aitbc_staging"
 )
 
+# Nodes without PostgreSQL (no postgres user, or no reachable server) skip the
+# whole section once: the per-db `sudo -u postgres` probes would otherwise log
+# err-level 'unknown user postgres' lines — tripping AITBCJournalErrors — and
+# the existence check would report a misleading 'database does not exist'
+# because psql never reached a server (#4890).
+if ! id postgres >/dev/null 2>&1 || ! pg_isready -q >/dev/null 2>&1; then
+    log "PostgreSQL backup skipped: no postgres user or reachable server on this host"
+else
 for pg_db in "${PG_DBS[@]}"; do
     # Map database name to service/env name for credential discovery
     pg_service="aitbc-${pg_db#aitbc_}"
@@ -226,6 +234,7 @@ for pg_db in "${PG_DBS[@]}"; do
         fi
     fi
 done
+fi
 
 # ── Blockchain SQLite DB ──────────────────────────────────────────────────────
 CHAIN_DB_DIR="${CHAIN_DB_DIR:-/var/lib/aitbc/data}"
