@@ -34,7 +34,7 @@ from aitbc.aitbc_logging import get_logger
 
 from ....storage.db import get_engine
 from ..domain import Job, Miner
-from .jobs import _gpu_compute_rental_deadline
+from .jobs import _close_unfunded_payment_on_expiry, _gpu_compute_rental_deadline
 from starlette.concurrency import run_in_threadpool
 
 logger = get_logger(__name__)
@@ -182,6 +182,9 @@ class StaleJobReaper:
             session.expunge(job)
             return False
         session.refresh(job)
+        # #4910: close a never-escrowed pending payment in the same
+        # transaction — an expired job must not read "pending" forever.
+        _close_unfunded_payment_on_expiry(session, job)
         return True
 
     def _sweep_ttl_expired(self, session: Any, counts: dict[str, int], seen: set[str]) -> None:

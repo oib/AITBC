@@ -184,6 +184,39 @@ def _payment_blocks_dispatch(job: Job, payment: JobPayment | None = None) -> str
     return f"payment not secured (payment_status={payment_status})"
 
 
+def _close_unfunded_payment_on_expiry(session: Session, job: Job) -> None:
+    """#4910: an expired job's never-escrowed payment must not read ``pending`` forever.
+
+    ``pending`` means the escrow lock was never submitted — no funds moved,
+    so the honest close is ``failed``, the same terminal the escrow-error
+    path uses. A ``pending`` row already carrying ``escrow_lock_tx_hash``
+    has a lock in flight and belongs to the settlement path, not this
+    close; ``escrowed``+ rows hold funds and belong to StuckEscrowSweeper's
+    refund path. The CAS on ``status == "pending"`` lets a concurrent
+    funding transition win. ``job.payment_status`` is the denormalised
+    cache — keep it in step with the row.
+    """
+    payment = session.get(JobPayment, job.payment_id) if job.payment_id else None
+    if payment is None:
+        payment = session.exec(select(JobPayment).where(JobPayment.job_id == job.id)).first()
+    if payment is None or (payment.status or "").strip().lower() != "pending":
+        return
+    meta = payment.meta_data if isinstance(payment.meta_data, dict) else {}
+    if meta.get("escrow_lock_tx_hash") or meta.get("escrow_tx_hash"):
+        return
+    won = session.execute(
+        update(JobPayment)
+        .where(col(JobPayment.id) == payment.id, col(JobPayment.status) == "pending")
+        .values(status="failed", updated_at=datetime.now(UTC))
+        .execution_options(synchronize_session=False)
+    )
+    if getattr(won, "rowcount", 0) != 1:
+        session.refresh(payment)
+        return
+    job.payment_status = "failed"
+    logger.info("Closed unfunded payment %s — job %s expired before escrow", payment.id, job.id)
+
+
 # G2: an escrow names its payee before any miner is chosen, and the chain pays that
 # address and no other -- rpc/escrow/{job_id}/release settles to the contract's
 # agent_address, and the release call cannot redirect it. Assignment is therefore the
@@ -1304,6 +1337,7 @@ class JobService:
                 refreshed = self.session.scalars(select(Job).where(Job.id == job.id)).first()
                 return refreshed if refreshed else job
             self.session.refresh(job)
+            _close_unfunded_payment_on_expiry(self.session, job)
             if batch is not None:
                 # Defer the commit: the dispatch loop adds expired jobs to the
                 # batch and commits once after the loop instead of once per row.
