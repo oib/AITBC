@@ -3,10 +3,10 @@
 **Level**: Beginner
 **Prerequisites**: [Scenario 04 — Messaging Basics](./04_messaging_basics.md), `aitbc` CLI on `$PATH`
 **Estimated Time**: 15 minutes
-**Last Updated**: 2026-11-17
-**Version**: 1.1
+**Last Updated**: 2026-12-19
+**Version**: 1.2
 
-**Legs**: 10
+**Legs**: 7
 
 ## Navigation Path
 
@@ -235,15 +235,9 @@ aitbc --api-key "$COORDINATOR_API_KEY" agent-msg receive \
 
 <!-- PLAY3 coverage extension: uncovered CLI leaves folded into this scenario (issue #438) -->
 
-### Step 6: Monitor agent comm traffic
+`agent-comm monitor`, `agent-comm reputation` and `agent-comm collaborate` are intentionally absent: the coordinator API has no endpoints for them yet and the CLI refuses loudly (#2152) — a play step could only print "not implemented" (#4903).
 
-Streams agent-comm message events.
-
-```bash
-aitbc agent-comm monitor
-```
-
-### Step 7: Receive agent-comm messages
+### Step 6: Receive agent-comm messages
 
 Pulls pending messages for a receiver.
 
@@ -251,7 +245,7 @@ Pulls pending messages for a receiver.
 aitbc agent-comm receive --receiver-id agent-002 --limit 10
 ```
 
-### Step 8: Send an agent-comm message
+### Step 7: Send an agent-comm message
 
 Sends a typed message between agents.
 
@@ -259,26 +253,6 @@ Cost: 0 units — message only.
 
 ```bash
 aitbc agent-comm send --sender-id agent-001 --receiver-id agent-002 --message-type task --chain-id ait-mainnet
-```
-
-### Step 9: Record an interaction result
-
-Writes a reputation data point for a counterparty.
-
-Cost: 0 units — reputation record.
-
-```bash
-aitbc agent-comm reputation --agent-id agent-002 --interaction-result success
-```
-
-### Step 10: Start a collaboration
-
-Registers a multi-agent collaboration.
-
-Cost: 0 units — collaboration record (any task spend stays in units, UNITS_PER_AIT = 36_000_000).
-
-```bash
-aitbc agent-comm collaborate --agent-ids agent-001,agent-002 --collaboration-type task-share
 ```
 
 ---
