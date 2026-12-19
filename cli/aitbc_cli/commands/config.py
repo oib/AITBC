@@ -543,6 +543,36 @@ def profiles():
     pass
 
 
+def _profile_snapshot() -> dict[str, Any]:
+    """Snapshot the active config file's keys for ``profiles save``.
+
+    The profile must round-trip what ``config set``/``unset`` wrote — not a
+    three-field projection of the effective config, which silently dropped
+    every other key (``edge_api_host``, ``chain_id``, ...; #4901). Env vars
+    and defaults are deliberately NOT frozen in: the snapshot is the file
+    ``_local_config_path()`` resolves, falling back to the historical
+    three-field effective-config shape when no file exists. Secret-class
+    keys are dropped — profiles must never carry credentials (#4729).
+    """
+    config_file = _local_config_path()
+    data: dict[str, Any] = {}
+    if config_file.exists():
+        try:
+            loaded = yaml.safe_load(config_file.read_text())
+        except (OSError, yaml.YAMLError):
+            loaded = None
+        if isinstance(loaded, dict):
+            data = dict(loaded)
+    if not data:
+        config = get_config()
+        data = {
+            "coordinator_api_url": config.coordinator_api_url,
+            "agent_coordinator_url": config.agent_coordinator_url,
+            "timeout": getattr(config, "timeout", 30),
+        }
+    return {k: v for k, v in data.items() if not _secret_config_key(str(k))}
+
+
 @profiles.command(
     epilog="""Examples:
 
@@ -554,9 +584,6 @@ def profiles():
 @click.pass_context
 def save(ctx, name: str):
     """Save the current configuration as a named profile."""
-    # Build profile data from current config or ctx.obj
-    config = get_config()
-
     # Create profiles directory
     profiles_dir = Path.home() / ".config" / "aitbc" / "profiles"
     profiles_dir.mkdir(parents=True, exist_ok=True)
@@ -567,12 +594,7 @@ def save(ctx, name: str):
         ctx.exit(1)
         return
 
-    # Save profile (without API key)
-    profile_data = {
-        "coordinator_api_url": config.coordinator_api_url,
-        "agent_coordinator_url": config.agent_coordinator_url,
-        "timeout": getattr(config, "timeout", 30),
-    }
+    profile_data = _profile_snapshot()
 
     with open(profile_file, "w") as f:
         yaml.dump(profile_data, f, default_flow_style=False)
