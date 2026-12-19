@@ -181,3 +181,17 @@ def test_incus_knob_is_documented_path_only():
     # And the path-only contract is actually written down.
     assert "path only" in up
     assert "INCUS_PROJECT" in readme
+
+
+def test_template_stopped_before_publish():
+    """Incus refuses ``publish`` on a RUNNING instance — the validator's
+    cold-run blocker: a fresh ``up.sh`` always died at the publish step
+    after provisioning+seeding succeeded. The template must be stopped
+    before ``ic publish`` (it is deleted two lines later, so a plain stop
+    is correct — ``--force`` would needlessly restart it)."""
+    up = (EXAMPLE_DIR / "up.sh").read_text()
+    stop_idx = up.find('ic stop "$TPL"')
+    publish_idx = up.find('ic publish "$TPL"')
+    assert publish_idx != -1, "up.sh lost its image publish step"
+    assert stop_idx != -1, "up.sh publishes a running template — incus refuses"
+    assert stop_idx < publish_idx, "ic stop must precede ic publish"

@@ -115,6 +115,10 @@ else
     ic exec --env CHAIN_ID="$CHAIN_ID" --env AITBC_EXAMPLE_ENVDIR=/etc/aitbc-local "$TPL" \
         -- /opt/aitbc/venv/bin/python /opt/aitbc/examples/local-testnet/seed.py
 
+    # Incus refuses to publish a running instance; the template is deleted
+    # two lines later, so a plain stop beats publish --force (which would
+    # needlessly restart it first).
+    ic stop "$TPL"
     ic publish "$TPL" --alias "$IMAGE"
     ic delete "$TPL" --force
     echo "$want_ref" > "$STAMP"
