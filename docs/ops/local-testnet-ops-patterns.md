@@ -3,7 +3,7 @@
 Operational patterns for disposable multi-validator meshes, distilled from
 running throwaway chains on real infrastructure. The runnable companion is
 [`examples/local-testnet/`](../../examples/local-testnet/) — a four-validator
-compose mesh that encodes every pattern below. The patterns are deliberately
+Incus mesh that encodes every pattern below. The patterns are deliberately
 generic: they apply whether the mesh is containers on one host, VMs on a
 LAN, or a small test fleet.
 
@@ -30,24 +30,24 @@ generous for four containers, still bounded.
 
 ## Boot-readiness gates beat restart loops
 
-`restart: unless-stopped` is only safe when boot is **idempotent**. Two
+A supervisor `Restart=` policy is only safe when boot is **idempotent**. Two
 consequences:
 
 - Seed-once producers must complete before consumers start
-  (`depends_on: service_completed_successfully` in compose, ordered units in
-  systemd). Genesis must exist before first boot because `chain.db` freezes
-  it.
+  (ordered steps in `up.sh`, ordered units in systemd, or
+  `depends_on: service_completed_successfully` in compose). Genesis must
+  exist before first boot because `chain.db` freezes it.
 - Every boot-time write must be if-absent, never overwrite: installing
   genesis, migrating state, rotating keys. A restart that rewrites
   immutable artifacts corrupts the node it was meant to heal.
-- One-shot producers must be idempotent even when the runner only promises
-  to run them once: podman-compose has been observed starting a
-  `service_completed_successfully` dependency again after dependents are
-  already up. `seed.py` treats a populated config volume as done and
-  refuses a mismatched `CHAIN_ID` rather than regenerating keys under live
-  validators — any re-run that rewrites shared secrets splits the mesh
-  onto different validator sets ("Not a validator" on every gossip
-  handshake, consensus never reaches quorum).
+- One-shot producers must be idempotent even when the orchestrator only
+  promises to run them once: `up.sh` re-runs `seed.py` on every
+  invocation, and any orchestrator can be re-run by hand. `seed.py` treats
+  a populated config volume as done and refuses a mismatched `CHAIN_ID`
+  rather than regenerating keys under live validators — any re-run that
+  rewrites shared secrets splits the mesh onto different validator sets
+  ("Not a validator" on every gossip handshake, consensus never reaches
+  quorum).
 
 Distinguish `/health` (process is up) from `/ready` (the node can serve).
 Gate orchestration on the stricter one.
@@ -71,14 +71,13 @@ the running process:
   typo'd filename produces a boot with defaults, not an error.
 - **Settings are read once at import.** A value verified in a file but set
   after process start is not in effect.
-- **Compose `${VAR}` self-references stay literal under podman-compose.** An
-  `environment:` entry like `CHAIN_ID: ${CHAIN_ID:-default}` resolves the
-  variable against the service's own keys first, finds its own raw text, and
-  passes `${CHAIN_ID:-default}` to the container verbatim — the default never
-  applies and the app sees a garbage value. Feed the knob through a
-  differently-named container variable (`SEED_CHAIN_ID: ${CHAIN_ID:-...}`)
-  and let the entrypoint prefer it. Verify the *effective* env inside the
-  container (`podman exec … env`), not the compose file.
+- **Launcher env knobs are not process env.** Values passed via
+  `incus exec --env`, unit `Environment=`, or a compose `environment:`
+  entry reach different audiences — a knob verified in the launch command
+  is not necessarily set inside the running process, and compose-style
+  `${VAR}` interpolation has its own traps. Verify the *effective* env
+  inside the instance (`incus exec … env`, `systemctl show -p
+  Environment`), not the orchestration file or the launch script.
 
 When an example pins an unusual value, the pin should trace to a consumer.
 Every unexplained line is a claim someone must re-verify on the next
@@ -129,15 +128,15 @@ Know which secrets are mesh-wide, per-node, or public:
 
 Generate throwaway keys at seed time, keep them in volumes, and make
 teardown destroy them. A stopped mesh still holds live-looking secrets on
-disk; `down -v` is part of the test, not an afterthought.
+disk; `down.sh` is part of the test, not an afterthought.
 
 ## Mesh-internal addressing
 
-Peer URLs must resolve **inside the mesh namespace** — compose service
-names, VM hostnames, container IPs — never host `localhost` or LAN IPs.
-`localhost` inside a container is the container itself; this is the
-classic mesh killer. Published host ports are for humans and smoke checks;
-gossip, sync, and attestation must not depend on them.
+Peer URLs must resolve **inside the mesh namespace** — container network
+aliases or hostnames, VM hostnames, container IPs — never host `localhost`
+or LAN IPs. `localhost` inside a container is the container itself; this is
+the classic mesh killer. Published host ports are for humans and smoke
+checks; gossip, sync, and attestation must not depend on them.
 
 ## Minimal-env discipline
 

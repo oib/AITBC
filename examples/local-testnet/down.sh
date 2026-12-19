@@ -1,24 +1,38 @@
 #!/usr/bin/env bash
-# Stop the mesh and delete every volume — chain state AND the throwaway key
-# material in the config volume. This is the only supported teardown; a
+# Stop the mesh and delete every instance — chain state AND the throwaway
+# key material (both live in the instance root disks and the shared config
+# volume, which this removes). This is the only supported teardown; a
 # "stopped" mesh still holds live-looking secrets on disk.
+#
+# The published image, bridge, project and storage volume container are
+# kept for a fast re-up (like a compose image surviving `down`).
+# `./down.sh --purge` removes those too.
 set -euo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")"
 
-# Same runner preference as up.sh: podman first (no docker daemon needed),
-# docker compose only as a fallback, COMPOSE=... overrides.
-if [ -n "${COMPOSE:-}" ]; then
-    :
-elif command -v podman >/dev/null 2>&1 && podman compose version >/dev/null 2>&1; then
-    COMPOSE="podman compose"
-elif docker compose version >/dev/null 2>&1; then
-    COMPOSE="docker compose"
-elif command -v docker-compose >/dev/null 2>&1; then
-    COMPOSE="docker-compose"
-else
-    echo "down.sh: need 'podman compose', 'docker compose', or 'docker-compose' on PATH (or set COMPOSE=...)" >&2
-    exit 1
+INCUS=${INCUS:-incus}
+PROJECT=${INCUS_PROJECT:-aitbc-lt}
+BRIDGE=${INCUS_BRIDGE:-aitbc-ltbr0}
+POOL=${INCUS_POOL:-local}
+IMAGE=${IMAGE_ALIAS:-aitbc-local-testnet}
+VOLUME=aitbc-lt-config
+TPL=aitbc-lt-tpl
+
+ic() { "$INCUS" --project "$PROJECT" "$@"; }
+
+for n in hub follower-1 follower-2 follower-3 "$TPL"; do
+    ic info "$n" >/dev/null 2>&1 && ic delete "$n" --force && echo "deleted $n"
+done
+
+ic storage volume show "$POOL" "$VOLUME" >/dev/null 2>&1 && \
+    ic storage volume delete "$POOL" "$VOLUME" && echo "deleted config volume $VOLUME"
+
+if [ "${1:-}" = "--purge" ]; then
+    ic image list --format csv | awk -F, '{print $1}' | grep -qx "$IMAGE" && \
+        ic image delete "$IMAGE" && echo "deleted image $IMAGE"
+    rm -f .image-ref
+    "$INCUS" network delete "$BRIDGE" 2>/dev/null && echo "deleted bridge $BRIDGE" || true
+    "$INCUS" project delete "$PROJECT" && echo "deleted project $PROJECT"
 fi
 
-$COMPOSE down -v --remove-orphans
-echo "mesh stopped; all volumes (chain state + keys) removed."
+echo "mesh stopped; all instances and the config volume (chain state + keys) removed."

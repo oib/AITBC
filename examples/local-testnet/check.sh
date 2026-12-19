@@ -4,7 +4,7 @@
 # and fails if any node lags, because a mesh where three nodes converge and
 # one silently stalls is not a working mesh.
 #
-# Env knobs match compose.yaml: *_RPC_PORT host ports, CHECK_TIMEOUT seconds.
+# Env knobs match up.sh: *_RPC_PORT host ports, CHECK_TIMEOUT seconds.
 set -euo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")"
 

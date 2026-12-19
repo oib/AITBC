@@ -11,7 +11,9 @@ set -euo pipefail
 
 REPO=/opt/aitbc
 ENVDIR="${AITBC_EXAMPLE_ENVDIR:-/etc/aitbc-local}"
-NODE="${AITBC_EXAMPLE_NODE:?AITBC_EXAMPLE_NODE must name this node (hub, follower-1, ...)}"
+# Incus sets the instance hostname to the instance name, so the default is
+# the node name; AITBC_EXAMPLE_NODE still overrides for non-Incus runners.
+NODE="${AITBC_EXAMPLE_NODE:-$(hostname)}"
 NODE_ENV_DIR="$ENVDIR/env/$NODE"
 DATA_DIR="${AITBC_DATA_DIR:-/var/lib/aitbc}"
 

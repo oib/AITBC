@@ -486,13 +486,14 @@ graphify-out/graph.html
 work/
 !tests/fixtures/sync/**/settings.local.json
 
-# Deployment artifacts (Docker-free project)
+# Deployment artifacts (container-free project — fleet runs on Incus)
 Dockerfile
 docker-compose.yml
 .dockerignore
-# The local-testnet example is the sanctioned exception: it ships a
-# Dockerfile + compose.yaml so a fresh clone can run a validator mesh.
-!examples/local-testnet/Dockerfile
+compose.yaml
+
+# local-testnet example: image-build stamp written by up.sh
+examples/local-testnet/.image-ref
 
 # Contract toolchain
 contracts/node_modules

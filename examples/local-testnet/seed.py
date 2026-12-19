@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Seed the local-testnet config volume: keys, genesis, per-node env files.
 
-Runs once as the ``seed`` compose service, inside the same image as the
-validators. Writes into ``$AITBC_EXAMPLE_ENVDIR`` (default
+Runs once per fresh mesh, launched by ``up.sh`` inside the same image as
+the validators. Writes into ``$AITBC_EXAMPLE_ENVDIR`` (default
 ``/etc/aitbc-local``):
 
     genesis.json            byte-identical genesis document for all nodes
@@ -11,8 +11,8 @@ validators. Writes into ``$AITBC_EXAMPLE_ENVDIR`` (default
                             EnvironmentFile layout of
                             apps/blockchain-node/aitbc-blockchain-*.service
 
-Everything generated here is throwaway: fresh secp256k1 keys per ``up.sh``
-run, stored only in the compose volume, destroyed by ``down.sh -v``.
+Everything generated here is throwaway: fresh secp256k1 keys per mesh,
+stored only in the shared config volume, destroyed by ``down.sh``.
 """
 
 from __future__ import annotations
@@ -28,11 +28,7 @@ from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[2]
 ENVDIR = Path(os.environ.get("AITBC_EXAMPLE_ENVDIR", "/etc/aitbc-local"))
-# compose.yaml feeds the host's CHAIN_ID knob through SEED_CHAIN_ID: under
-# podman-compose an `environment:` entry that interpolates a variable of the
-# same name resolves to its own raw text and stays literal. CHAIN_ID is kept
-# as a fallback for manual runs.
-CHAIN_ID = os.environ.get("SEED_CHAIN_ID") or os.environ.get("CHAIN_ID") or "aitbc-local-1"
+CHAIN_ID = os.environ.get("CHAIN_ID") or "aitbc-local-1"
 
 sys.path.insert(0, str(REPO))
 sys.path.insert(0, str(REPO / "apps" / "blockchain-node" / "src"))
@@ -225,12 +221,11 @@ def _existing_chain_id() -> str | None:
 
 
 def main() -> None:
-    # Idempotent: compose runners disagree on whether a
-    # service_completed_successfully dependency may start the one-shot more
-    # than once, and `up` re-runs must not regenerate keys — a second pass
-    # would overwrite env files and genesis under live validators and split
-    # the mesh onto different validator sets. A populated config volume is
-    # the seed; `down.sh -v` is the only reset.
+    # Idempotent: `up.sh` may be re-run on a live mesh, and a second pass
+    # must not regenerate keys — that would overwrite env files and genesis
+    # under running validators and split the mesh onto different validator
+    # sets. A populated config volume is the seed; `down.sh` is the only
+    # reset.
     if (ENVDIR / "genesis.json").is_file() and all((ENVDIR / "env" / name).is_dir() for name in NODE_NAMES):
         existing = _existing_chain_id()
         if existing and existing != CHAIN_ID:
