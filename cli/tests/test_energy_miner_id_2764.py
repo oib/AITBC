@@ -203,3 +203,60 @@ class TestClientCredentialFallback:
         _native_energy_request(None, "get", "/v1/market/native-energy/rate", miner=True)
         assert calls == ["miner"]
         assert _FakeClient.instances[0].headers["X-API-Key"] == "miner-key"
+
+
+class TestMinerBindingMismatchSurfaced:
+    """#4914: a valid miner key + mismatched X-Miner-ID got 'Invalid API key' —
+    a later fallback base's generic 401 masked the coordinator's 403 that
+    named the binding mismatch. The surfaced error must name the mismatch
+    and say how to fix it."""
+
+    @staticmethod
+    def _binding_then_generic(self, path, json=None, **_kw):
+        if "coord.test" in (self.base_url or ""):
+            raise NetworkError(
+                "POST request failed: 403 Client Error: Forbidden for url: "
+                "http://coord.test/v1/market/native-energy/profile: "
+                "X-Miner-ID does not match the miner this API key is bound to"
+            )
+        raise NetworkError(
+            "POST request failed: 401 Client Error: Unauthorized for url: "
+            "http://127.0.0.1/c/v1/market/native-energy/profile: Invalid API key"
+        )
+
+    def test_binding_mismatch_beats_later_generic_401(self, monkeypatch, native_cfg):
+        monkeypatch.setattr(_FakeClient, "post", self._binding_then_generic)
+        with pytest.raises(NetworkError) as ei:
+            _native_energy_request(None, "post", "/v1/market/native-energy/profile", miner=True, json_body={})
+        msg = str(ei.value)
+        assert "does not match the miner" in msg
+        assert "Invalid API key" not in msg
+        assert "--miner-id" in msg or "MINER_ID" in msg
+
+    def test_unbound_key_detail_names_the_binding_fix(self, monkeypatch, native_cfg):
+        def _unbound(self, path, json=None, **_kw):
+            raise NetworkError(
+                "POST request failed: 403 Client Error: Forbidden for url: "
+                "http://coord.test/v1/market/native-energy/profile: "
+                "API key is not bound to a miner id — set MINER_API_KEY_BINDINGS or omit X-Miner-ID"
+            )
+
+        monkeypatch.setattr(_FakeClient, "post", _unbound)
+        with pytest.raises(NetworkError) as ei:
+            _native_energy_request(None, "post", "/v1/market/native-energy/profile", miner=True, json_body={})
+        assert "MINER_API_KEY_BINDINGS" in str(ei.value)
+
+    def test_auth_rejection_survives_later_connection_failure(self, monkeypatch, native_cfg):
+        def _flaky(self, path, json=None, **_kw):
+            if "coord.test" in (self.base_url or ""):
+                raise NetworkError(
+                    "POST request failed: 403 Client Error: Forbidden for url: "
+                    "http://coord.test/v1/market/native-energy/profile: "
+                    "X-Miner-ID does not match the miner this API key is bound to"
+                )
+            raise NetworkError("connection refused")
+
+        monkeypatch.setattr(_FakeClient, "post", _flaky)
+        with pytest.raises(NetworkError) as ei:
+            _native_energy_request(None, "post", "/v1/market/native-energy/profile", miner=True, json_body={})
+        assert "does not match the miner" in str(ei.value)

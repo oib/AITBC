@@ -34,7 +34,7 @@ from ..utils.energy_quote import (
     verify_quote,
     verify_quote_against_oracle,
 )
-from ..utils.http_client import AITBCHTTPClient, NetworkError, auth_client_kwargs, get_logger
+from ..utils.http_client import AITBCHTTPClient, NetworkError, auth_client_kwargs, get_logger, http_error_detail
 from ..utils.error_handling import CLIError, abort
 
 # Expected failure surface for the command handlers below: filesystem/JSON,
@@ -150,7 +150,8 @@ def _native_energy_request(
 
     kwargs = _native_energy_kwargs(ctx, credential, miner)
 
-    last: Exception | None = None
+    last: NetworkError | None = None
+    auth_errors: list[NetworkError] = []
     for base in bases:
         client_kwargs = dict(kwargs)
         merged_headers = dict(client_kwargs.pop("headers", None) or {})
@@ -168,10 +169,10 @@ def _native_energy_request(
             return client.post(path, json=json_body)
         except NetworkError as e:
             last = e
+            if _is_auth_rejection(e):
+                auth_errors.append(e)
             logger.debug("native-energy %s %s via %s failed: %s", method, path, base, e)
-    if last is not None and _is_auth_rejection(last):
-        last = NetworkError(f"{last} — {_auth_rejection_hint(credential, miner)}")
-    raise last or NetworkError("no coordinator reachable")
+    raise _native_energy_failure(last, auth_errors, credential, miner)
 
 
 def _native_energy_kwargs(ctx, credential: str | None, miner: bool) -> dict:
@@ -206,6 +207,49 @@ def _auth_rejection_hint(credential: str | None, miner: bool) -> str:
         "(pass --api-key, set the matching env var, or use the service env on "
         "a miner/shop node); a wallet-login JWT mints client/admin roles only"
     )
+
+
+def _error_detail_text(exc: Exception) -> str:
+    """Server ``detail`` when extractable, else the whole error string."""
+    return http_error_detail(exc) or str(exc)
+
+
+def _miner_binding_hint(exc: Exception) -> str | None:
+    """Targeted hint when the refusal is the miner-key binding, not the key
+    itself (#4914): the player passed a valid miner key and got 'Invalid API
+    key' while the coordinator log named the X-Miner-ID mismatch."""
+    detail = _error_detail_text(exc)
+    if "x-miner-id" not in detail.lower() and "miner" not in detail.lower():
+        return None
+    if "not bound" in detail.lower() or "omit x-miner-id" in detail.lower():
+        return (
+            "the API key is not bound to a miner id — set MINER_API_KEY_BINDINGS "
+            "on the coordinator, or drop X-Miner-ID (unset MINER_ID / --miner-id)"
+        )
+    if "bound" in detail.lower() or "does not match" in detail.lower():
+        return "the API key is bound to a different miner — pass --miner-id or set MINER_ID to the miner this key is bound to"
+    return None
+
+
+def _native_energy_failure(
+    last: NetworkError | None,
+    auth_errors: list[NetworkError],
+    credential: str | None,
+    miner: bool,
+) -> NetworkError:
+    """Pick the refusal that names the actual cause and annotate it.
+
+    A miner-binding mismatch beats a later fallback base's generic
+    'Invalid API key' (#4914 — the /c/v1 gateway 401 masked the
+    coordinator's 403), and an auth rejection survives a later base's
+    connection failure."""
+    reported = last
+    if auth_errors:
+        reported = next((e for e in auth_errors if _miner_binding_hint(e)), auth_errors[0])
+    if reported is not None and _is_auth_rejection(reported):
+        hint = _miner_binding_hint(reported) or _auth_rejection_hint(credential, miner)
+        reported = NetworkError(f"{reported} — {hint}")
+    return reported or NetworkError("no coordinator reachable")
 
 
 @click.group()
