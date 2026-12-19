@@ -161,15 +161,15 @@ Total Voting Power   0
 
 ### Step 3: Cast a Vote
 
-Vote on a proposal through the governance service. The `--vote` option accepts `for`, `against`, or `abstain`; `--voter-address` binds the vote to an on-chain wallet for voting power.
+Vote on a proposal through the governance service. The `--vote` option accepts `for`, `against`, or `abstain`. Votes are caller-signed — `--wallet` is required (a bare invocation is refused `403 caller signature required`) — and `--voter-id` must be the **signing wallet's address**, not the wallet name: the service binds `voter_id` to the signing address and answers `403 voter_id does not match the signing address` on a mismatch (#4879). With `--wallet` the CLI fills `voter_id`/`voter_address` from the signer, so pass the wallet's address as `--voter-id` and either omit `--voter-address` or set it to the same address (a different value is refused client-side).
 
 ```bash
-# Vote in favor of the proposal
+# Vote in favor of the proposal — the --wallet address is 0xabc123...
 aitbc governance vote \
     --proposal-id prop-001 \
-    --voter-id mywallet \
-    --voter-address 0xabc123... \
+    --voter-id 0xabc123... \
     --vote for \
+    --wallet mywallet \
     --reason "Higher gas limit improves throughput for AI workloads"
 ```
 
@@ -193,7 +193,7 @@ With `--wallet mywallet` the vote is wallet-signed and relayed on-chain as `GOVE
 Vote 'for' cast for proposal prop-001
 
 Proposal ID       prop-001
-Voter ID          mywallet
+Voter ID          0xabc123...
 Voter Address     0xabc123...
 Vote Type         for
 Reason            Higher gas limit improves throughput for AI workloads
@@ -201,12 +201,12 @@ Status            accepted
 ```
 
 ```bash
-# Vote against the proposal with a different voter
+# Vote against the proposal with a different voter (address 0xdef456...)
 aitbc governance vote \
     --proposal-id prop-001 \
-    --voter-id otherwallet \
-    --voter-address 0xdef456... \
+    --voter-id 0xdef456... \
     --vote against \
+    --wallet otherwallet \
     --reason "Concerned about state bloat"
 ```
 
@@ -290,7 +290,7 @@ Status              delegated
 
 ### Step 7: Close the Proposal and Tally Votes
 
-After the voting period ends (or quorum and approval are reached early), close the proposal so it transitions to `succeeded` or `defeated`. `close` is a caller-signed write — `--wallet` is required (the service answers a bare `403 caller signature required` without it, #1178):
+Close the proposal so it transitions to `succeeded` or `defeated`. Before `voting_ends` an early close succeeds only when quorum and approval are met **and** the outcome is mathematically irreversible (#3063): even if every still-uncommitted unit of stake-backed power voted against, approval would still clear the threshold. Otherwise the service refuses with `Voting still open ... not mathematically irreversible — close after voting_ends`. Once the voting period has ended, quorum plus approval yields `succeeded`; anything else yields `defeated`. `close` is a caller-signed write — `--wallet` is required (the service answers a bare `403 caller signature required` without it, #1178):
 
 ```bash
 aitbc governance close --proposal-id prop-001 --wallet mywallet
@@ -388,8 +388,10 @@ async def main():
         [
             "aitbc", "governance", "vote",
             "--proposal-id", proposal_id,
-            "--voter-id", "mywallet",
+            # --voter-id must be the --wallet signing address, not a name (#4879)
+            "--voter-id", "0xabc123...",
             "--vote", "for",
+            "--wallet", "mywallet",
             "--reason", "Lower fees benefit AI microtransactions",
             "--format", "json",
         ],
