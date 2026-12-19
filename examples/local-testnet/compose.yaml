@@ -10,7 +10,8 @@
 # one-shot generates throwaway keys and a fresh genesis document into the
 # shared config volume before any validator starts.
 #
-# Works with `docker compose` or `podman compose`; ./up.sh picks a runner.
+# Works with `podman compose` (preferred) or `docker compose`; ./up.sh picks
+# a runner (podman first, COMPOSE=... overrides).
 #
 # Knobs (environment variables, all optional):
 #   CHAIN_ID               chain id baked into genesis + env files

@@ -17,8 +17,10 @@ Every node holds a key in `VALIDATOR_SET` and runs multi-validator consensus
 
 ## Requirements
 
-- Docker with the compose plugin **or** Podman with a compose provider
-  (`docker compose` / `podman compose` / `docker-compose` — `up.sh` picks one)
+- Podman with a compose provider (`podman compose`) — the tested runtime —
+  **or** Docker with the compose plugin (`docker compose` / `docker-compose`).
+  `up.sh` prefers podman and picks a runner automatically; set `COMPOSE=...`
+  to force one.
 - ~4 GB free disk for the image, a few GB RAM while running
 - Python 3 only for `check.sh`'s JSON parsing (any modern host has it)
 
@@ -130,6 +132,6 @@ immutability.
   asserts this at build time, so a seed failure is usually a git fetch
   problem (`AITBC_REPO_URL`/`AITBC_REF`).
 - **Blocks not sealing**: `check.sh` prints per-node heights; if heights
-  stall at 0, check `docker compose logs` for attestation or gossip errors —
+  stall at 0, check `$COMPOSE logs` for attestation or gossip errors —
   the validators must resolve each other by service name on the compose
   network, which they do automatically.
