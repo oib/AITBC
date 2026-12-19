@@ -780,11 +780,23 @@ class BlockImportMixin(
     @staticmethod
     def _block_header_fields(block_data: dict[str, Any], transactions: list[dict[str, Any]] | None) -> tuple[datetime, int]:
         """Parse the header timestamp and resolve ``tx_count`` for the Block row."""
-        timestamp_str = block_data.get("timestamp", "")
-        try:
-            timestamp = datetime.fromisoformat(timestamp_str) if timestamp_str else datetime.now(UTC)
-        except (ValueError, TypeError):
+        timestamp_raw = block_data.get("timestamp")
+        if isinstance(timestamp_raw, datetime):
+            timestamp = timestamp_raw
+        elif timestamp_raw:
+            try:
+                timestamp = datetime.fromisoformat(str(timestamp_raw))
+            except (ValueError, TypeError):
+                timestamp = datetime.now(UTC)
+        else:
             timestamp = datetime.now(UTC)
+        if timestamp.tzinfo is None:
+            # Served/stored header timestamps are naive UTC — SQLite drops
+            # tzinfo and the blocks-range RPC emits no offset (#4888). The
+            # v18+ deterministic-apply paths subtract/compare this value
+            # against tz-aware row timestamps, so pin naive to UTC at the
+            # import boundary (same rule as consensus.block_hash._hash_timestamp).
+            timestamp = timestamp.replace(tzinfo=UTC)
         tx_count = block_data.get("tx_count", 0)
         if transactions and get_block_version(block_data, block_data.get("height", 0)) < 20:
             tx_count = len(transactions)

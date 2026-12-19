@@ -63,6 +63,13 @@ def _v18_apply_time(block_version: int | None, block_time: datetime | None) -> d
     (unreachable on sealed v18 replay — the gate always carries a header
     timestamp — but kept for safety)."""
     if block_version is not None and block_version >= 18 and block_time is not None:
+        if block_time.tzinfo is None:
+            # Naive sealed-header timestamps are UTC — the import boundary
+            # normalizes them, but non-import callers (proposer repair
+            # re-apply, RPC estimate) can hand us DB-read naive rows (#4888).
+            # Pin to UTC so accrual/lock arithmetic never mixes naive and
+            # aware operands.
+            block_time = block_time.replace(tzinfo=UTC)
         return block_time
     return None
 
