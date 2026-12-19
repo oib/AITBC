@@ -3,6 +3,7 @@
 import asyncio
 import json
 import os
+import uuid
 from pathlib import Path
 from typing import Any, cast
 
@@ -322,7 +323,12 @@ async def register_agent(
     coordinator_url = resolve_coordinator_url(coordinator_url)
 
     try:
-        agent_data = _load_agent_config(agent_id)
+        try:
+            agent_data = _load_agent_config(agent_id)
+        except ValueError as e:
+            # Ambiguous local configs are a user error, not a fault — return it
+            # without the exc_info traceback the generic handler would log.
+            return {"error": str(e)}
         if agent_data is None:
             return {
                 "error": (
@@ -744,10 +750,41 @@ def import_agent_config(file_path: str, name: str | None = None) -> dict:
         config_dir = get_agent_config_dir()
         config_file = config_dir / f"{agent_name}.json"
 
+        # An imported copy must not share its agent_id with an existing local
+        # config — id lookups resolve by agent_id and two configs carrying the
+        # same one make every `--agent-id` command ambiguous (#4909). When the
+        # id is already taken by a *different* file, mint a fresh one (same
+        # `agent_<8hex>` shape the SDK uses); re-importing over the same name
+        # or restoring after the original was removed keeps the original id.
+        remapped_from = None
+        agent_id = config.get("agent_id")
+        if isinstance(agent_id, str) and agent_id:
+            for other in sorted(config_dir.glob("*.json")):
+                if other == config_file:
+                    continue
+                try:
+                    with open(other) as fp:
+                        other_data = json.load(fp)
+                except _OPS_ERRORS:
+                    continue
+                if isinstance(other_data, dict) and other_data.get("agent_id") == agent_id:
+                    remapped_from = agent_id
+                    config["agent_id"] = f"agent_{uuid.uuid4().hex[:8]}"
+                    break
+
         with open(config_file, "w") as f:
             json.dump(config, f, indent=2)
 
-        return {"success": True, "name": agent_name, "config_file": str(config_file), "imported_from": file_path}
+        result = {
+            "success": True,
+            "name": agent_name,
+            "agent_id": config.get("agent_id"),
+            "config_file": str(config_file),
+            "imported_from": file_path,
+        }
+        if remapped_from is not None:
+            result["agent_id_remapped_from"] = remapped_from
+        return result
     except _OPS_ERRORS as e:
         logger.warning("Agent SDK operation failed: %s", e, exc_info=True)
         return {"error": str(e)}
@@ -1377,6 +1414,11 @@ try:
                 abort(ctx, f"Failed to import configuration: {result['error']}")
 
             success(f"Configuration imported: {result['name']} -> {result['config_file']}")
+            if result.get("agent_id_remapped_from"):
+                info(
+                    f"agent_id {result['agent_id_remapped_from']} was already used by another local "
+                    f"config — imported copy got {result['agent_id']}"
+                )
 
         except _OPS_ERRORS as e:
             abort(ctx, f"Error importing configuration: {str(e)}", from_exception=e)
