@@ -814,27 +814,15 @@ def transactions(ctx, name: str | None, limit: int):
         abort(ctx, "No wallet specified. Use --wallet-name or provide wallet name as argument")
         return
 
+    # Resolve the address the same way `wallet balance` does — daemon list
+    # first, then file wallets under the search dirs. The daemon-only lookup
+    # reported every file wallet as "not found" (#4912).
+    address = _resolve_wallet_address(ctx, wallet_name)
+    if not address:
+        abort(ctx, f"Wallet '{wallet_name}' not found in daemon or file wallets")
+        return
+
     try:
-        # Get wallet address from wallet service
-        client = get_wallet_client()
-        wallets_data = client.get("/v1/wallets")
-
-        # Find wallet by wallet_id
-        wallet_info = None
-        for item in wallets_data.get("items", []):
-            if item.get("wallet_id") == wallet_name:
-                wallet_info = item
-                break
-
-        if not wallet_info:
-            abort(ctx, f"Wallet '{wallet_name}' not found")
-            return
-
-        address = wallet_info.get("metadata", {}).get("address")
-        if not address:
-            abort(ctx, f"Could not get address for wallet '{wallet_name}'")
-            return
-
         # Get transactions from blockchain RPC
         config = get_config()
         rpc_client = AITBCHTTPClient(base_url=config.blockchain_rpc_url, timeout=30)
