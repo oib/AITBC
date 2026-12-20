@@ -47,7 +47,7 @@ aitbc --help
 | `governance` | Governance operations — on-chain proposals, voting, and execution | `aggregate-votes`, `close`, `execute`, `execute-cross-chain`, `get`, `list`, `profile`, `propagate`, `proposal`, `propose`, `stake`, `status`, `unstake`, `vote`, `voting-power` |
 | `gpu` | Local GPU service commands for hardware management | `discover`, `list-gpus`, `register`, `unregister`, `update` |
 | `gpu-onchain` | GPU resource tracking commands (on-chain) | `allocate`, `allocations`, `deregister`, `list`, `query`, `register`, `release` |
-| `grant` | DAO grant proposal commands. | `create`, `disburse`, `list`, `vote` |
+| `grant` | DAO grant proposal commands. | `approve-milestone`, `create`, `disburse`, `list`, `milestone`, `process`, `vote` |
 | `health` | Probe remote AITBC service health endpoints. |  |
 | `ipfs` | Local content-addressed storage (IPFS-compatible surface). | `download`, `island`, `list`, `pin`, `unpin`, `upload` |
 | `list` | Legacy wallet list alias |  |

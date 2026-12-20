@@ -10,7 +10,13 @@ import httpx
 from aitbc.exceptions import AITBCError
 from ..config import get_config
 from ..utils import NONEMPTY, output, resolve_output_format
-from ..utils.http_client import AITBCHTTPClient, NetworkError, auth_client_kwargs, service_root_url
+from ..utils.http_client import (
+    AITBCHTTPClient,
+    NetworkError,
+    auth_client_kwargs,
+    server_answered_status,
+    service_root_url,
+)
 from ..utils.error_handling import CLIError, abort
 
 # Expected failure surface for the command handlers below: filesystem/JSON,
@@ -34,8 +40,27 @@ _OPS_ERRORS = (
 
 COORDINATOR_API_URL = "http://localhost:8203"
 
+# The grant lifecycle's operator steps (process, milestone approve, disburse)
+# sit behind AdminDep routes (#4171/#4213): a plain `auth login` client JWT
+# gets 403 "Role required". The admin credential slot resolves an admin-role
+# JWT — the role is a server-side claim minted from the wallet's membership
+# in the coordinator's ADMIN_WALLET_ADDRESSES, so any slot name works as
+# long as the login wallet is allowlisted (#4956).
+_ADMIN_REQUIRED_HINT = (
+    "requires an admin-role credential. Store an admin login with "
+    "`aitbc auth login --credential-name admin` (the wallet must be in the "
+    "coordinator's ADMIN_WALLET_ADDRESSES — on the test mesh the hub's "
+    "`treasury` wallet is), pass --api-key, or set COORDINATOR_API_KEY to "
+    "an admin JWT."
+)
 
-def _get_client(ctx: click.Context | None = None, url: str | None = None) -> AITBCHTTPClient:
+
+def _get_client(
+    ctx: click.Context | None = None,
+    url: str | None = None,
+    *,
+    credential: str = "client",
+) -> AITBCHTTPClient:
     """Create an authenticated HTTP client for the configured coordinator API."""
     config = get_config()
     ctx_obj = ctx.obj if ctx is not None and isinstance(ctx.obj, dict) else {}
@@ -46,19 +71,38 @@ def _get_client(ctx: click.Context | None = None, url: str | None = None) -> AIT
     return AITBCHTTPClient(
         base_url=base_url,
         timeout=30,
-        **auth_client_kwargs(ctx_obj.get("api_key"), config.api_key),
+        **auth_client_kwargs(ctx_obj.get("api_key"), config.api_key, credential=credential),
     )
+
+
+def _abort_admin_gate(action: str, exc: NetworkError) -> None:
+    """Surface the admin-credential hint when the server answered 401/403."""
+    status = server_answered_status(exc)
+    if status in (401, 403):
+        abort(None, f"grant {action} {_ADMIN_REQUIRED_HINT} (HTTP {status})")
 
 
 @click.group(
     epilog="""Examples:
 
-  aitbc grant create --developer-id dev-1 --title 'AI SDK' --requested-amount 1000
+  aitbc grant create --title 'AI SDK' --requested-amount 1000
 
-  aitbc grant vote --grant-id grant-123 --vote for"""
+  aitbc grant vote --grant-id grant-123 --vote for
+
+  aitbc grant process --grant-id grant-123
+
+  aitbc grant approve-milestone --grant-id grant-123 --milestone-id ms-1
+
+  aitbc grant disburse --grant-id grant-123 --milestone-id ms-1""",
 )
 def grant():
-    """Create, vote on, and disburse funds from DAO grant proposals."""
+    """Create, vote on, and disburse funds from DAO grant proposals.
+
+    The payout lifecycle — ``process``, ``approve-milestone`` and
+    ``disburse`` — is admin-gated server-side: it resolves the ``admin``
+    credential slot, so log in with a wallet listed in the coordinator's
+    ``ADMIN_WALLET_ADDRESSES`` (``aitbc auth login --credential-name admin``).
+    """
     pass
 
 
@@ -189,26 +233,160 @@ def vote(ctx, grant_id: str, vote: str, voting_power: float, format: str):
 @grant.command(
     epilog="""Examples:
 
-  aitbc grant disburse --grant-id grant-123
-
-  aitbc grant disburse --grant-id grant-123 --milestone-id ms-1 --amount 500"""
+  aitbc grant disburse --grant-id grant-123 --milestone-id ms-1"""
 )
 @click.option("--grant-id", "grant_id", required=True, type=NONEMPTY, help="The Grant id.")
-@click.option("--milestone-id", default=None, help="Milestone to disburse")
-@click.option("--amount", default=None, help="Amount to disburse (decimal string)")
+@click.option(
+    "--milestone-id",
+    required=True,
+    type=NONEMPTY,
+    help="Milestone to disburse — required; the coordinator refuses grant-level payouts",
+)
+@click.option(
+    "--amount",
+    default=None,
+    help="Deprecated — ignored; the milestone's approved amount is authoritative",
+)
 @click.option("--format", type=click.Choice(["table", "json"]), default=None, help="Output format")
 @click.pass_context
-def disburse(ctx, grant_id: str, milestone_id: str | None, amount: str | None, format: str):
-    """Disburse funds for a grant or a specific milestone."""
+def disburse(ctx, grant_id: str, milestone_id: str, amount: str | None, format: str):
+    """Disburse funds for an approved grant milestone (admin credential required)."""
+    if amount:
+        click.echo(
+            "Warning: --amount is ignored — the milestone's approved amount is paid out.",
+            err=True,
+        )
     try:
-        client = _get_client(ctx)
-        payload = {"milestone_id": milestone_id, "amount": amount}
+        client = _get_client(ctx, credential="admin")
         result = client.post(
             f"/v1/grants/{grant_id}/disburse",
-            json={k: v for k, v in payload.items() if v is not None},
+            json={"milestone_id": milestone_id},
         )
+        output(result, resolve_output_format(ctx, format))
+    except NetworkError as e:
+        _abort_admin_gate("disburse", e)
+        abort(None, f"Network error: {e}")
+    except _OPS_ERRORS as e:
+        abort(None, f"Error disbursing grant: {e}")
+
+
+@grant.command(
+    epilog="""Examples:
+
+  aitbc grant process --grant-id grant-123""",
+)
+@click.option("--grant-id", "grant_id", required=True, type=NONEMPTY, help="The Grant id.")
+@click.option("--format", type=click.Choice(["table", "json"]), default=None, help="Output format")
+@click.pass_context
+def process(ctx, grant_id: str, format: str):
+    """Resolve a grant proposal after its voting period ends (admin credential)."""
+    try:
+        client = _get_client(ctx, credential="admin")
+        result = client.post(f"/v1/grants/{grant_id}/process")
+        output(result, resolve_output_format(ctx, format))
+    except NetworkError as e:
+        _abort_admin_gate("process", e)
+        abort(None, f"Network error: {e}")
+    except _OPS_ERRORS as e:
+        abort(None, f"Error processing grant: {e}")
+
+
+@grant.command(
+    "approve-milestone",
+    epilog="""Examples:
+
+  aitbc grant approve-milestone --grant-id grant-123 --milestone-id ms-1""",
+)
+@click.option("--grant-id", "grant_id", required=True, type=NONEMPTY, help="The Grant id.")
+@click.option("--milestone-id", "milestone_id", required=True, type=NONEMPTY, help="The Milestone id.")
+@click.option("--format", type=click.Choice(["table", "json"]), default=None, help="Output format")
+@click.pass_context
+def approve_milestone(ctx, grant_id: str, milestone_id: str, format: str):
+    """Approve a grant milestone for disbursement (admin credential required)."""
+    try:
+        client = _get_client(ctx, credential="admin")
+        result = client.post(f"/v1/grants/{grant_id}/milestones/{milestone_id}/approve")
+        output(result, resolve_output_format(ctx, format))
+    except NetworkError as e:
+        _abort_admin_gate("approve-milestone", e)
+        abort(None, f"Network error: {e}")
+    except _OPS_ERRORS as e:
+        abort(None, f"Error approving milestone: {e}")
+
+
+@grant.group(
+    "milestone",
+    epilog="""Examples:
+
+  aitbc grant milestone create --grant-id grant-123 --title 'Phase 1' --amount 250
+
+  aitbc grant milestone list --grant-id grant-123""",
+)
+def milestone():
+    """Manage grant milestones (the payout units ``disburse`` draws against)."""
+    pass
+
+
+@milestone.command(
+    "create",
+    epilog="""Examples:
+
+  aitbc grant milestone create --grant-id grant-123 --title 'Phase 1' --amount 250
+
+  aitbc grant milestone create --grant-id grant-123 --title 'Phase 1' --amount 250 --due-date 2026-12-31""",
+)
+@click.option("--grant-id", "grant_id", required=True, type=NONEMPTY, help="The Grant id.")
+@click.option("--title", required=True, help="Milestone title")
+@click.option("--description", default="", help="Milestone description")
+@click.option("--amount", required=True, help="Milestone amount as decimal string")
+@click.option("--due-date", default=None, help="Due date (ISO 8601)")
+@click.option("--format", type=click.Choice(["table", "json"]), default=None, help="Output format")
+@click.pass_context
+def milestone_create(
+    ctx,
+    grant_id: str,
+    title: str,
+    description: str,
+    amount: str,
+    due_date: str | None,
+    format: str,
+):
+    """Add a milestone to a grant proposal (created PENDING — approve before disburse)."""
+    try:
+        client = _get_client(ctx)
+        payload: dict[str, str] = {
+            "title": title,
+            "description": description,
+            "amount": amount,
+        }
+        if due_date:
+            payload["due_date"] = due_date
+        result = client.post(f"/v1/grants/{grant_id}/milestones", json=payload)
         output(result, resolve_output_format(ctx, format))
     except NetworkError as e:
         abort(None, f"Network error: {e}")
     except _OPS_ERRORS as e:
-        abort(None, f"Error disbursing grant: {e}")
+        abort(None, f"Error creating milestone: {e}")
+
+
+@milestone.command(
+    "list",
+    epilog="""Examples:
+
+  aitbc grant milestone list --grant-id grant-123""",
+)
+@click.option("--grant-id", "grant_id", required=True, type=NONEMPTY, help="The Grant id.")
+@click.option("--format", type=click.Choice(["table", "json"]), default=None, help="Output format")
+@click.pass_context
+def milestone_list(ctx, grant_id: str, format: str):
+    """List milestones for a grant proposal (ids feed approve-milestone/disburse)."""
+    try:
+        client = _get_client(ctx)
+        # GET /v1/grants/{id}/milestones returns a bare JSON array; get()
+        # narrows via expect_object and raises TypeError on arrays (#552).
+        result = client.get_json(f"/v1/grants/{grant_id}/milestones")
+        output(result, resolve_output_format(ctx, format))
+    except NetworkError as e:
+        abort(None, f"Network error: {e}")
+    except _OPS_ERRORS as e:
+        abort(None, f"Error listing milestones: {e}")

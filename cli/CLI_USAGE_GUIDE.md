@@ -36,7 +36,7 @@ This guide is generated from the live `aitbc` command tree. Each entry below lis
 - `governance` — Governance operations — on-chain proposals, voting, and execution. Subcommands: `aggregate-votes`, `close`, `execute`, `execute-cross-chain`, `get`, `list`, `profile`, `propagate`, `proposal`, `propose`, `stake`, `status`, `unstake`, `vote`, `voting-power`
 - `gpu` — Local GPU service commands for hardware management. Subcommands: `discover`, `list-gpus`, `register`, `unregister`, `update`
 - `gpu-onchain` — GPU resource tracking commands (on-chain). Subcommands: `allocate`, `allocations`, `deregister`, `list`, `query`, `register`, `release`
-- `grant` — DAO grant proposal commands.. Subcommands: `create`, `disburse`, `list`, `vote`
+- `grant` — DAO grant proposal commands.. Subcommands: `approve-milestone`, `create`, `disburse`, `list`, `milestone`, `process`, `vote`
 - `health` — Probe remote AITBC service health endpoints. Options: --host, --services, --timeout
 - `ipfs` — Local content-addressed storage (IPFS-compatible surface).. Subcommands: `download`, `island`, `list`, `pin`, `unpin`, `upload`
 - `list` — Legacy wallet list alias

@@ -2,7 +2,7 @@
 
 # `aitbc grant disburse`
 
-Disburse funds for a grant or a specific milestone.
+Disburse funds for an approved grant milestone (admin credential required).
 
 ## Usage
 
@@ -15,14 +15,14 @@ aitbc grant disburse [OPTIONS]
 | Option | Type | Default | Required | Description |
 |---|---|---|---|---|
 | `--grant-id` | non-empty-string | — | yes | The Grant id. |
-| `--milestone-id` | text | — | no | Milestone to disburse |
-| `--amount` | text | — | no | Amount to disburse (decimal string) |
+| `--milestone-id` | non-empty-string | — | yes | Milestone to disburse — required; the coordinator refuses grant-level payouts |
+| `--amount` | text | — | no | Deprecated — ignored; the milestone's approved amount is authoritative |
 | `--format` | choice | — | no | Output format |
 
 ## Examples
 
 ```bash
-aitbc grant disburse --grant-id <grant_id>
+aitbc grant disburse --grant-id <grant_id> --milestone-id <milestone_id>
 ```
 
 ## Related

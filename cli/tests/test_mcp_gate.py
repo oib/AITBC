@@ -45,6 +45,7 @@ READ_ONLY = {
     "aitbc_explorer_non_empty_blocks",
     "aitbc_explorer_top_addresses",
     "aitbc_grant_list",
+    "aitbc_grant_milestone_list",
     "aitbc_governance_profile_show",
     "aitbc_market_exchange_list_deposits",
     "aitbc_reinvest_simulate",

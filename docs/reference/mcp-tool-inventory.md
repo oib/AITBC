@@ -2,12 +2,12 @@
 
 # MCP tool inventory
 
-**831 tools** across 142 modules.
+**835 tools** across 142 modules.
 
 | Kind | Tools |
 |---|---|
 | cli | 136 |
-| generated | 571 |
+| generated | 575 |
 | other | 8 |
 | rpc | 116 |
 
@@ -53,7 +53,7 @@
 | mcp-server/aitbc_mcp_cli_tools_generated_governance.py | 16 |
 | mcp-server/aitbc_mcp_cli_tools_generated_gpu.py | 5 |
 | mcp-server/aitbc_mcp_cli_tools_generated_gpu_onchain.py | 7 |
-| mcp-server/aitbc_mcp_cli_tools_generated_grant.py | 4 |
+| mcp-server/aitbc_mcp_cli_tools_generated_grant.py | 8 |
 | mcp-server/aitbc_mcp_cli_tools_generated_health.py | 1 |
 | mcp-server/aitbc_mcp_cli_tools_generated_http.py | 1 |
 | mcp-server/aitbc_mcp_cli_tools_generated_ipfs.py | 7 |
@@ -577,9 +577,13 @@
 | `aitbc_gpu_onchain_query` | mcp-server/aitbc_mcp_cli_tools_generated_gpu_onchain.py | generated | `aitbc gpu-onchain query` |
 | `aitbc_gpu_onchain_register` | mcp-server/aitbc_mcp_cli_tools_generated_gpu_onchain.py | generated | `aitbc gpu-onchain register` |
 | `aitbc_gpu_onchain_release` | mcp-server/aitbc_mcp_cli_tools_generated_gpu_onchain.py | generated | `aitbc gpu-onchain release` |
+| `aitbc_grant_approve_milestone` | mcp-server/aitbc_mcp_cli_tools_generated_grant.py | generated | `aitbc grant approve-milestone` |
 | `aitbc_grant_create` | mcp-server/aitbc_mcp_cli_tools_generated_grant.py | generated | `aitbc grant create` |
 | `aitbc_grant_disburse` | mcp-server/aitbc_mcp_cli_tools_generated_grant.py | generated | `aitbc grant disburse` |
 | `aitbc_grant_list` | mcp-server/aitbc_mcp_cli_tools_generated_grant.py | generated | `aitbc grant list` |
+| `aitbc_grant_milestone_create` | mcp-server/aitbc_mcp_cli_tools_generated_grant.py | generated | `aitbc grant milestone create` |
+| `aitbc_grant_milestone_list` | mcp-server/aitbc_mcp_cli_tools_generated_grant.py | generated | `aitbc grant milestone list` |
+| `aitbc_grant_process` | mcp-server/aitbc_mcp_cli_tools_generated_grant.py | generated | `aitbc grant process` |
 | `aitbc_grant_vote` | mcp-server/aitbc_mcp_cli_tools_generated_grant.py | generated | `aitbc grant vote` |
 | `aitbc_health` | mcp-server/aitbc_mcp_cli_tools_generated_health.py | generated | `aitbc health` |
 | `aitbc_http_call` | mcp-server/aitbc_mcp_cli_tools_generated_http.py | generated | `aitbc http call` |

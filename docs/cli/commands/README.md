@@ -444,9 +444,13 @@ Regenerate with `scripts/docs/gen_cli_command_docs.py`.
 
 ## `grant`
 
+- [`aitbc grant approve-milestone`](grant-approve-milestone.md) — Approve a grant milestone for disbursement (admin credential required).
 - [`aitbc grant create`](grant-create.md) — Create a new DAO grant proposal.
-- [`aitbc grant disburse`](grant-disburse.md) — Disburse funds for a grant or a specific milestone.
+- [`aitbc grant disburse`](grant-disburse.md) — Disburse funds for an approved grant milestone (admin credential required).
 - [`aitbc grant list`](grant-list.md) — List DAO grant proposals with optional status, developer, and pagination filters.
+- [`aitbc grant milestone create`](grant-milestone-create.md) — Add a milestone to a grant proposal (created PENDING — approve before disburse).
+- [`aitbc grant milestone list`](grant-milestone-list.md) — List milestones for a grant proposal (ids feed approve-milestone/disburse).
+- [`aitbc grant process`](grant-process.md) — Resolve a grant proposal after its voting period ends (admin credential).
 - [`aitbc grant vote`](grant-vote.md) — Cast a vote for, against, or abstain on a grant proposal.
 
 ## `health`

@@ -58,7 +58,7 @@ docs/
 ## Directory stats
 
 - **Top-level directories**: 36
-- **Markdown files under docs/**: 1513
+- **Markdown files under docs/**: 1517
 
 | Directory | Files | Description |
 |---|---|---|
@@ -73,7 +73,7 @@ docs/
 | [audit](audit/) | 1 | Documentation audit and refresh status |
 | [blockchain](blockchain/) | 16 | Blockchain node, consensus, networking |
 | [ci-cd](ci-cd/) | 2 | CI/CD pipeline and operations |
-| [cli](cli/) | 623 | Command-line interface reference |
+| [cli](cli/) | 627 | Command-line interface reference |
 | [contracts](contracts/) | 14 | Smart contract and ZK verification docs |
 | [database](database/) | 1 | Database schema, RLS, and migration docs |
 | [decisions](decisions/) | 3 | Decision log — dated choices with recorded reasons |
@@ -627,9 +627,13 @@ Inbound markdown links per document (top referrers).
 | [cli/commands/gpu-register.md](cli/commands/gpu-register.md) | [cli/commands/README.md](cli/commands/README.md) |
 | [cli/commands/gpu-unregister.md](cli/commands/gpu-unregister.md) | [cli/commands/README.md](cli/commands/README.md) |
 | [cli/commands/gpu-update.md](cli/commands/gpu-update.md) | [cli/commands/README.md](cli/commands/README.md) |
+| [cli/commands/grant-approve-milestone.md](cli/commands/grant-approve-milestone.md) | [cli/commands/README.md](cli/commands/README.md) |
 | [cli/commands/grant-create.md](cli/commands/grant-create.md) | [cli/commands/README.md](cli/commands/README.md) |
 | [cli/commands/grant-disburse.md](cli/commands/grant-disburse.md) | [cli/commands/README.md](cli/commands/README.md) |
 | [cli/commands/grant-list.md](cli/commands/grant-list.md) | [cli/commands/README.md](cli/commands/README.md) |
+| [cli/commands/grant-milestone-create.md](cli/commands/grant-milestone-create.md) | [cli/commands/README.md](cli/commands/README.md) |
+| [cli/commands/grant-milestone-list.md](cli/commands/grant-milestone-list.md) | [cli/commands/README.md](cli/commands/README.md) |
+| [cli/commands/grant-process.md](cli/commands/grant-process.md) | [cli/commands/README.md](cli/commands/README.md) |
 | [cli/commands/grant-vote.md](cli/commands/grant-vote.md) | [cli/commands/README.md](cli/commands/README.md) |
 | [cli/commands/health.md](cli/commands/health.md) | [cli/commands/README.md](cli/commands/README.md) |
 | [cli/commands/http-call.md](cli/commands/http-call.md) | [cli/commands/README.md](cli/commands/README.md) |
@@ -1006,7 +1010,7 @@ Inbound markdown links per document (top referrers).
 | [features/12-infrastructure.md](features/12-infrastructure.md) | [FEATURES.md](FEATURES.md), [cli/commands/start.md](cli/commands/start.md), [cli/commands/system-architect.md](cli/commands/system-architect.md), +17 more |
 | [features/2-bridge-cross-chain.md](features/2-bridge-cross-chain.md) | [FEATURES.md](FEATURES.md), [agent/guides/open-island-joining-guide.md](agent/guides/open-island-joining-guide.md), [cli/commands/bridge-attest.md](cli/commands/bridge-attest.md), +42 more |
 | [features/3-market.md](features/3-market.md) | [FEATURES.md](FEATURES.md), [cli/commands/ai-submit.md](cli/commands/ai-submit.md), [cli/commands/market-admin-miners.md](cli/commands/market-admin-miners.md), +47 more |
-| [features/4-governance.md](features/4-governance.md) | [FEATURES.md](FEATURES.md), [cli/commands/economics-distributed.md](cli/commands/economics-distributed.md), [cli/commands/economics-market.md](cli/commands/economics-market.md), +28 more |
+| [features/4-governance.md](features/4-governance.md) | [FEATURES.md](FEATURES.md), [cli/commands/economics-distributed.md](cli/commands/economics-distributed.md), [cli/commands/economics-market.md](cli/commands/economics-market.md), +32 more |
 | [features/5-mining-pool-hub.md](features/5-mining-pool-hub.md) | [FEATURES.md](FEATURES.md), [cli/commands/mining-list.md](cli/commands/mining-list.md), [cli/commands/mining-start.md](cli/commands/mining-start.md), +5 more |
 | [features/6-agent-coordination.md](features/6-agent-coordination.md) | [FEATURES.md](FEATURES.md), [cli/commands/agent-capabilities.md](cli/commands/agent-capabilities.md), [cli/commands/agent-comm-collaborate.md](cli/commands/agent-comm-collaborate.md), +40 more |
 | [features/7-trading.md](features/7-trading.md) | [FEATURES.md](FEATURES.md), [cli/commands/exchange-add-liquidity.md](cli/commands/exchange-add-liquidity.md), [cli/commands/exchange-create-pair.md](cli/commands/exchange-create-pair.md), +45 more |
@@ -1208,7 +1212,7 @@ Inbound markdown links per document (top referrers).
 | [reference/backend.md](reference/backend.md) | [README.md](README.md), [reference/README.md](reference/README.md) |
 | [reference/cli-rpc-route-map.md](reference/cli-rpc-route-map.md) | [reference/README.md](reference/README.md) |
 | [reference/faq.md](reference/faq.md) | [blockchain/governance/openclaw-dao-governance.md](blockchain/governance/openclaw-dao-governance.md), [reference/README.md](reference/README.md) |
-| [reference/feature-scenario-record-mesh.md](reference/feature-scenario-record-mesh.md) | [cli/commands/README.md](cli/commands/README.md), [cli/commands/agent-capabilities.md](cli/commands/agent-capabilities.md), [cli/commands/agent-comm-collaborate.md](cli/commands/agent-comm-collaborate.md), +515 more |
+| [reference/feature-scenario-record-mesh.md](reference/feature-scenario-record-mesh.md) | [cli/commands/README.md](cli/commands/README.md), [cli/commands/agent-capabilities.md](cli/commands/agent-capabilities.md), [cli/commands/agent-comm-collaborate.md](cli/commands/agent-comm-collaborate.md), +519 more |
 | [reference/mcp-tool-inventory.md](reference/mcp-tool-inventory.md) | [reference/README.md](reference/README.md) |
 | [reference/packages.md](reference/packages.md) | [README.md](README.md), [reference/README.md](reference/README.md) |
 | [reference/record-types.md](reference/record-types.md) | [README.md](README.md), [reference/README.md](reference/README.md) |
