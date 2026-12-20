@@ -41,6 +41,18 @@ from .storage import (
 logger = get_logger("bridge_monitor.main")
 
 
+def _warn_unidentified_send(kind: str, written: bool, tx_hash: str, to_address: str) -> None:
+    """Warn once per unidentified send — only on the first ledger write.
+
+    Re-scans after a restart re-see the same txs; ``record_outbound``'s
+    INSERT OR IGNORE dedupe reports ``written=False`` for them, so gating
+    the warning on it keeps the alert for genuinely new sends without
+    re-warning the whole backlog into AITBCJournalWarnings (#4932).
+    """
+    if kind == "unidentified" and written:
+        logger.warning("Outbound send %s -> %s matched nothing (unidentified)", tx_hash, to_address)
+
+
 class BridgeMonitorRuntime:
     """Poll-cycle runtime mixin for BridgeMonitor — see main.py."""
 
@@ -337,10 +349,10 @@ class BridgeMonitorRuntime:
             note = (note + "; " if note else "") + "float return to funding source"
         else:
             kind = "unidentified"
-            logger.warning("Outbound send %s -> %s matched nothing (unidentified)", tx_hash, to_address)
         written = record_outbound(
             tx_hash, to_address, value_wei, block_num, kind, gas_wei, matched_deposit_tx=matched, note=note
         )
+        _warn_unidentified_send(kind, written, tx_hash, to_address)
         self._recon_add_outbound(kind, value_wei, gas_wei)
         if written:
             logger.info("Outbound %s recorded: %s -> %s", kind, tx_hash, to_address)
