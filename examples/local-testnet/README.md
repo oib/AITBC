@@ -109,6 +109,11 @@ specific release or a pull request before it merges. Changing it (or
 `AITBC_REPO_URL`) makes `up.sh` rebuild the image; existing instances keep
 their old rootfs until `down.sh` + `up.sh` recreates them.
 
+`provision.sh` is safe to re-run inside an instance — including after a
+failed run: it wipes and re-clones `/opt/aitbc` from scratch each time
+(runtime state lives in `/var/lib/aitbc` and the config volume, never in
+the checkout).
+
 ## Files
 
 | file            | role                                                              |
