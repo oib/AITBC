@@ -577,11 +577,15 @@ class EVMContractClient:
         while time.time() < deadline:
             receipt = self.rpc.get_transaction_receipt(tx_hash)
             if receipt is not None:
+                # EthereumRPCClient.get_transaction_receipt returns the
+                # normalized snake_case dict — reading camelCase keys here
+                # reported block_number 0 / gas_used 0 / from "" for every
+                # mined tx (#4929).
                 return EVMTransactionResult(
                     tx_hash=tx_hash,
                     status=int(receipt.get("status", 0)),
-                    block_number=int(receipt.get("blockNumber", 0)),
-                    gas_used=int(receipt.get("gasUsed", 0)),
+                    block_number=int(receipt.get("block_number", 0)),
+                    gas_used=int(receipt.get("gas_used", 0)),
                     from_address=(receipt.get("from") or "").lower(),
                     to_address=(receipt.get("to") or "").lower(),
                 )

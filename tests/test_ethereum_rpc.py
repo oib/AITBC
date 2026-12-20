@@ -84,6 +84,33 @@ class TestEthereumRPCClient:
             result = client.get_transaction_receipt("0xabc")
             assert result is None
 
+    def test_get_transaction_receipt_normalized_shape(self):
+        """#4929: the normalized dict is snake_case and carries the sender —
+        evm_contract.wait_for_receipt reads exactly these keys."""
+        client = EthereumRPCClient()
+        with patch.object(client, "_get_web3") as mock_get:
+            mock_w3 = MagicMock()
+            receipt = MagicMock()
+            receipt.blockNumber = 0xD46B
+            receipt.status = 1
+            receipt.gasUsed = 187654
+            receipt.contractAddress = None
+            receipt.logs = []
+            mock_w3.eth.get_transaction_receipt.return_value = receipt
+            mock_w3.eth.get_transaction.return_value = {"to": "0xTo", "from": "0xFrom"}
+            mock_w3.eth.chain_id = 11155111
+            mock_get.return_value = mock_w3
+
+            result = client.get_transaction_receipt("0xabc")
+
+        assert result["block_number"] == 0xD46B
+        assert result["gas_used"] == 187654
+        assert result["status"] == 1
+        assert result["from"] == "0xFrom"
+        assert result["to"] == "0xTo"
+        assert "blockNumber" not in result
+        assert "gasUsed" not in result
+
     def test_get_gas_price(self):
         client = EthereumRPCClient()
         with patch.object(client, "_get_web3") as mock_get:

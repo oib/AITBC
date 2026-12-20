@@ -249,6 +249,7 @@ class EthereumRPCClient:
                 return None
             tx = w3.eth.get_transaction(tx_hash)
             to_addr = tx.get("to") if tx is not None else None
+            from_addr = tx.get("from") if tx is not None else None
             chain_id = int(w3.eth.chain_id)
             log_entries = [self._serialize_receipt_log(log) for log in receipt.logs]
             return {
@@ -258,6 +259,7 @@ class EthereumRPCClient:
                 "confirmed": receipt.status == 1,
                 "gas_used": receipt.gasUsed,
                 "contract_address": receipt.contractAddress,
+                "from": from_addr,
                 "to": to_addr,
                 "chainId": chain_id,
                 "log_entries": log_entries,
