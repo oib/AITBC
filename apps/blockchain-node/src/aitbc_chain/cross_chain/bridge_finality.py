@@ -45,6 +45,11 @@ class BridgeFinalityMixin(BridgeBase):
     _HEADER_LOCK_RETRY_BASE_SECONDS = 1.0
     _HEADER_LOCK_RETRY_MAX_SECONDS = 30.0
 
+    # #4938: fields covered by the canonical header signature message
+    # (``aitbc.bridge.verification.build_verification_message``). chain_id
+    # and height identify the row and cannot change on update.
+    _SIGNED_HEADER_FIELDS = ("hash", "parent_hash", "proposer", "state_root", "bridge_state_root", "signature")
+
     @staticmethod
     def _is_sqlite_lock_error(exc: BaseException) -> bool:
         """True for sqlite 'database is locked' through SQLAlchemy wrapping."""
@@ -160,6 +165,48 @@ class BridgeFinalityMixin(BridgeBase):
         chain_id = str(header_data["chain_id"])
         return self._run_with_header_lock_retry(lambda: self._store_block_header_once(header_data), chain_id)
 
+    def _guard_header_signature_update(self, existing: BridgeBlockHeader, header_data: dict[str, Any]) -> None:
+        """Reject an update that would strand a verified header (#4938).
+
+        ``aitbc bridge store-header`` signs the proof payload, not the
+        canonical header message, so the signature it posts recovers a
+        foreign address. Stored verbatim it fails
+        ``_verify_block_header_signature`` and every proof anchored at this
+        (chain, height) is rejected — pending locks on the block can never
+        release (PLAYER-G3-STORE-HEADER-OVERWRITES-SIG-1).
+
+        When an update would change the signed field set, the *result* is
+        verified before anything is written: an update that would leave a
+        currently-verifiable header unverifiable raises ``ValueError`` (the
+        RPC maps it to 400) while the row is still intact, so the verified
+        signature — and the locks it anchors — survive. Rows that do not
+        currently verify are left alone: there is nothing left to protect,
+        and refusing their repair would only deepen the strand.
+        """
+        merged = {
+            field: header_data[field] if field in header_data else getattr(existing, field)
+            for field in self._SIGNED_HEADER_FIELDS
+        }
+        if all(getattr(existing, field) == merged[field] for field in self._SIGNED_HEADER_FIELDS):
+            return
+        if not self._verify_block_header_signature(existing):
+            return
+        candidate = BridgeBlockHeader(
+            chain_id=existing.chain_id,
+            height=existing.height,
+            hash=merged["hash"],
+            parent_hash=merged["parent_hash"],
+            proposer=merged["proposer"],
+            state_root=merged["state_root"],
+            bridge_state_root=merged["bridge_state_root"],
+            signature=merged["signature"],
+        )
+        if not self._verify_block_header_signature(candidate):
+            raise ValueError(
+                f"block header update for {existing.chain_id} height {existing.height} rejected: "
+                "the update would replace a verified header signature with one that does not verify"
+            )
+
     def _store_block_header_once(self, header_data: dict[str, Any]) -> BridgeBlockHeader:
         chain_id = header_data["chain_id"]
         height = header_data["height"]
@@ -172,6 +219,7 @@ class BridgeFinalityMixin(BridgeBase):
                 )
             ).first()
             if existing:
+                self._guard_header_signature_update(existing, header_data)
                 # Update fields
                 existing.hash = header_data.get("hash", existing.hash)
                 existing.parent_hash = header_data.get("parent_hash", existing.parent_hash)

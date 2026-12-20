@@ -103,6 +103,14 @@ def sign_proof(ctx, proof_file, private_key, private_key_file, output_path):
     if not isinstance(proof, dict):
         abort(ctx, f"Proof file must contain a JSON object, got {type(proof).__name__}")
 
+    # #4938: the unsigned proof's proposer_signature IS the sealed block's
+    # consensus signature — the only header-message signature store-header
+    # can store verbatim. Preserve it before the proof-payload signatures
+    # below overwrite the field (kept out of the exclusion list so the
+    # server-side proof_for_signing covers it identically).
+    if "block_signature" not in proof:
+        proof["block_signature"] = proof.get("proposer_signature") or ""
+
     signing_keys = _resolve_bridge_keys(
         argv_values=private_key,
         key_files=private_key_file,
@@ -188,17 +196,32 @@ def store_header(ctx, proof_file, admin_private_key, admin_private_key_file, adm
     if admin_private_key is None:
         abort(ctx, "a bridge admin private key is required")
 
-    proposer = _derive_address(admin_private_key) if not admin_address else admin_address
+    # #4938: the proof carries the sealed block's real header fields — use
+    # them verbatim. Fabricating parent_hash=0/proposer=admin produced a
+    # signature over a message that never matched the stored header, which
+    # the node then kept as an unverifiable signature and stranded the
+    # block's pending locks.
     header_fields = {
         "chain_id": proof["chain_id"],
         "height": proof["block_height"],
         "hash": proof["block_hash"],
-        "parent_hash": "0x" + "00" * 32,
-        "proposer": proposer,
+        "parent_hash": proof.get("parent_hash") or "0x" + "00" * 32,
+        "proposer": proof.get("proposer") or admin_address or _derive_address(admin_private_key),
         "state_root": proof["state_root"],
+        "bridge_state_root": proof.get("bridge_state_root") or "",
     }
-    # The block header signature signs the block fields (same message as verify_block_header)
-    header_signature = _sign_dict(admin_private_key, header_fields)
+    # sign-proof preserves the sealed block's consensus signature as
+    # ``block_signature`` — it already verifies under the correct (possibly
+    # domain-separated) preimage, so store it verbatim. Older proof files
+    # lack it; fall back to re-signing the canonical header message, which
+    # verifies only below the domain-separation activation height.
+    block_signature = proof.get("block_signature") or ""
+    if block_signature:
+        if not proof.get("proposer"):
+            abort(ctx, "proof carries block_signature but no proposer — cannot store a verifiable header")
+        header_signature = block_signature
+    else:
+        header_signature = _sign_header(admin_private_key, header_fields)
 
     header_data = _admin_signed_header_payload(
         {
@@ -209,7 +232,7 @@ def store_header(ctx, proof_file, admin_private_key, admin_private_key_file, adm
         },
         rpc_url,
         admin_private_key,
-        proposer,
+        admin_address,
     )
 
     async def _store():

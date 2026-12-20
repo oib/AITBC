@@ -331,6 +331,15 @@ aitbc bridge store-header \
   --admin-private-key-file /tmp/val-hub.key
 ```
 
+`sign-proof` preserves the sealed block's own consensus signature as
+`block_signature` in the proof file, and `store-header` sends it verbatim
+with the block's real header fields — the stored signature is the one the
+block was actually sealed under, so it verifies. Nodes reject (HTTP 400) any
+header update that would replace a *verified* stored signature with one
+that does not verify (#4938): a proof-payload signature must never overwrite
+the header signature, or every proof anchored at that height fails and
+pending locks on the block strand until manual refund.
+
 ---
 
 ## Expected Outcomes
