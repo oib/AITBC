@@ -3,8 +3,8 @@
 **Level**: Advanced
 **Prerequisites**: Scenario 07 AI Job Submission, Scenario 75 Market Escrow & Jobs Options
 **Estimated Time**: 15 minutes
-**Last Updated**: 2026-11-20
-**Version**: 1.0
+**Last Updated**: 2026-12-20
+**Version**: 1.1
 
 **Legs**: 10
 
@@ -132,8 +132,11 @@ caller's credential:
 aitbc market payment --job-id nosuch-mo1
 ```
 
-**Expected output:** `HTTP 403: the stored credential does not own this
-job's payment (Not authorized for this payment).` (exit 1).
+**Expected output:** `HTTP 403 from coordinator (Not authorized for this
+payment) and no on-chain escrow found for nosuch-mo1 — not a job this
+wallet can read` (exit 1). A coordinator 403 on `--job-id` first falls
+back to the on-chain escrow — market-native `sw_job_*` payments live
+there — and only errors once both lookups miss.
 
 ```bash
 aitbc market payment --payment-id nosuch-mo1
@@ -484,5 +487,5 @@ scenario; every other command here is a free refusal by design.
 
 ---
 
-*Last updated: 2026-11-20 (round-4/5 additions: Step 9a paid GPU rental recipe + #2297 seal-gate note)*
-*Version: 1.0*
+*Last updated: 2026-12-20 (v1.1: Step 3 `--job-id` 403 expected output updated to the escrow-fallback message the CLI actually prints, #4941)*
+*Version: 1.1*
