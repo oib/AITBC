@@ -74,8 +74,11 @@ rebuild) before trusting it as a scenario substrate.
 
 ### Setup Required
 
-- `sandbox-power.sh only drill2` — drill2 running, all other meshes
-  stopped (one-mesh rule). Takes the sandbox lock (#4828):
+- `sandbox-power.sh status`, then `only` — it stops every mesh it does
+  NOT name. Under the parallel-mesh rule (at most two meshes run) keep
+  `test` alive with `only test drill2`; use bare `only drill2` only
+  when test should stop too (e.g. a quiet host for the step-7 timing
+  leg and no open timers on test). Takes the sandbox lock (#4828):
   `sandbox-lock: REFUSED` = another session holds the mesh — wait or
   coordinate; override deliberately via `AITBC_SANDBOX_LOCK_OVERRIDE=1`
   or `~/repos/aitbc-sandbox/test/sandbox-lock.sh break` (recorded). See
@@ -308,5 +311,5 @@ Evidence convention: `~/windsurf/aitbc/scenarios/evidence/94/` —
 
 ---
 
-*Last updated: 2026-12-20 (v1.1: steps 2/6/7 drift — VALIDATOR_KEYS grep could print key material, provisioned wallets documented (#4642), wallet create syntax + password sources, real prometheus series names; #4943)*
+*Last updated: 2026-12-20 (v1.1: steps 2/6/7 drift — VALIDATOR_KEYS grep could print key material, provisioned wallets documented (#4642), wallet create syntax + password sources, real prometheus series names (#4943); setup power step rewritten for the parallel-mesh rule — `only` names keep-alive meshes, `only test drill2` usual case (#4942))*
 *Version: 1.1*

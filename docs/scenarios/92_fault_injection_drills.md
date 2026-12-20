@@ -54,7 +54,7 @@ evidence per mesh.
 
 ### Knowledge Required
 
-- `AGENTS/sandbox.md` — topology, one-mesh rule, drill mesh notes
+- `AGENTS/sandbox.md` — topology, parallel-mesh (two-mesh) power rule, drill mesh notes
 - `AGENTS/alerts.md` — alert classes and sweep procedure
 - Scenario 91 — mesh switching and the alerts API
 
@@ -96,7 +96,14 @@ add up to one collector period (~5 min) on top of their `for:` duration.
 ### Step 1: Baseline
 
 ```bash
-~/repos/aitbc-sandbox/test/sandbox-power.sh only drill
+~/repos/aitbc-sandbox/test/sandbox-power.sh status
+# `only` stops every mesh it does NOT name — under the parallel-mesh
+# rule (18 Dec: at most two meshes run; 19 Dec: meshes may run in
+# parallel), name the scenario mesh plus any mesh that must stay up.
+# `test` is the normal resting mesh with standing timers — the usual
+# case keeps it running. If test should stop too (quiet-host leg, no
+# open timers), drop it from the name list: `only drill`.
+~/repos/aitbc-sandbox/test/sandbox-power.sh only test drill
 sleep 90   # units + scrapes settle
 
 # convergence: all node heights equal
@@ -285,8 +292,8 @@ down, the mesh quorum is lower than assumed — record the actual
 (sandbox lock applies — REFUSED = another holder, not a bug; see
 `~/repos/aitbc-sandbox/test/mesh-lifecycle-playbook.md` §2)
 
-**Expected**: test mesh RUNNING, all others STOPPED; `aitbc-test-1` head
-advancing; one-mesh rule restored.
+**Expected**: test mesh RUNNING, the scenario mesh STOPPED; `aitbc-test-1`
+head advancing; the canonical test-only resting state restored.
 
 ---
 
@@ -315,7 +322,7 @@ sudo -n incus exec aitbc-drill-hub -- bash -c \
 
 ## Related Resources
 
-- `AGENTS/sandbox.md` — topology, one-mesh rule, drill mesh notes
+- `AGENTS/sandbox.md` — topology, parallel-mesh (two-mesh) power rule, drill mesh notes
 - `AGENTS/alerts.md` — alert classes, known-noise list
 - Scenario 91 — mesh resilience & alert contract (detection side)
 - Scenario 51 — multi-validator PoA soak (leg 14 force-sync pattern)
@@ -325,5 +332,5 @@ sudo -n incus exec aitbc-drill-hub -- bash -c \
 
 ---
 
-*Last updated: 2026-12-06*
-*Version: 1.0*
+*Last updated: 2026-12-20 (v1.1: parallel-mesh power rule replaces one-mesh-at-a-time (status-first, `only test drill` keeps test running); #4942)*
+*Version: 1.1*

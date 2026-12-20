@@ -54,7 +54,7 @@ S95 produces that evidence on disposable meshes.
 
 ### Knowledge Required
 
-- `AGENTS/sandbox.md` — mesh table, one-mesh rule, code-sync scripts
+- `AGENTS/sandbox.md` — mesh table, parallel-mesh (two-mesh) power rule, code-sync scripts
 - Scenario 91 step 7 — the diagnose-first divergence procedure
 - Issues #4288 (forked follower), #4289 (envelope-loss bug) — the
   incident this scenario generalizes
@@ -78,10 +78,12 @@ S95 produces that evidence on disposable meshes.
 - Target mesh: **drill2** preferred (fresh chain `aitbc-drill-1`, own
   keys, r1 already proven healable). `drill` acceptable (clone chain).
   Never `test` — its evidence must stay canonical.
-- One-mesh rule applies: `sandbox-power.sh only drill2` first. Takes
-  the sandbox lock (#4828): `sandbox-lock: REFUSED` = another session
-  holds the mesh — wait or coordinate; override deliberately via
-  `AITBC_SANDBOX_LOCK_OVERRIDE=1` or
+- Parallel-mesh rule applies (at most two meshes run): check
+  `sandbox-power.sh status`, then `only` — it stops every mesh it does
+  NOT name, so keep `test` alive with `only test drill2` unless test
+  should stop too. Takes the sandbox lock (#4828): `sandbox-lock:
+  REFUSED` = another session holds the mesh — wait or coordinate;
+  override deliberately via `AITBC_SANDBOX_LOCK_OVERRIDE=1` or
   `~/repos/aitbc-sandbox/test/sandbox-lock.sh break` (recorded). See
   `~/repos/aitbc-sandbox/test/mesh-lifecycle-playbook.md` §2.
 
@@ -358,7 +360,7 @@ Evidence convention: `~/windsurf/aitbc/scenarios/evidence/95/` —
 
 ## Related Resources
 
-- `AGENTS/sandbox.md` — mesh table, code-sync scripts, one-mesh rule
+- `AGENTS/sandbox.md` — mesh table, code-sync scripts, parallel-mesh (two-mesh) power rule
 - `AGENTS/mesh-heal-runbook.md` — poisoned mempool / diverged sealed
   block procedures this drill exercises
 - Scenario 91 step 7 — diagnose-first fork recovery
@@ -370,5 +372,5 @@ Evidence convention: `~/windsurf/aitbc/scenarios/evidence/95/` —
 
 ---
 
-*Last updated: 2026-12-06*
-*Version: 1.0*
+*Last updated: 2026-12-20 (v1.1: parallel-mesh power rule replaces one-mesh rule (status-first, `only test drill2` keeps test running); #4942)*
+*Version: 1.1*

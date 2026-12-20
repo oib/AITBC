@@ -84,9 +84,11 @@ Before starting, fix the comparison contract:
 - **A parity break** = same probe, different *shape*/status/error class
   with no substrate explanation. Every break gets a Gitea finding row
   citing S93 — do not explain it away in the run log.
-- Meshes boot **one at a time** (one-mesh rule). Order suggestion:
-  `test → drill → drill2 → fuzz`; `test` first because it is canonical
-  and already running.
+- Meshes boot under the parallel-mesh rule (at most two running).
+  `test` stays up throughout as the live baseline; add each drill
+  mesh with `only test <mesh>` (or stop test first with bare
+  `only <mesh>` if a quiet host matters for a leg). Order suggestion:
+  `test → drill → drill2 → fuzz`.
 
 ---
 
@@ -94,12 +96,17 @@ Before starting, fix the comparison contract:
 
 ### Step 1: Build the substrate matrix
 
-> Each mesh switch uses `sandbox-power.sh only <mesh>` (per S91/S92) and
-> takes the sandbox lock (#4828): `sandbox-lock: REFUSED` means another
-> session holds the mesh — wait or coordinate; override deliberately via
-> `AITBC_SANDBOX_LOCK_OVERRIDE=1` or
+> Each mesh switch uses `sandbox-power.sh only <mesh> [<mesh>]` (per
+> S91/S92) and takes the sandbox lock (#4828): `sandbox-lock: REFUSED`
+> means another session holds the mesh — wait or coordinate; override
+> deliberately via `AITBC_SANDBOX_LOCK_OVERRIDE=1` or
 > `~/repos/aitbc-sandbox/test/sandbox-lock.sh break` (recorded). See
 > `~/repos/aitbc-sandbox/test/mesh-lifecycle-playbook.md` §2.
+>
+> **Parallel-mesh rule (19 Dec):** up to two meshes may run at once, but
+> `only` stops every mesh it does not name — keep `test` (or any mesh
+> with open work) running by naming it: `only test <mesh>` instead of
+> bare `only <mesh>`.
 
 For each mesh, when it is running, record:
 
@@ -178,9 +185,10 @@ one mesh only is a finding.
   proposers — spot-check via repeated `/rpc/head` samples or the
   explorer's block list proposer field.
 - `drill` and `test` share chain id `aitbc-test-1` **and** validator
-  keys — they are clones, not independent networks. Never peer them;
-  they are never running simultaneously anyway (one-mesh rule), which
-  is precisely what makes the clone safe.
+  keys — they are clones, not independent networks. Never peer them.
+  The two-mesh rule permits them running simultaneously, which is
+  safe only because the meshes sit on isolated incus bridges with no
+  peering — do not add cross-mesh peers "for convenience".
 
 ### Step 6: Hidden-state-dependence probe
 
@@ -251,5 +259,5 @@ sudo -n incus exec aitbc-test-hub -- bash -c \
 
 ---
 
-*Last updated: 2026-12-06*
-*Version: 1.0*
+*Last updated: 2026-12-20 (v1.1: parallel-mesh rule: test stays up as baseline, `only test <mesh>` per switch; clone-safety note corrected (simultaneous running is safe on isolated bridges); #4942)*
+*Version: 1.1*

@@ -24,8 +24,9 @@ The A2 sandbox grew a second axis on 6 Dec 2026: **mesh diversity**
 `fuzz` single-node), a **full dynamic service plane on every mesh hub**
 (gateway, coordinator-api, explorer, market, exchange, governance,
 wallet, trading, agent-coordinator), **per-mesh Prometheus + alert
-watcher**, and the **one-mesh-at-a-time power rule** (only one sandbox
-mesh may run concurrently — `sandbox-power.sh only <mesh>`).
+watcher**, and the **parallel-mesh power rule** (up to two sandbox
+meshes may run concurrently — `sandbox-power.sh only <mesh> [<mesh>]`,
+which stops every mesh it does not name).
 
 This scenario plays that infrastructure itself: mesh switching, service
 parity, the alert lifecycle under injected faults, and forked-follower
@@ -42,7 +43,7 @@ until monitoring landed) is the canonical fixture.
 
 ### What You'll Learn
 
-- The `sandbox-power.sh only <mesh>` contract and its persistence guarantees
+- The `sandbox-power.sh only <mesh> [<mesh>]` contract and its persistence guarantees
 - Per-mesh service-plane and alert-endpoint parity checks
 - The alert lifecycle: inject fault → `alertname` fires → resolve → clears
 - Divergence signatures (`V9ShadowRejection`, `SyncLagHigh`, state-root
@@ -54,7 +55,7 @@ until monitoring landed) is the canonical fixture.
 
 ### Knowledge Required
 
-- `AGENTS/sandbox.md` topology + the one-mesh rule
+- `AGENTS/sandbox.md` topology + the parallel-mesh (two-mesh) power rule
 - `AGENTS/alerts.md` sweep procedure
 - Incus container basics (`sudo -n incus --project raid1`)
 
@@ -82,13 +83,20 @@ until monitoring landed) is the canonical fixture.
 ~/repos/aitbc-sandbox/test/sandbox-power.sh status
 ```
 
-**Expected**: exactly one mesh RUNNING (normally `test`), all others
-STOPPED. Record which.
+**Expected**: one or two meshes RUNNING (normally just `test`), the
+rest STOPPED. Record which.
 
 ### Step 2: Switch meshes and verify bring-up
 
 ```bash
-~/repos/aitbc-sandbox/test/sandbox-power.sh only drill2
+~/repos/aitbc-sandbox/test/sandbox-power.sh status
+# `only` stops every mesh it does NOT name — under the parallel-mesh
+# rule (18 Dec: at most two meshes run; 19 Dec: meshes may run in
+# parallel), name the scenario mesh plus any mesh that must stay up.
+# `test` is the normal resting mesh with standing timers — the usual
+# case keeps it running. If test should stop too (quiet-host leg, no
+# open timers), drop it from the name list: `only drill2`.
+~/repos/aitbc-sandbox/test/sandbox-power.sh only test drill2
 # wait ~60-90s for units, then:
 sudo -n incus exec aitbc-drill2-hub -- bash -c \
   'systemctl list-units "aitbc-*" --state=failed --no-legend | wc -l'
@@ -210,8 +218,10 @@ consider retirement. Document which path applied.
 (sandbox lock applies — REFUSED = another holder, not a bug; see
 `~/repos/aitbc-sandbox/test/mesh-lifecycle-playbook.md` §2)
 
-**Expected**: test mesh RUNNING, all others STOPPED; test hub head
-advances on `aitbc-test-1`. The one-mesh rule is restored.
+**Expected**: test mesh RUNNING, the scenario mesh STOPPED; test hub
+head advances on `aitbc-test-1`. The canonical test-only resting
+state is restored (`only test` stops drill2/drill/fuzz — the meshes
+this scenario drove — and never stops test itself).
 
 ---
 
@@ -240,7 +250,7 @@ sudo -n incus exec aitbc-test-hub -- \
 
 ## Related Resources
 
-- `AGENTS/sandbox.md` — topology, one-mesh rule, provisioning gotchas
+- `AGENTS/sandbox.md` — topology, parallel-mesh (two-mesh) power rule, provisioning gotchas
 - `AGENTS/alerts.md` — alert sweep procedure
 - `AGENTS/mesh-heal-runbook.md` — chain.db/divergence recovery
 - Issue #4288 — drill2-r1 forked-follower fixture
@@ -248,5 +258,5 @@ sudo -n incus exec aitbc-test-hub -- \
 
 ---
 
-*Last updated: 2026-12-06*
-*Version: 1.0*
+*Last updated: 2026-12-20 (v1.1: parallel-mesh power rule replaces one-mesh-at-a-time (status-first, `only` names keep-alive meshes); #4942)*
+*Version: 1.1*
