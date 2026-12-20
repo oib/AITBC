@@ -4,8 +4,8 @@
 **Status**: runnable — drill2 is a clean fresh-genesis substrate since the #4288 envelope-loss heal (6 Dec 2026, converged @13706+)
 **Prerequisites**: redacted-host Incus `raid1` project access; `~/repos/aitbc-sandbox/test/sandbox-power.sh`; scenarios 91–93 understood
 **Estimated Time**: 60–90 minutes
-**Last Updated**: 2026-12-06
-**Version**: 1.0
+**Last Updated**: 2026-12-20
+**Version**: 1.1
 
 **Legs**: 8
 
@@ -122,15 +122,19 @@ a truncated clone.
 ### Step 2: Genesis allocation vs. declared validators
 
 ```bash
-sudo -n incus exec $HUB -- grep -E 'VALIDATOR_SET|VALIDATOR_KEYS' /etc/aitbc/blockchain.env | head -5
-sudo -n incus exec $HUB -- bash -c 'ls /var/lib/aitbc/wallets/ /root/.aitbc/wallets/ 2>/dev/null; echo "---"; ls /etc/aitbc/ | grep -i valid'
+sudo -n incus exec $HUB -- grep -E '^VALIDATOR_SET' /etc/aitbc/blockchain.env | head -5
+sudo -n incus exec $HUB -- bash -c 'ls /etc/aitbc/ | grep -iE "valid|secret"; test -f /etc/aitbc/validator-secrets.env && echo "validator secrets file present (never print its contents)"'
 ```
 
 Cross-check: every address in `VALIDATOR_SET` should trace to a genesis
-allocation or a funded wallet. On 6 Dec probe the hub had **no wallet
-files at all** — record whether validator identities are key-only
-(PUBLIC keys in env, funds at genesis in chain.db) or whether a wallet
-provisioning step was skipped. Check genesis balances via the explorer
+allocation or a funded wallet. Do **not** grep `VALIDATOR_KEYS` — on a
+mesh that keeps key material in `blockchain.env` the match prints private
+keys; validator secrets live in `/etc/aitbc/validator-secrets.env` and
+are checked by name only. Since #4642 `provision.sh` also seeds funded
+file wallets on the hub (`/root/.aitbc/wallets/`: `treasury`,
+`authority`, `user1`, `user2`, `val-hub`/`val-n1`/`val-n2`/`val-n3`), so
+"no wallet files" is no longer the fresh-mesh expectation — verify the
+seeded set is present instead. Check genesis balances via the explorer
 or chain RPC for each validator address.
 
 **Expected**: 4 validators, all funded enough to pay tx fees; any
@@ -192,18 +196,32 @@ fresh chain is a clean finding (no history to confound it).
 
 ### Step 6: First economic lifecycle (the only mutating leg)
 
-The hub has no wallets — create the first one and run the lifecycle:
+Since #4642 `provision.sh` seeds funded file wallets on the hub — the
+"empty registry" expectation no longer holds. List what provisioning
+materialized, then create the first *new* wallet and run the lifecycle:
 
 ```bash
-# inside hub: create + register a wallet via the wallet service or CLI
-sudo -n incus exec $HUB -- bash -c 'cd /opt/aitbc && ./aitbc wallet create first-wallet 2>&1 | tail -5'
-sudo -n incus exec $HUB -- bash -c 'cd /opt/aitbc && ./aitbc wallet list 2>&1 | tail -10'
+sudo -n incus exec $HUB -- aitbc wallet list
+sudo -n incus exec $HUB -- aitbc wallet create --name s94-econ --no-encrypt
+sudo -n incus exec $HUB -- aitbc wallet list
 ```
 
-Then: check its balance (likely zero — fresh chain), fund it from a
-genesis-allocated validator/faucet wallet **if one exists and is
-documented for sandbox use**, send a minimum dust transfer, and verify
-it seals + appears in the explorer within a few blocks.
+`aitbc` is the provisioning wrapper on `PATH` inside the container
+(`/usr/local/bin/aitbc`); `./aitbc` inside `/opt/aitbc` is the repo
+directory, not the command. Pick any unused name — `wallet create`
+aborts if the name exists (a prior run's `first-wallet` may already be
+there). `--name` is required and `--no-encrypt` keeps the leg
+non-interactive —
+the seeded fixtures are plaintext wallets that need no password. For an
+encrypted wallet pass a password source instead (`--password-file`,
+`--password-stdin`, or `AITBC_WALLET_PASSWORD_<NAME>`); there is no TTY
+prompt inside `incus exec`.
+
+Then: check its balance (zero — a fresh wallet), fund it from a
+provisioned funded wallet (`treasury` is the 360e9 genesis whale and
+bridge payout identity — prefer `user1`/`user2`/`authority` for ad-hoc
+sandbox sends), send a minimum dust transfer, and verify it seals +
+appears in the explorer within a few blocks.
 
 **If no fundable wallet exists**: that itself is the finding — a fresh
 mesh with no documented funding path can't run economic legs. Record
@@ -217,10 +235,10 @@ While the chain is quiet, sample the perf metrics S92/S93 surfaced:
 
 ```bash
 sudo -n incus exec $HUB -- curl -s http://127.0.0.1:9090/api/v1/query \
-  'histogram_quantile(0.95, sum by (le) (rate(aitbc_block_processing_seconds_bucket[5m])))' \
+  'histogram_quantile(0.95, sum by (le) (rate(blockchain_block_processing_duration_seconds_bucket[5m])))' \
   | python3 -m json.tool
 sudo -n incus exec $HUB -- curl -s http://127.0.0.1:9090/api/v1/query \
-  'histogram_quantile(0.99, sum by (le) (rate(aitbc_sync_import_phase_seconds_bucket[5m])))' \
+  'histogram_quantile(0.99, sum by (le) (rate(blockchain_sync_import_phase_seconds_bucket[5m])))' \
   | python3 -m json.tool
 ```
 
@@ -281,8 +299,8 @@ Evidence convention: `~/windsurf/aitbc/scenarios/evidence/94/` —
 - `AGENTS/sandbox.md` — mesh table; drill2 provisioning notes
 - `~/repos/aitbc-sandbox/test/drill2/provision.sh` — the recipe under audit
 - `~/repos/aitbc-sandbox/test/wallet-registry-seed.sh` — parameterized
-  6 Dec (`<container> <chain-id>` args); drill2 has no wallet files yet,
-  so seeding is a no-op until step 6 creates them
+  6 Dec (`<container> <chain-id>` args); drill2's hub already carries the
+  provisioned wallet fixtures (#4642), so seeding targets other meshes
 - Scenarios 91–93 — mesh resilience, fault injection, parity
 - Issue #4288 — envelope-loss fork (healed; this chain's early blocks
   carry backfilled envelopes — itself evidence the bug reached history)
@@ -290,5 +308,5 @@ Evidence convention: `~/windsurf/aitbc/scenarios/evidence/94/` —
 
 ---
 
-*Last updated: 2026-12-06*
-*Version: 1.0*
+*Last updated: 2026-12-20 (v1.1: steps 2/6/7 drift — VALIDATOR_KEYS grep could print key material, provisioned wallets documented (#4642), wallet create syntax + password sources, real prometheus series names; #4943)*
+*Version: 1.1*
