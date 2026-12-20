@@ -27,13 +27,15 @@ from tabulate import tabulate
 
 from aitbc.utils import ait_to_units, format_ait
 
+from aitbc.config.hub import is_hub_self
 from aitbc.exceptions import AITBCError
+from ..config import get_config
 from ..utils import DECIMAL, info, output, resolve_output_format, success, warning
 from ..utils.wallet_secret import wallet_password_options
 from ..utils.error_handling import CLIError, abort
 from ..utils.http_client import AITBCHTTPClient, NetworkError, get_logger
 from ..utils.wallet_loader import load_wallet_for_payment
-from .transactions import _resolve_transaction_rpc_url
+from .transactions import DEFAULT_RPC_URL, _resolve_transaction_rpc_url, _rpc_base_url
 
 # Expected failure surface for the command handlers below: filesystem/JSON,
 # data-shape, runtime, optional-dependency imports, HTTP-client errors and
@@ -162,6 +164,25 @@ def _require_wait_completed(ctx, waited: dict[str, Any] | None, label: str) -> N
     abort(ctx, f"{label} --wait ended without completion: final status {shown}")
 
 
+def _resolve_chain_rpc_url(rpc_url: str | None) -> str:
+    """RPC base for cross-chain commands — a node that serves the chains.
+
+    ``--rpc-url`` wins. On the hub itself the local node RPC serves every
+    chain the island runs, including companion chains no follower serves,
+    so it is the right default there: ``HUB_BLOCKCHAIN_RPC_URL`` names the
+    hub's sync/peer upstream, which may be a follower that does not serve
+    island chains (#4939). Off-hub, defer to the shared transaction
+    resolution (local RPC → hub RPC).
+    """
+    if rpc_url:
+        return _rpc_base_url(rpc_url)
+    if is_hub_self():
+        config = get_config()
+        local = getattr(config, "blockchain_rpc_url", DEFAULT_RPC_URL) or DEFAULT_RPC_URL
+        return _rpc_base_url(local)
+    return _resolve_transaction_rpc_url(None)
+
+
 @click.group(
     epilog="""Examples:
 
@@ -201,7 +222,7 @@ def rates(
 ):
     """Get configured cross-chain swap rates between chains."""
     try:
-        client = AITBCHTTPClient(base_url=_resolve_transaction_rpc_url(rpc_url), timeout=10)
+        client = AITBCHTTPClient(base_url=_resolve_chain_rpc_url(rpc_url), timeout=10)
         params = {}
         if from_chain and to_chain:
             params = {"from_chain": from_chain, "to_chain": to_chain}
@@ -338,7 +359,7 @@ def swap(
     if not math.isfinite(slippage) or not 0.0 <= slippage <= 0.1:
         abort(ctx, "Slippage tolerance must be a finite fraction in [0, 0.1]")
 
-    rpc_url = _resolve_transaction_rpc_url(rpc_url)
+    rpc_url = _resolve_chain_rpc_url(rpc_url)
     address, private_key = _load_signing_wallet(ctx, wallet, password, password_file, password_stdin)
     recipient = recipient or address
 
@@ -435,7 +456,7 @@ def swap(
 def status(ctx, swap_id: str, rpc_url: str | None, wait: bool, timeout: int):
     """Get the real status of a cross-chain swap."""
     try:
-        http_client = AITBCHTTPClient(base_url=_resolve_transaction_rpc_url(rpc_url), timeout=10)
+        http_client = AITBCHTTPClient(base_url=_resolve_chain_rpc_url(rpc_url), timeout=10)
         swap_data = http_client.get(f"/rpc/cross-chain/swap/{swap_id}")
         fmt = resolve_output_format(ctx)
         if wait and swap_data.get("status") not in TERMINAL_STATES:
@@ -495,7 +516,7 @@ def swaps(ctx, user_address: str | None, status: str | None, limit: int, rpc_url
         params["status"] = status
 
     try:
-        http_client = AITBCHTTPClient(base_url=_resolve_transaction_rpc_url(rpc_url), timeout=10)
+        http_client = AITBCHTTPClient(base_url=_resolve_chain_rpc_url(rpc_url), timeout=10)
         swaps_data = http_client.get("/rpc/cross-chain/swaps", params=params)
         swaps = swaps_data.get("swaps", [])
         fmt = resolve_output_format(ctx)
@@ -572,7 +593,7 @@ def bridge(
     if amount <= 0:
         abort(ctx, "Amount must be greater than 0")
 
-    rpc_url = _resolve_transaction_rpc_url(rpc_url)
+    rpc_url = _resolve_chain_rpc_url(rpc_url)
     address, private_key = _load_signing_wallet(ctx, wallet, password, password_file, password_stdin)
     recipient = recipient or address
     amount_units = ait_to_units(amount)
@@ -640,7 +661,7 @@ def bridge(
 def bridge_status(ctx, bridge_id: str, rpc_url: str | None, wait: bool, timeout: int):
     """Check the real status of a cross-chain bridge transfer."""
     try:
-        http_client = AITBCHTTPClient(base_url=_resolve_transaction_rpc_url(rpc_url), timeout=10)
+        http_client = AITBCHTTPClient(base_url=_resolve_chain_rpc_url(rpc_url), timeout=10)
         bridge_data = http_client.get(f"/rpc/cross-chain/bridge/{bridge_id}")
         fmt = resolve_output_format(ctx)
         if wait and bridge_data.get("status") not in TERMINAL_STATES:
@@ -700,7 +721,7 @@ def confirm(
     rpc_url: str | None,
 ):
     """Confirm a pending bridge transfer with its real Merkle proof."""
-    rpc_url = _resolve_transaction_rpc_url(rpc_url)
+    rpc_url = _resolve_chain_rpc_url(rpc_url)
     address, private_key = _load_signing_wallet(ctx, wallet, password, password_file, password_stdin)
 
     try:
@@ -749,7 +770,7 @@ def confirm(
 def pools(ctx, rpc_url: str | None):
     """Show cross-chain liquidity pools (none exist — swaps settle via bridge locks)."""
     try:
-        http_client = AITBCHTTPClient(base_url=_resolve_transaction_rpc_url(rpc_url), timeout=10)
+        http_client = AITBCHTTPClient(base_url=_resolve_chain_rpc_url(rpc_url), timeout=10)
         pools_data = http_client.get("/rpc/cross-chain/pools")
         pools = pools_data.get("pools", [])
         fmt = resolve_output_format(ctx)
@@ -796,7 +817,7 @@ def pools(ctx, rpc_url: str | None):
 def stats(ctx, rpc_url: str | None):
     """Show cross-chain trading statistics from real persisted records."""
     try:
-        http_client = AITBCHTTPClient(base_url=_resolve_transaction_rpc_url(rpc_url), timeout=10)
+        http_client = AITBCHTTPClient(base_url=_resolve_chain_rpc_url(rpc_url), timeout=10)
         stats_data = http_client.get("/rpc/cross-chain/stats")
         fmt = resolve_output_format(ctx)
 
