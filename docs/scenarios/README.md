@@ -217,6 +217,7 @@ Live validation of the product path (paid job + `ESCROW_RELEASE` + shop offer) i
 | 94 | [Fresh-Genesis Bootstrap Audit](./94_fresh_genesis_bootstrap.md) | Genesis provenance, allocation↔validator-set consistency, early-height edge cases, first-wallet lifecycle, time-locks from t=0, fresh-chain perf baseline on drill2 | `sandbox-power.sh`, incus, chain RPC, wallet service |
 | 95 | [Version-Skew & Upgrade Drills](./95_version_skew_upgrade_drills.md) | Deliberate single-node code skew on drill2: pin follower to older commit, observe lag/rejection/silent-divergence signature, audit alert attribution, heal, optional stale-proposer stretch | `sandbox-power.sh`, incus, git, mesh code-sync |
 | 96 | [Buyer Escrow Protection](./96_buyer_escrow_protection.md) | Buyer-protection shape of market escrows: wrong-type pre-escrow rejection, manual refund path, expiry backstop timing, refund idempotency, truthful settlement failure shapes | `aitbc` CLI, funded buyer wallet |
+| 97 | [Shared Bridge Ledger Outage](./97_bridge_ledger_outage.md) | Ledger host down during a lock: outbox parks the write, replays it, one release — no loss, no duplicate | `aitbc bridge`, `aitbc prometheus`, `systemctl` |
 
 ---
 

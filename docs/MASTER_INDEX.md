@@ -58,7 +58,7 @@ docs/
 ## Directory stats
 
 - **Top-level directories**: 36
-- **Markdown files under docs/**: 1512
+- **Markdown files under docs/**: 1513
 
 | Directory | Files | Description |
 |---|---|---|
@@ -92,7 +92,7 @@ docs/
 | [policy](policy/) | 1 | Operator-approved policies (content, terms) |
 | [reference](reference/) | 16 | Quick lookup: ports, glossary, FAQ |
 | [releases](releases/) | 290 | Release notes, changelogs, and status |
-| [scenarios](scenarios/) | 88 | End-to-end usage scenarios |
+| [scenarios](scenarios/) | 89 | End-to-end usage scenarios |
 | [security](security/) | 19 | Security architecture and audits |
 | [testing](testing/) | 5 | Test suite and validation documentation |
 | [troubleshooting](troubleshooting/) | 9 | Troubleshooting guides |
@@ -1587,6 +1587,7 @@ Inbound markdown links per document (top referrers).
 | [scenarios/94_fresh_genesis_bootstrap.md](scenarios/94_fresh_genesis_bootstrap.md) | [scenarios/README.md](scenarios/README.md) |
 | [scenarios/95_version_skew_upgrade_drills.md](scenarios/95_version_skew_upgrade_drills.md) | [scenarios/README.md](scenarios/README.md) |
 | [scenarios/96_buyer_escrow_protection.md](scenarios/96_buyer_escrow_protection.md) | [scenarios/README.md](scenarios/README.md) |
+| [scenarios/97_bridge_ledger_outage.md](scenarios/97_bridge_ledger_outage.md) | [scenarios/README.md](scenarios/README.md) |
 | [scenarios/PLAYER.md](scenarios/PLAYER.md) | [scenarios/README.md](scenarios/README.md) |
 | [scenarios/README.md](scenarios/README.md) | [development/2_setup.md](development/2_setup.md), [development/5_developer-guide.md](development/5_developer-guide.md), [reference/feature-scenario-record-mesh.md](reference/feature-scenario-record-mesh.md), +77 more |
 | [scenarios/_TEMPLATE.md](scenarios/_TEMPLATE.md) | [scenarios/PLAYER.md](scenarios/PLAYER.md), [scenarios/README.md](scenarios/README.md) |
