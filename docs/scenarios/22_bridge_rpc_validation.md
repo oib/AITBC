@@ -3,8 +3,8 @@
 **Level**: Intermediate
 **Prerequisites**: [Scenario 21 Service Startup & Connectivity](./21_service_startup_connectivity.md)
 **Estimated Time**: 10 minutes
-**Last Updated**: 2026-08-21
-**Version**: 1.4
+**Last Updated**: 2026-12-20
+**Version**: 1.5
 
 **Legs**: 17
 
@@ -113,7 +113,11 @@ aitbc bridge lock \
   --signature 0x123
 ```
 
-**Expected output:** CLI abort / Click usage error or HTTP 422 `string_too_short` on `target_chain`.
+**Expected output:** HTTP 422 — `target_chain: String should have at
+least 1 character` (pydantic `string_too_short`). Schema validation
+fires before the replay-guard check, so the `--signature 0x123` legacy
+form's "refuse it with 400" warning does not apply to this leg — the
+empty `target_chain` never reaches the signature gate.
 
 ### Step 4: Reject confirm with an empty transfer id
 
@@ -372,5 +376,5 @@ aitbc bridge health --rpc-url http://127.0.0.1:8202/rpc
 
 ---
 
-*Last updated: 2026-08-21*
-*Version: 1.3*
+*Last updated: 2026-12-20 (v1.5: step 3 expected output pinned to the verbatim 422 the node answers; schema validation precedes the replay-guard check, #4944)*
+*Version: 1.5*
