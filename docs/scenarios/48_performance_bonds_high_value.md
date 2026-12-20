@@ -41,6 +41,12 @@ PROVIDER=0x4A5b3bf95aa06072c568Cfcb7392b4e86608B5D2   # node2 `default` — live
 CUSTOMER_WALLET=default   # funded file wallet on the submit host
 MINER_ID=aitbc-miner-1   # must be the *registered* Miner.id — see Step 1
 BOND_ID=bond-s48-1       # chosen bond_id for the on-chain BOND_LOCK
+# BOND_LOCK_DAYS is the on-chain lock duration. The CLI default is 30 days
+# (`--lock-days`, range 1-3650) — a BOND_RELEASE is refused until
+# locked_until = lock time + lock_days, so the default cannot be released
+# inside a game round. Sandbox plays use 1: release is playable ~1 day
+# after the lock.
+BOND_LOCK_DAYS=1
 # BOND_ESCROW_ADDRESS no longer needs resolving by hand — `bond lock-onchain`
 # reads it from GET /rpc/bond/addresses when --escrow-address is omitted.
 # Set it only to override a non-default node config.
@@ -85,8 +91,11 @@ refuses any signer other than `provider`:
 ```bash
 # on node2 — submit the on-chain BOND_LOCK first (--escrow-address is
 # optional; the CLI resolves it from /rpc/bond/addresses):
+# --lock-days defaults to 30 — pass 1 for sandbox plays so the release
+# leg (Step 6) is playable ~1 day later instead of a month.
 aitbc bond lock-onchain --bond-id "$BOND_ID" \
-  --amount 10 --wallet <provider-file-wallet>   # e.g. default on node2
+  --amount 10 --lock-days "$BOND_LOCK_DAYS" \
+  --wallet <provider-file-wallet>   # e.g. default on node2
 
 # then record the bond coordinator-side against that bond_id.
 # Bond commands are provider-scoped (#1881): the caller's JWT must control
@@ -202,7 +211,10 @@ aitbc bond release --provider-id "$MINER_ID"
 > **`bond release` is not a withdrawal.** It only un-locks a LOCKED bond back
 > to `active` — the bonded amount stays posted. The real withdrawal is the
 > provider-signed on-chain `BOND_RELEASE`, which the chain accepts only after
-> the lock expiry recorded at `BOND_LOCK` time:
+> the lock expiry recorded at `BOND_LOCK` time — `locked_until` is the seal
+> time plus the `--lock-days` payload value (CLI default **30 days**, range
+> 1–3650; with `--lock-days 1` the release is playable ~1 day after the
+> lock). Releasing earlier is refused: `lock period for <id> has not expired`.
 
 ```bash
 aitbc transactions send \
@@ -277,7 +289,7 @@ on-chain `BOND_LOCK` (HTTP 400 otherwise) and the same wallet-ownership
 proof (`--wallet`/key source or admin JWT).
 
 To genuinely add bond funds, lock a new `BOND_LOCK` on-chain
-(`aitbc bond lock-onchain --bond-id <new-id> --amount <ait> --wallet …`)
+(`aitbc bond lock-onchain --bond-id <new-id> --amount <ait> --lock-days "$BOND_LOCK_DAYS" --wallet …`)
 and then register that `--bond-id` here.
 
 ```bash
@@ -292,7 +304,12 @@ aitbc bond top-up --provider-id "$MINER_ID" --bond-id "$BOND_ID"
   on-chain `BOND_LOCK` escrow transaction (`provider` = the signing
   wallet's own address; the chain refuses any other signer). `--escrow-address`
   is optional — the CLI reads the node's `BOND_ESCROW_ADDRESS` from
-  `GET /rpc/bond/addresses` when the flag is omitted (#4625). It must run
+  `GET /rpc/bond/addresses` when the flag is omitted (#4625). `--lock-days`
+  sets the payload `lock_days` (default **30**, accepted range 1–3650 — the
+  chain enforces the same bounds and defaults a missing value to 30); the
+  bond's `locked_until` is seal time + `lock_days`, capped at
+  `created_at + PROTOCOL_MAX_LOCK_DURATION`, and `BOND_RELEASE` refuses
+  until it passes. Sandbox plays should pass `--lock-days 1`. It must run
   and seal **before** `bond create`/`top-up`, which verify the `bond_id`
   against chain state and refuse (HTTP 400) when it is missing, not this
   provider's, or not `active`.
