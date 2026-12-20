@@ -2,12 +2,12 @@
 
 # MCP tool inventory
 
-**827 tools** across 142 modules.
+**831 tools** across 142 modules.
 
 | Kind | Tools |
 |---|---|
 | cli | 136 |
-| generated | 567 |
+| generated | 571 |
 | other | 8 |
 | rpc | 116 |
 
@@ -31,7 +31,7 @@
 | mcp-server/aitbc_mcp_cli_tools_generated_bootstrap.py | 1 |
 | mcp-server/aitbc_mcp_cli_tools_generated_bounty.py | 6 |
 | mcp-server/aitbc_mcp_cli_tools_generated_brand.py | 2 |
-| mcp-server/aitbc_mcp_cli_tools_generated_bridge.py | 19 |
+| mcp-server/aitbc_mcp_cli_tools_generated_bridge.py | 23 |
 | mcp-server/aitbc_mcp_cli_tools_generated_cluster.py | 3 |
 | mcp-server/aitbc_mcp_cli_tools_generated_coin_requests.py | 8 |
 | mcp-server/aitbc_mcp_cli_tools_generated_compliance.py | 3 |
@@ -387,6 +387,10 @@
 | `aitbc_bridge_deposits` | mcp-server/aitbc_mcp_cli_tools_generated_bridge.py | generated | `aitbc bridge deposits` |
 | `aitbc_bridge_health` | mcp-server/aitbc_mcp_cli_tools_generated_bridge.py | generated | `aitbc bridge health` |
 | `aitbc_bridge_ingest_header` | mcp-server/aitbc_mcp_cli_tools_generated_bridge.py | generated | `aitbc bridge ingest-header` |
+| `aitbc_bridge_ledger_dead_letters` | mcp-server/aitbc_mcp_cli_tools_generated_bridge.py | generated | `aitbc bridge ledger dead-letters` |
+| `aitbc_bridge_ledger_reconcile` | mcp-server/aitbc_mcp_cli_tools_generated_bridge.py | generated | `aitbc bridge ledger reconcile` |
+| `aitbc_bridge_ledger_requeue` | mcp-server/aitbc_mcp_cli_tools_generated_bridge.py | generated | `aitbc bridge ledger requeue` |
+| `aitbc_bridge_ledger_resolve` | mcp-server/aitbc_mcp_cli_tools_generated_bridge.py | generated | `aitbc bridge ledger resolve` |
 | `aitbc_bridge_lock` | mcp-server/aitbc_mcp_cli_tools_generated_bridge.py | generated | `aitbc bridge lock` |
 | `aitbc_bridge_oracle_status` | mcp-server/aitbc_mcp_cli_tools_generated_bridge.py | generated | `aitbc bridge oracle-status` |
 | `aitbc_bridge_pending` | mcp-server/aitbc_mcp_cli_tools_generated_bridge.py | generated | `aitbc bridge pending` |

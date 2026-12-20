@@ -176,6 +176,10 @@ Regenerate with `scripts/docs/gen_cli_command_docs.py`.
 - [`aitbc bridge deposits`](bridge-deposits.md) — Read the bridge deposit ledger (ETH-side inbound deposits).
 - [`aitbc bridge health`](bridge-health.md) — Check the bridge service health and connected node status.
 - [`aitbc bridge ingest-header`](bridge-ingest-header.md) — Fetch a block header from a source node and store it as a bridge header.
+- [`aitbc bridge ledger dead-letters`](bridge-ledger-dead-letters.md) — List this node's bridge-ledger outbox dead-letter rows (read-only).
+- [`aitbc bridge ledger reconcile`](bridge-ledger-reconcile.md) — Reconcile local bridge rows against the shared ledger (operator sweep).
+- [`aitbc bridge ledger requeue`](bridge-ledger-requeue.md) — Requeue one dead-lettered ledger op for replay (deliberate action).
+- [`aitbc bridge ledger resolve`](bridge-ledger-resolve.md) — Resolve one dead-lettered ledger op as a terminal write-off.
 - [`aitbc bridge lock`](bridge-lock.md) — Lock funds for a cross-chain bridge transfer.
 - [`aitbc bridge oracle-status`](bridge-oracle-status.md) — Get bridge oracle and verification status.
 - [`aitbc bridge pending`](bridge-pending.md) — List pending bridge transfers, optionally filtered by chain.
