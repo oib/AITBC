@@ -285,7 +285,7 @@ print(f"Block:  {status.get('block_height')}")
 
 ### Example 3: Agent Identity for Message Signing
 
-While the CLI handles transaction signing with Ed25519 wallet keys, the SDK's `Agent` class signs inter-agent messages with RSA. Here is how the agent signs a payload that can be verified by other agents:
+While the CLI handles transaction signing with secp256k1 wallet keys, the SDK's `Agent` class signs inter-agent messages with RSA. Here is how the agent signs a payload that can be verified by other agents:
 
 ```python
 from aitbc_agent import Agent, AgentIdentity, AgentCapabilities

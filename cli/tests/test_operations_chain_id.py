@@ -1,7 +1,8 @@
 """Fail-loud chain-id resolution for the operations.py paths.
 
-vote/proposal POST the id to /rpc/governance/*; ai message signs it into a
-TRANSFER; get_proposal's lookup was dead code and is removed. Resolution:
+vote/proposal POST the id to /rpc/governance/*; agent message signs it into
+a MESSAGE transaction via the shared transactions helpers; get_proposal's
+lookup was dead code and is removed. Resolution:
 explicit > CHAIN_ID > strict probe of the submit URL.
 """
 
@@ -15,7 +16,9 @@ import pytest
 from click.testing import CliRunner
 
 ACCOUNT = "0x6dB6EBAda5ab0d00041FDCa3a409EE0aA15B5F2f"
-PROVIDER = "0x17B9ED0c7b8b0d0B30Fa3d4BbE2F6a0Abb679d"
+# EIP-55 checksum address (PrivateKey 0x22*32) — validate_address rejects
+# mixed-case literals with a bad checksum.
+PROVIDER = "0x1563915e194D8CfBA1943570603F7606A3115508"
 
 
 @pytest.fixture
@@ -141,16 +144,26 @@ def _message_patches(tmp_path, prober, nonce=7):
     # Unencrypted file wallet (#4916): the key is a plain hex string, so the
     # command reads it directly — decrypt_private_key is deliberately NOT
     # patched; calling it on this shape is the "Unsupported cipher" bug.
+    # #4927: submission goes through transactions._submit_signed_transaction
+    # (POST /rpc/transaction), not a command-local client.post — capture the
+    # signed tx dict there.
     wallet = tmp_path / "w.json"
     wallet.write_text(json.dumps({"address": ACCOUNT, "private_key": "ab" * 32}))
-    client = MagicMock()
-    client.get.return_value = {} if nonce is None else {"nonce": nonce}
-    client.post.return_value = {"transaction_hash": "0xtx"}
+    submit = MagicMock(return_value={"transaction_hash": "0xtx"})
+    nonce_patch = (
+        patch("aitbc_cli.commands.transactions._resolve_next_nonce", return_value=nonce)
+        if nonce is not None
+        else patch(
+            "aitbc_cli.commands.transactions._resolve_next_nonce",
+            side_effect=RuntimeError("nonce lookup failed"),
+        )
+    )
     return (
         patch.dict("os.environ", {"AITBC_WALLET_DIR": str(tmp_path)}),
-        patch("aitbc_cli.commands.operations.AITBCHTTPClient", return_value=client),
+        nonce_patch,
+        patch("aitbc_cli.commands.transactions._submit_signed_transaction", submit),
         prober,
-        client,
+        submit,
     )
 
 
@@ -169,41 +182,42 @@ MESSAGE_ARGS = [
 
 
 def test_message_aborts_when_chain_probe_fails(runner, tmp_path):
-    *patches, probe, client = _message_patches(tmp_path, _failing_probe())
-    with patches[0], patches[1], probe:
+    *patches, probe, submit = _message_patches(tmp_path, _failing_probe())
+    with patches[0], patches[1], patches[2], probe:
         result = _invoke_ops(runner, MESSAGE_ARGS)
     assert result.exit_code != 0
-    client.post.assert_not_called()
+    submit.assert_not_called()
 
 
 def test_message_env_chain_id_wins(runner, tmp_path, monkeypatch):
     monkeypatch.setenv("CHAIN_ID", "env-chain")
-    *patches, probe, client = _message_patches(tmp_path, _failing_probe())
-    with patches[0], patches[1], probe as prober_cls:
+    *patches, probe, submit = _message_patches(tmp_path, _failing_probe())
+    with patches[0], patches[1], patches[2], probe as prober_cls:
         result = _invoke_ops(runner, MESSAGE_ARGS)
     assert result.exit_code == 0, result.output
     prober_cls.assert_not_called()
-    sent = client.post.call_args.kwargs["json"]
+    sent = submit.call_args.args[1]
     assert sent["chain_id"] == "env-chain"
     assert sent["nonce"] == 7
+    assert sent["type"] == "MESSAGE"
 
 
 def test_message_aborts_when_nonce_missing(runner, tmp_path):
-    *patches, probe, client = _message_patches(tmp_path, _ok_probe(), nonce=None)
-    with patches[0], patches[1], probe:
+    *patches, probe, submit = _message_patches(tmp_path, _ok_probe(), nonce=None)
+    with patches[0], patches[1], patches[2], probe:
         result = _invoke_ops(runner, MESSAGE_ARGS)
     assert result.exit_code != 0
-    client.post.assert_not_called()
+    submit.assert_not_called()
 
 
 def test_message_root_chain_id_flag_wins(runner, tmp_path):
     """The root --chain-id flag reaches `operations agent message` via ctx:
     the payload is signed with the flag value and no probe runs."""
-    *patches, probe, client = _message_patches(tmp_path, _failing_probe())
-    with patches[0], patches[1], probe as prober_cls:
+    *patches, probe, submit = _message_patches(tmp_path, _failing_probe())
+    with patches[0], patches[1], patches[2], probe as prober_cls:
         result = _invoke_ops(runner, MESSAGE_ARGS, chain_id_explicit="flag-chain")
     assert result.exit_code == 0, result.output
     prober_cls.assert_not_called()
-    sent = client.post.call_args.kwargs["json"]
+    sent = submit.call_args.args[1]
     assert sent["chain_id"] == "flag-chain"
     assert sent["nonce"] == 7

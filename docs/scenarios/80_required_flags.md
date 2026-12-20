@@ -169,10 +169,12 @@ non-deprecated — doc-only observation, no code change.
 
 ## Safety notes
 
-- `operations agent message` sends a signed `TRANSFER` chain
-  transaction carrying the message payload — never run it with a real
-  wallet unless a message send is intended. The wallet gate aborts
-  first, so an unknown `--wallet` is the safe refusal.
+- `operations agent message` sends a signed `MESSAGE` chain
+  transaction (zero-value, agent address in `to`, secp256k1 signature
+  over the canonical JSON — the same shape `transactions send`
+  produces) — never run it with a real wallet unless a message send
+  is intended. The wallet gate aborts first, so an unknown `--wallet`
+  is the safe refusal.
 - `operations governance stake` POSTs a stake record to the
   governance service (no on-chain lock, no tx hash) — a successful
   call mutates service state; the `--lock-days` guard is the safe

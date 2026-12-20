@@ -11,19 +11,16 @@ from pathlib import Path
 from typing import Any
 
 import click
-from cryptography.hazmat.primitives import serialization
-from cryptography.hazmat.primitives.asymmetric import ed25519
 
 from aitbc.crypto.signature_recovery import canonical_address
 from aitbc.exceptions import AITBCError
-from aitbc.utils.units import DEFAULT_TX_FEE_UNITS
+from aitbc.utils.units import DEFAULT_TX_FEE_AIT
 from aitbc.utils.validation import validate_address
 
 from ..config import get_config
-from ..utils import NONEMPTY, error, info, output, resolve_output_format, success
+from ..utils import NONEMPTY, info, output, resolve_output_format, success
 from ..utils.error_handling import CLIError, abort
 from ..utils.http_client import AITBCHTTPClient, NetworkError, auth_headers, get_logger
-from ..utils.wallet import decrypt_private_key
 from ..utils.wallet_paths import (
     find_wallet_file,
     find_wallet_file_report,
@@ -242,30 +239,6 @@ def deregister(agent_id: str):
         return
 
 
-def _message_private_key_bytes(keystore_path: Path, keystore_data: dict[str, Any], password: str) -> bytes:
-    """Private-key bytes for ``agent message``.
-
-    Unencrypted wallets store the key as a plain string — read it directly
-    like ``transactions send`` does (#4916);
-    :func:`decrypt_private_key` only understands encrypted keystore formats
-    and reported "Unsupported cipher" for these files.
-    """
-    raw_private_key = keystore_data.get("private_key")
-    private_key_hex: str
-    if keystore_data.get("encrypted") and isinstance(raw_private_key, dict):
-        private_key_hex = decrypt_private_key(keystore_path, password)
-    elif keystore_data.get("encrypted_private_key"):
-        private_key_hex = decrypt_private_key(keystore_path, password)
-    else:
-        private_key_hex = raw_private_key if isinstance(raw_private_key, str) else ""
-        if not private_key_hex:
-            abort(None, "Wallet does not contain private key")
-            return b""  # unreachable (abort raises) — mypy narrowing
-    if private_key_hex.startswith("0x"):
-        private_key_hex = private_key_hex[2:]
-    return bytes.fromhex(private_key_hex)
-
-
 @agent.command(
     epilog="""Examples:
 
@@ -313,59 +286,63 @@ def message(
     )
 
     try:
+        # Build and sign the transaction exactly the way `transactions send`
+        # does (#4927): the node requires top-level to/amount, verifies a
+        # secp256k1 signature over the canonical JSON, and the old Ed25519 +
+        # payload-only shape was refused 422 before any of that ran.
+        from .transactions import (
+            _build_signed_transaction,
+            _load_sender_private_key,
+            _resolve_next_nonce,
+            _submit_signed_transaction,
+        )
+
+        if not validate_address(agent):
+            abort(None, f"Invalid recipient agent address: {agent}")
+            return
+
         with open(keystore_path) as f:
             keystore_data = json.load(f)
-        private_key_bytes = _message_private_key_bytes(keystore_path, keystore_data, password)
+        private_key = _load_sender_private_key(keystore_path, keystore_data, password or "")
+        if private_key is None:
+            return
 
         # Get sender address
         sender_address = keystore_data["address"]
-
-        # Create transaction with message as payload
-        priv_key = ed25519.Ed25519PrivateKey.from_private_bytes(private_key_bytes)
-        pub_hex = (
-            priv_key.public_key()
-            .public_bytes(encoding=serialization.Encoding.Raw, format=serialization.PublicFormat.Raw)
-            .hex()
-        )
 
         from ..utils.chain_id import resolve_chain_id
 
         chain_id = resolve_chain_id(ctx, rpc_url)
 
-        # Get actual nonce
-        try:
-            http_client = AITBCHTTPClient(base_url=rpc_url, timeout=5)
-            account_data = http_client.get(f"/rpc/account/{sender_address}")
-            actual_nonce = int(account_data["nonce"])
-        except Exception as e:
-            error(f"Could not look up nonce for {sender_address} via {rpc_url}: {e}")
-            raise click.Abort() from e
+        # Pending-aware next nonce — the sealed account nonce alone
+        # collides with this sender's mempool entries (#2395/#2398).
+        actual_nonce = _resolve_next_nonce(rpc_url, sender_address, chain_id)
 
-        tx = {
-            "type": "TRANSFER",
-            "chain_id": chain_id,
-            "from": sender_address,
-            "nonce": actual_nonce,
-            "fee": DEFAULT_TX_FEE_UNITS,
-            "payload": {"recipient": agent, "amount": 0, "message": message},
-        }
-
-        # Sign transaction
-        tx_string = json.dumps(tx, sort_keys=True)
-        tx["signature"] = priv_key.sign(tx_string.encode()).hex()
-        tx["public_key"] = pub_hex
+        # MESSAGE is a zero-value record type: the agent address rides in
+        # `to`, the fee is the only debit, and the payload keeps the
+        # recipient/message fields for any indexer that reads them.
+        transaction = _build_signed_transaction(
+            chain_id=chain_id,
+            sender_address=sender_address,
+            to_address=agent,
+            amount=Decimal(0),
+            fee=DEFAULT_TX_FEE_AIT,
+            nonce=actual_nonce,
+            tx_type="MESSAGE",
+            payload={"recipient": agent, "amount": 0, "message": message},
+            private_key=private_key,
+        )
 
         # Submit transaction — #4433: ambiguous post-send outcomes abort
         # inside with the precomputed hash (the node may have accepted it).
-        from ..utils.tx_submit import submit_signed_tx
-
-        http_client = AITBCHTTPClient(base_url=rpc_url, timeout=30)
-        result = submit_signed_tx(ctx, http_client, tx, endpoint="/rpc/transaction")
+        submit = _submit_signed_transaction(rpc_url, transaction, wallet, agent)
+        if submit is None:
+            return
         success("Message sent successfully")
         click.echo(f"From: {sender_address}")
         click.echo(f"To: {agent}")
         click.echo(f"Content: {message}")
-        click.echo(f"TX Hash: {result.get('transaction_hash', 'unknown')}")
+        click.echo(f"TX Hash: {submit.get('transaction_hash', 'unknown')}")
     except (CLIError, click.Abort):
         raise
     except _OPERATIONS_ERRORS as e:
