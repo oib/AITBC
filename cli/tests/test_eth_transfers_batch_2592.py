@@ -165,3 +165,24 @@ def test_nonce_mismatch_excludes_rows_from_log(stub, tmp_path):
     lines = [json.loads(line) for line in open(log)] if __import__("os").path.exists(log) else []
     assert not any(row["tx_hash"] == "0xbbb" for row in lines)
     assert any(row["tx_hash"] == "0xaaa" for row in lines)
+
+
+def test_nonce_mismatch_no_log_warning_does_not_claim_log_written(stub, tmp_path):
+    """#4940: with --no-log the cross-check warning must not claim a log
+    was written — nothing is read or appended."""
+    base, st = stub
+    st["wallets"][ADDR2.lower()]["nonce"] = 5
+    r = invoke(stub, ADDR1, ADDR2, "--no-log", "--json")
+    assert r.exit_code == 1
+    assert "nonce cross-check" in r.output
+    assert "log was still written" not in r.output
+
+
+def test_nonce_mismatch_with_log_still_reports_log_written(stub, tmp_path):
+    """Companion: without --no-log the log claim stays accurate."""
+    base, st = stub
+    st["wallets"][ADDR2.lower()]["nonce"] = 5
+    log = str(tmp_path / "t.jsonl")
+    r = invoke(stub, ADDR1, ADDR2, "--log", log)
+    assert r.exit_code == 1
+    assert "log was still written for consistent rows" in r.output

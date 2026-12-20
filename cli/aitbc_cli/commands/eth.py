@@ -491,5 +491,8 @@ def transfers(
     _print_result(new_rows, summaries, as_json, log_file, no_log, len(seen))
 
     if rc:
-        warning("one or more wallets failed the nonce cross-check — log was still written for consistent rows")
+        # #4940: --no-log writes nothing — the warning must not claim a log
+        # was written; consistent rows were only printed/reported.
+        detail = "consistent rows were still reported" if no_log else "log was still written for consistent rows"
+        warning(f"one or more wallets failed the nonce cross-check — {detail}")
     raise SystemExit(rc)
