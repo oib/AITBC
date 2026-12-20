@@ -324,8 +324,24 @@ class TestCommandWiring:
         assert SECRET not in result.output
 
     def test_operations_message_stdin(self, runner, tmp_path, monkeypatch):
-        self._wallet_file(tmp_path)
+        # Post-#4927 operations.message signs through
+        # transactions._load_sender_private_key, whose decrypt seam is
+        # transactions.decrypt_private_key — patch THAT, not a name on
+        # operations (the module-level import is gone). The wallet must be
+        # encrypted: an unencrypted wallet reads private_key directly and
+        # never touches the password at all.
+        wallet = tmp_path / "w.json"
+        wallet.write_text(
+            json.dumps(
+                {
+                    "address": "0x" + "ab" * 20,
+                    "encrypted": True,
+                    "private_key": {"encrypted_data": "x", "salt": "y"},
+                }
+            )
+        )
         from aitbc_cli.commands import operations as ops_mod
+        from aitbc_cli.commands import transactions as tx_mod
 
         captured: dict[str, object] = {}
 
@@ -333,11 +349,12 @@ class TestCommandWiring:
             captured["password"] = password
             raise RuntimeError("stop-after-capture")
 
-        monkeypatch.setattr(ops_mod, "decrypt_private_key", _fake_decrypt)
+        monkeypatch.setattr(tx_mod, "decrypt_private_key", _fake_decrypt)
         monkeypatch.setenv("AITBC_WALLET_DIR", str(tmp_path))
         result = runner.invoke(
             ops_mod.message,
-            ["--agent", "0xabc", "--message", "hi", "--wallet", "w", "--password-stdin"],
+            # validate_address demands an EIP-55 checksummed recipient.
+            ["--agent", "0x6aBD27aa7e85A1eb7B38cE3c251c5EA110F765DF", "--message", "hi", "--wallet", "w", "--password-stdin"],
             obj={},
             input=SECRET + "\n",
         )
