@@ -114,8 +114,12 @@ printing a fabricated table.
 
 - `401 Unauthorized` on `propose`/`vote`/`status` — run `aitbc auth login` or
   pass a coordinator API key.
-- `400 voter has no voting power` on `vote` — the caller's governance
-  profile carries no stake or delegation yet; `--voting-power` is ignored
-  by design (weight always comes from the profile). Stake AITBC or receive
-  a delegation, then vote again — the rejected vote does not consume the
-  caller's one vote.
+- `400 voter has no voting power` on `vote` — the caller's coordinator
+  governance profile carries no power yet; `--voting-power` is ignored by
+  design (weight always comes from the profile). Coordinator DAO weight is
+  admin-granted or delegated — it is NOT `aitbc governance stake`, which
+  backs the separate on-chain governance service. An admin runs
+  `aitbc governance profile power --profile-id <id> --voting-power N`
+  (profile id via `aitbc governance profile show --user-id <sub>`), or a
+  powered profile delegates via `aitbc governance profile delegate`; then
+  vote again — the rejected vote does not consume the caller's one vote.

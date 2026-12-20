@@ -22,7 +22,7 @@ from ..schemas.grant import (
     GrantVoteRequest,
 )
 from ....auth import AdminDep, AuthDep
-from ..domain.governance import effective_voting_power
+from ..domain.governance import NO_VOTING_POWER_DETAIL, effective_voting_power
 from ..services.governance_service import GovernanceService
 from ..services.grant_payout import GrantPayoutAmbiguousSubmit, GrantPayoutError, GrantPayoutService
 from ..services.grant_service import GrantService
@@ -246,7 +246,7 @@ async def vote_grant(
     if voting_power <= 0:
         raise HTTPException(
             status_code=400,
-            detail="voter has no voting power — stake AITBC or receive delegation via a governance profile first",
+            detail=NO_VOTING_POWER_DETAIL,
         )
     try:
         return await run_in_threadpool(

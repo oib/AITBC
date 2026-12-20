@@ -2917,7 +2917,7 @@
             }
           },
           "410": {
-            "description": "Gone",
+            "description": "inter-chain HTLC settlement is retired: protocol-escrow transfers emit no payload.auth and cannot seal at block version 9; see #2385",
             "content": {
               "application/json": {
                 "schema": {
@@ -2998,7 +2998,7 @@
             }
           },
           "410": {
-            "description": "Gone",
+            "description": "inter-chain HTLC settlement is retired: protocol-escrow transfers emit no payload.auth and cannot seal at block version 9; see #2385",
             "content": {
               "application/json": {
                 "schema": {

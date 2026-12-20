@@ -7988,7 +7988,7 @@
             }
           },
           "503": {
-            "description": "Service Unavailable",
+            "description": "ZK proving is at capacity on this node; retry shortly",
             "content": {
               "application/json": {
                 "schema": {
@@ -7998,7 +7998,7 @@
             }
           },
           "504": {
-            "description": "Gateway Timeout",
+            "description": "ZK proof generation exceeded its time limit",
             "content": {
               "application/json": {
                 "schema": {
@@ -24449,7 +24449,7 @@
             }
           },
           "400": {
-            "description": "voter has no voting power \u2014 stake AITBC or receive delegation via a governance profile first",
+            "description": "voter has no voting power \u2014 DAO weight comes from the voter's governance profile, which an admin sets (`aitbc governance profile power --profile-id <id> --voting-power N`; profile id via `aitbc governance profile show --user-id <sub>`) or a powered profile delegates to (`aitbc governance profile delegate`); `aitbc governance stake` counts only for on-chain governance, not coordinator votes",
             "content": {
               "application/json": {
                 "schema": {
@@ -24942,7 +24942,7 @@
             }
           },
           "400": {
-            "description": "voter has no voting power \u2014 stake AITBC or receive delegation via a governance profile first",
+            "description": "voter has no voting power \u2014 DAO weight comes from the voter's governance profile, which an admin sets (`aitbc governance profile power --profile-id <id> --voting-power N`; profile id via `aitbc governance profile show --user-id <sub>`) or a powered profile delegates to (`aitbc governance profile delegate`); `aitbc governance stake` counts only for on-chain governance, not coordinator votes",
             "content": {
               "application/json": {
                 "schema": {
@@ -29560,7 +29560,7 @@
             }
           },
           "501": {
-            "description": "Not Implemented",
+            "description": "Sandbox runtime monitoring is not implemented \u2014 it requires container-runtime, process, network, and filesystem integration. No fabricated metrics are served.",
             "content": {
               "application/json": {
                 "schema": {

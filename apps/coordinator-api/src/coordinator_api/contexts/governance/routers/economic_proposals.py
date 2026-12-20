@@ -18,7 +18,7 @@ from ....metrics import governance_errors_total, governance_requests_total
 from ....storage import get_session
 from ....utils.cache import cached, get_cache_config
 from ..domain.economic_proposal import EconomicParameterProposal
-from ..domain.governance import effective_voting_power
+from ..domain.governance import NO_VOTING_POWER_DETAIL, effective_voting_power
 from ..schemas.economic_proposal import (
     EconomicProposalCreate,
     EconomicProposalResponse,
@@ -139,7 +139,7 @@ async def vote_on_proposal(
     if voting_power <= 0:
         raise HTTPException(
             status_code=http_status.HTTP_400_BAD_REQUEST,
-            detail="voter has no voting power — stake AITBC or receive delegation via a governance profile first",
+            detail=NO_VOTING_POWER_DETAIL,
         )
     try:
         return await run_in_threadpool(service.vote, proposal_id, payload.vote, voting_power, voter_id=voter_id)

@@ -1867,7 +1867,7 @@
             }
           },
           "501": {
-            "description": "Not Implemented",
+            "description": "capacity forecasting is not implemented: pool-hub has no forecast engine and coordinator-api exposes no capacity-forecast endpoint; see GET /v1/sla/capacity/snapshots for recorded capacity snapshots",
             "content": {
               "application/json": {
                 "schema": {
@@ -1901,7 +1901,7 @@
             }
           },
           "501": {
-            "description": "Not Implemented",
+            "description": "capacity forecasting is not implemented: pool-hub has no forecast engine and coordinator-api exposes no capacity-forecast endpoint; see GET /v1/sla/capacity/snapshots for recorded capacity snapshots",
             "content": {
               "application/json": {
                 "schema": {
@@ -1957,7 +1957,7 @@
             }
           },
           "501": {
-            "description": "Not Implemented",
+            "description": "capacity alert configuration is not implemented: pool-hub has no alert-config store, so accepting a configuration here would acknowledge state that is never persisted",
             "content": {
               "application/json": {
                 "schema": {

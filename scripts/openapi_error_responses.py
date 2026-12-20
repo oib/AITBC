@@ -47,6 +47,7 @@ import ast
 import inspect
 import re
 import textwrap
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from http import HTTPStatus
 from typing import Any
@@ -140,12 +141,21 @@ def _status_code(node: ast.expr) -> int | None:
     return None
 
 
-def _message(node: ast.expr) -> str | None:
+def _message(node: ast.expr, namespace: Mapping[str, Any] | None = None) -> str | None:
     """A literal message, with f-string placeholders kept as `{name}`.
 
     `f"Edge node {node_id} not found"` is more informative to a client than "Not Found",
     and the placeholder is the part that tells them what the message is about.
+
+    A bare name resolves against the handler module's globals (#4930): routers
+    share refusal texts as imported constants, and `detail=NO_VOTING_POWER_DETAIL`
+    is the same message the client receives — the spec should say so.
     """
+    if isinstance(node, ast.Name) and namespace is not None:
+        value = namespace.get(node.id)
+        if isinstance(value, str):
+            return value.strip() or None
+        return None
     if isinstance(node, ast.Constant) and isinstance(node.value, str):
         return node.value.strip() or None
     if isinstance(node, ast.JoinedStr):
@@ -267,7 +277,9 @@ def _ordered_calls(tree: ast.AST) -> list[ast.Call]:
     return calls
 
 
-def _content_dict_shape(node: ast.Dict, message: str | None) -> tuple[tuple[str, ...], str | None]:
+def _content_dict_shape(
+    node: ast.Dict, message: str | None, namespace: Mapping[str, Any] | None = None
+) -> tuple[tuple[str, ...], str | None]:
     """(shape, message) from a `content={...}` dict literal.
 
     `{**base, "error": ...}` -- a `**` spread parses as a None key. The keys
@@ -280,11 +292,13 @@ def _content_dict_shape(node: ast.Dict, message: str | None) -> tuple[tuple[str,
         shape = tuple(sorted(key.value for key in keys))  # type: ignore[union-attr]
     for key, value in zip(node.keys, node.values, strict=True):
         if isinstance(key, ast.Constant) and key.value in {"error", "detail", "message"}:
-            message = _message(value) or message
+            message = _message(value, namespace) or message
     return shape, message
 
 
-def _decode_response_call(node: ast.Call, name: str) -> tuple[int | None, tuple[str, ...], str | None]:
+def _decode_response_call(
+    node: ast.Call, name: str, namespace: Mapping[str, Any] | None = None
+) -> tuple[int | None, tuple[str, ...], str | None]:
     """(code, shape, message) decoded from one response-constructor call.
 
     `HTTPException(404, "...")` and `JSONResponse({...}, 404)` both pass positionally
@@ -298,7 +312,7 @@ def _decode_response_call(node: ast.Call, name: str) -> tuple[int | None, tuple[
         if name == "HTTPException":
             code = _status_code(node.args[0])
             if len(node.args) > 1:
-                message = _message(node.args[1])
+                message = _message(node.args[1], namespace)
         elif len(node.args) > 1:
             code = _status_code(node.args[1])
 
@@ -306,9 +320,9 @@ def _decode_response_call(node: ast.Call, name: str) -> tuple[int | None, tuple[
         if keyword.arg in {"status_code", "status"}:
             code = _status_code(keyword.value) or code
         elif keyword.arg == "detail":
-            message = _message(keyword.value)
+            message = _message(keyword.value, namespace)
         elif keyword.arg == "content" and isinstance(keyword.value, ast.Dict):
-            shape, message = _content_dict_shape(keyword.value, message)
+            shape, message = _content_dict_shape(keyword.value, message, namespace)
 
     return code, shape, message
 
@@ -339,6 +353,7 @@ def _scan(fn: Any, found: dict[int, ErrorResponse], _depth: int = 0) -> None:
         return
 
     bound = _bound_names(tree) if _depth == 0 else frozenset()
+    namespace = getattr(fn, "__globals__", None)
 
     for node in _ordered_calls(tree):
         name = _call_name(node)
@@ -346,7 +361,7 @@ def _scan(fn: Any, found: dict[int, ErrorResponse], _depth: int = 0) -> None:
             _maybe_scan_helper(node, fn, found, bound, _depth)
             continue
 
-        code, shape, message = _decode_response_call(node, name)
+        code, shape, message = _decode_response_call(node, name, namespace)
         if code is None or code < 400:
             continue
 

@@ -184,10 +184,27 @@ def effective_voting_power(profile: "GovernanceProfile") -> float:
     return own + (profile.delegated_power or 0.0)
 
 
+# #4930: the zero-power refusal must name remedies that actually work.
+# Coordinator DAO weight lives on GovernanceProfile — it is admin-granted
+# (POST /governance/profiles/{id}/voting-power, #2337) or received by
+# delegation (POST /governance/profiles/{id}/delegate). `aitbc governance
+# stake` writes token_stakes on the separate governance service and does
+# NOT feed these votes — naming it sent players down a dead end.
+NO_VOTING_POWER_DETAIL = (
+    "voter has no voting power — DAO weight comes from the voter's governance "
+    "profile, which an admin sets (`aitbc governance profile power --profile-id "
+    "<id> --voting-power N`; profile id via `aitbc governance profile show "
+    "--user-id <sub>`) or a powered profile delegates to (`aitbc governance "
+    "profile delegate`); `aitbc governance stake` counts only for on-chain "
+    "governance, not coordinator votes"
+)
+
+
 __all__ = [
     "DaoTreasury",
     "GovernanceProfile",
     "GovernanceRole",
+    "NO_VOTING_POWER_DETAIL",
     "Proposal",
     "ProposalStatus",
     "TransparencyReport",
