@@ -118,8 +118,11 @@ else
     # Incus refuses to publish a running instance; the template is deleted
     # two lines later, so a plain stop beats publish --force (which would
     # needlessly restart it first).
+    # --reuse: a rebuild replaces the previous image under the same alias;
+    # without it `publish` dies on "Aliases already exists" once any image
+    # carries $IMAGE (i.e. every rebuild after the first).
     ic stop "$TPL"
-    ic publish "$TPL" --alias "$IMAGE"
+    ic publish "$TPL" --alias "$IMAGE" --reuse
     ic delete "$TPL" --force
     echo "$want_ref" > "$STAMP"
 fi

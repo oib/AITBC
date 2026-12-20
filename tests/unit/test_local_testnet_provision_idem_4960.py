@@ -163,3 +163,13 @@ def test_production_default_paths_unchanged() -> None:
         assert f"{var}=${{ROOT}}{default}" in text
     # The checkout wipe must precede `git init` — that ordering IS the fix.
     assert text.index('rm -rf "${OPT_DIR}"') < text.index('git init "${OPT_DIR}"')
+
+
+def test_up_sh_publish_reuses_existing_alias() -> None:
+    """up.sh rebuilds die at `incus publish` once any image carries the
+    alias ("Aliases already exists") — the done_when's second up.sh can
+    never pass without --reuse. Static pin on the publish line."""
+    up = PROVISION.parent / "up.sh"
+    publish_lines = [line for line in up.read_text().splitlines() if "publish" in line and "--alias" in line]
+    assert publish_lines, "up.sh lost its `ic publish --alias` step"
+    assert all("--reuse" in line for line in publish_lines)
