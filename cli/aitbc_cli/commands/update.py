@@ -96,10 +96,19 @@ def _validate_remote_and_branch(repo: Path, remote: str, branch: str) -> None:
         text=True,
     )
     names = {line.strip() for line in out.stdout.splitlines() if line.strip()}
+    if not names:
+        # #4923: sandbox/test checkouts are often cloned without any remote.
+        # Say plainly why update cannot work instead of the generic
+        # 'pass a remote name, not a URL' tail meant for the #2881 case.
+        abort(
+            None,
+            "This checkout has no git remotes configured — `aitbc update` needs one "
+            "to fetch from. Add it with `git remote add origin <repo-url>` and retry.",
+        )
     if remote not in names:
         abort(
             None,
-            f"Unknown git remote '{remote}' (configured: {', '.join(sorted(names)) or 'none'}); pass a remote name, not a URL",
+            f"Unknown git remote '{remote}' (configured: {', '.join(sorted(names))}); pass a remote name, not a URL",
         )
     if branch.startswith("-") or branch.startswith("+") or ":" in branch or not branch:
         abort(None, f"Invalid branch '{branch}': pass a plain branch name (e.g. main)")
