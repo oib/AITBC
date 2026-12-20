@@ -1103,7 +1103,8 @@ def aitbc_edge_serve_submit_request(
         ),
     ] = None,
     agent_id: Annotated[
-        str | None, Field(description="Agent ID for the wallet-bound login (resolved from the wallet when omitted)")
+        str | None,
+        Field(description="Agent id, name, or config file for the wallet-bound login (resolved from the wallet when omitted)"),
     ] = None,
     password_file: Annotated[
         str | None, Field(description="Path to a file containing only the wallet password (mode 0600, owned by you)")

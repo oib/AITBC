@@ -24,7 +24,7 @@ from ..utils.agent_signing import (
 from ..utils.error_handling import CLIError, abort
 from ..utils.http_client import AITBCHTTPClient, NetworkError, auth_client_kwargs, get_logger
 from ..utils.wallet_secret import wallet_password_options
-from .agent_sdk import resolve_coordinator_url
+from .agent_sdk import _load_agent_config, resolve_coordinator_url
 
 # Initialize logger
 logger = get_logger(__name__)
@@ -255,6 +255,23 @@ def _agent_login_candidate(agent_client, candidate: str, address: str, private_k
     return token, ""
 
 
+def _resolve_agent_ref(agent_id: str) -> tuple[str, bool]:
+    """Resolve an ``--agent-id`` ref to the registered id, as `agent register` does.
+
+    Accepts id, name, or config file via the local agent directory (#4936).
+    Returns ``(ref, resolved_locally)``; an unresolvable ref passes through
+    raw — it may be a registry id with no local config on this host.
+    """
+    try:
+        agent_data = _load_agent_config(agent_id)
+    except ValueError as e:
+        abort(None, str(e))
+        raise AssertionError("unreachable: abort always raises") from e
+    if agent_data is None:
+        return agent_id, False
+    return str(agent_data.get("agent_id") or agent_id), True
+
+
 def _paid_compute_agent_token(
     ctx,
     agent_id: str | None,
@@ -291,7 +308,12 @@ def _paid_compute_agent_token(
         timeout=10,
         **auth_client_kwargs(config_key=config.api_key),
     )
-    candidates = [agent_id] if agent_id else find_agents_by_identity(agent_client, address, strict=True)
+    resolved_local = False
+    if agent_id:
+        agent_id, resolved_local = _resolve_agent_ref(agent_id)
+        candidates = [agent_id]
+    else:
+        candidates = find_agents_by_identity(agent_client, address, strict=True)
     if not candidates:
         abort(None, f"No agent is registered to wallet {address} — pass --agent-id explicitly.")
         raise AssertionError("unreachable")  # abort always raises
@@ -307,10 +329,10 @@ def _paid_compute_agent_token(
         used_agent = candidate
         break
     if token is None:
-        abort(
-            None,
-            f"Agent auth unavailable: no agent bound to {address} minted a token for that wallet — " + "; ".join(skips),
-        )
+        detail = f"Agent auth unavailable: no agent bound to {address} minted a token for that wallet — " + "; ".join(skips)
+        if agent_id and not resolved_local:
+            detail += " — if this is a local agent name or config file, check `aitbc agent list`; otherwise pass the registered agent id"
+        abort(None, detail)
     if skips:
         warning("Skipped wallet-bound agent candidate(s): " + "; ".join(skips))
     if agent_id is None and len(candidates) > 1:
@@ -796,7 +818,10 @@ def serve():
     "that paid compute accepts (#4101); omit for the stored admin credential",
 )
 @click.option(
-    "--agent-id", "agent_id", default=None, help="Agent ID for the wallet-bound login (resolved from the wallet when omitted)"
+    "--agent-id",
+    "agent_id",
+    default=None,
+    help="Agent id, name, or config file for the wallet-bound login (resolved from the wallet when omitted)",
 )
 @wallet_password_options
 @click.pass_context
