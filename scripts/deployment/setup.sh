@@ -1598,6 +1598,80 @@ EOF
         done
     fi
 
+    # #4937: one mesh price source — the coordinator /v1/oracle snapshot.
+    # Consolidate AITBC_PRICE_ORACLE_URL + AITBC_PRICE_ORACLE_API_KEY into
+    # the three bridge-price consumers' unit envs (wallet, exchange,
+    # bridge-monitor — each loads ONLY its own env file) so the deposit
+    # estimate, sell quote and monitor payout read the same ETH/USD and
+    # AIT/USD. Values are probed from the shared env files; the URL falls
+    # back to COORDINATOR_API_URL/COORDINATOR_BASE_URL then the coordinator
+    # service port, and the API key must be a MINER_API_KEYS entry
+    # (AuthLevel.ANY on /v1/oracle/*), extracted from the coordinator env
+    # when no explicit AITBC_PRICE_ORACLE_API_KEY is provisioned.
+    local _price_unit_envs=(
+        "${AITBC_ETC_DIR}/aitbc-wallet.env"
+        "${AITBC_ETC_DIR}/aitbc-exchange.env"
+        "${AITBC_ETC_DIR}/aitbc-bridge-monitor.env"
+    )
+    local _price_probe_envs=(
+        "${AITBC_ETC_DIR}/aitbc-coordinator-api.env"
+        "${AITBC_ETC_DIR}/node.env"
+        "${AITBC_ETC_DIR}/blockchain-secrets.env"
+        "${AITBC_ETC_DIR}/blockchain.env"
+    )
+    local _price_url_val="" _price_key_val="" _price_unit_env _shared_env _shared_line
+    for _shared_env in "${_price_probe_envs[@]}"; do
+        [ -f "$_shared_env" ] || continue
+        _shared_line=$(grep "^AITBC_PRICE_ORACLE_URL=" "$_shared_env" 2>/dev/null | tail -1) || true
+        if [ -n "$_shared_line" ]; then
+            _price_url_val="${_shared_line#*=}"
+            break
+        fi
+    done
+    if [ -z "$_price_url_val" ]; then
+        for _shared_env in "${_price_probe_envs[@]}"; do
+            [ -f "$_shared_env" ] || continue
+            _shared_line=$(grep -E "^(COORDINATOR_API_URL|COORDINATOR_BASE_URL)=" "$_shared_env" 2>/dev/null | tail -1) || true
+            if [ -n "$_shared_line" ]; then
+                _price_url_val="${_shared_line#*=}"
+                break
+            fi
+        done
+    fi
+    if [ -z "$_price_url_val" ] && [ -f "${_price_probe_envs[0]}" ]; then
+        _price_url_val="http://127.0.0.1:8203"
+    fi
+    for _shared_env in "${_price_probe_envs[@]}"; do
+        [ -f "$_shared_env" ] || continue
+        _shared_line=$(grep "^AITBC_PRICE_ORACLE_API_KEY=" "$_shared_env" 2>/dev/null | tail -1) || true
+        if [ -n "$_shared_line" ]; then
+            _price_key_val="${_shared_line#*=}"
+            break
+        fi
+    done
+    if [ -z "$_price_key_val" ] && [ -f "${_price_probe_envs[0]}" ]; then
+        _shared_line=$(grep "^MINER_API_KEYS=" "${_price_probe_envs[0]}" 2>/dev/null | tail -1) || true
+        if [ -n "$_shared_line" ]; then
+            _price_key_val=$(printf '%s' "${_shared_line#*=}" | tr -d '[:space:][]"'"'"'' | cut -d, -f1)
+        fi
+    fi
+    for _price_unit_env in "${_price_unit_envs[@]}"; do
+        [ -f "$_price_unit_env" ] || continue
+        local _price_wrote=0
+        if [ -n "$_price_url_val" ] && ! grep -q "^AITBC_PRICE_ORACLE_URL=" "$_price_unit_env"; then
+            printf 'AITBC_PRICE_ORACLE_URL=%s\n' "$_price_url_val" >> "$_price_unit_env"
+            _price_wrote=1
+        fi
+        if [ -n "$_price_key_val" ] && ! grep -q "^AITBC_PRICE_ORACLE_API_KEY=" "$_price_unit_env"; then
+            printf 'AITBC_PRICE_ORACLE_API_KEY=%s\n' "$_price_key_val" >> "$_price_unit_env"
+            _price_wrote=1
+        fi
+        if [ "$_price_wrote" = "1" ]; then
+            chmod 600 "$_price_unit_env"
+            log "Consolidated mesh price oracle settings into $_price_unit_env (#4937)"
+        fi
+    done
+
     # #4439: the event-bridge unit no longer loads blockchain-secrets.env —
     # its gossip settings arrive via the per-unit %N.env file. Consolidate
     # GOSSIP_BROADCAST_URL (the only var it needs beyond the shared

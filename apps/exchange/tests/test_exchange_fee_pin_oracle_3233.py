@@ -15,8 +15,9 @@ def _handler():
     handler = MagicMock(spec=ExchangeMixin)
     handler._ait_eth_rate = ExchangeMixin._ait_eth_rate.__get__(handler, ExchangeMixin)
     handler._ait_eth_band = ExchangeMixin._ait_eth_band.__get__(handler, ExchangeMixin)
-    # spec'd MagicMock would auto-mock the staticmethod — bind the real one.
+    # spec'd MagicMock would auto-mock the staticmethods — bind the real ones.
     handler._fixed_pin_rate = ExchangeMixin._fixed_pin_rate
+    handler._mesh_ait_eth_rate = ExchangeMixin._mesh_ait_eth_rate
     return handler
 
 

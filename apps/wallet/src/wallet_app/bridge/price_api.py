@@ -108,6 +108,47 @@ def _ait_usd_price(eth_usd: Decimal | None = None, eth_eur: Decimal | None = Non
     return _AIT_USD_FALLBACK
 
 
+def _mesh_snapshot() -> dict[str, Any] | None:
+    """Coordinator-oracle snapshot for the bridge lanes, or None (#4937).
+
+    The mesh answer is atomic: it is used only when ETH/USD, ETH/EUR and
+    AIT/USD are ALL present and within ``BRIDGE_PRICE_MAX_AGE`` (manual
+    overrides report age 0 — the env-pin contract). Anything less falls
+    through to the local ladder so a partial mesh answer can never mix
+    sources — the split this row exists to kill.
+    """
+    try:
+        from aitbc.oracles import mesh_oracle
+
+        prices = mesh_oracle.get_prices()
+    except _OPS_ERRORS as e:
+        logger.error("Mesh price oracle unavailable: %s", e)
+        return None
+    if not prices:
+        return None
+    needed = ("ETH/USD", "ETH/EUR", "AIT/USD")
+    entries = [prices.get(pair) for pair in needed]
+    if any(entry is None for entry in entries):
+        return None
+    feed_age = max(entry.age_seconds() for entry in entries if entry is not None)
+    max_age = _bridge_price_max_age()
+    if feed_age > max_age:
+        logger.warning(
+            "Mesh price feed stale: age %.0fs > BRIDGE_PRICE_MAX_AGE %.0fs",
+            feed_age,
+            max_age,
+        )
+        return None
+    eth_usd, eth_eur, ait_usd = entries
+    return {
+        "usd": eth_usd.price,  # type: ignore[union-attr]
+        "eur": eth_eur.price,  # type: ignore[union-attr]
+        "ait_usd": ait_usd.price,  # type: ignore[union-attr]
+        "feed_age_seconds": feed_age,
+        "feed_source": "mesh",
+    }
+
+
 async def get_eth_prices() -> dict[str, Decimal] | None:
     """
     Fetch current ETH price in USD and EUR via the shared price oracle
@@ -115,25 +156,10 @@ async def get_eth_prices() -> dict[str, Decimal] | None:
     Falls back to ETH_USD_FIXED_PRICE / ETH_EUR_FIXED_PRICE env vars.
     Returns None if no source yields both prices.
     """
-    try:
-        from aitbc.oracles.price_oracle import get_price_oracle
-
-        oracle = get_price_oracle()
-        eth_usd = await asyncio.to_thread(oracle.get_price, "ETH", "USD")
-        eth_eur = await asyncio.to_thread(oracle.get_price, "ETH", "EUR")
-
-        if eth_usd and eth_eur:
-            return {"usd": eth_usd.price, "eur": eth_eur.price}
-    except _OPS_ERRORS as e:
-        logger.error("Failed to fetch ETH prices: %s", e)
-
-    fixed_usd = price_pin_env("ETH_USD_FIXED_PRICE")
-    fixed_eur = price_pin_env("ETH_EUR_FIXED_PRICE")
-    if fixed_usd is not None and fixed_eur is not None:
-        return {"usd": fixed_usd, "eur": fixed_eur}
-    if fixed_usd is not None or fixed_eur is not None:
-        logger.warning("ETH fixed-price pins incomplete — set both ETH_USD_FIXED_PRICE and ETH_EUR_FIXED_PRICE")
-    return None
+    meta = await get_eth_prices_meta()
+    if meta is None:
+        return None
+    return {"usd": meta["usd"], "eur": meta["eur"]}
 
 
 def _bridge_price_max_age() -> float:
@@ -154,11 +180,16 @@ async def get_eth_prices_meta() -> dict[str, Any] | None:
     """ETH prices plus feed freshness.
 
     Returns {"usd", "eur", "feed_age_seconds", "feed_source"} or None when no
-    source yields both prices. ``feed_age_seconds`` is the age of the oldest
-    underlying price point (the Chainlink round's on-chain ``updatedAt`` when
-    the oracle path is live); env-pinned prices are operator-set and report
+    source yields both prices — plus ``ait_usd`` when the coordinator mesh
+    oracle answered (#4937), so every consumer prices off one snapshot.
+    ``feed_age_seconds`` is the age of the oldest underlying price point
+    (the Chainlink round's on-chain ``updatedAt`` when the oracle path is
+    live); env-pinned prices are operator-set and report
     ``feed_source="env"`` with age 0 — an explicit pin is never "stale".
     """
+    mesh = await asyncio.to_thread(_mesh_snapshot)
+    if mesh is not None:
+        return mesh
     try:
         from aitbc.oracles.price_oracle import get_price_oracle
 
@@ -237,14 +268,18 @@ async def calculate_ait_amount(
     deposit estimates refuse to price off a stale oracle instead of
     accepting the Chainlink-bound 72 h worst case the sell lane rejects.
     """
+    ait_usd_override = None
     if eth_price_usd is None:
         eth_prices = await get_eth_prices_fresh()
         if not eth_prices:
             return None
         eth_price_usd = eth_prices["usd"]
         eth_price_eur = eth_prices["eur"]
+        # #4937: the mesh snapshot carries AIT/USD so estimate, quote and
+        # payout price off the same pair — never re-derive it locally.
+        ait_usd_override = eth_prices.get("ait_usd")
 
-    ait_usd = _ait_usd_price(eth_price_usd, eth_price_eur)
+    ait_usd = ait_usd_override if ait_usd_override is not None else _ait_usd_price(eth_price_usd, eth_price_eur)
     if ait_usd <= 0:
         return None
 
@@ -273,25 +308,32 @@ async def calculate_eth_amount(
     gross_ait: Decimal,
     eth_price_usd: Decimal | None = None,
     eth_price_eur: Decimal | None = None,
+    ait_usd: Decimal | None = None,
 ) -> dict[str, Any] | None:
     """
     Calculate the ETH amount for a given AIT withdrawal.
 
     Returns a dict with fee_ait, net_ait, amount_eth, eth_usd, ait_usd.
+    ``ait_usd`` may carry the mesh snapshot's AIT/USD so the quote prices
+    off the same pair as the deposit estimate and the monitor payout
+    (#4937); when omitted the local env-pin ladder resolves it.
 
     Prices come through ``get_eth_prices_fresh`` (#3316): a feed older than
     BRIDGE_PRICE_MAX_AGE reads as unavailable, so withdrawal releases and
     withdrawal estimates refuse to pay out on a stale oracle — the monitor
     treats ``None`` as transient and retries on the next poll.
     """
+    ait_usd_override = ait_usd
     if eth_price_usd is None:
         eth_prices = await get_eth_prices_fresh()
         if not eth_prices:
             return None
         eth_price_usd = eth_prices["usd"]
         eth_price_eur = eth_prices["eur"]
+        if ait_usd_override is None:
+            ait_usd_override = eth_prices.get("ait_usd")
 
-    ait_usd = _ait_usd_price(eth_price_usd, eth_price_eur)
+    ait_usd = ait_usd_override if ait_usd_override is not None else _ait_usd_price(eth_price_usd, eth_price_eur)
     if ait_usd <= 0 or eth_price_usd <= 0:
         return None
 
@@ -314,14 +356,15 @@ async def get_exchange_rate() -> dict[str, Any]:
     """
     Get current ETH-AIT exchange rate information for USD and EUR.
     """
-    eth_prices = await get_eth_prices()
+    meta = await get_eth_prices_meta()
 
-    if eth_prices is None:
+    if meta is None:
         return {"success": False, "error": "Failed to fetch ETH prices"}
 
-    eth_usd = eth_prices["usd"]
-    eth_eur = eth_prices["eur"]
-    ait_usd = _ait_usd_price(eth_usd, eth_eur)
+    eth_usd = meta["usd"]
+    eth_eur = meta["eur"]
+    mesh_ait = meta.get("ait_usd")
+    ait_usd = mesh_ait if mesh_ait is not None else _ait_usd_price(eth_usd, eth_eur)
     ait_eur = ait_usd * eth_eur / eth_usd if eth_usd > 0 else Decimal("0")
 
     return {

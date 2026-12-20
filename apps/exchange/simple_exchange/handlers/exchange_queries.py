@@ -6,12 +6,18 @@ inherits this mixin so every method stays reachable (and patchable) as
 ``ExchangeMixin.<name>``.
 """
 
+import sys
+import time
 import urllib.parse
 from decimal import Decimal
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from aitbc.aitbc_logging import get_logger
 from aitbc.utils.decimal import to_decimal as _to_decimal
+
+if TYPE_CHECKING:
+    from aitbc.oracles.price_oracle import PriceResult
 
 # File-relative repo root — resolved from this file's location (no /opt/aitbc hardcode).
 _REPO_ROOT = str(Path(__file__).resolve().parents[4])
@@ -21,6 +27,7 @@ from .base import _env_int, _rate_limit_hit
 from .exchange_helpers import (
     _MAX_PAGE_ROWS,
     _MAX_REGISTRY_ROWS,
+    _env_decimal,
     _settlement_enabled,
     _short_addr,
     _signed_orders_required,
@@ -43,6 +50,51 @@ def _oracle_price(result) -> Decimal | None:
     if not isinstance(price, Decimal) or not price.is_finite():
         return None
     return price
+
+
+def _mesh_price_results() -> dict[str, "PriceResult"] | None:
+    """Coordinator mesh snapshot as oracle-shaped results (#4937).
+
+    ETH/USD, ETH/EUR and AIT/USD come straight from the mesh; AIT/EUR and
+    AIT/ETH are derived from that same snapshot so the public tape cannot
+    diverge from the payout/quote pricing. None when the mesh source is
+    unconfigured, incomplete or older than ``BRIDGE_PRICE_MAX_AGE``.
+    """
+    try:
+        if _REPO_ROOT not in sys.path:
+            sys.path.insert(0, _REPO_ROOT)
+        from aitbc.oracles import mesh_oracle
+        from aitbc.oracles.price_oracle import PriceResult
+
+        prices = mesh_oracle.get_prices()
+    except Exception:  # noqa: BLE001
+        logger.exception("Mesh price oracle call failed")
+        return None
+    if not prices:
+        return None
+    eth_usd = prices.get("ETH/USD")
+    eth_eur = prices.get("ETH/EUR")
+    ait_usd = prices.get("AIT/USD")
+    if eth_usd is None or eth_eur is None or ait_usd is None:
+        return None
+    max_age = _env_decimal("BRIDGE_PRICE_MAX_AGE", "7200")
+    feed_age = max(eth_usd.age_seconds(), eth_eur.age_seconds(), ait_usd.age_seconds())
+    if feed_age > max_age:
+        logger.warning("Mesh price feed stale — using local oracle for display prices")
+        return None
+
+    def _result(base: str, quote: str, price: Decimal, mp) -> PriceResult:
+        ts = mp.timestamp if mp.timestamp is not None else time.time()
+        return PriceResult(base=base, quote=quote, price=price, source="mesh", timestamp=ts, raw={"mesh": True})
+
+    return {
+        "ETH/USD": _result("ETH", "USD", eth_usd.price, eth_usd),
+        "ETH/EUR": _result("ETH", "EUR", eth_eur.price, eth_eur),
+        "AIT/USD": _result("AIT", "USD", ait_usd.price, ait_usd),
+        # Cross rates derived from the same snapshot — never a second source.
+        "AIT/EUR": _result("AIT", "EUR", (ait_usd.price * eth_eur.price) / eth_usd.price, ait_usd),
+        "AIT/ETH": _result("AIT", "ETH", ait_usd.price / eth_usd.price, ait_usd),
+    }
 
 
 class ExchangeQueriesMixin:
@@ -270,13 +322,24 @@ class ExchangeQueriesMixin:
             # sys.path by one duplicate entry every call.
             if _REPO_ROOT not in sys.path:
                 sys.path.insert(0, _REPO_ROOT)
-            from aitbc.oracles.price_oracle import get_price_oracle
+            eth_usd: PriceResult | None
+            eth_eur: PriceResult | None
+            ait_usd: PriceResult | None
+            ait_eur: PriceResult | None
+            mesh = _mesh_price_results()
+            if mesh is not None:
+                eth_usd = mesh["ETH/USD"]
+                eth_eur = mesh["ETH/EUR"]
+                ait_usd = mesh["AIT/USD"]
+                ait_eur = mesh["AIT/EUR"]
+            else:
+                from aitbc.oracles.price_oracle import get_price_oracle
 
-            oracle = get_price_oracle()
-            eth_usd = oracle.get_price("ETH", "USD")
-            eth_eur = oracle.get_price("ETH", "EUR")
-            ait_usd = oracle.get_price("AIT", "USD")
-            ait_eur = oracle.get_price("AIT", "EUR")
+                oracle = get_price_oracle()
+                eth_usd = oracle.get_price("ETH", "USD")
+                eth_eur = oracle.get_price("ETH", "EUR")
+                ait_usd = oracle.get_price("AIT", "USD")
+                ait_eur = oracle.get_price("AIT", "EUR")
 
             eth_usd_p = _oracle_price(eth_usd)
             eth_eur_p = _oracle_price(eth_eur)
@@ -326,13 +389,24 @@ class ExchangeQueriesMixin:
 
             if _REPO_ROOT not in sys.path:
                 sys.path.insert(0, _REPO_ROOT)
-            from aitbc.oracles.price_oracle import get_price_oracle
+            ait_usd: PriceResult | None
+            ait_eur: PriceResult | None
+            ait_eth: PriceResult | None
+            eth_eur: PriceResult | None
+            mesh = _mesh_price_results()
+            if mesh is not None:
+                ait_usd = mesh["AIT/USD"]
+                ait_eur = mesh["AIT/EUR"]
+                ait_eth = mesh["AIT/ETH"]
+                eth_eur = mesh["ETH/EUR"]
+            else:
+                from aitbc.oracles.price_oracle import get_price_oracle
 
-            oracle = get_price_oracle()
-            ait_usd = oracle.get_price("AIT", "USD")
-            ait_eur = oracle.get_price("AIT", "EUR")
-            ait_eth = oracle.get_price("AIT", "ETH")
-            eth_eur = oracle.get_price("ETH", "EUR")
+                oracle = get_price_oracle()
+                ait_usd = oracle.get_price("AIT", "USD")
+                ait_eur = oracle.get_price("AIT", "EUR")
+                ait_eth = oracle.get_price("AIT", "ETH")
+                eth_eur = oracle.get_price("ETH", "EUR")
 
             ait_usd_p = _oracle_price(ait_usd)
             ait_eur_p = _oracle_price(ait_eur)

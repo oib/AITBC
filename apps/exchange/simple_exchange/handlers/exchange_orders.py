@@ -365,8 +365,45 @@ class ExchangeOrdersMixin:
             return None
         return rate if rate.is_finite() and rate > 0 else None
 
+    @staticmethod
+    def _mesh_ait_eth_rate() -> Decimal | None:
+        """ETH-per-AIT from the coordinator mesh oracle (#4937), or None.
+
+        Atomic like the wallet/monitor lanes: ETH/USD and AIT/USD must both
+        be present and within ``BRIDGE_PRICE_MAX_AGE`` (manual overrides
+        report age 0 — the env-pin contract). A partial or stale mesh answer
+        returns None so the caller falls back to the local ladder rather
+        than mixing sources.
+        """
+        try:
+            from aitbc.oracles import mesh_oracle
+
+            prices = mesh_oracle.get_prices()
+        except (ImportError, AttributeError, RuntimeError, ValueError, TypeError):
+            logger.exception("Mesh price oracle call failed")
+            return None
+        if not prices:
+            return None
+        eth = prices.get("ETH/USD")
+        ait = prices.get("AIT/USD")
+        if eth is None or ait is None:
+            return None
+        max_age = _env_decimal("BRIDGE_PRICE_MAX_AGE", "7200")
+        feed_age = max(eth.age_seconds(), ait.age_seconds())
+        if feed_age > max_age:
+            logger.warning("Mesh price feed stale — falling back to local price ladder")
+            return None
+        try:
+            rate = ait.price / eth.price
+        except InvalidOperation:
+            return None
+        return rate if rate.is_finite() and rate > 0 else None
+
     def _ait_eth_rate(self) -> Decimal | None:
         """The ETH-per-AIT reference rate, or None when no fresh source exists."""
+        mesh_rate = self._mesh_ait_eth_rate()
+        if mesh_rate is not None:
+            return mesh_rate
         ait_usd_pin = os.getenv("AIT_USD_FIXED_PRICE")
         ait_eur_pin = os.getenv("AIT_EUR_FIXED_PRICE")
         eth_usd_pin = os.getenv("ETH_USD_FIXED_PRICE")

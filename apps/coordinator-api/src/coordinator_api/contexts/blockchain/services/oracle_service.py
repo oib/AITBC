@@ -290,9 +290,23 @@ class AggregatedPriceFeed:
                     return cached
             return None
 
+    # #4937: keyed by base asset so any BASE/{USD,EUR} pair resolves — the
+    # mesh price source must serve ETH/EUR and AIT/USD, not just USD pairs.
+    _BASE_COIN_MAP = {
+        "ETH": "ethereum",
+        "LINK": "chainlink",
+        "USDC": "usd-coin",
+        "USDT": "tether",
+        "DAI": "dai",
+        "AIT": "aitbc",
+        "AITBC": "aitbc",
+    }
+    # CoinGecko vs_currencies values this feed will request.
+    _SUPPORTED_QUOTES = {"usd", "eur"}
+
     async def get_all_prices(self) -> dict[str, PriceData]:
         """Get all available prices, including live manual overrides (#4343)."""
-        pairs = ["ETH/USD", "LINK/USD", "USDC/USD", "AITBC/USD"]
+        pairs = ["ETH/USD", "ETH/EUR", "LINK/USD", "USDC/USD", "AIT/USD", "AITBC/USD"]
         for pair in pairs:
             await self.get_price(pair)
         result = dict(self._prices)
@@ -314,19 +328,14 @@ class AggregatedPriceFeed:
 
     async def _fetch_from_api(self, pair: str) -> PriceData | None:
         """Fetch price from external API (CoinGecko)"""
-        coin_map = {
-            "ETH/USD": "ethereum",
-            "LINK/USD": "chainlink",
-            "USDC/USD": "usd-coin",
-            "USDT/USD": "tether",
-            "DAI/USD": "dai",
-        }
-        coin_id = coin_map.get(pair)
-        if not coin_id:
+        base, sep, quote = pair.partition("/")
+        coin_id = self._BASE_COIN_MAP.get(base.upper()) if sep else None
+        vs_currency = quote.lower()
+        if not coin_id or vs_currency not in self._SUPPORTED_QUOTES:
             return None
         try:
             url = "https://api.coingecko.com/api/v3/simple/price"
-            params = {"ids": coin_id, "vs_currencies": "usd", "include_24hr_change": "true"}
+            params = {"ids": coin_id, "vs_currencies": vs_currency, "include_24hr_change": "true"}
             response = await self._client.get(url, params=params, timeout=10)
             if response.status_code != 200:
                 logger.warning("CoinGecko API returned %s", response.status_code)
@@ -340,11 +349,13 @@ class AggregatedPriceFeed:
                 logger.warning("CoinGecko response missing %s", coin_id)
                 return None
             price_data = data[coin_id]
-            price = price_data.get("usd")
-            # dict.get
-            price_data.get("usd_24h_change", 0.0)  # ratchet: unawaited-async
+            if not isinstance(price_data, dict):
+                logger.warning("CoinGecko response malformed for %s", pair)
+                return None
+            price = price_data.get(vs_currency)
+            price_data.get(f"{vs_currency}_24h_change", 0.0)  # ratchet: unawaited-async
             if price is None:
-                logger.warning("CoinGecko response missing price for %s", coin_id)
+                logger.warning("CoinGecko response missing price for %s", pair)
                 return None
             return PriceData(
                 # str() first: the JSON value arrives as a binary float, and Decimal(0.1)

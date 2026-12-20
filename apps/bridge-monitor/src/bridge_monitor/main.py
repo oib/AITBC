@@ -15,6 +15,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), "../../../.."))
 from aitbc.aitbc_logging import configure_logging, get_logger
 from aitbc.crypto.signature_recovery import canonical_address
 from aitbc.ethereum_rpc import EthereumRPCClient
+from aitbc.oracles import mesh_oracle
 from aitbc.oracles.price_oracle import get_price_oracle
 from aitbc.utils import resolve_secret
 from aitbc.utils.chain_id import resolve_chain_id
@@ -367,6 +368,35 @@ class BridgeMonitor(BridgeMonitorRuntime):
             return decoded.split(":", 1)[1].strip() or None
         return None
 
+    def _mesh_fresh_prices(self) -> tuple[Decimal | None, Decimal | None]:
+        """ETH/USD + AIT/USD from the coordinator mesh oracle (#4937).
+
+        The payout must price off the same pairs the wallet estimate and
+        sell quote use — when ``AITBC_PRICE_ORACLE_URL`` is configured the
+        coordinator snapshot is authoritative. The answer is atomic: both
+        pairs must be present and within ``BRIDGE_PRICE_MAX_AGE`` (manual
+        overrides report age 0 — the env-pin contract); anything less
+        returns ``(None, None)`` so the caller falls back to the local
+        oracle ladder rather than mixing sources.
+        """
+        prices = mesh_oracle.get_prices()
+        if not prices:
+            return None, None
+        eth = prices.get("ETH/USD")
+        ait = prices.get("AIT/USD")
+        if eth is None or ait is None:
+            return None, None
+        max_age = _bridge_price_max_age()
+        feed_age = max(eth.age_seconds(), ait.age_seconds())
+        if feed_age > max_age:
+            logger.warning(
+                "Mesh price feed stale: age %.0fs > BRIDGE_PRICE_MAX_AGE %.0fs — using local oracle",
+                feed_age,
+                max_age,
+            )
+            return None, None
+        return eth.price, ait.price
+
     def _fetch_fresh_prices(self) -> tuple[Decimal | None, Decimal | None]:
         """ETH/USD and AIT/USD only when both oracle answers are younger
         than ``BRIDGE_PRICE_MAX_AGE`` (#4396).
@@ -377,7 +407,13 @@ class BridgeMonitor(BridgeMonitorRuntime):
         ``get_eth_prices_fresh`` (#3316). Returns ``(None, None)`` when
         either feed is missing or stale — callers treat that exactly like
         "oracle unavailable" and defer the deposit to PENDING_RETRY.
+
+        The coordinator mesh oracle (#4937) is consulted first: one mesh
+        price source keeps estimate, sell quote and payout consistent.
         """
+        eth_usd, ait_usd = self._mesh_fresh_prices()
+        if eth_usd is not None and ait_usd is not None:
+            return eth_usd, ait_usd
         eth_result = self.price_oracle.get_price("ETH", "USD")
         ait_result = self.price_oracle.get_price("AIT", "USD")
         if eth_result is None or ait_result is None:

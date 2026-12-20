@@ -173,6 +173,41 @@ wallet resolves the €0.25 reference in code with no env required.
 out CoinGecko 429s; repeated `/v1/exchange/price` 503s mean the cache is empty,
 not that the endpoint is down.
 
+## One mesh price source (`AITBC_PRICE_ORACLE_*`, #4937)
+
+On a mesh, the three bridge-price consumers — wallet deposit estimate + sell
+quote (`aitbc-wallet`), the exchange order band and public tape
+(`aitbc-exchange`), and the monitor payout (`aitbc-bridge-monitor`) — can
+read **one** coordinator snapshot instead of three independent
+Chainlink/CoinGecko/env-pin ladders. Divergent ladders are what let an
+estimate, a sell quote and the payout price the same ETH inflow ~2.4x apart.
+
+- `AITBC_PRICE_ORACLE_URL` — coordinator-api base URL (e.g.
+  `http://127.0.0.1:8203`). Unset = each consumer keeps its local ladder.
+- `AITBC_PRICE_ORACLE_API_KEY` — sent as `X-Api-Key`; must be a
+  `MINER_API_KEYS` entry (`/v1/oracle/*` is `AuthLevel.ANY`). Falls back to
+  `COORDINATOR_API_KEY`, `AGENT_COORDINATOR_API_KEY`, `MINER_API_KEY` —
+  only useful when that value is itself a `MINER_API_KEYS` member.
+- `AITBC_PRICE_ORACLE_CACHE_TTL` — seconds one `/v1/oracle/prices` snapshot
+  is reused process-wide (default 30; 0 disables reuse).
+
+`scripts/deployment/setup.sh` consolidates URL+key into the three unit env
+files on provision, probing the shared env files and defaulting the URL to
+the coordinator port.
+
+**Atomicity contract**: a consumer uses the mesh answer only when *every*
+pair it needs (wallet: ETH/USD+ETH/EUR+AIT/USD; monitor and band:
+ETH/USD+AIT/USD; tape: all three plus derived cross rates) is present,
+positive and younger than `BRIDGE_PRICE_MAX_AGE`. Anything less falls back
+to the local ladder whole — a partial mesh answer never mixes sources.
+Manual overrides (`POST /v1/oracle/price`, admin) serve `source="manual"`
+and never go stale — the env-pin contract — which is how a mesh pins fixture
+prices without touching unit envs.
+
+The coordinator stays fresh with egress on: its own CoinGecko upstream plus
+the 300 s feed cache keep `/v1/oracle/prices` current; the mesh client only
+adds a 30 s process-local reuse on top.
+
 ## Public website
 
 `/opt/aitbc/website` is served as static files by nginx on the hub — edits are
