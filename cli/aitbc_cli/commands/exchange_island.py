@@ -22,6 +22,7 @@ from ..utils.wallet_loader import load_wallet_for_payment
 
 # Import shared modules
 from ..utils.http_client import AITBCHTTPClient, NetworkError, get_logger
+from ..utils.address import to_canonical
 from ..utils.island_credentials import get_chain_id, get_island_id, get_rpc_endpoint, load_island_credentials
 
 # Expected failure surface for the command handlers below: filesystem/JSON,
@@ -148,6 +149,54 @@ def _apply_cancels(rows: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], se
         if not isinstance(row.get("payload") or row, dict) or (row.get("payload") or row).get("action") != "cancel"
     ]
     return kept, cancelled_ids
+
+
+def _order_owner_address(row: dict[str, Any]) -> str:
+    """Owner of an order row: the sealed tx ``sender`` (#2501), falling back
+    to the self-declared ``payload.user_id`` for legacy rows without one."""
+    sender = _row_sender(row)
+    if sender:
+        return sender
+    payload = row.get("payload") or row
+    user_id = payload.get("user_id") if isinstance(payload, dict) else None
+    return str(user_id).lower() if user_id else ""
+
+
+def _verify_cancel_ownership(
+    http_client: AITBCHTTPClient,
+    island_id: str,
+    order_id: str,
+    address: str,
+) -> str | None:
+    """None when ``address`` owns an open order ``order_id``; else the reason.
+
+    #4906: a cancel signed by a non-owner still seals and confirms, but the
+    read model honours only cancels whose tx sender matches the order row's
+    sender (#2501) — the CLI used to pay the fee and print 'cancelled
+    successfully' while the order stayed open.
+    """
+    params = {"transaction_type": "EXCHANGE", "island_id": island_id, "order_id": order_id}
+    try:
+        rows = _fetch_exchange_transactions(http_client, params)
+    except NetworkError as e:
+        return f"Could not verify ownership of order {order_id} ({e}) — refusing to submit a cancel the book would ignore"
+    kept, _cancelled = _apply_cancels(rows)
+    open_rows = []
+    for row in kept:
+        payload = row.get("payload") or row
+        if not isinstance(payload, dict) or payload.get("order_id") != order_id:
+            continue
+        if payload.get("status") == "open":
+            open_rows.append(row)
+    if not open_rows:
+        return f"Order {order_id} is not open (already filled or cancelled, or never existed) — nothing to cancel"
+    owners = {_order_owner_address(r) for r in open_rows} - {""}
+    if not owners:
+        return f"Could not establish the owner of order {order_id} — refusing to submit an unverifiable cancel"
+    signer = str(to_canonical(address)).lower()
+    if signer not in owners:
+        return f"Order {order_id} is owned by a different wallet ({sorted(owners)[0][:10]}…) — this wallet cannot cancel it"
+    return None
 
 
 SIMULATED_TIMESTAMP = "2026-01-01T00:00:00+00:00"
@@ -992,6 +1041,13 @@ def cancel(ctx, order_id: str, wallet: str | None, password: str | None, passwor
             return
 
         http_client = AITBCHTTPClient(base_url=rpc_endpoint, timeout=10)
+
+        # #4906: refuse before signing — a non-owner cancel seals but the
+        # book ignores it, so the old flow burned a fee for a no-op.
+        ownership_error = _verify_cancel_ownership(http_client, island_id, order_id, address)
+        if ownership_error:
+            abort(ctx, ownership_error)
+
         account = http_client.get(f"{ACCOUNT_PATH}/{address}", params={"chain_id": chain_id})
         # #4406: same fabricated-nonce-0 refusal as the order path.
         nonce = account.get("nonce") if isinstance(account, dict) else None
