@@ -31,17 +31,37 @@ class BridgeTransferConfirmMixin(BridgeBase):
         transfer for the refund guard (#2486).
 
         Local target store: the sealed ``BRIDGE_RELEASE`` index. Store-less
-        host: the target chain's own bridge API via ``CHAIN_SYNC_SOURCES``.
-        An unreachable peer fails closed for ``confirmed`` rows (post-
-        finality is exactly when a lost release writeback hurts) and stays
-        time-gated for ``pending``/``locked``; no configured source keeps
-        the documented store-less time gates.
+        host: the shared bridge ledger first (#4949 — the mesh-wide record
+        of relay state a source node can always reach), then the target
+        chain's own bridge API via ``CHAIN_SYNC_SOURCES``. An armed-but-
+        unreadable ledger fails closed for every status — the release
+        state is unknowable, and a ``pending`` local row proves nothing
+        about a release relayed and completed elsewhere. An unreachable
+        peer fails closed for ``confirmed`` rows (post-finality is exactly
+        when a lost release writeback hurts) and stays time-gated for
+        ``pending``/``locked``; no configured source keeps the documented
+        store-less time gates.
         """
         if self._chain_db_ready(record.target_chain):
             released = self._sealed_transfer_index(record.target_chain, "BRIDGE_RELEASE", {transfer_id})
             if transfer_id in released:
                 return True, released[transfer_id][0], None
             return False, None, None
+        # #4949: without the target store or a sync source the ledger is
+        # the only evidence a store-less source node has — a released
+        # transfer refunded here pays the sender twice.
+        from . import bridge_ledger
+
+        ledger_kind, ledger_row = bridge_ledger.fetch_transfer_verdict(transfer_id)
+        if ledger_kind == "unreachable":
+            raise ValueError(
+                f"Cannot verify whether transfer {transfer_id} was released on {record.target_chain}: "
+                "the shared bridge ledger is unreachable — refusing refund fail-closed"
+            )
+        if ledger_kind == "found" and ledger_row is not None:
+            ledger_hit = self._ledger_release_hit(session, record, ledger_row)
+            if ledger_hit is not None:
+                return ledger_hit
         verdict, row = self._remote_release_verdict(record.target_chain, transfer_id)
         if verdict == "released" and row is not None:
             tx_hash = row.get("target_tx_hash")
@@ -52,6 +72,51 @@ class BridgeTransferConfirmMixin(BridgeBase):
                 "the target chain's bridge API is unreachable — refusing refund fail-closed for a confirmed transfer"
             )
         return False, None, None
+
+    def _ledger_release_hit(
+        self, session: Any, record: CrossChainTransfer, row: dict[str, Any]
+    ) -> tuple[bool, str | None, datetime | None] | None:
+        """Map a shared-ledger row onto the refund evidence verdict (#4949).
+
+        ``completed`` is a released transfer — return the released-hit
+        tuple so the caller reconciles the local row to ``completed`` and
+        refuses. ``refunded`` is terminal on the ledger: mirror it onto the
+        local row and refuse, so the row cannot be retried into a
+        different outcome. ``confirmed`` means relayed but not proven
+        sealed — mirror the status and anchors onto the local row so the
+        confirmed-row gates (post-finality age, release liveness) apply
+        instead of the pending-row time gates, then keep consulting the
+        remaining evidence. Anything else (``pending``, ``locked``,
+        ``failed``, unknown) is not release evidence.
+        """
+        status = str(row.get("status") or "")
+        if status == "completed":
+            tx_hash = row.get("target_tx_hash")
+            return True, tx_hash if isinstance(tx_hash, str) else None, _parse_iso8601(row.get("confirm_time"))
+        if status == "refunded":
+            record.status = "refunded"
+            session.add(record)
+            session.commit()
+            raise ValueError(f"Transfer {record.transfer_id} is already refunded on the shared ledger — refusing refund")
+        if status == "confirmed":
+            changed = record.status != "confirmed"
+            record.status = "confirmed"
+            confirm_time = _parse_iso8601(row.get("confirm_time"))
+            if record.confirm_time is None and confirm_time is not None:
+                record.confirm_time = confirm_time
+                changed = True
+            tx_hash = row.get("target_tx_hash")
+            if record.target_tx_hash is None and isinstance(tx_hash, str):
+                record.target_tx_hash = tx_hash
+                changed = True
+            proof_hash = row.get("proof_hash")
+            if record.proof_hash is None and isinstance(proof_hash, str):
+                record.proof_hash = proof_hash
+                changed = True
+            if changed:
+                session.add(record)
+                session.commit()
+        return None
 
     def _target_chain_from_proof(self, transfer_id: str, proof: dict[str, Any]) -> str:
         """Determine the target chain for a confirm from the proof or record."""

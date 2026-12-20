@@ -202,6 +202,61 @@ def fetch_transfer(transfer_id: str) -> dict[str, Any] | None:
     return row if isinstance(row, dict) else None
 
 
+def _request_raw(method: str, path: str, **kwargs: Any) -> httpx.Response | None:
+    """Fire one request and return the raw response — no ``raise_for_status``.
+
+    Unlike ``_request``/``_request_status`` the caller sees the HTTP status:
+    the refund guard (#4949) must distinguish a definitive 404 (the ledger
+    never saw the transfer) from a transport failure (release status
+    unknowable). ``None`` means no response was produced at all.
+    """
+    url = ledger_url()
+    if not url:
+        return None
+    try:
+        with httpx.Client(timeout=_TIMEOUT_SECONDS, headers=_headers()) as client:
+            return client.request(method, f"{url}{path}", **kwargs)
+    # fire-and-log: a ledger outage never fails the caller
+    except Exception as e:  # noqa: BLE001
+        logger.warning("Bridge ledger %s %s failed: %s", method, path, e)
+        return None
+
+
+def fetch_transfer_verdict(transfer_id: str) -> tuple[str, dict[str, Any] | None]:
+    """Tri-state shared-ledger read for the refund guard (#4949).
+
+    ``fetch_transfer`` collapses "no such row" and "service unreachable"
+    into ``None`` — the refund path must tell them apart: a definitive
+    404 means the ledger never saw the transfer (fall through to the
+    remaining evidence), while a transport/5xx/parse failure means the
+    release status is unknowable and the caller fails closed.
+
+    Returns ``("found", row)`` / ``("absent", None)`` /
+    ``("unreachable", None)`` / ``("unconfigured", None)`` when
+    ``BRIDGE_LEDGER_URL`` is unset — pre-ledger deployments keep the
+    documented store-less gates.
+    """
+    if not ledger_url():
+        return "unconfigured", None
+    response = _request_raw("GET", f"/rpc/bridge/ledger/{quote(transfer_id, safe='')}")
+    if response is None:
+        return "unreachable", None
+    if response.status_code == 404:
+        return "absent", None
+    if response.status_code != 200:
+        logger.warning("Bridge ledger verdict read for %s returned http %s", transfer_id, response.status_code)
+        return "unreachable", None
+    try:
+        data = response.json()
+    except ValueError:
+        logger.warning("Bridge ledger verdict response unreadable for %s", transfer_id)
+        return "unreachable", None
+    row = data.get("transfer") if isinstance(data, dict) else None
+    if not isinstance(row, dict):
+        return "unreachable", None
+    return "found", row
+
+
 def write_status(
     transfer_id: str,
     status: str,
