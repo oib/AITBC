@@ -96,6 +96,118 @@ class _DbRequeueMixin:
                 exc,
             )
 
+    def pending_tx_content(self, chain_id: str, tx_hash: str) -> dict[str, Any] | None:
+        """Content of a still-pooled tx, for operator seed resolution (#4962).
+
+        Store errors propagate — a DB fault must surface as a 500, not as a
+        misleading "no content resolvable" 404.
+        """
+        with Session(self._engine) as session:
+            row = session.execute(
+                text("SELECT content FROM mempool WHERE chain_id=:chain_id AND tx_hash=:tx_hash"),
+                {"chain_id": chain_id, "tx_hash": tx_hash},
+            ).first()
+        if row is None:
+            return None
+        content = json.loads(row[0])
+        return content if isinstance(content, dict) else None
+
+    def sealed_tx_content(
+        self, chain_id: str, tx_hash: str
+    ) -> (
+        dict[str, Any] | None
+    ):  # fail-open-ok: best-effort enrichment — the route still refuses with 404 when nothing resolves, so a lookup fault can never seed a row
+        """Envelope (preferred) or payload of a sealed tx — what requeue re-add needs (#4962)."""
+        try:
+            with Session(self._engine) as session:
+                row = session.execute(
+                    text('SELECT envelope, payload FROM "transaction" WHERE chain_id=:chain_id AND tx_hash=:tx_hash'),
+                    {"chain_id": chain_id, "tx_hash": tx_hash},
+                ).first()
+        except Exception:  # noqa: BLE001
+            return None
+        if row is None:
+            return None
+        for raw in row:
+            if raw is None:
+                continue
+            try:
+                content = json.loads(raw)
+            except Exception:  # noqa: BLE001
+                continue
+            if isinstance(content, dict):
+                return content
+        return None
+
+    def seed_requeue_outbox(
+        self,
+        chain_id: str,
+        tx_hash: str,
+        content: dict[str, Any],
+        *,
+        error: str = "operator_seed",
+    ) -> dict[str, Any]:
+        """Deliberately park an operator-supplied row in the requeue outbox (#4962).
+
+        Sandbox/DLQ-drill induction only — the RPC route gates this behind
+        ``mempool_requeue_seed_enabled``. Unlike the best-effort
+        ``record_requeue_failure`` abort path this RAISES on store failure so
+        the operator gets an honest answer; the row is admitted only through
+        the normal ``retry_requeue_outbox`` → ``add`` path, exactly like a
+        naturally parked row.
+        """
+        if not isinstance(content, dict):
+            raise ValueError("seed content must be a tx object")
+        canonical = json.dumps(content, sort_keys=True, separators=(",", ":"))
+        with self._lock:
+            with Session(self._engine) as session:
+                existing = session.execute(
+                    text("SELECT attempts FROM mempool_requeue_outbox WHERE chain_id=:chain_id AND tx_hash=:tx_hash"),
+                    {"chain_id": chain_id, "tx_hash": tx_hash},
+                ).first()
+                if existing:
+                    session.execute(
+                        text(
+                            "UPDATE mempool_requeue_outbox "
+                            "SET content=:content, last_error=:error "
+                            "WHERE chain_id=:chain_id AND tx_hash=:tx_hash"
+                        ),
+                        {
+                            "content": canonical,
+                            "error": error[:500],
+                            "chain_id": chain_id,
+                            "tx_hash": tx_hash,
+                        },
+                    )
+                    attempts = int(existing[0])
+                else:
+                    session.execute(
+                        text(
+                            "INSERT INTO mempool_requeue_outbox "
+                            "(chain_id, tx_hash, content, created_at, attempts, last_error) "
+                            "VALUES (:chain_id, :tx_hash, :content, :created_at, 0, :error)"
+                        ),
+                        {
+                            "chain_id": chain_id,
+                            "tx_hash": tx_hash,
+                            "content": canonical,
+                            "created_at": time.time(),
+                            "error": error[:500],
+                        },
+                    )
+                    attempts = 0
+                session.commit()
+        metrics_registry.increment(f"mempool_requeue_parked_total_{chain_id}")
+        metrics_registry.increment(f"mempool_requeue_seeded_total_{chain_id}")
+        self._refresh_outbox_pending_gauge(chain_id)
+        logger.warning(
+            "[MEMPOOL] operator seeded requeue outbox row %s on %s (attempts=%s)",
+            tx_hash,
+            chain_id,
+            attempts,
+        )
+        return {"tx_hash": tx_hash, "chain_id": chain_id, "seeded": True, "attempts": attempts}
+
     def _drop_requeue_row(self, chain_id: str, tx_hash: str) -> None:
         with Session(self._engine) as session:
             session.execute(

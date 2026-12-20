@@ -21,7 +21,7 @@ from .island import (
     list_islands_command,
 )
 from .main import node
-from .mempool import dead_letter_command, requeue_command
+from .mempool import dead_letter_command, requeue_command, seed_command
 from .monitor import monitor_command, test_command
 
 
@@ -368,6 +368,36 @@ def dead_letter(ctx, chain_id, limit, node_url):
 def requeue(ctx, tx_hash, chain_id, node_url, confirm):
     """Requeue one dead-lettered tx back to the outbox (needs --confirm)."""
     requeue_command(ctx, tx_hash, chain_id, node_url, confirm)
+
+
+@mempool.command(
+    epilog="""Examples:
+
+  aitbc node mempool seed <tx_hash> --confirm
+
+  aitbc node mempool seed <tx_hash> --content '{"type":"TRANSFER",...}' --confirm
+
+  aitbc node mempool seed <tx_hash> --error 'drill induction' --confirm""",
+)
+@click.argument("tx_hash")
+@click.option(
+    "--content",
+    "content_json",
+    default=None,
+    help="JSON tx payload to park (default: resolve from the node's pending mempool or sealed tx)",
+)
+@click.option("--chain-id", "chain_id", default=None, help="Chain id (defaults to the node's own chain)")
+@click.option("--node-url", default=None, help="Node RPC URL (default: context rpc_url or http://localhost:8202)")
+@click.option("--error", "error_label", default=None, help="Label stored as the row's last_error")
+@click.option(
+    "--confirm",
+    is_flag=True,
+    help="Required acknowledgement — the row enters the requeue outbox for normal admission retries",
+)
+@click.pass_context
+def seed(ctx, tx_hash, content_json, chain_id, node_url, error_label, confirm):
+    """Seed a requeue-outbox row — sandbox DLQ drills only, node must enable it (#4962)."""
+    seed_command(ctx, tx_hash, content_json, chain_id, node_url, confirm, error_label)
 
 
 # Chain group

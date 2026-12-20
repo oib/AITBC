@@ -2,7 +2,7 @@
 
 **Complete catalog of all documentation files and directories**
 
-**Last Updated**: 2026-12-20
+**Last Updated**: 2026-12-21
 
 ---
 
@@ -58,7 +58,7 @@ docs/
 ## Directory stats
 
 - **Top-level directories**: 36
-- **Markdown files under docs/**: 1517
+- **Markdown files under docs/**: 1518
 
 | Directory | Files | Description |
 |---|---|---|
@@ -73,7 +73,7 @@ docs/
 | [audit](audit/) | 1 | Documentation audit and refresh status |
 | [blockchain](blockchain/) | 16 | Blockchain node, consensus, networking |
 | [ci-cd](ci-cd/) | 2 | CI/CD pipeline and operations |
-| [cli](cli/) | 627 | Command-line interface reference |
+| [cli](cli/) | 628 | Command-line interface reference |
 | [contracts](contracts/) | 14 | Smart contract and ZK verification docs |
 | [database](database/) | 1 | Database schema, RLS, and migration docs |
 | [decisions](decisions/) | 3 | Decision log — dated choices with recorded reasons |
@@ -764,6 +764,7 @@ Inbound markdown links per document (top referrers).
 | [cli/commands/node-list.md](cli/commands/node-list.md) | [cli/commands/README.md](cli/commands/README.md) |
 | [cli/commands/node-mempool-dead-letter.md](cli/commands/node-mempool-dead-letter.md) | [cli/commands/README.md](cli/commands/README.md) |
 | [cli/commands/node-mempool-requeue.md](cli/commands/node-mempool-requeue.md) | [cli/commands/README.md](cli/commands/README.md) |
+| [cli/commands/node-mempool-seed.md](cli/commands/node-mempool-seed.md) | [cli/commands/README.md](cli/commands/README.md) |
 | [cli/commands/node-monitor.md](cli/commands/node-monitor.md) | [cli/commands/README.md](cli/commands/README.md) |
 | [cli/commands/node-node-info.md](cli/commands/node-node-info.md) | [cli/commands/README.md](cli/commands/README.md) |
 | [cli/commands/node-remove.md](cli/commands/node-remove.md) | [cli/commands/README.md](cli/commands/README.md) |
@@ -1024,7 +1025,7 @@ Inbound markdown links per document (top referrers).
 | [features/arbitration-voting.md](features/arbitration-voting.md) | [cli/commands/dispute-active.md](cli/commands/dispute-active.md), [cli/commands/dispute-arbitrator-authorize.md](cli/commands/dispute-arbitrator-authorize.md), [cli/commands/dispute-arbitrator-list.md](cli/commands/dispute-arbitrator-list.md), +32 more |
 | [features/authorize-arbitrator.md](features/authorize-arbitrator.md) | [cli/commands/dispute-active.md](cli/commands/dispute-active.md), [cli/commands/dispute-arbitrator-authorize.md](cli/commands/dispute-arbitrator-authorize.md), [cli/commands/dispute-arbitrator-list.md](cli/commands/dispute-arbitrator-list.md), +32 more |
 | [features/auto-import.md](features/auto-import.md) | [cli/commands/config-check-keys.md](cli/commands/config-check-keys.md), [cli/commands/config-check.md](cli/commands/config-check.md), [cli/commands/config-edit.md](cli/commands/config-edit.md), +18 more |
-| [features/blockchain-registration.md](features/blockchain-registration.md) | [cli/commands/node-add.md](cli/commands/node-add.md), [cli/commands/node-bridge-approve.md](cli/commands/node-bridge-approve.md), [cli/commands/node-bridge-list-bridges.md](cli/commands/node-bridge-list-bridges.md), +26 more |
+| [features/blockchain-registration.md](features/blockchain-registration.md) | [cli/commands/node-add.md](cli/commands/node-add.md), [cli/commands/node-bridge-approve.md](cli/commands/node-bridge-approve.md), [cli/commands/node-bridge-list-bridges.md](cli/commands/node-bridge-list-bridges.md), +27 more |
 | [features/bridge-monitoring.md](features/bridge-monitoring.md) | [cli/commands/bridge-attest.md](cli/commands/bridge-attest.md), [cli/commands/bridge-balance.md](cli/commands/bridge-balance.md), [cli/commands/bridge-confirm.md](cli/commands/bridge-confirm.md), +32 more |
 | [features/bridge-router.md](features/bridge-router.md) | [cli/commands/bridge-attest.md](cli/commands/bridge-attest.md), [cli/commands/bridge-balance.md](cli/commands/bridge-balance.md), [cli/commands/bridge-confirm.md](cli/commands/bridge-confirm.md), +41 more |
 | [features/call-contract.md](features/call-contract.md) | [cli/commands/contract-call.md](cli/commands/contract-call.md), [cli/commands/contract-deploy.md](cli/commands/contract-deploy.md), [cli/commands/contract-list.md](cli/commands/contract-list.md), +8 more |
@@ -1212,7 +1213,7 @@ Inbound markdown links per document (top referrers).
 | [reference/backend.md](reference/backend.md) | [README.md](README.md), [reference/README.md](reference/README.md) |
 | [reference/cli-rpc-route-map.md](reference/cli-rpc-route-map.md) | [reference/README.md](reference/README.md) |
 | [reference/faq.md](reference/faq.md) | [blockchain/governance/openclaw-dao-governance.md](blockchain/governance/openclaw-dao-governance.md), [reference/README.md](reference/README.md) |
-| [reference/feature-scenario-record-mesh.md](reference/feature-scenario-record-mesh.md) | [cli/commands/README.md](cli/commands/README.md), [cli/commands/agent-capabilities.md](cli/commands/agent-capabilities.md), [cli/commands/agent-comm-collaborate.md](cli/commands/agent-comm-collaborate.md), +519 more |
+| [reference/feature-scenario-record-mesh.md](reference/feature-scenario-record-mesh.md) | [cli/commands/README.md](cli/commands/README.md), [cli/commands/agent-capabilities.md](cli/commands/agent-capabilities.md), [cli/commands/agent-comm-collaborate.md](cli/commands/agent-comm-collaborate.md), +520 more |
 | [reference/mcp-tool-inventory.md](reference/mcp-tool-inventory.md) | [reference/README.md](reference/README.md) |
 | [reference/packages.md](reference/packages.md) | [README.md](README.md), [reference/README.md](reference/README.md) |
 | [reference/record-types.md](reference/record-types.md) | [README.md](README.md), [reference/README.md](reference/README.md) |

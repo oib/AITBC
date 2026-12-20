@@ -70,6 +70,68 @@ def list_dead_letter_route(
     return {"chain_id": chain, "count": len(rows), "dead_letters": rows}
 
 
+class SeedRequeueOutboxRequest(BaseModel):
+    tx_hash: str = Field(..., min_length=1, description="tx hash to park in the requeue outbox")
+    content: dict[str, Any] | None = Field(
+        default=None,
+        description="tx payload to store; when omitted the node resolves it from the pending mempool "
+        "entry or the sealed transaction envelope for tx_hash",
+    )
+    chain_id: str | None = Field(default=None, description="chain to park the row on (defaults to this node's chain)")
+    error: str | None = Field(default=None, description="label stored as last_error (default 'operator_seed')")
+    confirm: bool = Field(
+        default=False,
+        description="must be true — seeding the outbox is a deliberate operator action, never implicit",
+    )
+
+
+@router.post("/outbox/seed", summary="Seed a requeue-outbox row (sandbox DLQ drills; gated)")
+@rate_limit(rate=10, per=60)
+def seed_requeue_outbox_route(request: Request, body: SeedRequeueOutboxRequest) -> dict[str, Any]:
+    """Park an operator-supplied tx in ``mempool_requeue_outbox`` (#4962).
+
+    Exists so sandbox dead-letter plays (S98) do not depend on environmental
+    induction. Hard-gated: the route answers 403 unless the node sets
+    ``MEMPOOL_REQUEUE_SEED_ENABLED=true`` — never armed on the live fleet —
+    and still requires ``confirm=true``. Content resolution order: explicit
+    ``content`` → pending mempool entry → sealed transaction envelope/payload;
+    an unresolvable ``tx_hash`` answers 404. The seeded row is admitted only
+    through the normal ``retry_requeue_outbox`` → ``add`` path.
+    """
+    if not settings.mempool_requeue_seed_enabled:
+        raise HTTPException(
+            status_code=403,
+            detail="requeue outbox seeding is disabled on this node (MEMPOOL_REQUEUE_SEED_ENABLED)",
+        )
+    if not body.confirm:
+        raise HTTPException(
+            status_code=400,
+            detail="confirm=true is required — outbox seeding must be a deliberate operator action",
+        )
+    mempool = _database_mempool()
+    chain = body.chain_id or settings.chain_id
+    content = body.content
+    source = "explicit"
+    if content is None:
+        content = mempool.pending_tx_content(chain, body.tx_hash)
+        source = "mempool"
+    if content is None:
+        content = mempool.sealed_tx_content(chain, body.tx_hash)
+        source = "chain"
+    if content is None:
+        raise HTTPException(
+            status_code=404,
+            detail=f"no content resolvable for tx_hash {body.tx_hash} on {chain} — pass content explicitly",
+        )
+    try:
+        result: dict[str, Any] = mempool.seed_requeue_outbox(chain, body.tx_hash, content, error=body.error or "operator_seed")
+    except Exception as e:
+        _logger.error("[MEMPOOL] outbox seed failed for %s on %s: %s", body.tx_hash, chain, e)
+        raise HTTPException(status_code=500, detail=f"failed to seed requeue outbox: {e}") from e
+    result["content_source"] = source
+    return result
+
+
 @router.post("/dead-letter/requeue", summary="Deliberately requeue a dead-lettered tx (confirm required)")
 @rate_limit(rate=10, per=60)
 def requeue_dead_letter_route(request: Request, body: RequeueDeadLetterRequest) -> dict[str, Any]:

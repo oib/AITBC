@@ -345,6 +345,7 @@ association is keyword-based best-effort; `—` means unmatched.
 | `aitbc node list` | `/rpc/network-info` | `get_network_info_route` (core.py) | —
 | `aitbc node mempool dead-letter` | `/rpc/mempool/requeue/dead-letter` | `list_dead_letter_route` (mempool_requeue.py) | —
 | `aitbc node mempool requeue` | `/rpc/mempool/requeue/dead-letter/requeue` | `requeue_dead_letter_route` (mempool_requeue.py) | —
+| `aitbc node mempool seed` | `/rpc/mempool/requeue/outbox/seed` | `seed_requeue_outbox_route` (mempool_requeue.py) | —
 | `aitbc operations agent message` | `/rpc/account/{sender_address}` | `get_account_route` (core.py) | —
 | `aitbc operations agent message` | `/rpc/proposer` | `get_proposer_route` (core.py) | —
 | `aitbc operations agent message` | `/rpc/transaction` | `submit_transaction_route` (core.py) | —

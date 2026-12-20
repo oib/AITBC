@@ -241,6 +241,12 @@ class NodeConfig(BaseModel):
     # after the TTL (0 disables the TTL bound).
     mempool_requeue_outbox_max_attempts: int = 25
     mempool_requeue_outbox_ttl_seconds: int = 3600
+    # #4962: sandbox/DLQ-drill induction for the requeue outbox. When enabled,
+    # POST /rpc/mempool/requeue/outbox/seed can deliberately park an
+    # operator-supplied tx payload so S98-class plays do not depend on
+    # environmental induction. OFF by default and never set on the live fleet —
+    # the route answers 403 while disabled.
+    mempool_requeue_seed_enabled: bool = False
 
     # Circuit breaker
     circuit_breaker_threshold: int = 5  # failures before opening

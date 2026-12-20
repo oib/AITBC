@@ -617,6 +617,7 @@ Regenerate with `scripts/docs/gen_cli_command_docs.py`.
 - [`aitbc node list`](node-list.md) — List all configured nodes and their connection settings.
 - [`aitbc node mempool dead-letter`](node-mempool-dead-letter.md) — List dead-lettered requeue rows — read-only inspect.
 - [`aitbc node mempool requeue`](node-mempool-requeue.md) — Requeue one dead-lettered tx back to the outbox (needs --confirm).
+- [`aitbc node mempool seed`](node-mempool-seed.md) — Seed a requeue-outbox row — sandbox DLQ drills only, node must enable it (#4962).
 - [`aitbc node monitor`](node-monitor.md) — Monitor activity for a specific node.
 - [`aitbc node node-info`](node-node-info.md) — Get detailed information about a configured node.
 - [`aitbc node remove`](node-remove.md) — Remove a node from the local configuration.

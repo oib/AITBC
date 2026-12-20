@@ -2,12 +2,12 @@
 
 # MCP tool inventory
 
-**835 tools** across 142 modules.
+**836 tools** across 142 modules.
 
 | Kind | Tools |
 |---|---|
 | cli | 136 |
-| generated | 575 |
+| generated | 576 |
 | other | 8 |
 | rpc | 116 |
 
@@ -91,7 +91,7 @@
 | mcp-server/aitbc_mcp_cli_tools_generated_mining.py | 4 |
 | mcp-server/aitbc_mcp_cli_tools_generated_monitor.py | 6 |
 | mcp-server/aitbc_mcp_cli_tools_generated_network.py | 9 |
-| mcp-server/aitbc_mcp_cli_tools_generated_node.py | 26 |
+| mcp-server/aitbc_mcp_cli_tools_generated_node.py | 27 |
 | mcp-server/aitbc_mcp_cli_tools_generated_oracle.py | 2 |
 | mcp-server/aitbc_mcp_cli_tools_generated_performance.py | 3 |
 | mcp-server/aitbc_mcp_cli_tools_generated_platform.py | 1 |
@@ -711,6 +711,7 @@
 | `aitbc_node_list` | mcp-server/aitbc_mcp_cli_tools_generated_node.py | generated | `aitbc node list` |
 | `aitbc_node_mempool_dead_letter` | mcp-server/aitbc_mcp_cli_tools_generated_node.py | generated | `aitbc node mempool dead-letter` |
 | `aitbc_node_mempool_requeue` | mcp-server/aitbc_mcp_cli_tools_generated_node.py | generated | `aitbc node mempool requeue` |
+| `aitbc_node_mempool_seed` | mcp-server/aitbc_mcp_cli_tools_generated_node.py | generated | `aitbc node mempool seed` |
 | `aitbc_node_node_info` | mcp-server/aitbc_mcp_cli_tools_generated_node.py | generated | `aitbc node node-info` |
 | `aitbc_node_remove` | mcp-server/aitbc_mcp_cli_tools_generated_node.py | generated | `aitbc node remove` |
 | `aitbc_node_test` | mcp-server/aitbc_mcp_cli_tools_generated_node.py | generated | `aitbc node test` |

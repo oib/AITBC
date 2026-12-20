@@ -1988,6 +1988,13 @@
           ]
         },
         {
+          "public": "/api/v2/chain/rpc/mempool/requeue/outbox/seed",
+          "upstream": "/rpc/mempool/requeue/outbox/seed",
+          "methods": [
+            "POST"
+          ]
+        },
+        {
           "public": "/api/v2/chain/rpc/messaging/dm-keys/{address}",
           "upstream": "/rpc/messaging/dm-keys/{address}",
           "methods": [
@@ -3349,6 +3356,13 @@
         {
           "public": "/api/v2/chain/v1/mempool/requeue/dead-letter/requeue",
           "upstream": "/v1/mempool/requeue/dead-letter/requeue",
+          "methods": [
+            "POST"
+          ]
+        },
+        {
+          "public": "/api/v2/chain/v1/mempool/requeue/outbox/seed",
+          "upstream": "/v1/mempool/requeue/outbox/seed",
           "methods": [
             "POST"
           ]

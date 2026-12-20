@@ -11287,6 +11287,106 @@
         }
       }
     },
+    "/rpc/mempool/requeue/outbox/seed": {
+      "post": {
+        "tags": [
+          "rpc",
+          "mempool-ops"
+        ],
+        "summary": "Seed a requeue-outbox row (sandbox DLQ drills; gated)",
+        "description": "Park an operator-supplied tx in ``mempool_requeue_outbox`` (#4962).\n\nExists so sandbox dead-letter plays (S98) do not depend on environmental\ninduction. Hard-gated: the route answers 403 unless the node sets\n``MEMPOOL_REQUEUE_SEED_ENABLED=true`` \u2014 never armed on the live fleet \u2014\nand still requires ``confirm=true``. Content resolution order: explicit\n``content`` \u2192 pending mempool entry \u2192 sealed transaction envelope/payload;\nan unresolvable ``tx_hash`` answers 404. The seeded row is admitted only\nthrough the normal ``retry_requeue_outbox`` \u2192 ``add`` path.",
+        "operationId": "seed_requeue_outbox_route_rpc_mempool_requeue_outbox_seed_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SeedRequeueOutboxRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "type": "object",
+                  "title": "Response Seed Requeue Outbox Route Rpc Mempool Requeue Outbox Seed Post"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "confirm=true is required \u2014 outbox seeding must be a deliberate operator action",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "requeue outbox seeding is disabled on this node (MEMPOOL_REQUEUE_SEED_ENABLED) / Forbidden: missing or invalid API key",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "no content resolvable for tx_hash {body.tx_hash} on {chain} \u2014 pass content explicitly",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "failed to seed requeue outbox: {e}",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Mempool requeue dead-letter requires the database mempool backend / Escrow RPC is not configured for authentication",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "APIKeyHeader": []
+          }
+        ]
+      }
+    },
     "/rpc/mempool/requeue/dead-letter/requeue": {
       "post": {
         "tags": [
@@ -24992,6 +25092,106 @@
         }
       }
     },
+    "/v1/mempool/requeue/outbox/seed": {
+      "post": {
+        "tags": [
+          "v1",
+          "mempool-ops"
+        ],
+        "summary": "Seed a requeue-outbox row (sandbox DLQ drills; gated)",
+        "description": "Park an operator-supplied tx in ``mempool_requeue_outbox`` (#4962).\n\nExists so sandbox dead-letter plays (S98) do not depend on environmental\ninduction. Hard-gated: the route answers 403 unless the node sets\n``MEMPOOL_REQUEUE_SEED_ENABLED=true`` \u2014 never armed on the live fleet \u2014\nand still requires ``confirm=true``. Content resolution order: explicit\n``content`` \u2192 pending mempool entry \u2192 sealed transaction envelope/payload;\nan unresolvable ``tx_hash`` answers 404. The seeded row is admitted only\nthrough the normal ``retry_requeue_outbox`` \u2192 ``add`` path.",
+        "operationId": "seed_requeue_outbox_route_v1_mempool_requeue_outbox_seed_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SeedRequeueOutboxRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "type": "object",
+                  "title": "Response Seed Requeue Outbox Route V1 Mempool Requeue Outbox Seed Post"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "confirm=true is required \u2014 outbox seeding must be a deliberate operator action",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "requeue outbox seeding is disabled on this node (MEMPOOL_REQUEUE_SEED_ENABLED) / Forbidden: missing or invalid API key",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "no content resolvable for tx_hash {body.tx_hash} on {chain} \u2014 pass content explicitly",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "failed to seed requeue outbox: {e}",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Mempool requeue dead-letter requires the database mempool backend / Escrow RPC is not configured for authentication",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "APIKeyHeader": []
+          }
+        ]
+      }
+    },
     "/v1/mempool/requeue/dead-letter/requeue": {
       "post": {
         "tags": [
@@ -30431,6 +30631,64 @@
           "status"
         ],
         "title": "RevokeArbitratorResponse"
+      },
+      "SeedRequeueOutboxRequest": {
+        "properties": {
+          "tx_hash": {
+            "type": "string",
+            "minLength": 1,
+            "title": "Tx Hash",
+            "description": "tx hash to park in the requeue outbox"
+          },
+          "content": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Content",
+            "description": "tx payload to store; when omitted the node resolves it from the pending mempool entry or the sealed transaction envelope for tx_hash"
+          },
+          "chain_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Chain Id",
+            "description": "chain to park the row on (defaults to this node's chain)"
+          },
+          "error": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Error",
+            "description": "label stored as last_error (default 'operator_seed')"
+          },
+          "confirm": {
+            "type": "boolean",
+            "title": "Confirm",
+            "description": "must be true \u2014 seeding the outbox is a deliberate operator action, never implicit",
+            "default": false
+          }
+        },
+        "type": "object",
+        "required": [
+          "tx_hash"
+        ],
+        "title": "SeedRequeueOutboxRequest"
       },
       "SubmitArbitrationVoteRequest": {
         "properties": {
