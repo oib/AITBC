@@ -476,6 +476,14 @@ def get_dispute(dispute_id: int) -> GetDisputeResponse:
         if not result.get("success"):
             raise HTTPException(status_code=404, detail=result.get("error", "Dispute not found"))
         d = result["dispute"]
+        # Populate evidence/votes through the same readers the list
+        # endpoints use (#4928) — they were hardcoded empty, so `dispute
+        # get` never showed what `dispute evidence list`/`dispute votes`
+        # returned. The votes endpoint wraps each vote in its own
+        # {dispute_id, votes:[...]} object; inside `get` the field is a
+        # flat list of votes, so the wrapper is unwrapped here.
+        evidence = [item.model_dump() for item in get_dispute_evidence(dispute_id)]
+        votes = [vote for wrapper in get_arbitration_votes(dispute_id) for vote in wrapper.votes]
         # Map contract dataclass fields to response model fields
         dispute_data = {
             "dispute_id": d["dispute_id"],
@@ -489,8 +497,8 @@ def get_dispute(dispute_id: int) -> GetDisputeResponse:
             "winner": d.get("winner"),
             "resolution_reason": d.get("resolution_reason", ""),
             "is_escalated": bool(d.get("is_escalated", False)),
-            "evidence": [],
-            "votes": [],
+            "evidence": evidence,
+            "votes": votes,
         }
         return GetDisputeResponse(**dispute_data)
     except HTTPException:
