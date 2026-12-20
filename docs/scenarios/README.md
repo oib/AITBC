@@ -1,6 +1,6 @@
 # AITBC Agent Scenarios
 
-**Levels**: Beginner (01–20), Intermediate (21–36), Advanced/operator (40–96)
+**Levels**: Beginner (01–20), Intermediate (21–36), Advanced/operator (40–98)
 **Prerequisites**: AITBC CLI (`aitbc`) installed and on `$PATH`
 **Estimated Time**: 10–30 minutes per scenario
 **Last Updated**: 2026-12-15
@@ -16,7 +16,7 @@ breadcrumb: Home > Scenarios > Overview
 
 ## What's in this directory
 
-85 live numbered plays plus this index, [PLAYER.md](./PLAYER.md) and [_TEMPLATE.md](./_TEMPLATE.md) — **88 markdown files** in `docs/scenarios/`. Each documents **the AITBC software as it actually runs** on the public island (`<hub-node>` ↔ shop `<node2>`). Plays are driven by the real `aitbc` CLI. Python SDK examples are optional extras. Curl, `journalctl`, and `pytest` appear only as **validation** after a CLI step.
+86 live numbered plays plus this index, [PLAYER.md](./PLAYER.md) and [_TEMPLATE.md](./_TEMPLATE.md) — **89 markdown files** in `docs/scenarios/`. Each documents **the AITBC software as it actually runs** on the public island (`<hub-node>` ↔ shop `<node2>`). Plays are driven by the real `aitbc` CLI. Python SDK examples are optional extras. Curl, `journalctl`, and `pytest` appear only as **validation** after a CLI step.
 
 The closed economic loop these plays sit on (tokens → job → GPU → escrow → reputation) is documented in [DESIGN_CYCLE.md](../DESIGN_CYCLE.md). Features that are CLI shells or roadmap items are **not** given scenarios until they join that loop.
 
@@ -154,8 +154,8 @@ Live validation of the product path (paid job + `ESCROW_RELEASE` + shop offer) i
 
 ---
 
-*Last updated: 2026-12-15 (post-audit index reconciliation — counts, version, coverage table)*
-*Version: 1.10*
+*Last updated: 2026-12-21 (scenario 98 — mempool requeue dead-letter recovery, Refs #4884)*
+*Version: 1.11*
 
 ### Advanced Scenarios (Product-Feature End-to-End)
 
@@ -218,6 +218,7 @@ Live validation of the product path (paid job + `ESCROW_RELEASE` + shop offer) i
 | 95 | [Version-Skew & Upgrade Drills](./95_version_skew_upgrade_drills.md) | Deliberate single-node code skew on drill2: pin follower to older commit, observe lag/rejection/silent-divergence signature, audit alert attribution, heal, optional stale-proposer stretch | `sandbox-power.sh`, incus, git, mesh code-sync |
 | 96 | [Buyer Escrow Protection](./96_buyer_escrow_protection.md) | Buyer-protection shape of market escrows: wrong-type pre-escrow rejection, manual refund path, expiry backstop timing, refund idempotency, truthful settlement failure shapes | `aitbc` CLI, funded buyer wallet |
 | 97 | [Shared Bridge Ledger Outage](./97_bridge_ledger_outage.md) | Ledger host down during a lock: outbox parks the write, replays it, one release — no loss, no duplicate | `aitbc bridge`, `aitbc prometheus`, `systemctl` |
+| 98 | [Mempool Abort-Requeue Dead-Letter Recovery](./98_mempool_requeue_dead_letter_recovery.md) | Sandbox: exhausted requeue outbox rows archive to `mempool_requeue_dead_letter`; inspect + confirmed `aitbc node mempool requeue` (Refs #4884, audit F-04) | `aitbc node mempool`, `aitbc prometheus`, `sqlite3` (read-only) |
 
 ---
 
