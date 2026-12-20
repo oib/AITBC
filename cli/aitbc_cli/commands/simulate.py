@@ -380,18 +380,26 @@ def _advance_simulated_job(job, current_time: float) -> bool:
     return False
 
 
+# Simulated-clock step used when --delay is non-positive: the delay paces
+# real-time sleeps, but the job lifecycle is gated on simulated time, so an
+# unpaced run still needs the clock to move or every job is misreported as
+# failed (#4933). Matches SimulatedRNG.advance's default quantum.
+_UNPACED_SIM_STEP = 1.0
+
+
 def _process_simulated_jobs(submitted_jobs, jobs, max_duration, delay, use_real_sleeps, rng, base_time):
     """Run the simulated processing loop; return (completed, still-processing)."""
     click.echo("\nSimulating job processing...")
     processing_jobs = submitted_jobs.copy()
     completed_jobs = []
 
+    sim_step = delay if delay > 0 else _UNPACED_SIM_STEP
     current_time = base_time
-    max_iterations = max(jobs * max(max_duration, 1) // max(delay, 1) + 10, 1000)
+    max_iterations = max(int(jobs * max(max_duration, 1) / sim_step) + 10, 1000)
     iteration = 0
     while processing_jobs and iteration < max_iterations:
         iteration += 1
-        current_time += delay
+        current_time += sim_step
 
         for job in processing_jobs[:]:
             if _advance_simulated_job(job, current_time):
