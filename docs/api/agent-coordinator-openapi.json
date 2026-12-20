@@ -759,6 +759,78 @@
         }
       }
     },
+    "/v1/agents/{agent_id}/deregister": {
+      "post": {
+        "summary": "Deregister Agent",
+        "description": "Remove an agent registration.\n\n``AgentRegistry.unregister_agent`` was previously reachable only from\nthe inactive-retention sweep, so a just-registered (still ACTIVE)\nagent could never be removed on demand \u2014 ``aitbc operations agent\nderegister`` posted here and 404'd (#4947).\n\nPhase C agent-scoped like ``status``/``heartbeat``: ``enforce``\nrequires a principal bound to ``agent_id`` (self-deregister) or an\nadmin; ``advisory`` rejects anonymous callers (401) and\nlogs-and-allows a mismatched principal; ``disabled`` is a no-op.",
+        "operationId": "deregister_agent_v1_agents__agent_id__deregister_post",
+        "parameters": [
+          {
+            "name": "agent_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Agent Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Deregister Agent V1 Agents  Agent Id  Deregister Post"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Agent not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Failed to deregister agent / Internal server error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Agent registry not available",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/v1/tasks/submit": {
       "post": {
         "summary": "Submit Task",

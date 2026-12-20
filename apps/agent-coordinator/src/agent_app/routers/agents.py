@@ -737,3 +737,42 @@ async def agent_heartbeat(request: Request, agent_id: str, principal: OptionalAg
         logger.exception("Unhandled exception")
 
         raise HTTPException(status_code=500, detail="Internal server error") from e
+
+
+@router.post("/agents/{agent_id}/deregister")
+@rate_limit(rate=20, per=60)
+async def deregister_agent(request: Request, agent_id: str, principal: OptionalAgent) -> dict[str, Any]:
+    """Remove an agent registration.
+
+    ``AgentRegistry.unregister_agent`` was previously reachable only from
+    the inactive-retention sweep, so a just-registered (still ACTIVE)
+    agent could never be removed on demand — ``aitbc operations agent
+    deregister`` posted here and 404'd (#4947).
+
+    Phase C agent-scoped like ``status``/``heartbeat``: ``enforce``
+    requires a principal bound to ``agent_id`` (self-deregister) or an
+    admin; ``advisory`` rejects anonymous callers (401) and
+    logs-and-allows a mismatched principal; ``disabled`` is a no-op.
+    """
+    authorize_agent_scope(principal, agent_id, "agent_deregister")
+    try:
+        if not state.agent_registry:
+            raise HTTPException(status_code=503, detail="Agent registry not available")
+        if state.agent_registry.get_agent_by_id(agent_id) is None:
+            raise HTTPException(status_code=404, detail="Agent not found")
+        removed = await state.agent_registry.unregister_agent(agent_id)
+        if not removed:
+            raise HTTPException(status_code=500, detail="Failed to deregister agent")
+        return {
+            "status": "success",
+            "message": f"Agent {agent_id} deregistered",
+            "agent_id": agent_id,
+            "deregistered_at": datetime.now(UTC).isoformat(),
+        }
+    except HTTPException:
+        raise
+    except Exception as e:
+        logger.error("Error deregistering agent: %s", e)
+        logger.exception("Unhandled exception")
+
+        raise HTTPException(status_code=500, detail="Internal server error") from e

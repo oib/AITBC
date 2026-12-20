@@ -20,7 +20,8 @@ from aitbc.utils.validation import validate_address
 from ..config import get_config
 from ..utils import NONEMPTY, info, output, resolve_output_format, success
 from ..utils.error_handling import CLIError, abort
-from ..utils.http_client import AITBCHTTPClient, NetworkError, auth_headers, get_logger
+from ..utils.coordinator_env import coordinator_api_key as _coordinator_service_api_key
+from ..utils.http_client import AITBCHTTPClient, NetworkError, auth_client_kwargs, auth_headers, get_logger
 from ..utils.wallet_paths import (
     find_wallet_file,
     find_wallet_file_report,
@@ -221,13 +222,34 @@ def list(ctx, status: str | None, format: str):
 @agent.command(
     epilog="""Examples:
 
-  aitbc operations agent deregister --agent-id agent-1"""
+  aitbc operations agent deregister --agent-id agent-1
+
+Requires an admin credential: --api-key, COORDINATOR_API_KEY (process env,
+config, or /etc/aitbc/aitbc-agent-coordinator.env on the hub), or a stored
+admin login."""
 )
 @click.option("--agent-id", "agent_id", required=True, help="The Agent id.")
-def deregister(agent_id: str):
+@click.pass_context
+def deregister(ctx, agent_id: str):
     """Deregister an agent by its ID."""
     try:
-        http_client = AITBCHTTPClient(base_url=_agent_coordinator_url(), timeout=30)
+        config = get_config()
+        # #4947: the route is agent-scoped (admin or the agent itself), so
+        # the shared coordinator key is the canonical operator credential —
+        # it resolves to the is_admin OPERATOR_AGENT_ID principal. Passing
+        # it as explicit_key keeps it ahead of the stored client JWT, which
+        # get_admin_token would otherwise shadow it with (a client-role JWT
+        # 403s in enforce mode).
+        coordinator_key = getattr(config, "coordinator_api_key", None) or _coordinator_service_api_key()
+        http_client = AITBCHTTPClient(
+            base_url=_agent_coordinator_url(),
+            timeout=30,
+            **auth_client_kwargs(
+                (ctx.obj or {}).get("api_key") or coordinator_key,
+                None,
+                credential="admin",
+            ),
+        )
         _ = http_client.post(f"/v1/agents/{agent_id}/deregister")
         success(f"Agent {agent_id} deregistered")
     except NetworkError as e:

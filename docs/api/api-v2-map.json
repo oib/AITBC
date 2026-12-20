@@ -375,6 +375,13 @@
           ]
         },
         {
+          "public": "/api/v2/agent-coordinator/v1/agents/{agent_id}/deregister",
+          "upstream": "/v1/agents/{agent_id}/deregister",
+          "methods": [
+            "POST"
+          ]
+        },
+        {
           "public": "/api/v2/agent-coordinator/v1/agents/{agent_id}/heartbeat",
           "upstream": "/v1/agents/{agent_id}/heartbeat",
           "methods": [
