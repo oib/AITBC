@@ -151,7 +151,11 @@ aitbc bridge lock \
 units, ~0.00028 AIT) → this lock takes the 3-confirmation
 `BRIDGE_MIN_CONFIRMATIONS` path. Record the returned transfer id (it is
 also the lock tx hash). A `BRIDGE_LOCK` row seals on bc-2 and the
-`cross_chain_transfer` record appears `pending`.
+`cross_chain_transfer` record appears `pending`. The lock bypasses peer
+gossip (`bridge_signature` is not gossip-admissible), so it seals on the
+*submitting* node's next proposal turn — on the 2-of-2 bc-2 mesh expect
+up to one extra block interval, and `bridge status` keeps the record
+`pending` until then.
 
 ### Step 3: Lock B — 30,000,000 units (large-transfer finality path)
 

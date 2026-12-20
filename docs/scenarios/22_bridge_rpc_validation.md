@@ -71,6 +71,16 @@ The CLI default `--rpc-url` is `http://localhost:8202/rpc`. Override it when tal
 > `asset`, `issued_at`, `nonce`) and pass `--issued-at`/`--nonce`
 > together — or use `--wallet-name`, which generates both fields itself.
 
+> **Lock seal timing:** a `bridge lock` does NOT gossip to peer
+> validators — its authority lives in `bridge_signature`, which the
+> gossip admission policy refuses (`missing_signature`), so the lock sits
+> in the *submitting node's* mempool and seals only when that node
+> produces a block. On a multi-validator mesh expect up to
+> (validators − 1) proposal turns — ~3 minutes on the 4-validator test
+> mesh (~1 minute per turn), not "~1 block". `bridge unlock` answers
+> `not yet sealed` and `bridge proof` 404s until then; `bridge pending`
+> shows the transfer leave `pending` once it seals.
+
 ### Step 1: Health
 
 ```bash
@@ -163,7 +173,9 @@ aitbc bridge lock   --target-chain aitbc-test-island-1   --sender <user1-address
 
 After a successful lock, an immediate refund is rejected while the lock is
 still unsealed — HTTP 400 `Lock ... not yet sealed (height unsealed) -
-refund refused; retry after the lock seals` (~1 minute on the sandbox).
+refund refused; retry after the lock seals` (the lock seals on the
+submitting node's next proposal turn — up to ~3 minutes on the
+4-validator test mesh; see the seal-timing note above).
 Once sealed, a *further* immediate refund is rejected only when the node
 has `bridge_refund_delay_seconds > 0` (the sandbox runs with `0`, so the
 delay error below does not appear there):
@@ -220,7 +232,8 @@ aitbc bridge oracle-status
 
 Builds the merkle proof for a **sealed** lock — `bridge proof` answers 404
 `Lock transaction … not found` while the lock tx is still in the mempool,
-so mint a lock first and wait for it to seal (~1 block on the sandbox):
+so mint a lock first and wait for it to seal (on the submitting node's
+next proposal turn — up to ~3 minutes on the 4-validator test mesh):
 
 ```bash
 aitbc bridge lock \
