@@ -54,10 +54,17 @@ async def require_market_api_key(request: HTTPConnection) -> dict[str, Any]:
     holding it must not confer operator powers. ``MARKET_OPERATOR_API_KEY``
     is the service/tooling credential; ``_is_operator`` tells the tiers
     apart by which key was presented.
+
+    #4955: when the operator key is not configured its authenticator would
+    answer 501 "API key not configured" — masking the caller's real 401.
+    Only fall through to the operator tier when it is armed; with both
+    keys unset the user tier's own 501 still surfaces.
     """
     try:
         return await _market_user_key_auth(request)
-    except HTTPException:
+    except HTTPException as user_exc:
+        if not _market_operator_key_auth.expected_key:
+            raise user_exc
         return await _market_operator_key_auth(request)
 
 

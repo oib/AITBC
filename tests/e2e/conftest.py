@@ -181,15 +181,30 @@ def client_token(buyer_wallet: dict[str, str]) -> str:
 
 @pytest.fixture(scope="function")
 async def market_client(market_url: str) -> AsyncGenerator[httpx.AsyncClient]:
-    """HTTP client configured for the market service."""
-    async with httpx.AsyncClient(base_url=market_url, timeout=30.0) as client:
+    """HTTP client configured for the market service.
+
+    Sends ``X-Api-Key`` from ``E2E_MARKET_API_KEY`` (or ``MARKET_API_KEY``)
+    when set — the market's gated routes answer 401 without a key (#4955).
+    Unset on an auth-disabled mesh the client simply sends no header.
+    """
+    api_key = os.getenv("E2E_MARKET_API_KEY") or os.getenv("MARKET_API_KEY")
+    headers = {"X-Api-Key": api_key} if api_key else {}
+    async with httpx.AsyncClient(base_url=market_url, headers=headers, timeout=30.0) as client:
         yield client
 
 
 @pytest.fixture(scope="function")
 async def blockchain_client(blockchain_url: str) -> AsyncGenerator[httpx.AsyncClient]:
-    """HTTP client configured for the blockchain node."""
-    async with httpx.AsyncClient(base_url=blockchain_url, timeout=30.0) as client:
+    """HTTP client configured for the blockchain node.
+
+    Sends ``X-API-Key`` from ``E2E_BLOCKCHAIN_API_KEY`` (or
+    ``BLOCKCHAIN_RPC_API_KEY``) when set — keyed routes like
+    ``GET /rpc/escrow/{job_id}`` answer 403 without it (#4955). Unset on an
+    unauthenticated node the client simply sends no header.
+    """
+    api_key = os.getenv("E2E_BLOCKCHAIN_API_KEY") or os.getenv("BLOCKCHAIN_RPC_API_KEY")
+    headers = {"X-API-Key": api_key} if api_key else {}
+    async with httpx.AsyncClient(base_url=blockchain_url, headers=headers, timeout=30.0) as client:
         yield client
 
 
@@ -248,17 +263,20 @@ def sign_escrow_lock(
         nonce: int,
         fee: int | None = None,
     ) -> str:
-        amount_dec = Decimal(str(amount_ait))
-        amount_seconds = int(amount_dec * 3600)
-        if amount_seconds <= 0:
-            amount_seconds = int(amount_dec)
+        # The coordinator rebuilds the canonical ESCROW_LOCK server-side and
+        # verifies the signature over ITS bytes — amount must be compute-units
+        # (1 AIT = 36_000_000, ait_to_units), not the legacy seconds figure,
+        # or the recovered signer never matches (#4955).
+        from aitbc.utils.units import ait_to_units
+
+        amount_units = ait_to_units(amount_ait)
         if fee is None:
-            fee = max(36, amount_seconds // 100)
+            fee = max(36, amount_units // 100)
 
         tx = {
             "from": buyer_wallet["address"],
             "to": canonical_address(node_wallet_address),
-            "amount": amount_seconds,
+            "amount": amount_units,
             "fee": fee,
             "nonce": nonce,
             "type": "ESCROW_LOCK",

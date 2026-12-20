@@ -327,8 +327,15 @@ Market and escrow automated e2e validation:
 ```bash
 # Run against a node where both market and blockchain RPC are up.
 # Set E2E_NODE_WALLET_ADDRESS to the node wallet that receives escrow locks.
+# E2E_MARKET_API_KEY (or MARKET_API_KEY) carries the market's user-tier key —
+# gated market routes answer 401 without it (#4955); on an auth-disabled mesh
+# it can be omitted. E2E_BLOCKCHAIN_API_KEY (or BLOCKCHAIN_RPC_API_KEY)
+# carries the node's RPC key for keyed routes like GET /rpc/escrow/{job_id}.
 E2E_NODE_WALLET_ADDRESS=ait1fe2d63fe87db282083b9159e5857cac788af9e03 \
   BLOCKCHAIN_URL=http://localhost:8202 \
+  MARKET_URL=http://localhost:8102 \
+  E2E_MARKET_API_KEY=<market-user-api-key> \
+  E2E_BLOCKCHAIN_API_KEY=<blockchain-rpc-api-key> \
   JWT_SECRET=<coordinator-jwt-secret> \
   pytest tests/e2e/test_market_escrow.py -v -m e2e --timeout=300
 ```

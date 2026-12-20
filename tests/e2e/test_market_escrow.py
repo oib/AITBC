@@ -13,6 +13,11 @@ This suite exercises the full lifecycle:
 
 Required environment:
   - COORDINATOR_URL, BLOCKCHAIN_URL, MARKET_URL
+  - E2E_MARKET_API_KEY (or MARKET_API_KEY): the market's user-tier key —
+    gated routes answer 401 without it (#4955); unset only works on an
+    auth-disabled mesh
+  - E2E_BLOCKCHAIN_API_KEY (or BLOCKCHAIN_RPC_API_KEY): the node's RPC key —
+    keyed routes like GET /rpc/escrow/{job_id} answer 403 without it (#4955)
   - E2E_BUYER_PRIVATE_KEY (required: the suite skips without it, and the wallet
     must already hold a balance, so a generated key cannot stand in)
   - E2E_PROVIDER_PRIVATE_KEY (optional: a throwaway key is generated if absent)
@@ -22,11 +27,17 @@ Required environment:
 """
 
 import asyncio
+import time
+import uuid
 from decimal import Decimal
 from typing import Any
 
 import httpx
 import pytest
+
+from aitbc.crypto.crypto import sign_transaction_data
+from aitbc.market.offer_registration import offer_body_hash, registration_message
+from aitbc.utils.units import ait_to_units
 
 pytestmark = pytest.mark.e2e
 
@@ -48,6 +59,7 @@ class TestMarketEscrowFlow:
         blockchain_client: httpx.AsyncClient,
         miner_client: httpx.AsyncClient,
         buyer_wallet: dict[str, str],
+        provider_wallet: dict[str, str],
         provider_address: str,
         node_wallet_address: str,
         chain_id: str,
@@ -58,7 +70,8 @@ class TestMarketEscrowFlow:
         # 1. Register a resolvable software-service offer.
         plugin_id = await self._register_offer(
             market_client,
-            provider_address=provider_address,
+            provider_wallet=provider_wallet,
+            chain_id=chain_id,
         )
 
         # 2. Create a job against the offer (without an escrow lock signature).
@@ -126,10 +139,22 @@ class TestMarketEscrowFlow:
     async def _register_offer(
         self,
         client: httpx.AsyncClient,
-        provider_address: str,
+        provider_wallet: dict[str, str],
+        chain_id: str,
     ) -> str:
-        """Register a software-service offer and return its plugin_id."""
+        """Register a software-service offer and return its plugin_id.
+
+        POST /v1/market/offer requires a provider-signed registration
+        (plugin_id + chain_id + issued_at + signature over offer_body_hash)
+        — an unsigned body is refused with 400 before it reaches the row
+        store. The plugin_id carries a per-run suffix so repeat runs never
+        collide with a row owned by a previous throwaway provider key.
+        """
+        provider_address = provider_wallet["address"]
+        plugin_id = f"e2e-ollama-llama2-{uuid.uuid4().hex[:12]}"
+        issued_at = int(time.time())
         service = {
+            "plugin_id": plugin_id,
             "service_type": "ollama",
             "model": "llama2",
             "price": "0.001",
@@ -139,7 +164,13 @@ class TestMarketEscrowFlow:
             "endpoint": "http://localhost:11434",
             "public_endpoint": "http://localhost:11434",
             "region": "e2e",
+            "chain_id": chain_id,
+            "issued_at": issued_at,
         }
+        service["signature"] = sign_transaction_data(
+            registration_message("register", plugin_id, provider_address, chain_id, issued_at, offer_body_hash(service)),
+            provider_wallet["private_key"],
+        )
         resp = await client.post("/v1/market/offer", json=service)
         assert resp.status_code in (200, 201), f"offer registration failed: {resp.text}"
         offer = resp.json()
@@ -229,7 +260,10 @@ class TestMarketEscrowFlow:
             "provider_address": provider_address,
             "buyer_lock_signature": lock_signature,
             "buyer_lock_nonce": lock_nonce,
-            "buyer_lock_fee": max(36, int(amount * 3600) // 100),
+            # The coordinator puts buyer_lock_fee verbatim into the rebuilt
+            # ESCROW_LOCK — it must equal the fee the signature covers
+            # (compute-units base, same convention as payments_escrow).
+            "buyer_lock_fee": max(36, ait_to_units(amount) // 100),
             "offer_id": offer_id,
             "offer_quantity": "1",
         }
