@@ -3,8 +3,8 @@
 **Level**: Intermediate
 **Prerequisites**: Scenario 07 AI Job Submission, Scenario 17 Governance Voting
 **Estimated Time**: 15 minutes
-**Last Updated**: 2026-10-25
-**Version**: 1.0
+**Last Updated**: 2026-12-20
+**Version**: 1.1
 
 **Legs**: 3
 
@@ -103,33 +103,40 @@ aitbc operations governance voting-power --address 0x<addr>    # played in 17 vi
 aitbc operations governance proposal --proposal-id prop-2 --title 'Param change' \
     --description '…' --category general --wallet default --voting-days 7
 aitbc operations governance vote   --proposal-id prop-1 --vote for --wallet default --voting-power 1
-aitbc operations governance stake  --address 0x<addr> --amount 36000000 --lock-days 30   # integer token units on the deprecated ops path
+aitbc operations governance stake  --address 0x<addr> --amount 36000000 --lock-days 30 --wallet <wallet>   # integer units; service record only
 aitbc operations governance execute --proposal-id prop-1
-aitbc operations governance delegate --delegator 0x<a> --delegate 0x<b> --amount 36000000   # integer token units
+aitbc operations governance delegate --delegator 0x<a> --delegate 0x<b> --amount 36000000 --wallet <delegator-wallet>   # integer units
 ```
 
-`stake` locks real tokens, `execute` applies a passed proposal — both
-irreversible. Modern replacement: `aitbc governance` (scenario 17).
+`stake`/`delegate` record service-side voting power (no on-chain lock,
+no tx hash — for a real wallet-signed on-chain stake use `aitbc stake`);
+`execute` applies a passed proposal. Modern replacement:
+`aitbc governance` (scenario 17).
 
 ---
 
-## Live leaf status (verified 21 Nov, fleet `dc162a63f`)
+## Live leaf status (re-verified 20 Dec, test hub @ `7a3f0a03e` — identical to main `5c41385571` on this surface)
 
-The deprecated surface parses everywhere, but most leaves are dead or
-broken — tracked as #2378. Per-leaf reality on hub + node2:
+The deprecated surface parses everywhere. Per-leaf reality on the test
+hub, replayed leaf-by-leaf (earlier sweep 21 Nov @ `dc162a63f`
+superseded; #4948):
 
 | Leaf | Live result |
 |---|---|
-| `operations agent list` | **401** — hits `/v1/agents/discover` with no credentials; the endpoint now requires signed `X-Agent-*` auth (same family as #2363). Dead unless the deprecated surface gains auth. |
-| `operations agent register` | **422** — posts `{agent_id, status}` but the registry requires the full schema (name, chain_id, endpoint, capabilities, wallet identity). Dead leaf. |
-| `operations agent deregister` / `message` | unplayed — `message` is an on-chain write (operator line); `deregister` untested this sweep. |
+| `operations agent list` | **live** — rc=0. The CLI now sends `auth_headers` (the #2363-family fix), so `/v1/agents/discover` answers with the registry — replay returned `aitbc-test-shop-executor: active - worker`. The old 401 is gone. |
+| `operations agent register` | **403** — `identity_address and identity_proof are required when AGENT_MSG_SIGNATURE_MODE=enforce`; the command has no signing path for the required fields. Dead leaf (was 422). Use `aitbc agent-comm register`. |
+| `operations agent deregister` | **404** — `/v1/agents/{id}/deregister` does not exist on agent-coordinator (#4947). Dead leaf. |
+| `operations agent message` | **live (spend)** — builds a zero-value `MESSAGE` tx, secp256k1-signed via the shared `transactions send` path (#4927), submits to `/rpc/transaction`; player-verified seal 20 Dec. Chain fee only. |
 | `operations ai *` | **removed** — the whole `ai` subgroup was deleted; the leaves no longer parse. AI jobs live on coordinator-api via `aitbc ai submit` / `status` / `cancel`. |
-| `operations governance get-proposal` / `proposal` / `vote` / `stake` / `execute` / `delegate` | **404** on hub + node2 — the `/rpc/governance/*` paths are absent on the current node RPC. Dead leaves. |
-| `operations governance voting-power` | **live** — the only confirmed-working read on the surface. |
+| `operations governance get-proposal` | **404 `Proposal not found`** — `/rpc/governance/proposal/{id}` exists now; the 404 is the not-found answer for an unknown id, not a missing route. |
+| `operations governance proposal` / `vote` / `execute` | **403 `missing or invalid API key`** — the `/rpc/governance/*` routes exist but demand an API key the deprecated CLI never sends; the attached wallet signature is not sufficient. Dead leaves. |
+| `operations governance stake` / `delegate` | **403 `caller signature required` when unsigned** — the governance service (:8105) demands a caller signature. With `--wallet` matching `--address`/`--delegator` they DO land service-side voting-power records (verified live: both returned records for a 1-unit amount) — service records only, no on-chain lock, no tx hash. |
+| `operations governance voting-power` | **live** — still the confirmed-working read. |
 
-Bottom line: treat `operations` as parse-only compatibility surface; the
-only functional leaf found is `governance voting-power`. Use the modern
-groups for everything else.
+Bottom line: `agent list`, `agent message` (spend), `governance
+voting-power`, and wallet-signed `stake`/`delegate` work; `register`,
+`deregister`, and the three `/rpc/governance/*` writes are dead leaves.
+Prefer the modern groups for everything else.
 
 ---
 
@@ -138,8 +145,9 @@ groups for everything else.
 | Step | Spend |
 |---|---|
 | `agent list`, `get-proposal`, `voting-power` | 0 AIT |
-| `governance stake` | `--amount` locked — not played |
-| `agent message`, `proposal`, `vote`, `execute`, `delegate` | chain fee — not played |
+| `agent message` | chain fee — seals a zero-value `MESSAGE` tx |
+| `governance stake` / `delegate` (signed) | service record only — no on-chain lock |
+| `proposal`, `vote`, `execute`, `register`, `deregister` | 0 — refused 403/404 before any chain effect |
 
 ---
 
