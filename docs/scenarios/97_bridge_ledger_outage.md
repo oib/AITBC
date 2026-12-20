@@ -106,35 +106,80 @@ aitbc bridge status --transfer-id <transfer-id> --rpc-url http://<ledger-host>:8
 
 - The recipient's island balance rose by exactly the locked amount, once
   (step 1 command).
-- `bridge status` on `<ledger-host>` shows `completed`. `<source>` should agree
-  (on the first play it stayed `pending`, see #4949).
+- `bridge status` on `<ledger-host>` shows `completed`. `<source>` may keep
+  showing `pending` until a refund is attempted (step 8) — known, #4954.
 - `dead_pending` is 0 and every validator is at the same height.
 
 ## Step 8: The released transfer cannot be refunded
 
-Sandbox only. As the sender, ask `<source>` to refund the released transfer:
+Sandbox only. Ask `<source>` to refund as the sender, first while the ledger is
+still down (step 3, once the lock is sealed) and again after the release:
 
 ```bash
 aitbc bridge unlock --transfer-id <transfer-id> --sender <sender> \
   --wallet-name <wallet> --rpc-url http://<source>:8202/rpc
 ```
 
-**Expected**: refused, and the sender balance does not change. If it succeeds,
-the transfer was paid twice. This failed on the first play (20 Dec 2026,
-issue #4949): `<source>` had no island chain store and no
-`CHAIN_SYNC_SOURCES`, and its own row still said `pending`.
+**Expected**: both refused and the sender balance unchanged. During the
+outage the refusal says the shared ledger could not be reached (fail closed);
+after the release it says the transfer was already released. If a refund
+succeeds the transfer was paid twice — that was the first play on 20 Dec 2026
+(#4949, fixed).
 
-## Operator recovery surfaces (not CLI-playable yet)
+## Step 9: A permanently rejected write (dead letter)
 
-A permanently rejected write lands in the dead-letter table, and drifted rows
-are repaired by reconcile. Both are served only as `/rpc/bridge/ledger/*`
-routes (`outbox/dead-letter`, `outbox/dead-letter/{id}/requeue`,
-`outbox/dead-letter/{id}/resolve`, `reconcile`). No `aitbc` command covers
-them, so this scenario does not inject a permanent rejection.
+Sandbox only. On `<source>` add a wrong `BRIDGE_LEDGER_API_KEY=<anything>` line
+to `/etc/aitbc/aitbc-blockchain-rpc.env` and restart `aitbc-blockchain-rpc`.
+Take a lock as in step 3 (the ledger stays up), then read the dead letters
+on `<source>` (the CLI needs the node's `BLOCKCHAIN_RPC_API_KEY` in its
+environment):
+
+```bash
+aitbc bridge ledger dead-letters --rpc-url http://<source>:8202/rpc
+aitbc prometheus metric --name bridge_ledger_outbox_dead_pending --url http://127.0.0.1:8202/metrics
+```
+
+**Expected**: one `register_transfer` row with `terminal_reason`
+`rejected:http 403`, `dead_pending` 1, and after the alert's hold time the
+`BridgeLedgerDeadLetterPending` alert on the mesh alerts API. The transfer
+is not on the ledger and is not released. Remove the wrong key line and
+restart the rpc before the next step.
+
+## Step 10: Deliberate recovery
+
+Requeue without the flag is refused; with it the write is delivered and the
+transfer releases once:
+
+```bash
+aitbc bridge ledger requeue --dead-id <dead-id> --rpc-url http://<source>:8202/rpc
+aitbc bridge ledger requeue --dead-id <dead-id> --confirm --rpc-url http://<source>:8202/rpc
+```
+
+For a transfer you do not want delivered, refund the lock (step 8 command, no
+release exists) and write the dead letter off. Do **not** requeue a refunded
+lock:
+
+```bash
+aitbc bridge ledger resolve --dead-id <dead-id> --reason "lock refunded" --confirm \
+  --rpc-url http://<source>:8202/rpc
+```
+
+## Step 11: Reconcile
+
+```bash
+aitbc bridge ledger reconcile --rpc-url http://<source>:8202/rpc
+aitbc bridge ledger dead-letters --rpc-url http://<source>:8202/rpc
+```
+
+**Expected**: local rows that disagree with the ledger are listed
+(`status_repaired`, `ledger_ahead`); a refunded row is pushed to the ledger as
+refunded, so it can never be released. `dead_pending` returns to 0.
 
 ## Verification
 
-- Steps 3 to 7 pass with one transfer id and one release, and step 8 is refused.
+- Steps 3 to 7 pass with one transfer id and one release; step 8 is refused both
+  times; step 9 shows the dead letter and the alert; steps 10 and 11 clear it
+  with one release for the requeued transfer and none for the refunded one.
 
 ## See Also
 
