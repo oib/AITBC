@@ -16,7 +16,9 @@ Pins the full recovery contract the validator required:
 - ``reconcile_bridge_ledger`` is status/proof-aware across every known
   chain: a definitive ledger 404 re-parks the register, a ledger status
   behind the local row re-parks the monotonic writeback, a ledger ahead
-  is reported as a no-op, and an unreachable ledger is never acted on;
+  repairs the stale local row in place (#4954; ``failed`` stays a
+  reported no-op so the source row remains refundable), and an
+  unreachable ledger is never acted on;
 - the pass is bounded (hard ``limit`` cap + wall-clock budget) and the
   replay honours a caller-supplied ``deadline``;
 - runtime store opens are fail-closed: a missing ``chain.db`` raises
@@ -415,22 +417,115 @@ def test_reconcile_backfills_missing_proof_anchors(ledger_env, monkeypatch):
     assert [r[0] for r in _outbox_rows(engine)] == ["write_status"]
 
 
-def test_reconcile_reports_ledger_ahead_as_noop(ledger_env, monkeypatch):
-    """Ledger ahead of the local row is a stale-cache signal, not drift to
-    repair — reported ``ledger_ahead``, never actioned (reconciliation
-    repairs ledger-bound writes only, it does not pull state back)."""
+def test_reconcile_repairs_ledger_ahead_completed(ledger_env, monkeypatch):
+    """#4954: ledger ahead of the local row means the local copy is a stale
+    cache — reconcile repairs it in place from the ledger row so status
+    reads and pending lists see the truth, reported
+    ``local_status_repaired``."""
     engine, _db_path = ledger_env
     with Session(engine) as session:
         session.add(_transfer("0xahead1", status="pending"))
         session.commit()
 
-    ledger_row = {"status": "completed", "target_tx_hash": "0xtxL", "proof_hash": "0xpL", "confirm_time": None}
+    ledger_row = {
+        "transfer_id": "0xahead1",
+        "source_chain": "bc-2",
+        "target_chain": "island-1",
+        "status": "completed",
+        "target_tx_hash": "0xtxL",
+        "proof_hash": "0xpL",
+        "confirm_time": "2026-12-15T10:05:00+00:00",
+    }
     monkeypatch.setattr(bridge_ledger, "_request_status", _ledger_get(transfer_row=ledger_row))
     report = reconcile_bridge_ledger()
-    assert report["ledger_ahead"] == ["0xahead1"]
+    assert report["local_status_repaired"] == ["0xahead1"]
+    assert report["ledger_ahead"] == []
     assert report["status_repaired"] == []
     assert report["in_sync"] == 0
     assert _outbox_rows(engine) == []
+    with Session(engine) as session:
+        record = session.get(CrossChainTransfer, "0xahead1")
+        assert record.status == "completed"
+        assert record.target_tx_hash == "0xtxL"
+        assert record.proof_hash == "0xpL"
+        assert record.confirm_time is not None
+
+
+def test_reconcile_ledger_ahead_failed_stays_refundable(ledger_env, monkeypatch):
+    """#4954: ledger ``failed`` is the target-side terminal 'release died'
+    state — pulling it back would strand the source funds, so the row
+    stays ``ledger_ahead`` and the local row keeps its refundable status."""
+    engine, _db_path = ledger_env
+    with Session(engine) as session:
+        session.add(_transfer("0xfail1", status="pending"))
+        session.commit()
+
+    ledger_row = {
+        "transfer_id": "0xfail1",
+        "source_chain": "bc-2",
+        "target_chain": "island-1",
+        "status": "failed",
+        "target_tx_hash": "0xtxF",
+        "confirm_time": None,
+    }
+    monkeypatch.setattr(bridge_ledger, "_request_status", _ledger_get(transfer_row=ledger_row))
+    report = reconcile_bridge_ledger()
+    assert report["ledger_ahead"] == ["0xfail1"]
+    assert report["local_status_repaired"] == []
+    with Session(engine) as session:
+        assert session.get(CrossChainTransfer, "0xfail1").status == "pending"
+
+
+def test_reconcile_ledger_ahead_confirmed_mirrors_status(ledger_env, monkeypatch):
+    """#4954: ledger ``confirmed`` (relayed, release in flight) pulls the
+    local row to confirmed with its anchors — the refund path's
+    confirmed-row gates then apply instead of pending-row time gates."""
+    engine, _db_path = ledger_env
+    with Session(engine) as session:
+        session.add(_transfer("0aconf1", status="pending"))
+        session.commit()
+
+    ledger_row = {
+        "transfer_id": "0aconf1",
+        "source_chain": "bc-2",
+        "target_chain": "island-1",
+        "status": "confirmed",
+        "target_tx_hash": "0xtxC",
+        "proof_hash": "0xpC",
+        "confirm_time": "2026-12-15T10:05:00+00:00",
+    }
+    monkeypatch.setattr(bridge_ledger, "_request_status", _ledger_get(transfer_row=ledger_row))
+    report = reconcile_bridge_ledger()
+    assert report["local_status_repaired"] == ["0aconf1"]
+    with Session(engine) as session:
+        record = session.get(CrossChainTransfer, "0aconf1")
+        assert record.status == "confirmed"
+        assert record.target_tx_hash == "0xtxC"
+        assert record.confirm_time is not None
+
+
+def test_reconcile_ledger_ahead_identity_mismatch_not_repaired(ledger_env, monkeypatch):
+    """#4954: a ledger row naming a different chain pair is not trusted —
+    reported ``ledger_ahead``, local row untouched."""
+    engine, _db_path = ledger_env
+    with Session(engine) as session:
+        session.add(_transfer("0amix1", status="pending"))
+        session.commit()
+
+    ledger_row = {
+        "transfer_id": "0amix1",
+        "source_chain": "bc-9",
+        "target_chain": "island-9",
+        "status": "completed",
+        "target_tx_hash": "0xtxX",
+        "confirm_time": None,
+    }
+    monkeypatch.setattr(bridge_ledger, "_request_status", _ledger_get(transfer_row=ledger_row))
+    report = reconcile_bridge_ledger()
+    assert report["ledger_ahead"] == ["0amix1"]
+    assert report["local_status_repaired"] == []
+    with Session(engine) as session:
+        assert session.get(CrossChainTransfer, "0amix1").status == "pending"
 
 
 def test_reconcile_swap_404_reparks_and_status_drift_reported(ledger_env, monkeypatch):

@@ -2,7 +2,7 @@
 
 # `aitbc bridge ledger reconcile`
 
-Reconcile local bridge rows against the shared ledger (operator sweep). Definitive 404s are re-parked, ledger-behind status/proof drift gets its ``write_status`` re-parked, ledger-ahead rows are reported as no-ops, and unreachable rows are counted and never acted on. Dead letters are counted, never auto-resolved — recovery stays deliberate via ``dead-letters``/``requeue``/``resolve``. ``truncated``/``deadline_hit`` in the report mean the sweep was incomplete.
+Reconcile local bridge rows against the shared ledger (operator sweep). Definitive 404s are re-parked, ledger-behind status/proof drift gets its ``write_status`` re-parked, ledger-ahead rows repair the stale local row in place (``local_status_repaired``; ``failed`` stays a reported ``ledger_ahead`` no-op so the source row remains refundable), and unreachable rows are counted and never acted on. Dead letters are counted, never auto-resolved — recovery stays deliberate via ``dead-letters``/``requeue``/``resolve``. ``truncated``/``deadline_hit`` in the report mean the sweep was incomplete.
 
 ## Usage
 

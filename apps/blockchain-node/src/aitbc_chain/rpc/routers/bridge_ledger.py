@@ -541,8 +541,10 @@ def ledger_reconcile_route(
 
     Scans every known chain's local bridge rows against the shared ledger:
     definitive 404s are re-parked, ledger-behind status/proof drift gets
-    its ``write_status`` re-parked, ledger-ahead rows are reported as
-    no-ops, and unreachable rows are counted and never acted on. Bounded
+    its ``write_status`` re-parked, ledger-ahead rows repair the stale
+    local row in place (``local_status_repaired``; ``failed`` stays a
+    reported ``ledger_ahead`` no-op so the source row remains refundable),
+    and unreachable rows are counted and never acted on. Bounded
     by ``limit`` (server-capped) and ``timeout_seconds`` (default 60,
     clamped 5–300) — ``truncated``/``deadline_hit`` report an incomplete
     sweep honestly. Dead letters are counted, never auto-resolved —

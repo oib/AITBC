@@ -11108,7 +11108,7 @@
           "bridge-ledger"
         ],
         "summary": "Reconcile local bridge rows against the shared ledger",
-        "description": "Operator-invoked status/proof-aware drift check.\n\nScans every known chain's local bridge rows against the shared ledger:\ndefinitive 404s are re-parked, ledger-behind status/proof drift gets\nits ``write_status`` re-parked, ledger-ahead rows are reported as\nno-ops, and unreachable rows are counted and never acted on. Bounded\nby ``limit`` (server-capped) and ``timeout_seconds`` (default 60,\nclamped 5\u2013300) \u2014 ``truncated``/``deadline_hit`` report an incomplete\nsweep honestly. Dead letters are counted, never auto-resolved \u2014\nrecovery stays deliberate via the dead-letter routes.",
+        "description": "Operator-invoked status/proof-aware drift check.\n\nScans every known chain's local bridge rows against the shared ledger:\ndefinitive 404s are re-parked, ledger-behind status/proof drift gets\nits ``write_status`` re-parked, ledger-ahead rows repair the stale\nlocal row in place (``local_status_repaired``; ``failed`` stays a\nreported ``ledger_ahead`` no-op so the source row remains refundable),\nand unreachable rows are counted and never acted on. Bounded\nby ``limit`` (server-capped) and ``timeout_seconds`` (default 60,\nclamped 5\u2013300) \u2014 ``truncated``/``deadline_hit`` report an incomplete\nsweep honestly. Dead letters are counted, never auto-resolved \u2014\nrecovery stays deliberate via the dead-letter routes.",
         "operationId": "ledger_reconcile_route_rpc_bridge_ledger_reconcile_post",
         "security": [
           {
@@ -24813,7 +24813,7 @@
           "bridge-ledger"
         ],
         "summary": "Reconcile local bridge rows against the shared ledger",
-        "description": "Operator-invoked status/proof-aware drift check.\n\nScans every known chain's local bridge rows against the shared ledger:\ndefinitive 404s are re-parked, ledger-behind status/proof drift gets\nits ``write_status`` re-parked, ledger-ahead rows are reported as\nno-ops, and unreachable rows are counted and never acted on. Bounded\nby ``limit`` (server-capped) and ``timeout_seconds`` (default 60,\nclamped 5\u2013300) \u2014 ``truncated``/``deadline_hit`` report an incomplete\nsweep honestly. Dead letters are counted, never auto-resolved \u2014\nrecovery stays deliberate via the dead-letter routes.",
+        "description": "Operator-invoked status/proof-aware drift check.\n\nScans every known chain's local bridge rows against the shared ledger:\ndefinitive 404s are re-parked, ledger-behind status/proof drift gets\nits ``write_status`` re-parked, ledger-ahead rows repair the stale\nlocal row in place (``local_status_repaired``; ``failed`` stays a\nreported ``ledger_ahead`` no-op so the source row remains refundable),\nand unreachable rows are counted and never acted on. Bounded\nby ``limit`` (server-capped) and ``timeout_seconds`` (default 60,\nclamped 5\u2013300) \u2014 ``truncated``/``deadline_hit`` report an incomplete\nsweep honestly. Dead letters are counted, never auto-resolved \u2014\nrecovery stays deliberate via the dead-letter routes.",
         "operationId": "ledger_reconcile_route_v1_bridge_ledger_reconcile_post",
         "security": [
           {

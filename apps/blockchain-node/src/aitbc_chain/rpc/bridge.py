@@ -334,6 +334,14 @@ def get_bridge_transfer(request: Request, transfer_id: str) -> dict[str, Any]:
                 "lock_time": row.get("lock_time"),
                 "confirm_time": row.get("confirm_time"),
             }
+        # #4954: the local row is a write-through cache — a release relayed
+        # and completed elsewhere leaves this node's copy pending. Overlay
+        # the shared ledger's terminal state for the read, the same rule
+        # /cross-chain/bridge/{id} already applies; `bridge ledger
+        # reconcile` repairs the stored row.
+        from .routers.cross_chain import _with_ledger_completion
+
+        transfer = _with_ledger_completion(transfer)
         return {
             "success": True,
             "transfer_id": transfer.transfer_id,

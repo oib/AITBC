@@ -717,7 +717,52 @@ def _ledger_row(response: Any, key: str) -> dict[str, Any] | None:
     return row if isinstance(row, dict) else None
 
 
-def _reconcile_transfer(report: dict[str, Any], bridge_ledger: Any, record: Any) -> None:
+def _pull_back_ledger_status(engine: Any, record: Any, ledger_row: dict[str, Any]) -> bool:
+    """Mirror a ledger-ahead status onto the local row (#4954).
+
+    The shared ledger is the mesh-wide relay record; when it ranks ahead
+    of the local write-through cache the local row is stale — repair it
+    in place so status reads, pending lists and refund inputs see the
+    truth without waiting for a refund attempt to reconcile it.
+
+    ``failed`` is never pulled back: the target-side terminal state must
+    leave the source row refundable through the normal refund path. The
+    ledger row must name the same source/target pair, and the rank is
+    re-checked inside the write transaction so a local row that reached
+    a terminal state concurrently (e.g. a just-committed refund) is
+    never overwritten.
+    """
+    ledger_status = str(ledger_row.get("status") or "")
+    if ledger_status == "failed":
+        return False
+    if str(ledger_row.get("source_chain") or "") != str(getattr(record, "source_chain", "") or "") or str(
+        ledger_row.get("target_chain") or ""
+    ) != str(getattr(record, "target_chain", "") or ""):
+        return False
+    from ..base_models import CrossChainTransfer
+    from .bridge_transfer_reconcile import _parse_iso8601
+
+    with Session(engine) as session:
+        fresh = session.get(CrossChainTransfer, record.transfer_id)
+        if fresh is None:
+            return False
+        if _STATUS_RANK.get(ledger_status, -1) <= _STATUS_RANK.get(str(fresh.status or ""), -1):
+            return False
+        fresh.status = ledger_status
+        for field in ("target_tx_hash", "proof_hash", "confirm_time"):
+            value = ledger_row.get(field)
+            if field == "confirm_time":
+                parsed = _parse_iso8601(value)
+                if parsed is not None and getattr(fresh, field) is None:
+                    setattr(fresh, field, parsed)
+            elif value is not None and getattr(fresh, field) is None:
+                setattr(fresh, field, value)
+        session.add(fresh)
+        session.commit()
+    return True
+
+
+def _reconcile_transfer(report: dict[str, Any], bridge_ledger: Any, engine: Any, record: Any) -> None:
     """One transfer's status/proof-aware ledger read-back (#4881 respin).
 
     - 404 → the register never landed: re-park ``register_transfer``.
@@ -727,9 +772,10 @@ def _reconcile_transfer(report: dict[str, Any], bridge_ledger: Any, record: Any)
       no-op, never regress).
     - equal rank with missing/differing local anchors → same write_status
       replay back-fills them.
-    - ledger rank AHEAD → reported ``ledger_ahead``: another node advanced
-      the shared row; the local copy is a stale cache and reconciliation
-      repairs ledger-bound writes only, never pulls state back.
+    - ledger rank AHEAD → the local row is a stale cache: repair it in
+      place from the ledger row (#4954, reported ``local_status_repaired``)
+      unless the ledger status is ``failed`` — the source row must stay
+      refundable — which stays reported ``ledger_ahead``.
     - unreachable/5xx/unparseable → counted ``unreachable``, never acted on.
     """
     response, kind, detail = bridge_ledger._request_status(  # noqa: SLF001
@@ -756,7 +802,10 @@ def _reconcile_transfer(report: dict[str, Any], bridge_ledger: Any, record: Any)
     local_rank = _STATUS_RANK.get(str(record.status or ""), -1)
     ledger_rank = _STATUS_RANK.get(str(ledger_row.get("status") or ""), -1)
     if ledger_rank > local_rank:
-        report["ledger_ahead"].append(record.transfer_id)
+        if _pull_back_ledger_status(engine, record, ledger_row):
+            report["local_status_repaired"].append(record.transfer_id)
+        else:
+            report["ledger_ahead"].append(record.transfer_id)
         return
     if ledger_rank < local_rank or _anchors_need_write(record, ledger_row):
         enqueue(
@@ -846,7 +895,7 @@ def _reconcile_chain(
         seen_transfers.add(record.transfer_id)
         report["checked_transfers"] += 1
         processed += 1
-        _reconcile_transfer(report, bridge_ledger, record)
+        _reconcile_transfer(report, bridge_ledger, engine, record)
     for swap_record in swaps[:limit]:
         if _sweep_stopped(report, processed, limit, deadline):
             return processed
@@ -874,9 +923,11 @@ def reconcile_bridge_ledger(
 
     Status/proof-aware (#4881 respin): presence is not sync. Transfers are
     compared by monotonic rank and proof anchors — a ledger behind the local
-    row gets its ``write_status`` re-parked, a ledger ahead is reported
-    ``ledger_ahead`` as a no-op. Swaps compare stored status for drift
-    reporting only (no swap writeback exists).
+    row gets its ``write_status`` re-parked, a ledger ahead repairs the
+    stale local row in place (#4954, ``local_status_repaired``; ``failed``
+    stays ``ledger_ahead`` so the source row remains refundable). Swaps
+    compare stored status for drift reporting only (no swap writeback
+    exists).
 
     Bounded (#4881 respin): ``limit`` is hard-capped and the pass carries a
     wall-clock ``timeout_seconds`` deadline checked between chains and
@@ -903,6 +954,7 @@ def reconcile_bridge_ledger(
         "in_sync": 0,
         "reregistered": [],
         "status_repaired": [],
+        "local_status_repaired": [],
         "ledger_ahead": [],
         "swap_drift": [],
         "unreachable": 0,
@@ -953,14 +1005,15 @@ def reconcile_bridge_ledger(
         logger.warning("reconcile dead-letter count failed: %s", exc)
     logger.info(
         "bridge ledger reconcile: %s transfers, %s swaps across %s chains checked "
-        "(%s in sync, %s re-registered, %s status-repaired, %s ledger-ahead, "
-        "%s unreachable, %s/%s dead-lettered, truncated=%s)",
+        "(%s in sync, %s re-registered, %s status-repaired, %s local-repaired, "
+        "%s ledger-ahead, %s unreachable, %s/%s dead-lettered, truncated=%s)",
         report["checked_transfers"],
         report["checked_swaps"],
         len(report["chains_checked"]),
         report["in_sync"],
         len(report["reregistered"]),
         len(report["status_repaired"]),
+        len(report["local_status_repaired"]),
         len(report["ledger_ahead"]),
         report["unreachable"],
         report["dead_letters_unresolved"],
