@@ -172,7 +172,37 @@ def _liquidity_stake(ctx: click.Context, address: str, stake_id: str) -> tuple[d
     return None, False
 
 
-def _liquidity_stake_or_abort(ctx: click.Context, address: str, stake_id: str, pool: str) -> tuple[str, int]:
+def _liquidity_stake_lock_or_abort(ctx: click.Context, stake: dict[str, Any] | None) -> None:
+    """Refuse ``liquidity-unstake`` while the stake's lock window is open (#4964).
+
+    The node rejects a locked ``LIQUIDITY_WITHDRAW`` at apply, but the
+    post-submit probe only sees the pending mempool entry — without this
+    preflight the command prints "Submitted ..." exit 0 for a transaction
+    the proposer will reject. Advisory like ``_stake_release_preflight``:
+    a missing or unparsable ``locked_until`` defers to the write path.
+    """
+    if not stake:
+        return
+    locked_until = stake.get("locked_until")
+    if not locked_until:
+        return
+    try:
+        expiry = datetime.fromisoformat(str(locked_until))
+    except (TypeError, ValueError):
+        return
+    if expiry.tzinfo is None:
+        expiry = expiry.replace(tzinfo=UTC)
+    if expiry > datetime.now(UTC):
+        abort(
+            ctx,
+            f"Liquidity stake {stake.get('stake_id')} is still locked until {locked_until} "
+            "— the lock period has not expired; `liquidity-unstake` refuses until then",
+        )
+
+
+def _liquidity_stake_or_abort(
+    ctx: click.Context, address: str, stake_id: str, pool: str, *, for_withdraw: bool = False
+) -> tuple[str, int]:
     """Resolve ``(pool_id, principal_units)`` for a liquidity stake.
 
     The stake's own ``pool_id`` wins over ``--pool`` — apply rejects
@@ -183,10 +213,14 @@ def _liquidity_stake_or_abort(ctx: click.Context, address: str, stake_id: str, p
     must always be present because the node injects ``amount`` into the
     signed payload when it is missing, which invalidates the signature
     (#2739: omitted amount -> 403 "Invalid transaction signature").
+    ``for_withdraw`` additionally refuses a still-locked stake (#4964);
+    claims stay allowed because locking is what earns the boosted rate.
     """
     stake, lookup_ok = _liquidity_stake(ctx, address, stake_id)
     if lookup_ok and stake is None:
         abort(ctx, f"Liquidity stake {stake_id} not found for {address} — check `aitbc liquidity stakes --address {address}`")
+    if for_withdraw:
+        _liquidity_stake_lock_or_abort(ctx, stake)
     if stake is None:
         return pool, 0
     try:
@@ -976,7 +1010,7 @@ def liquidity_unstake(
     # pool_id; payload.amount must always be present — omitting it lets the
     # node inject amount into the signed payload, which invalidates the
     # signature (403 "Invalid transaction signature").
-    stake_pool, stake_amount = _liquidity_stake_or_abort(ctx, hex_address, stake_id, pool)
+    stake_pool, stake_amount = _liquidity_stake_or_abort(ctx, hex_address, stake_id, pool, for_withdraw=True)
 
     tx: dict[str, Any] = {
         "type": "LIQUIDITY_WITHDRAW",
