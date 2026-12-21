@@ -37,6 +37,8 @@ A single node can combine roles. Two independent switches — `BLOCKCHAIN_MODE` 
 - **Security** — Control who can do what (JWT/RBAC), require several signers for shared funds (multi-sig wallets), keep keys encrypted at rest, and limit abuse with rate limiting. Merkle-proof bridge verification is optional and off by default; see [bridge trust assumptions](docs/security/bridge-custodian.md).
 - **CLI & ops** — Run and watch a node with one CLI (`aitbc_cli`), systemd units, Prometheus metrics and deployment scripts.
 
+More areas, such as governance, the cross-chain bridge, trading, wallets, the mining pool and edge GPU, are listed with their status in the [feature catalog](docs/FEATURES.md).
+
 ## Documentation
 
 - [CLI reference](cli/README.md)
