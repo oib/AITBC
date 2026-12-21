@@ -1,11 +1,11 @@
 # Mempool Abort-Requeue Dead-Letter Recovery
 
 **Level**: Advanced (operator/player lane — sandbox ops)
-**Status**: draft playbook — seal with sandbox replay evidence (#4884 on proposer build)
+**Status**: sealed — replayed on `aitbc-lt`, build `9e9e4f4981`, 2026-12-22 (seeded induction, steps 1–7)
 **Prerequisites**: Scenario 23 (mempool admission) or equivalent; `AGENTS/sandbox.md`; drill or `test` mesh with DatabaseMempool (`MEMPOOL_DB_URL` → sqlite `chain.db` on sandbox meshes)
 **Estimated Time**: 30 minutes (accelerated sandbox path); +20 minutes if waiting for natural exhaustion
-**Last Updated**: 2026-12-21
-**Version**: 1.0
+**Last Updated**: 2026-12-22
+**Version**: 1.1
 
 **Legs**: 7 (6 CLI + 1 optional validation)
 
@@ -85,16 +85,17 @@ path.
 
 | Action | Command |
 |--------|---------|
-| List DLQ rows (read-only) | ``aitbc node mempool dead-letter --node-url http://<proposer>:8202/rpc [--chain-id <chain_id>]`` |
-| Requeue one row | ``aitbc node mempool requeue <tx_hash> --confirm --node-url http://<proposer>:8202/rpc`` |
+| Seed an outbox row (sandbox only) | ``aitbc node mempool seed <tx_hash> --content '<tx json>' --confirm --node-url http://<proposer>:8202`` (#4962; 403 unless the node sets ``MEMPOOL_REQUEUE_SEED_ENABLED=true``) |
+| List DLQ rows (read-only) | ``aitbc node mempool dead-letter --node-url http://<proposer>:8202 [--chain-id <chain_id>]`` |
+| Requeue one row | ``aitbc node mempool requeue <tx_hash> --confirm --node-url http://<proposer>:8202`` |
 | Refuse without confirm | ``aitbc node mempool requeue <tx_hash>`` → CLI error (deliberate) |
 
 RPC routes (for curl validation only): ``GET /rpc/mempool/requeue/dead-letter``,
 ``POST /rpc/mempool/requeue/dead-letter/requeue`` with body
 ``{"tx_hash":"…","confirm":true}``. Prefer CLI.
 
-There is **no** CLI to inject or manually park an outbox row — induction is
-environmental (sandbox) or unit tests (validation leg below).
+``--node-url`` takes the node base URL: the CLI adds ``/rpc`` itself, and a URL
+ending in ``/rpc`` answers 404.
 
 ---
 
@@ -105,9 +106,9 @@ environmental (sandbox) or unit tests (validation leg below).
 On `<proposer>` (or via CLI with ``--node-url``):
 
 ```bash
-aitbc prometheus metric --name mempool_requeue_outbox_pending --url http://127.0.0.1:8202/metrics
-aitbc prometheus metric --name mempool_requeue_dead_letter_total --url http://127.0.0.1:8202/metrics
-aitbc node mempool dead-letter --node-url http://127.0.0.1:8202/rpc --chain-id <chain_id>
+aitbc prometheus metric --name mempool_requeue_outbox_pending_<chain_id> --url http://127.0.0.1:9009/metrics
+aitbc prometheus metric --name mempool_requeue_dead_letter_total_<chain_id> --url http://127.0.0.1:9009/metrics
+aitbc node mempool dead-letter --node-url http://127.0.0.1:8202 --chain-id <chain_id>
 ```
 
 **Expected**: pending gauge 0 (or no series); dead-letter list empty;
@@ -121,6 +122,21 @@ sudo incus exec <proposer-container> -- sqlite3 /var/lib/aitbc/data/<chain_id>/c
 ### Step 2: Park at least one outbox row (sandbox)
 
 Goal: a row in ``mempool_requeue_outbox`` before exhaustion.
+
+**Seeded path (deterministic, used for the sealed run):**
+
+On the proposer only, add ``MEMPOOL_REQUEUE_SEED_ENABLED=true`` and a high
+``MIN_FEE`` (e.g. ``1000000``) to the node's env, restart that one node, then
+park a transaction whose fee is below the floor:
+
+```bash
+aitbc node mempool seed <tx_hash> --confirm --node-url http://127.0.0.1:8202 --chain-id <chain_id> \
+  --content '{"type":"TRANSFER","from":"0x000000000000000000000000000000000000dEaD","to":"0x000000000000000000000000000000000000bEEF","amount":1,"fee":36,"nonce":0,"payload":{}}'
+```
+
+``<tx_hash>`` may be any unused 32-byte hex label when ``--content`` is given.
+Each retry then fails with ``Fee 36 below minimum 1000000``. Never set the seed
+flag on the live fleet.
 
 **Sandbox path (natural, slow):**
 
@@ -140,17 +156,14 @@ Confirm a parked row:
 
 ```bash
 journalctl -u aitbc-blockchain-node -n 300 --no-pager | rg -i 'requeue outbox|failed to requeue'
-aitbc prometheus metric --name mempool_requeue_outbox_pending --url http://127.0.0.1:8202/metrics
+aitbc prometheus metric --name mempool_requeue_outbox_pending_<chain_id> --url http://127.0.0.1:9009/metrics
 sudo incus exec <proposer-container> -- sqlite3 /var/lib/aitbc/data/<chain_id>/chain.db \
   "SELECT tx_hash, attempts, last_error FROM mempool_requeue_outbox WHERE chain_id='<chain_id>';"
 ```
 
 **Expected**: at least one outbox row; pending gauge ≥ 1.
 
-> **cli-gap**: No first-class CLI/MCP step seeds the outbox — only consensus
-> + mempool behavior or test harness. If induction cannot be made reliable
-> on mesh, run the **Validation** leg and mark sandbox replay INCONCLUSIVE
-> until a sealed drill exists.
+> Natural induction depends on consensus behaviour; prefer the seeded path.
 
 ### Step 3 (optional): Sandbox acceleration to dead-letter
 
@@ -175,7 +188,7 @@ any sandbox-only ``min_fee`` override and restart the node when done.
 ### Step 4: Verify dead-letter fields (CLI + SQL)
 
 ```bash
-aitbc node mempool dead-letter --node-url http://127.0.0.1:8202/rpc --chain-id <chain_id>
+aitbc node mempool dead-letter --node-url http://127.0.0.1:8202 --chain-id <chain_id>
 sudo incus exec <proposer-container> -- sqlite3 -header -column \
   /var/lib/aitbc/data/<chain_id>/chain.db \
   "SELECT chain_id, tx_hash, attempts, terminal_reason, archived_at FROM mempool_requeue_dead_letter WHERE chain_id='<chain_id>';"
@@ -195,25 +208,30 @@ sudo incus exec <proposer-container> -- sqlite3 -header -column \
 Mempool must **not** contain the tx hash yet (DLQ is inert until requeue).
 
 ```bash
-aitbc transactions pending --node-url http://127.0.0.1:8202/rpc
+aitbc transactions pending --rpc-url http://127.0.0.1:8202
 ```
 
 ### Step 5: Refuse unconfirmed requeue
 
 ```bash
-aitbc node mempool requeue <tx_hash> --node-url http://127.0.0.1:8202/rpc
+aitbc node mempool requeue <tx_hash> --node-url http://127.0.0.1:8202
 ```
 
 **Expected**: CLI refusal — ``--confirm`` required.
 
 ### Step 6: Deliberate operator requeue
 
+The retry runs only when this node proposes, so on a four-validator mesh allow
+several block intervals. With the dummy sender above the tx is readmitted and
+then skipped at proposal: ``transactions status`` reports ``rejected``
+(``sender account not found``), which shows it passed ``add()``.
+
 Fix admission if step 2 raised ``min_fee`` so the tx can pass ``add()`` once
 requeued. Then:
 
 ```bash
-aitbc node mempool requeue <tx_hash> --confirm --node-url http://127.0.0.1:8202/rpc --chain-id <chain_id>
-aitbc node mempool dead-letter --node-url http://127.0.0.1:8202/rpc --chain-id <chain_id>
+aitbc node mempool requeue <tx_hash> --confirm --node-url http://127.0.0.1:8202 --chain-id <chain_id>
+aitbc node mempool dead-letter --node-url http://127.0.0.1:8202 --chain-id <chain_id>
 sudo incus exec <proposer-container> -- sqlite3 /var/lib/aitbc/data/<chain_id>/chain.db \
   "SELECT tx_hash, attempts FROM mempool_requeue_outbox WHERE chain_id='<chain_id>' AND tx_hash='<tx_hash>';"
 ```
@@ -226,18 +244,24 @@ immediately inside the requeue RPC.
 Poll until admitted or sealed:
 
 ```bash
-aitbc transactions pending --node-url http://127.0.0.1:8202/rpc
-aitbc transactions status <tx_hash> --node-url http://127.0.0.1:8202/rpc
+aitbc transactions pending --rpc-url http://127.0.0.1:8202
+aitbc transactions status --tx-hash <tx_hash> --rpc-url http://127.0.0.1:8202
 ```
 
 ### Step 7: Metrics and cleanup
 
+Requeue series carry a ``_<chain_id>`` suffix and belong to the node process
+(``:9009/metrics`` inside the container), not to the RPC ``/metrics`` on 8202,
+which showed none in the sealed run. Counters reset on restart, so read them
+before reverting env changes.
+
 ```bash
-aitbc prometheus metric --name mempool_requeue_outbox_pending --url http://127.0.0.1:8202/metrics
-aitbc prometheus metric --name mempool_requeue_dead_letter_requeued_total --url http://127.0.0.1:8202/metrics
+aitbc prometheus metric --name mempool_requeue_outbox_pending_<chain_id> --url http://127.0.0.1:9009/metrics
+aitbc prometheus metric --name mempool_requeue_dead_letter_requeued_total_<chain_id> --url http://127.0.0.1:9009/metrics
 ```
 
-Revert sandbox env overrides; confirm outbox pending returns to 0 when empty.
+Revert sandbox env overrides (``MIN_FEE``, the seed flag), restart, and confirm
+the seed command answers 403 and the outbox table is empty.
 
 ---
 
