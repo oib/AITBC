@@ -200,8 +200,43 @@ def _liquidity_stake_lock_or_abort(ctx: click.Context, stake: dict[str, Any] | N
         )
 
 
+def _liquidity_claimable_or_abort(ctx: click.Context, stake: dict[str, Any] | None) -> None:
+    """Refuse ``liquidity-claim`` when the stake shows no pending rewards (#4965).
+
+    Apply treats a zero-reward claim as a fee-burning no-op
+    (``(True, "No rewards to claim")``) — the CLI's "Submitted ..."
+    success line then implies a reward claim that moved nothing. Advisory
+    like the other stake preflights: a missing or unparsable
+    ``rewards_pending`` defers to the write path; rewards accruing
+    between the read and seal still land, so the check only refuses a
+    claim that is empty right now.
+    """
+    if not stake:
+        return
+    raw = stake.get("rewards_pending")
+    if raw is None:
+        return
+    try:
+        pending_units = int(Decimal(str(raw)))
+    except (ArithmeticError, TypeError, ValueError):
+        return
+    if pending_units <= 0:
+        abort(
+            ctx,
+            f"Liquidity stake {stake.get('stake_id')} has no pending rewards "
+            "— a claim would pay the fee for nothing; retry once rewards accrue "
+            "(`aitbc liquidity stakes` shows rewards_pending)",
+        )
+
+
 def _liquidity_stake_or_abort(
-    ctx: click.Context, address: str, stake_id: str, pool: str, *, for_withdraw: bool = False
+    ctx: click.Context,
+    address: str,
+    stake_id: str,
+    pool: str,
+    *,
+    for_withdraw: bool = False,
+    for_claim: bool = False,
 ) -> tuple[str, int]:
     """Resolve ``(pool_id, principal_units)`` for a liquidity stake.
 
@@ -214,13 +249,17 @@ def _liquidity_stake_or_abort(
     signed payload when it is missing, which invalidates the signature
     (#2739: omitted amount -> 403 "Invalid transaction signature").
     ``for_withdraw`` additionally refuses a still-locked stake (#4964);
-    claims stay allowed because locking is what earns the boosted rate.
+    claims stay allowed while locked because locking is what earns the
+    boosted rate. ``for_claim`` refuses a stake with no pending rewards
+    (#4965).
     """
     stake, lookup_ok = _liquidity_stake(ctx, address, stake_id)
     if lookup_ok and stake is None:
         abort(ctx, f"Liquidity stake {stake_id} not found for {address} — check `aitbc liquidity stakes --address {address}`")
     if for_withdraw:
         _liquidity_stake_lock_or_abort(ctx, stake)
+    if for_claim:
+        _liquidity_claimable_or_abort(ctx, stake)
     if stake is None:
         return pool, 0
     try:
@@ -909,7 +948,7 @@ def liquidity_claim(
     # #2739: resolve the stake's own pool — apply rejects a pool_id that
     # differs from the stake's deposit-time pool, and the flag default
     # ("main") does not match stakes opened under other pools.
-    stake_pool, _ = _liquidity_stake_or_abort(ctx, hex_address, stake_id, pool)
+    stake_pool, _ = _liquidity_stake_or_abort(ctx, hex_address, stake_id, pool, for_claim=True)
 
     tx = {
         "type": "LIQUIDITY_CLAIM",
