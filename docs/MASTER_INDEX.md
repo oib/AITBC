@@ -58,7 +58,7 @@ docs/
 ## Directory stats
 
 - **Top-level directories**: 36
-- **Markdown files under docs/**: 1519
+- **Markdown files under docs/**: 1520
 
 | Directory | Files | Description |
 |---|---|---|
@@ -92,7 +92,7 @@ docs/
 | [policy](policy/) | 1 | Operator-approved policies (content, terms) |
 | [reference](reference/) | 16 | Quick lookup: ports, glossary, FAQ |
 | [releases](releases/) | 290 | Release notes, changelogs, and status |
-| [scenarios](scenarios/) | 90 | End-to-end usage scenarios |
+| [scenarios](scenarios/) | 91 | End-to-end usage scenarios |
 | [security](security/) | 19 | Security architecture and audits |
 | [testing](testing/) | 5 | Test suite and validation documentation |
 | [troubleshooting](troubleshooting/) | 9 | Troubleshooting guides |
@@ -118,7 +118,7 @@ Inbound markdown links per document (top referrers).
 | [DESIGN_CYCLE.md](DESIGN_CYCLE.md) | [README.md](README.md), [architecture/1_system-flow.md](architecture/1_system-flow.md), [scenarios/17_governance_voting.md](scenarios/17_governance_voting.md), +7 more |
 | [FEATURES.md](FEATURES.md) | [README.md](README.md), [reference/feature-scenario-record-mesh.md](reference/feature-scenario-record-mesh.md) |
 | [MASTER_INDEX.md](MASTER_INDEX.md) | [FEATURES.md](FEATURES.md), [README.md](README.md), [apps/README.md](apps/README.md), +5 more |
-| [README.md](README.md) | [agent-sdk/README.md](agent-sdk/README.md), [apps/README.md](apps/README.md), [architecture/README.md](architecture/README.md), +85 more |
+| [README.md](README.md) | [agent-sdk/README.md](agent-sdk/README.md), [apps/README.md](apps/README.md), [architecture/README.md](architecture/README.md), +86 more |
 | [account-abstraction/README.md](account-abstraction/README.md) | [README.md](README.md) |
 | [account-abstraction/api.md](account-abstraction/api.md) | [account-abstraction/README.md](account-abstraction/README.md), [account-abstraction/architecture.md](account-abstraction/architecture.md), [account-abstraction/database.md](account-abstraction/database.md) |
 | [account-abstraction/architecture.md](account-abstraction/architecture.md) | [account-abstraction/README.md](account-abstraction/README.md), [account-abstraction/security.md](account-abstraction/security.md) |
@@ -1507,7 +1507,7 @@ Inbound markdown links per document (top referrers).
 | [releases/README.md](releases/README.md) | [development/TYPE_CHECKING.md](development/TYPE_CHECKING.md), [getting-started/free-ait.md](getting-started/free-ait.md), [governance/README.md](governance/README.md) |
 | [releases/RELEASE_PREP.md](releases/RELEASE_PREP.md) | [releases/2026/RELEASE-2026.md](releases/2026/RELEASE-2026.md), [releases/README.md](releases/README.md) |
 | [releases/STATUS.md](releases/STATUS.md) | [README.md](README.md), [apps/README.md](apps/README.md), [architecture/bridge-threat-model.md](architecture/bridge-threat-model.md), +4 more |
-| [scenarios/01_wallet_basics.md](scenarios/01_wallet_basics.md) | [cli/commands/agent-staking-add.md](cli/commands/agent-staking-add.md), [cli/commands/agent-staking-claim.md](cli/commands/agent-staking-claim.md), [cli/commands/agent-staking-complete.md](cli/commands/agent-staking-complete.md), +23 more |
+| [scenarios/01_wallet_basics.md](scenarios/01_wallet_basics.md) | [cli/commands/agent-staking-add.md](cli/commands/agent-staking-add.md), [cli/commands/agent-staking-claim.md](cli/commands/agent-staking-claim.md), [cli/commands/agent-staking-complete.md](cli/commands/agent-staking-complete.md), +24 more |
 | [scenarios/02_transaction_sending.md](scenarios/02_transaction_sending.md) | [cli/commands/transactions-send.md](cli/commands/transactions-send.md), [reference/feature-scenario-record-mesh.md](reference/feature-scenario-record-mesh.md), [reference/record-types.md](reference/record-types.md), +4 more |
 | [scenarios/03_genesis_deployment.md](scenarios/03_genesis_deployment.md) | [scenarios/02_transaction_sending.md](scenarios/02_transaction_sending.md), [scenarios/04_messaging_basics.md](scenarios/04_messaging_basics.md), [scenarios/05_island_creation.md](scenarios/05_island_creation.md), +1 more |
 | [scenarios/04_messaging_basics.md](scenarios/04_messaging_basics.md) | [cli/commands/agent-msg-peers.md](cli/commands/agent-msg-peers.md), [cli/commands/agent-msg-ping.md](cli/commands/agent-msg-ping.md), [cli/commands/agent-msg-receive.md](cli/commands/agent-msg-receive.md), +32 more |
@@ -1576,9 +1576,9 @@ Inbound markdown links per document (top referrers).
 | [scenarios/78_market_options.md](scenarios/78_market_options.md) | [scenarios/README.md](scenarios/README.md) |
 | [scenarios/79_exchange_options.md](scenarios/79_exchange_options.md) | [scenarios/README.md](scenarios/README.md) |
 | [scenarios/80_required_flags.md](scenarios/80_required_flags.md) | [scenarios/README.md](scenarios/README.md) |
-| [scenarios/81_wallet_options.md](scenarios/81_wallet_options.md) | [scenarios/README.md](scenarios/README.md) |
+| [scenarios/81_wallet_options.md](scenarios/81_wallet_options.md) | [scenarios/99_liquidity_pool_negative_paths.md](scenarios/99_liquidity_pool_negative_paths.md), [scenarios/README.md](scenarios/README.md) |
 | [scenarios/82_moneypath_options.md](scenarios/82_moneypath_options.md) | [scenarios/README.md](scenarios/README.md) |
-| [scenarios/83_stake_options.md](scenarios/83_stake_options.md) | [cli/commands/agent-staking-add.md](cli/commands/agent-staking-add.md), [cli/commands/agent-staking-claim.md](cli/commands/agent-staking-claim.md), [cli/commands/agent-staking-complete.md](cli/commands/agent-staking-complete.md), +14 more |
+| [scenarios/83_stake_options.md](scenarios/83_stake_options.md) | [cli/commands/agent-staking-add.md](cli/commands/agent-staking-add.md), [cli/commands/agent-staking-claim.md](cli/commands/agent-staking-claim.md), [cli/commands/agent-staking-complete.md](cli/commands/agent-staking-complete.md), +15 more |
 | [scenarios/84_last_options.md](scenarios/84_last_options.md) | [scenarios/README.md](scenarios/README.md) |
 | [scenarios/85_secret_forms.md](scenarios/85_secret_forms.md) | [scenarios/README.md](scenarios/README.md) |
 | [scenarios/86_bounty_lifecycle.md](scenarios/86_bounty_lifecycle.md) | [cli/commands/bounty-deploy.md](cli/commands/bounty-deploy.md), [cli/commands/bounty-dispute.md](cli/commands/bounty-dispute.md), [cli/commands/bounty-expire.md](cli/commands/bounty-expire.md), +8 more |
@@ -1594,8 +1594,9 @@ Inbound markdown links per document (top referrers).
 | [scenarios/96_buyer_escrow_protection.md](scenarios/96_buyer_escrow_protection.md) | [scenarios/README.md](scenarios/README.md) |
 | [scenarios/97_bridge_ledger_outage.md](scenarios/97_bridge_ledger_outage.md) | [scenarios/98_mempool_requeue_dead_letter_recovery.md](scenarios/98_mempool_requeue_dead_letter_recovery.md), [scenarios/README.md](scenarios/README.md) |
 | [scenarios/98_mempool_requeue_dead_letter_recovery.md](scenarios/98_mempool_requeue_dead_letter_recovery.md) | [scenarios/README.md](scenarios/README.md) |
+| [scenarios/99_liquidity_pool_negative_paths.md](scenarios/99_liquidity_pool_negative_paths.md) | [scenarios/README.md](scenarios/README.md) |
 | [scenarios/PLAYER.md](scenarios/PLAYER.md) | [scenarios/README.md](scenarios/README.md) |
-| [scenarios/README.md](scenarios/README.md) | [development/2_setup.md](development/2_setup.md), [development/5_developer-guide.md](development/5_developer-guide.md), [reference/feature-scenario-record-mesh.md](reference/feature-scenario-record-mesh.md), +78 more |
+| [scenarios/README.md](scenarios/README.md) | [development/2_setup.md](development/2_setup.md), [development/5_developer-guide.md](development/5_developer-guide.md), [reference/feature-scenario-record-mesh.md](reference/feature-scenario-record-mesh.md), +79 more |
 | [scenarios/_TEMPLATE.md](scenarios/_TEMPLATE.md) | [scenarios/PLAYER.md](scenarios/PLAYER.md), [scenarios/README.md](scenarios/README.md) |
 | [security/2_security-architecture.md](security/2_security-architecture.md) | [features/10-security.md](features/10-security.md), [security/README.md](security/README.md), [security/api-key-management.md](security/api-key-management.md), +1 more |
 | [security/4_security-audit-framework.md](security/4_security-audit-framework.md) | [README.md](README.md), [security/README.md](security/README.md), [security/SECURITY.md](security/SECURITY.md) |

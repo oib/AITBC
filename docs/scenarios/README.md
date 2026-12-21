@@ -101,7 +101,39 @@ These are operator hardening plays (21–35). The A/B task ids in each play are 
 - JWT for customer/admin coordinator calls: use `aitbc auth login --wallet <wallet-name>` to store a token, then run commands without `--api-key`. Wallet login mints only admin/client roles; miner-tier service writes use the provisioned miner API key (or an explicit `--api-key` where the playbook says so). Do not scrape `/etc/aitbc/*.env` for `JWT_SECRET` in a scenario.
 - Label **live** vs **simulated** output. Several hub-only groups fall back to deterministic simulated data on a shop node; see the table below.
 - No hermes / mock-training references.
-- Do not invent commands. If `aitbc <group> --help` does not list it, it is not in the play.
+- Do not invent commands. If `aitbc <group> --help` does not list it, the command is not in the play.
+
+### Must refuse (negative-path convention)
+
+The Dec 2026 mint stream (#4906–#4956) showed that happy-path plays alone do not
+catch the dominant bug class: **false success**, wrong error text, nonce races, and
+unsigned-request handling inside groups that already have scenarios. Every play that
+touches a write path or an authority gate should document at least one **must refuse**
+leg — a step that must **fail closed** with a documented exit code and message shape
+before any irreversible side effect (chain write, coordinator mutation, bridge credit).
+
+**Naming in step titles:** suffix refusal legs with `— expected-refusal` or
+`— must refuse` (option-coverage plays 75–85 use `expected-refusal` in summaries;
+product plays may use either — stay consistent within one file).
+
+**What counts as coverage:**
+
+| Class | Example | Play documents |
+|-------|---------|----------------|
+| Client gate | unknown wallet before signing (`aitbc wallet liquidity-stake` with `nosuch`) | exit code, stderr or JSON error object; no tx submitted |
+| Validation gate | `--amount 0`, missing required `--address` on `aitbc liquidity build-*` | refusal before HTTP/RPC; no unsigned blob treated as success |
+| Server gate | unknown `stake-id`, withdraw while locked, insufficient balance | RPC/apply error; no false “success” line |
+| Auth gate | missing API key / JWT on coordinator write | HTTP 401/403; no simulated success tables |
+
+**Evidence:** a must-refuse leg is not sealed on-chain — ledger the refusal output
+(exit code + message) like option plays 78–85. When a refusal regresses to exit 0 or
+prints a success-shaped message, mint a defect row; do not “fix” the play to match a
+false success.
+
+**Scope discipline:** wallet-gate-only refusals already live in scenarios 75–85 and
+81–83. New plays (S98+) should add **post-gate** or **RPC build-route** refusals for
+their CLI group, or cross-cutting legs (confirm flags, idempotency) called out in the
+coverage-gap backlog (#4959).
 
 ---
 
@@ -154,8 +186,8 @@ Live validation of the product path (paid job + `ESCROW_RELEASE` + shop offer) i
 
 ---
 
-*Last updated: 2026-12-21 (scenario 98 — mempool requeue dead-letter recovery, Refs #4884)*
-*Version: 1.11*
+*Last updated: 2026-12-21 (must-refuse convention; S99 liquidity negative-path draft, Refs #4959)*
+*Version: 1.12*
 
 ### Advanced Scenarios (Product-Feature End-to-End)
 
@@ -219,6 +251,7 @@ Live validation of the product path (paid job + `ESCROW_RELEASE` + shop offer) i
 | 96 | [Buyer Escrow Protection](./96_buyer_escrow_protection.md) | Buyer-protection shape of market escrows: wrong-type pre-escrow rejection, manual refund path, expiry backstop timing, refund idempotency, truthful settlement failure shapes | `aitbc` CLI, funded buyer wallet |
 | 97 | [Shared Bridge Ledger Outage](./97_bridge_ledger_outage.md) | Ledger host down during a lock: outbox parks the write, replays it, one release — no loss, no duplicate | `aitbc bridge`, `aitbc prometheus`, `systemctl` |
 | 98 | [Mempool Abort-Requeue Dead-Letter Recovery](./98_mempool_requeue_dead_letter_recovery.md) | Sandbox: exhausted requeue outbox rows archive to `mempool_requeue_dead_letter`; inspect + confirmed `aitbc node mempool requeue` (Refs #4884, audit F-04) | `aitbc node mempool`, `aitbc prometheus`, `sqlite3` (read-only) |
+| 99 | [Liquidity Pool Negative Paths](./99_liquidity_pool_negative_paths.md) | draft — `LIQUIDITY_*` deposit/withdraw/claim refusals: `aitbc liquidity build-*` validation + post-gate wallet/RPC errors (extends 01 happy path, 83 wallet-gate only) | `aitbc liquidity`, `aitbc wallet` |
 
 ---
 
