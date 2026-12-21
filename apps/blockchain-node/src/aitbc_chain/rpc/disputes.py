@@ -317,6 +317,10 @@ def submit_arbitration_vote(
                 raise HTTPException(status_code=404, detail=detail)
             if "arbitrator" in lowered:
                 raise HTTPException(status_code=403, detail=detail)
+            # A duplicate vote, a closed dispute or a passed deadline are
+            # state conflicts the caller can read, not a server fault (#4983).
+            if "duplicate" in lowered or "is closed" in lowered or "deadline has passed" in lowered:
+                raise HTTPException(status_code=409, detail=detail)
             raise HTTPException(status_code=500, detail=detail)
         return SubmitArbitrationVoteResponse(status=result.get("status", "Submitted"), vote_id=result.get("vote_id", 0))
     except HTTPException:
