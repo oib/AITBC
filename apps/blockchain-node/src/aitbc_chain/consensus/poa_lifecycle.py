@@ -23,6 +23,26 @@ from ..state.state_transition import _ensure_account, get_block_version
 from aitbc.async_tasks import create_task_with_logging
 from sqlmodel import Session, select
 
+# #4986 DRILL2-CONSENSUS-STALL-SQLITE-LOCK-1: a tx-carrying proposal opens a
+# WAL transaction at the first guarded apply (the v22+ savepoint anchor in
+# ``apply_transaction_guarded``) and holds its read snapshot through the
+# whole attestation wait. Any foreign commit to chain.db inside that window
+# makes the block INSERT fail instantly with SQLITE_BUSY_SNAPSHOT, which
+# bypasses the 60s busy_timeout — observed live on drill2 as ~5-minute
+# stalls where every validator's turn died after collecting 3/3
+# attestations. Retrying the iteration on a fresh session re-derives
+# head/txs deterministically and shrinks the exposed window to one attempt;
+# the #2261 importer retry is the precedent for this failure class.
+_PROPOSE_LOCK_RETRIES = 2
+_PROPOSE_LOCK_BACKOFF_S = 1.0
+
+
+def _is_sqlite_lock_error(exc: BaseException) -> bool:
+    """True for sqlite 'database is locked' through SQLAlchemy wrapping."""
+    orig = getattr(exc, "orig", None) or exc
+    text = f"{orig} {exc}".lower()
+    return "database is locked" in text or "database table is locked" in text
+
 
 class _LifecycleMixin(_PoaBaseMixin):
     if TYPE_CHECKING:
@@ -142,27 +162,42 @@ class _LifecycleMixin(_PoaBaseMixin):
         """
         if watchdog_after is None:
             watchdog_after = max(60.0, self._config.interval_seconds * 4)
-        task = asyncio.ensure_future(self._propose_block())
+        attempts = _PROPOSE_LOCK_RETRIES + 1
+        for attempt in range(attempts):
+            task = asyncio.ensure_future(self._propose_block())
 
-        async def _watch() -> None:
-            await asyncio.sleep(watchdog_after)
-            if not task.done():
-                phase = self._propose_phase or "unknown"
-                self._logger.error(
-                    "[PROPOSE] proposal iteration still running after %.0fs on chain %s "
-                    "(phase=%s) — the proposer is stalled, not idle; check gossip, sync, and PBFT state",
-                    watchdog_after,
+            async def _watch(t: asyncio.Task) -> None:
+                await asyncio.sleep(watchdog_after)
+                if not t.done():
+                    phase = self._propose_phase or "unknown"
+                    self._logger.error(
+                        "[PROPOSE] proposal iteration still running after %.0fs on chain %s "
+                        "(phase=%s) — the proposer is stalled, not idle; check gossip, sync, and PBFT state",
+                        watchdog_after,
+                        self._config.chain_id,
+                        phase,
+                    )
+                    metrics_registry.increment("poa_proposer_stalled_iterations_total")
+                    metrics_registry.increment(f"poa_proposer_stalled_iterations_total_phase_{phase}")
+
+            watcher = asyncio.ensure_future(_watch(task))
+            try:
+                return await task
+            except Exception as exc:
+                if attempt + 1 >= attempts or not _is_sqlite_lock_error(exc):
+                    raise
+                self._logger.warning(
+                    "[PROPOSE] proposal attempt %d/%d lost to sqlite lock on chain %s (%s); retrying",
+                    attempt + 1,
+                    attempts,
                     self._config.chain_id,
-                    phase,
+                    exc,
                 )
-                metrics_registry.increment("poa_proposer_stalled_iterations_total")
-                metrics_registry.increment(f"poa_proposer_stalled_iterations_total_phase_{phase}")
-
-        watcher = asyncio.ensure_future(_watch())
-        try:
-            return await task
-        finally:
-            watcher.cancel()
+                metrics_registry.increment("poa_propose_sqlite_lock_retries_total")
+                await asyncio.sleep(_PROPOSE_LOCK_BACKOFF_S)
+            finally:
+                watcher.cancel()
+        raise AssertionError("unreachable: proposal retry loop exhausted without result")
 
     async def _wait_until_next_slot(self) -> None:
         head = self._fetch_chain_head()
