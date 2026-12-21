@@ -1,11 +1,76 @@
 # AITBC Setup Guide
 
-**Last Updated:** 2026-08-24
-**Version:** 2.1 (Canonical Gitea source, remote-installer confirmation)
+**Last Updated:** 2026-12-21
 
-Quick reference guide for AITBC setup and onboarding.
+Pick the node you want, run its command, then check it is up. Details for every
+step are in the topic pages listed under [Documentation Structure](#documentation-structure).
 
-> **⚠️ v0.4.26 Update**: JWT authentication is now required. `setup.sh` automatically generates `JWT_SECRET` and `SECRET_KEY`. If upgrading from an earlier version, run `/opt/aitbc/scripts/utils/load-keystore-secrets.sh` after updating the credential files.
+## 1. Pick a node type
+
+| I want to… | Node type | Run | Then read |
+|---|---|---|---|
+| Join an existing island and submit AI jobs | follower, `customer` | [Join as a follower](#join-an-island-as-a-follower) | [Open island guide](../agent/guides/open-island-joining-guide.md) |
+| Offer GPU compute | follower or hub, `shop` | [Install a hub or shop](#install-a-hub-or-shop-interactive) | [Miner quick start](mining/miner-quick-start.md) |
+| Run my own island | `hub` | [Install a hub or shop](#install-a-hub-or-shop-interactive) | [Service selection](setup-service-selection.md) |
+
+Two settings decide which services a node runs: `BLOCKCHAIN_MODE` (`hub` or
+`follower`) and `MARKET_ROLE` (`customer` or `shop`). A hub runs 17 services
+(23 with `shop`); a follower runs 9 (15 with `shop`). See
+[Service selection](setup-service-selection.md) for the full list and ports.
+
+## 2. Requirements
+
+- Linux with systemd, root (or `sudo`) access, outbound internet.
+- Python 3.13.5+, `git`, `pip3`. About 2 GB RAM and 10 GB disk for a follower.
+- For a follower: the hub's **base URL** (for example `https://hub.example.net`,
+  no trailing `/rpc`) and a unique `<node-id>` of your choosing.
+
+## Join an island as a follower
+
+```bash
+git clone https://github.com/oib/AITBC.git /opt/aitbc
+cd /opt/aitbc
+sudo scripts/deployment/setup.sh --open-island https://hub.example.net --node-id <unique-node-id>
+```
+
+This runs non-interactively and configures `BLOCKCHAIN_MODE=follower`,
+`MARKET_ROLE=customer`, and detects a GPU if one is present. Add `--force` to
+re-run on an existing install. To preview what it will touch without changing
+anything, add `--dry-run`.
+
+## Install a hub or shop (interactive)
+
+```bash
+git clone https://github.com/oib/AITBC.git /opt/aitbc
+cd /opt/aitbc
+sudo scripts/deployment/setup.sh
+```
+
+Without `--open-island`, the script asks for the node profile (`hub` or
+`follower`, `customer` or `shop`, GPU or no GPU) and writes it to
+`/etc/aitbc/blockchain.env`. If that file already exists, it keeps it and skips
+the questions.
+
+## 3. Check that it is up
+
+```bash
+systemctl is-active aitbc-blockchain-node aitbc-blockchain-rpc
+aitbc blockchain height
+```
+
+Both units should say `active`, and the height should rise (followers first
+catch up to the hub). Troubleshooting is in [Reference](setup-reference.md).
+
+## Upgrading an existing install
+
+Use `update.sh` for upgrades (it runs the database migrations); `setup.sh --force` re-runs the full setup. Read
+[Database migrations](#database-migrations) and the
+[`/var/lib/aitbc` permissions note](#varlibaitbc-must-be-writable-by-the-aitbc-group)
+below before the first upgrade; they are the two things that have taken
+services down.
+
+> **JWT:** since v0.4.26 `JWT_SECRET` and `SECRET_KEY` are required. `setup.sh`
+> generates them on a fresh install; when upgrading an older node, check they exist.
 
 ## `/var/lib/aitbc` must be writable by the `aitbc` group
 
