@@ -1,15 +1,16 @@
 # AITBC 2026 — consolidated annual release notes
 
-**Status**: in preparation
+**Status**: in preparation; not yet tagged or published
 **Version**: `2026.0.0`
 **Target tag**: `v2026.0.0`
+**Freeze window**: Week of December 21, 2026
 **Target public export**: December 30, 2026
 
 AITBC 2026 is the single annual release for the 2026 development cycle. It
 consolidates the year's security, money-plane, consensus, marketplace,
 deployment, documentation, and operability work into one supported release
-line. Earlier `v0.x` headings in this repository are historical development
-windows, not separate currently supported releases.
+line. Earlier `v0.x` and `v1.0.0` headings are historical development
+windows, not separate supported releases.
 
 ## Major themes
 
@@ -23,6 +24,9 @@ windows, not separate currently supported releases.
 - **Consensus and chain operations**: validator rotation, mempool nonce
   handling, chain import/export, backup/restore, fork/finality evidence, and
   settlement sweeps were hardened.
+  Failed proposal gates preserve rejection records, and proposal
+  exceptions requeue unsealed transactions. Nonce-gap expiry requires
+  state-transition v34 to be active.
 - **Marketplace and paid compute**: market offers, GPU inventory, shop
   executors, miner accounting, paid inference containment, escrow binding,
   and buyer protection received correctness repairs.
@@ -31,7 +35,9 @@ windows, not separate currently supported releases.
   cross-node operational evidence improved.
 - **Public repository hygiene**: the public export pipeline, supply-chain
   vulnerability remediation, documentation indexing, and release accounting
-  were consolidated.
+  were consolidated. The project README and setup guides now offer
+  clearer paths for customers, GPU providers, island operators, and
+  developers.
 
 ## Release-shape decision
 
@@ -41,6 +47,6 @@ the topic logs under this directory and in the issue ledger.
 
 ## Cutover checklist
 
-The binding operational checklist is
-[`../RELEASE_PREP.md`](../RELEASE_PREP.md). Legacy tag deletion is an
-operator-approved destructive step and is not part of normal development.
+See the [cutover checklist](../RELEASE_PREP.md) for freeze-time verification,
+canonical publication, and public export. Legacy tags and release objects
+were retired ahead of the freeze; the historical notes remain available.

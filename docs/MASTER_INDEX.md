@@ -2,7 +2,7 @@
 
 **Complete catalog of all documentation files and directories**
 
-**Last Updated**: 2026-12-21
+**Last Updated**: 2026-12-22
 
 ---
 
@@ -1218,7 +1218,7 @@ Inbound markdown links per document (top referrers).
 | [reference/packages.md](reference/packages.md) | [README.md](README.md), [reference/README.md](reference/README.md) |
 | [reference/record-types.md](reference/record-types.md) | [README.md](README.md), [reference/README.md](reference/README.md) |
 | [releases/2026/README.md](releases/2026/README.md) | [architecture/bridge-threat-model.md](architecture/bridge-threat-model.md), [features/1-blockchain-core.md](features/1-blockchain-core.md), [features/2-bridge-cross-chain.md](features/2-bridge-cross-chain.md), +59 more |
-| [releases/2026/RELEASE-2026.md](releases/2026/RELEASE-2026.md) | [releases/README.md](releases/README.md) |
+| [releases/2026/RELEASE-2026.md](releases/2026/RELEASE-2026.md) | [releases/2026/README.md](releases/2026/README.md), [releases/MAINTENANCE.md](releases/MAINTENANCE.md), [releases/README.md](releases/README.md), +2 more |
 | [releases/2026/versions/v0.10/v0.10.10_AGENTS.md](releases/2026/versions/v0.10/v0.10.10_AGENTS.md) | — |
 | [releases/2026/versions/v0.10/v0.10.11_AGENTS.md](releases/2026/versions/v0.10/v0.10.11_AGENTS.md) | — |
 | [releases/2026/versions/v0.10/v0.10.11_BUG_HUNT_PHASE1_COMPLETED.md](releases/2026/versions/v0.10/v0.10.11_BUG_HUNT_PHASE1_COMPLETED.md) | — |
@@ -1504,9 +1504,9 @@ Inbound markdown links per document (top referrers).
 | [releases/2026/versions/v0.9/v0.9.0_suggestions.md](releases/2026/versions/v0.9/v0.9.0_suggestions.md) | — |
 | [releases/2026/versions/v1.0/v1.0.0_suggestions.md](releases/2026/versions/v1.0/v1.0.0_suggestions.md) | — |
 | [releases/MAINTENANCE.md](releases/MAINTENANCE.md) | [releases/README.md](releases/README.md) |
-| [releases/README.md](releases/README.md) | [development/TYPE_CHECKING.md](development/TYPE_CHECKING.md), [getting-started/free-ait.md](getting-started/free-ait.md), [governance/README.md](governance/README.md) |
-| [releases/RELEASE_PREP.md](releases/RELEASE_PREP.md) | [releases/2026/RELEASE-2026.md](releases/2026/RELEASE-2026.md), [releases/README.md](releases/README.md) |
-| [releases/STATUS.md](releases/STATUS.md) | [README.md](README.md), [apps/README.md](apps/README.md), [architecture/bridge-threat-model.md](architecture/bridge-threat-model.md), +4 more |
+| [releases/README.md](releases/README.md) | [development/TYPE_CHECKING.md](development/TYPE_CHECKING.md), [getting-started/free-ait.md](getting-started/free-ait.md), [governance/README.md](governance/README.md), +1 more |
+| [releases/RELEASE_PREP.md](releases/RELEASE_PREP.md) | [releases/2026/README.md](releases/2026/README.md), [releases/2026/RELEASE-2026.md](releases/2026/RELEASE-2026.md), [releases/MAINTENANCE.md](releases/MAINTENANCE.md), +2 more |
+| [releases/STATUS.md](releases/STATUS.md) | [README.md](README.md), [apps/README.md](apps/README.md), [architecture/bridge-threat-model.md](architecture/bridge-threat-model.md), +5 more |
 | [scenarios/01_wallet_basics.md](scenarios/01_wallet_basics.md) | [cli/commands/agent-staking-add.md](cli/commands/agent-staking-add.md), [cli/commands/agent-staking-claim.md](cli/commands/agent-staking-claim.md), [cli/commands/agent-staking-complete.md](cli/commands/agent-staking-complete.md), +25 more |
 | [scenarios/02_transaction_sending.md](scenarios/02_transaction_sending.md) | [cli/commands/transactions-send.md](cli/commands/transactions-send.md), [reference/feature-scenario-record-mesh.md](reference/feature-scenario-record-mesh.md), [reference/record-types.md](reference/record-types.md), +4 more |
 | [scenarios/03_genesis_deployment.md](scenarios/03_genesis_deployment.md) | [scenarios/02_transaction_sending.md](scenarios/02_transaction_sending.md), [scenarios/04_messaging_basics.md](scenarios/04_messaging_basics.md), [scenarios/05_island_creation.md](scenarios/05_island_creation.md), +1 more |

@@ -1,6 +1,6 @@
 # Release Documentation Maintenance
 
-**Last Updated**: November 26, 2026
+**Last Updated**: December 21, 2026
 **Version**: 2.0
 **Maintainers**: Documentation Team
 
@@ -14,12 +14,13 @@ the topic-organized layout introduced by DOCS-RELEASES-TOPIC-REORG-1 (#2974).
 
 ```
 docs/releases/
-  README.md              - release history index (version -> 2026 index anchors)
-  STATUS.md              - release status tracker
+  README.md              - annual release and history index
+  STATUS.md              - annual release status and historical snapshots
   MAINTENANCE.md         - this file
-  RELEASE_PREP.md        - upcoming-release preparation notes
+  RELEASE_PREP.md        - annual release preparation checklist
   2026/
     README.md            - topic index + per-version -> topic-files index
+    RELEASE-2026.md       - curated 2026 annual release notes
     MANIFEST.csv         - reorg accounting (old path -> new path, hashes)
     <topic>_release.log  - running per-topic history, versions as sections
     versions/<vX.Y>/     - supporting artifacts, byte-identical per version dir
@@ -38,38 +39,19 @@ history; `MANIFEST.csv` accounts for every file. The old `archive/`
 subdirectory (v0.0.x–v0.4.x single-file releases) folded into
 `2026/versions/`.
 
-## Adding New Releases
+## Updating the annual release
 
-### Step 1: Write the release notes into topic files
+1. Update the [annual notes](2026/RELEASE-2026.md) with user-visible changes,
+   compatibility notes, and operational caveats confirmed for the cut.
+2. Keep the [release index](README.md) and [status](STATUS.md) aligned with
+   verified publication state. Do not mark an artifact published until it
+   has been read back.
+3. Follow the [cutover checklist](RELEASE_PREP.md) for the annotated tag
+   and public export. Do not create a new version window in the archive.
 
-For each subsystem section in the release's notes, append it under a
-`## vX.Y.Z` heading in the matching `2026/<topic>_release.log`, placed in
-version-descending order. Version-level sections (Overview, Verification,
-Breaking Changes, Migration Guide, Dependencies) go to
-`general_release.log`. Keep the existing heading style: `## vX.Y.Z` for the
-version group, `### <section name>` for each section.
-
-### Step 2: Add supporting artifacts
-
-Per-version supporting documents (`AGENTS.md` task logs, `suggestions.md`,
-plans, audits, unsectioned notes) go **byte-identical** to
-`docs/releases/2026/versions/vX.Y/` — one directory per minor version, same
-convention as the retired `vX.Y/` dirs. Relative links between files in the
-same version dir keep working.
-
-### Step 3: Update indexes
-
-1. `docs/releases/2026/README.md` — add the version to the Version index
-   with links to each topic file that gained a `## vX.Y.Z` section.
-2. `docs/releases/README.md` — add the version to Release History, linking
-   to `2026/README.md#v<x.y.z>`.
-3. `docs/MASTER_INDEX.md` — regenerate with
-   `python3 scripts/docs/gen_master_index.py` (do not hand-edit).
-
-### Step 4: Update root AGENTS.md
-
-If the release is the current in-flight release, update `/opt/aitbc/AGENTS.md`
-release sections as before.
+Preserve existing topic logs, version headings, supporting artifacts, and
+`MANIFEST.csv` as historical records. If documentation paths change,
+regenerate `docs/MASTER_INDEX.md` with `python3 scripts/docs/gen_master_index.py`.
 
 ## Deprecation Notices
 
@@ -124,16 +106,11 @@ When referencing specific versions in documentation:
 
 When adding a new release:
 
-- [ ] Append sections to the matching `2026/<topic>_release.log` files
-- [ ] Add version-level sections to `general_release.log`
-- [ ] Place supporting artifacts under `2026/versions/vX.Y/`
-- [ ] Update `2026/README.md` version index
-- [ ] Update `docs/releases/README.md` release history
-- [ ] Regenerate `docs/MASTER_INDEX.md`
-- [ ] Update root AGENTS.md if applicable
-- [ ] Check for deprecated features to document
-- [ ] Update cross-references in other documentation
-- [ ] Test all links
+- [ ] Update annual notes and link to them from the release index.
+- [ ] Confirm release status agrees with verified tag and release readbacks.
+- [ ] Distinguish shipped changes from features that require activation.
+- [ ] Preserve archival version anchors and topic logs.
+- [ ] Check new relative links.
 
 ## Common Issues
 
@@ -150,7 +127,7 @@ When adding a new release:
 
 **Symptom**: New releases not listed in the indexes
 
-**Solution**: Follow Step 3 in "Adding New Releases" above
+**Solution**: Update the annual release link and status in the [release index](README.md).
 
 ## Contact
 
@@ -158,5 +135,5 @@ For questions about release documentation maintenance, contact the documentation
 
 ---
 
-*Last Updated: November 26, 2026*
+*Last Updated: December 21, 2026*
 *Version: 2.0*

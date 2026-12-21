@@ -1,42 +1,46 @@
 # AITBC 2026 Release Preparation Checklist
 
-**Last Updated**: December 10, 2026
-**Target cutover**: December 30, 2026
+**Last updated**: December 21, 2026
+**Freeze window**: Week of December 21, 2026
+**Target public export**: December 30, 2026
 
-This checklist replaces the retired per-minor-version preparation roadmap.
-The 2026 end-state is one annual release, one canonical version, and one tag.
+The annual release is tracked in #4551. The freeze has been declared; the
+release target is the canonical `main` tip captured at the cut, not the
+previously verified preparation commit `92f826355b`.
 
-## Release identity
+## Verify the frozen commit
 
-- [ ] `aitbc/_version.py` is `2026.0.0`
-- [ ] `pyproject.toml` is `2026.0.0`
-- [ ] `cli/aitbc_cli/__init__.py` is `2026.0.0`
-- [ ] README badge reports `v2026.0.0`
-- [ ] `python3 scripts/ci/check-version-consistency.py` passes
+- [ ] Record the exact freeze-time `main` SHA.
+- [ ] Confirm every commit in `92f826355b..tip` carries a Validator stamp;
+  explicitly record any exceptions.
+- [ ] On a clean checkout of the frozen SHA, run the full release gates:
+  hooks, Ruff, mypy, pytest, and both Foundry and Hardhat suites where
+  applicable. Record the results.
+- [ ] Run `python3 scripts/ci/check-version-consistency.py` and confirm the
+  canonical package, project, and CLI versions are `2026.0.0`. The removed
+  README version badge is optional; a missing badge is a warning, not a
+  failed check.
+- [ ] Confirm the [annual notes](2026/RELEASE-2026.md) describe the shipped
+  scope and keep historical development windows separate.
 
-## Documentation
+## Publish the canonical release
 
-- [ ] `docs/releases/README.md` describes the annual-release model
-- [ ] historical `v0.x` material is framed as archival development history
-- [ ] no current-release document claims untagged historical `v0.x` rows are active release lines
-- [ ] the consolidated AITBC 2026 notes summarize themes rather than attempting a per-commit changelog
+Legacy tags and release objects were retired before the freeze. No legacy
+cleanup remains in this cutover.
 
-## Tag cutover — operator-approved destructive step
+- [ ] Create annotated `v2026.0.0` on the verified freeze-time SHA. Include
+  the verification statement in the tag message.
+- [ ] Push and read back the tag on canonical Gitea; confirm it is the only tag.
+- [ ] Create and read back the single canonical `AITBC 2026` release object.
 
-- [ ] final release commit is verified and landed on canonical main
-- [ ] annotated tag `v2026.0.0` is created on that commit and pushed to Gitea
-- [ ] the exact legacy-tag inventory is refreshed immediately before deletion
-- [ ] the operator explicitly approves deletion of that exact inventory
-- [ ] every legacy tag is deleted from canonical Gitea, including non-version tags
-- [ ] no tag deletion happens before `v2026.0.0` exists
+## Public export (December 30 target)
 
-## Final public export — December 30
-
-- [ ] the final GitHub export is run after the canonical tag set is correct
-- [ ] export verification is green
-- [ ] GitHub tag readback is exactly `v2026.0.0`
-- [ ] one GitHub Release object named `AITBC 2026` exists
-- [ ] the issue ledger records canonical tag set, mirror tag set, export evidence, and release URL
+- [ ] Run the approved public export after verifying the canonical tag.
+- [ ] Confirm export verification passes and the only GitHub tag is `v2026.0.0`.
+- [ ] Publish the `AITBC 2026` GitHub Release after export and verify it is
+  the sole release object on the public mirror.
+- [ ] Record the frozen SHA, gate evidence, tag readbacks, export evidence,
+  and release links in #4551.
 
 ## Non-goals
 

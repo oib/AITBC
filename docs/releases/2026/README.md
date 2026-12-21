@@ -1,13 +1,11 @@
 # Release notes — 2026 topic-organized index
 
 **Level**: All Levels
-**Last Updated**: December 10, 2026
+**Last Updated**: December 21, 2026
 
-> **Annual-release note (2026-12-10):** this file is now a historical
-> engineering index, not a list of current supported releases. The `v0.x`
-> headings below are archival development-window labels. AITBC 2026 is the
-> single current release train and will be tagged `v2026.0.0`; legacy tags
-> are retired by the 2026 cutover.
+> This is a historical engineering index. The `v0.x` and `v1.0.0`
+> headings are archival development-window labels, not a list of supported
+> releases. For the annual release, see [AITBC 2026](RELEASE-2026.md).
 
 This directory is the post-#2974 layout of `docs/releases/`. Release notes
 are organized **by topic** (each subsystem's running history, versions as
@@ -43,26 +41,13 @@ to [`versions/<version>/`](versions/) — same directory names as the old
 tree (`versions/v0.10/`, `versions/v1.0/`, ...), so relative links between
 them still resolve.
 
-## Release model (ratified 2026-11-26, #2987)
+## Annual release
 
-- **One version number, one source of truth**: `aitbc/_version.py`;
-  `scripts/ci/check-version-consistency.py` enforces every other
-  reference (`pyproject.toml`, `cli/aitbc_cli/__init__.py`, README badge).
-- **Tags live on `main` only.** Every release tag (`vX.Y.Z`) is an
-  annotated tag on a commit reachable from `main` first-parent; no
-  release tags on side branches or verify refs.
-- **Minor/patch discipline**: patch releases (`vX.Y.Z+1`) cover
-  post-tag fixes within a minor window; minor releases (`vX.Y+1.0`)
-  consolidate a completed staging window. Retro-tags for windows that
-  closed untagged are cut at the last commit that finalized each
-  version's change log (see `../STATUS.md` for anchors).
-- **Tagging is part of Done.** A release row is not complete until its
-  tag is pushed to the canonical Gitea remote; `STATUS.md` records the
-  tag and anchor for every version.
-- **GitHub Release objects for minors only.** The public GitHub mirror
-  is export-only; GitHub Releases are created for minor versions, not
-  patches. Tags flow to the mirror on the next `aitbc-ops` export run —
-  the export pipeline does not need per-tag runs.
+`aitbc/_version.py` is the canonical package version. The annual annotated
+tag is cut from the verified freeze-time `main` tip, not a verify branch.
+See the [cutover checklist](../RELEASE_PREP.md) for verification and publication.
+The November 2026 minor/patch and retro-tag policy (#2987) describes the
+historical windows below; it does not govern this annual release.
 
 ## Historical note
 

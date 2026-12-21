@@ -1,11 +1,23 @@
 # AITBC Release Status Overview
 
-**Last updated:** 2026-12-10
+**Last updated:** 2026-12-21
 
-> **Annual-release status note (2026-12-10):** the table below is retained
-> as historical development-window accounting. It is not a list of current
-> supported release tags. The current release train is AITBC 2026
-> (`2026.0.0`, tag `v2026.0.0`); legacy tags are retired by the 2026 cutover.
+## AITBC 2026 (in preparation)
+
+| Item | Status |
+|------|--------|
+| Package version / planned tag | `2026.0.0` / `v2026.0.0` |
+| Freeze | Declared for the week of December 21; frozen SHA and verification rollup pending |
+| Release target | Freeze-time canonical `main` tip, not `92f826355b` |
+| Tags and release objects | None on canonical Gitea or the public GitHub mirror as of December 21; legacy artifacts already retired |
+| Public export | Target: December 30, 2026 |
+
+See the [annual notes](2026/RELEASE-2026.md) and [cutover checklist](RELEASE_PREP.md) for #4551.
+
+> The table and operational snapshots below are archival. Version labels,
+> tag anchors, and deployment claims describe their historical windows, not
+> currently supported releases or live fleet state.
+
 **Audit report:** [AUDIT.md](../archive/releases/AUDIT.md)
 
 ## Release Status Table
@@ -85,13 +97,11 @@
 | v0.28.0 | Post-reset tasks: island gauge rename, CLI error/exit sweeps, failover + backup runbooks, PG-capable services, fork guards, DB-open safety, dependabot bumps | ✅ Complete | Tagged 2026-11-26 at `4697973a7c` (retro-tag, last touch of `v0.28.0_change.log`); see v0.28.0_change.log |
 | v0.29.0 | Post-v0.28 window: consensus domain separation (#1298), state transitions v21–v24 (#1314), mempool reservations (#1300), agent-spend policy, contract + app audit-bug waves (#1380–#1512) | ✅ Complete | Tagged 2026-11-26 at `d1b320c468` (retro-tag, last touch of `v0.29.0_change.log`); see v0.29.0_change.log |
 | v0.30.0 | Repo split + public export (#2956, #2969), AGPLv3 relicensing, money-plane correctness cluster, IPFS hosting propagation (#2967/#2968), bond slash lifecycle (#2966/#2976), ZK unsafe-model refusal (#2951) | ✅ Complete | Tagged 2026-11-26 — annotated tag on the release commit; consolidated notes in `2026/general_release.log` |
-| v0.30.1 | Post-v0.30.0 security/money-plane/contracts/service/memory window | 🚧 In progress | Untagged running notes in `2026/*_release.log` through `88b9f0b2a8` |
+| v0.30.1 | Post-v0.30.0 security/money-plane/contracts/service/memory window | Archived (untagged) | Untagged running notes in `2026/*_release.log` through `88b9f0b2a8` |
 
-> **Release-log coverage note (2026-11-26):** all five retro-tags
-> (v0.25.13–v0.29.0) and v0.30.0 are cut under RELEASE-TAG-MODEL-1
-> (#2987). Retro-tag anchors are the last commits that touched each
-> version's change log on the pre-reorg tree; v0.30.0 is tagged on its
-> release commit on `main`.
+> **Historical release-log coverage (2026-11-26):** five retro-tags
+> (v0.25.13–v0.29.0) and v0.30.0 were cut under #2987. The anchors above
+> record where they pointed before retirement.
 
 ## Security Audit Summary
 
