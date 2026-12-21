@@ -252,6 +252,7 @@ Live validation of the product path (paid job + `ESCROW_RELEASE` + shop offer) i
 | 97 | [Shared Bridge Ledger Outage](./97_bridge_ledger_outage.md) | Ledger host down during a lock: outbox parks the write, replays it, one release — no loss, no duplicate | `aitbc bridge`, `aitbc prometheus`, `systemctl` |
 | 98 | [Mempool Abort-Requeue Dead-Letter Recovery](./98_mempool_requeue_dead_letter_recovery.md) | Sandbox: exhausted requeue outbox rows archive to `mempool_requeue_dead_letter`; inspect + confirmed `aitbc node mempool requeue` (Refs #4884, audit F-04) | `aitbc node mempool`, `aitbc prometheus`, `sqlite3` (read-only) |
 | 99 | [Liquidity Pool Negative Paths](./99_liquidity_pool_negative_paths.md) | draft — `LIQUIDITY_*` deposit/withdraw/claim refusals: `aitbc liquidity build-*` validation + post-gate wallet/RPC errors (extends 01 happy path, 83 wallet-gate only) | `aitbc liquidity`, `aitbc wallet` |
+| 100 | [Account Read Paths](./100_account_read_paths.md) | draft — `aitbc account get/list`: keyset pagination (`--limit/--offset/--cursor/--all`), `--chain-id`, must-refuse legs (malformed address, unknown account, invalid cursor, unreachable RPC, unknown chain); read-only (Refs #4970) |
 
 ---
 
