@@ -1,9 +1,5 @@
 # AITBC — AI Trusted Blockchain Computing
 
-[![Python](https://img.shields.io/badge/python-3.13-blue)](https://www.python.org/)
-[![License: AGPL v3](https://img.shields.io/badge/License-AGPL%20v3-blue.svg)](LICENSE)
-[![Poetry](https://img.shields.io/badge/packaging-poetry-1a1a1a?logo=python)](https://python-poetry.org/)
-
 <img src="website/AITBC.svg" alt="AITBC logo" width="110" align="left">
 
 **A marketplace for GPU compute**
@@ -14,14 +10,16 @@ Providers list GPU capacity, customers submit AI jobs, and payments settle on-ch
 
 <br clear="left">
 
+[![Python](https://img.shields.io/badge/python-3.13-blue)](https://www.python.org/)
+[![License: AGPL v3](https://img.shields.io/badge/License-AGPL%20v3-blue.svg)](LICENSE)
+[![Poetry](https://img.shields.io/badge/packaging-poetry-1a1a1a?logo=python)](https://python-poetry.org/)
+
 ## Start here
 
-| I want to... | Start here |
-|--------------|------------|
-| Run AI jobs as a customer | [Join an existing island](docs/agent/guides/open-island-joining-guide.md) |
-| Offer GPU compute | [Set up a GPU provider](docs/getting-started/mining/miner-quick-start.md) |
-| Run an island | [Install and configure a hub](docs/getting-started/SETUP.md) |
-| Build on AITBC | [Run a paid task with the developer quickstart](docs/developer/quickstart.md) |
+- **Run an AI job:** [Join an existing island](docs/agent/guides/open-island-joining-guide.md).
+- **Offer GPU compute:** [Set up a GPU provider](docs/getting-started/mining/miner-quick-start.md).
+- **Run an island:** [Install and configure a hub](docs/getting-started/SETUP.md).
+- **Build on AITBC:** [Run a paid task with the developer quickstart](docs/developer/quickstart.md).
 
 ## The network at a glance
 
