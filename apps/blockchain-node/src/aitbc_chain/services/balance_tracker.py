@@ -20,7 +20,7 @@ from typing import Any
 from sqlmodel import select
 from sqlmodel import func as sql_func
 
-from ..base_models import address_spellings
+from ..base_models import LiquidityStake, address_spellings
 from ..logger import get_logger
 from ..models import Account, CrossChainTransfer, Stake, Transaction
 
@@ -88,6 +88,7 @@ class BalanceTracker:
         Get detailed balance breakdown:
         - Available balance
         - Staked amount
+        - Liquidity-provider positions (separate instrument class — #4976)
         - Pending bridge locks
         """
         with self._session_factory() as session:
@@ -100,6 +101,13 @@ class BalanceTracker:
                 Stake.status == "active",
             )
             staked = session.exec(statement).one() or 0
+            statement = select(sql_func.sum(LiquidityStake.amount)).where(
+                LiquidityStake.chain_id == chain_id,
+                # Verbatim column, so match every spelling of the account (V23-65).
+                sql_func.lower(LiquidityStake.address).in_(address_spellings(address)),
+                LiquidityStake.status == "active",
+            )
+            liquidity_staked = session.exec(statement).one() or 0
             statement = select(sql_func.sum(CrossChainTransfer.amount)).where(
                 CrossChainTransfer.source_chain == chain_id,
                 # Verbatim column — stored spellings vary; match case-insensitively.
@@ -107,12 +115,13 @@ class BalanceTracker:
                 CrossChainTransfer.status == "pending",
             )
             bridge_locked = session.exec(statement).one() or 0
-            total = available + staked + bridge_locked
+            total = available + staked + liquidity_staked + bridge_locked
             return {
                 "address": address,
                 "chain_id": chain_id,
                 "available_balance": available,
                 "staked": staked,
+                "liquidity_staked": liquidity_staked,
                 "bridge_locked": bridge_locked,
                 "total_balance": total,
                 "timestamp": datetime.now(UTC).isoformat(),
@@ -169,8 +178,10 @@ class BalanceTracker:
                 "drift_conclusive": False,
                 "note": (
                     "expected_balance covers plain transfers and active stakes only; "
-                    "liquidity, bridge, escrow, mint/burn and protocol fee flows are "
-                    "outside the model, so mismatch:true is not evidence of drift"
+                    "liquidity positions (LiquidityStake rows — visible separately as "
+                    "liquidity_staked in /balance), liquidity emissions/claims/withdraws, "
+                    "bridge, escrow, mint/burn and protocol fee flows are outside the "
+                    "model, so mismatch:true is not evidence of drift"
                 ),
                 "mismatch": mismatch,
                 "components": {
