@@ -51,8 +51,10 @@ A single node can combine roles. Two independent switches — `BLOCKCHAIN_MODE` 
 
 See [CONTRIBUTING.md](docs/CONTRIBUTING.md) for setup, conventions, and the PR process.
 
-## License
+## Licensing
 
-The AITBC product core is licensed under the [GNU Affero General Public License v3.0](LICENSE). Copyright (c) 2025–2026 AITBC.
+- **Product core:** [GNU Affero General Public License v3.0 (AGPLv3)](LICENSE).
+- **Smart contracts, documentation, and website assets:** [MIT License](LICENSING.md#permissive-carve-outs), subject to the exceptions documented there. The AITBC name, logo, and other [brand assets](LICENSING.md#trademarks--brand-assets-are-not-licensed) are not covered by either license.
+- **Commercial use:** A [commercial license](LICENSING.md#commercial-licensing) is available for the product core if you need terms other than AGPLv3.
 
-`contracts/`, `docs/`, and `website/` remain permissively licensed; commercial licensing for the product core is available from the rights holder. See [LICENSING.md](LICENSING.md).
+Copyright (c) 2025–2026 AITBC.
