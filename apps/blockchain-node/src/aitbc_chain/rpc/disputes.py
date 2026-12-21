@@ -172,6 +172,14 @@ def file_dispute(
                 raise HTTPException(status_code=400, detail=detail)
             if "not found" in lowered:
                 raise HTTPException(status_code=404, detail=detail)
+            # Definite agreement-gate refusals are client errors, not a 500
+            # (#4978): a 500 made the CLI report the outcome as unknown.
+            if "not a participant" in lowered:
+                raise HTTPException(status_code=403, detail=detail)
+            if "must be the counterparty" in lowered:
+                raise HTTPException(status_code=400, detail=detail)
+            if "verification unavailable" in lowered:
+                raise HTTPException(status_code=503, detail=detail)
             raise HTTPException(status_code=500, detail=detail)
         return FileDisputeResponse(
             success=True, dispute_id=result["dispute_id"], status=result["status"], message=result["message"], timestamp=""
@@ -209,7 +217,15 @@ def submit_evidence(
             evidence_hash=request.evidence_hash,
         )
         if not result.get("success"):
-            raise HTTPException(status_code=500, detail=result.get("error", "Failed to submit evidence"))
+            detail = result.get("error", "Failed to submit evidence")
+            lowered = str(detail).lower()
+            # An unknown dispute is a 404 (as on GET) and a closed dispute or
+            # passed deadline a 409, not a bare 500 (#4978).
+            if "not found" in lowered:
+                raise HTTPException(status_code=404, detail=detail)
+            if "is closed" in lowered or "deadline has passed" in lowered:
+                raise HTTPException(status_code=409, detail=detail)
+            raise HTTPException(status_code=500, detail=detail)
         return SubmitEvidenceResponse(
             success=True, evidence_id=result["evidence_id"], status=result["status"], message=result["message"]
         )
