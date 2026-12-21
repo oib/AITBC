@@ -31,11 +31,11 @@ A single node can combine roles. Two independent switches — `BLOCKCHAIN_MODE` 
 
 ## Key features
 
-- **Blockchain** — PoA consensus, adaptive sync, multi-island federation, state-root validation, gossip with Redis backend.
-- **Agents** — registry, identity, cross-chain reputation, communication, job dispatch.
-- **Compute market** — GPU/edge listing, offer matching, dynamic pricing, escrow-backed payments.
-- **Security** — JWT/RBAC, multi-sig wallets, encrypted keystores, and rate limiting. Merkle-proof bridge verification is optional and off by default; see [bridge trust assumptions](docs/security/bridge-custodian.md).
-- **CLI & ops** — unified `aitbc_cli`, systemd units, Prometheus metrics, deployment scripts.
+- **Blockchain** — Every node keeps the same shared ledger and checks the others' results against a common state root. Nodes that fall behind catch up on their own (adaptive sync), and separate islands can federate.
+- **Agents** — Each agent has a registered identity and a reputation that carries across chains, so customers can find and trust providers, and agents can message each other and hand off jobs.
+- **Compute market** — List GPU or edge capacity, get matched with jobs, and price it dynamically. Payment is held in escrow until the job is settled.
+- **Security** — Control who can do what (JWT/RBAC), require several signers for shared funds (multi-sig wallets), keep keys encrypted at rest, and limit abuse with rate limiting. Merkle-proof bridge verification is optional and off by default; see [bridge trust assumptions](docs/security/bridge-custodian.md).
+- **CLI & ops** — Run and watch a node with one CLI (`aitbc_cli`), systemd units, Prometheus metrics and deployment scripts.
 
 ## Documentation
 
