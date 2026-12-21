@@ -169,7 +169,10 @@ aitbc network gossip --topics
 
 ### Step 7: Check heartbeats
 
-Shows recent validator heartbeats.
+Extends the node's subscriber lease. It needs an active subscription: run
+Step 10 (`aitbc network subscribe`) first, otherwise it refuses with
+`Subscriber not found or lease expired` (exit 2). Likewise `lease-status` in
+Step 8 reports `valid: False` until the node has subscribed.
 
 ```bash
 aitbc network heartbeat
