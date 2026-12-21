@@ -155,7 +155,7 @@ pip install -e apps/blockchain-node/
 
 ### Step 5: Configure New Node
 
-The configuration files provisioned by the operator in Step 2 contain the necessary settings. You only need to customize the node-specific identity in `node.env`, which was already done in Step 3:
+The files downloaded in Step 2 contain the shared chain settings, and Step 3 created `node.env`. The only thing to check is that your node identity is unique:
 
 ```bash
 # Confirm NODE_ID is unique
@@ -181,8 +181,7 @@ Use the systemd service (recommended):
 /opt/aitbc/scripts/utils/link-systemd.sh
 
 # Start services (follower only needs blockchain-node and blockchain-rpc)
-systemctl start aitbc-blockchain-node.service
-systemctl enable aitbc-blockchain-node.service
+systemctl enable --now aitbc-blockchain-node.service aitbc-blockchain-rpc.service
 ```
 
 The blockchain-node will automatically:
