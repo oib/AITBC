@@ -120,10 +120,15 @@ class BalanceTracker:
 
     def reconcile_balance(self, address: str, chain_id: str) -> dict[str, Any]:
         """
-        Reconcile balance by checking consistency across all operations.
+        Reconcile balance against the recorded plain-transfer flows.
 
-        Verifies that the current balance matches what we'd expect
-        based on all recorded operations.
+        Advisory only (#4974): ``expected_balance`` covers plain
+        ``Transaction`` value/fee flows and active ``Stake`` amounts.
+        Liquidity emissions/claims/withdraws, bridge lock/release,
+        escrow, mint/burn and protocol fee flows move balance outside
+        ``Transaction.value``, so ``mismatch`` is expected on active
+        accounts and is not evidence of drift — ``drift_conclusive``
+        stays False until the model covers every balance-moving path.
         """
         with self._session_factory() as session:
             account = session.get(Account, (chain_id, address))
@@ -140,6 +145,11 @@ class BalanceTracker:
                 sql_func.lower(Transaction.sender).in_(address_spellings(address)),
             )
             total_sent = session.exec(sent_stmt).one() or 0
+            fees_stmt = select(sql_func.sum(Transaction.fee)).where(
+                Transaction.chain_id == chain_id,
+                sql_func.lower(Transaction.sender).in_(address_spellings(address)),
+            )
+            total_fees_paid = session.exec(fees_stmt).one() or 0
             staked_stmt = select(sql_func.sum(Stake.amount)).where(
                 Stake.chain_id == chain_id,
                 # Verbatim column, so match every spelling of the account (V23-65).
@@ -154,18 +164,29 @@ class BalanceTracker:
                 "chain_id": chain_id,
                 "current_balance": current_balance,
                 "expected_balance": expected_balance,
+                "model": "transfers_plus_active_stakes",
+                "coverage": "partial",
+                "drift_conclusive": False,
+                "note": (
+                    "expected_balance covers plain transfers and active stakes only; "
+                    "liquidity, bridge, escrow, mint/burn and protocol fee flows are "
+                    "outside the model, so mismatch:true is not evidence of drift"
+                ),
                 "mismatch": mismatch,
                 "components": {
                     "initial": initial,
                     "total_received": total_received,
                     "total_sent": total_sent,
-                    "total_fees_paid": 0,
+                    "total_fees_paid": total_fees_paid,
                     "total_staked": total_staked,
                 },
             }
             if mismatch:
-                logger.warning(
-                    "Balance mismatch for %s...: current=%s, expected=%s", address[:16], current_balance, expected_balance
+                logger.info(
+                    "Balance differs from partial reconcile model for %s...: current=%s, expected=%s (advisory only)",
+                    address[:16],
+                    current_balance,
+                    expected_balance,
                 )
             return result
 
