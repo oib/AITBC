@@ -4,18 +4,15 @@
 [![License: AGPL v3](https://img.shields.io/badge/License-AGPL%20v3-blue.svg)](LICENSE)
 [![Poetry](https://img.shields.io/badge/packaging-poetry-1a1a1a?logo=python)](https://python-poetry.org/)
 
-<table width="100%">
-  <tr>
-    <td width="50%" align="center" valign="middle">
-      <img src="website/AITBC.svg" alt="AITBC logo" width="180">
-    </td>
-    <td width="50%" valign="middle">
-      <p><strong>A marketplace for GPU compute</strong></p>
-      <p>Providers list GPU capacity, customers submit AI jobs, and payments settle on-chain.</p>
-      <p><a href="docs/scenarios/34_hub_customer_node_e2e.md">Follow a paid job from offer to settlement</a>.</p>
-    </td>
-  </tr>
-</table>
+<img src="website/AITBC.svg" alt="AITBC logo" width="110" align="left">
+
+**A marketplace for GPU compute**
+
+Providers list GPU capacity, customers submit AI jobs, and payments settle on-chain.
+
+[Follow a paid job from offer to settlement](docs/scenarios/34_hub_customer_node_e2e.md).
+
+<br clear="left">
 
 ## Start here
 
