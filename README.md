@@ -1,33 +1,25 @@
 # AITBC — AI Trusted Blockchain Computing
 
-![AITBC Logo](website/AITBC.svg)
-
 [![CI](https://img.shields.io/badge/Gitea%20Actions-CI-blue)](https://gitea.invalid/oib/aitbc/actions)
 [![Python](https://img.shields.io/badge/python-3.13-blue)](https://www.python.org/)
 [![License: AGPL v3](https://img.shields.io/badge/License-AGPL%20v3-blue.svg)](LICENSE)
 [![Poetry](https://img.shields.io/badge/packaging-poetry-1a1a1a?logo=python)](https://python-poetry.org/)
 [![Version](https://img.shields.io/badge/version-v2026.0.0-blue?style=flat-square)]()
 
-> **Decentralized market for AI compute, powered by PoA consensus, agents, and verifiable task execution.**
-
-Welcome to AITBC — a Python 3.13 monorepo of FastAPI microservices, a CLI, shared libraries, and Solidity contracts for running a multi-island blockchain network where GPU providers sell compute and clients submit AI jobs that are paid, executed, and settled on-chain.
+<table width="100%">
+  <tr>
+    <td width="50%" align="center" valign="middle">
+      <img src="website/AITBC.svg" alt="AITBC logo" width="180">
+    </td>
+    <td width="50%" valign="middle">
+      <p><strong>A marketplace for GPU compute</strong></p>
+      <p>Providers list GPU capacity, customers submit AI jobs, and payments settle on-chain.</p>
+      <p><a href="docs/scenarios/34_hub_customer_node_e2e.md">Follow a paid job from offer to settlement</a>.</p>
+    </td>
+  </tr>
+</table>
 
 ## The network at a glance
-
-```
-     ┌─────────────┐          ┌─────────────┐
-     │   Client    │          │    Shop     │
-     │ (uses jobs) │          │(sells GPUs) │
-     └──────┬──────┘          └──────┬──────┘
-            │                        │
-            └──────────┬─────────────┘
-                       ▼
-                ┌─────────────┐
-                │     Hub     │
-                │ (coordinator│
-                │ + chain)    │
-                └─────────────┘
-```
 
 - **Hub** produces blocks and runs the coordinator, exchange, and public discovery endpoints.
 - **Shop** nodes list GPU compute offers and execute jobs.
