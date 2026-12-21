@@ -35,23 +35,27 @@ class BuildDepositRequest(BaseModel):
     # deposits ("deposit amount must be positive"), so the builder must not
     # hand out an unsigned tx that can only fail at apply time (#4963).
     amount: int = Field(..., gt=0)
-    lock_days: int = 0
-    pool_id: str = "main"
-    fee: int = LIQUIDITY_FEE_UNITS  # 1 AIT default
+    # v31/v32 chain gates the builder must mirror (#4966): lock_days is an
+    # int in [0, 36500] days, pool_id a non-empty string (validation rejects
+    # falsy pool_id), fee a non-negative int — otherwise the unsigned tx can
+    # only fail at validate/apply time.
+    lock_days: int = Field(default=0, ge=0, le=36500)
+    pool_id: str = Field(default="main", min_length=1)
+    fee: int = Field(default=LIQUIDITY_FEE_UNITS, ge=0)  # 1 AIT default
 
 
 class BuildClaimRequest(BaseModel):
     address: str
     stake_id: str
     pool_id: str = "main"
-    fee: int = LIQUIDITY_FEE_UNITS
+    fee: int = Field(default=LIQUIDITY_FEE_UNITS, ge=0)  # 1 AIT default
 
 
 class BuildWithdrawRequest(BaseModel):
     address: str
     stake_id: str
     pool_id: str = "main"
-    fee: int = LIQUIDITY_FEE_UNITS
+    fee: int = Field(default=LIQUIDITY_FEE_UNITS, ge=0)  # 1 AIT default
 
 
 def _resolve_chain_id(chain_id_arg: str | None) -> str:

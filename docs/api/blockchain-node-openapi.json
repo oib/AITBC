@@ -29256,6 +29256,7 @@
           },
           "fee": {
             "type": "integer",
+            "minimum": 0.0,
             "title": "Fee",
             "default": 36000000
           }
@@ -29280,16 +29281,20 @@
           },
           "lock_days": {
             "type": "integer",
+            "maximum": 36500.0,
+            "minimum": 0.0,
             "title": "Lock Days",
             "default": 0
           },
           "pool_id": {
             "type": "string",
+            "minLength": 1,
             "title": "Pool Id",
             "default": "main"
           },
           "fee": {
             "type": "integer",
+            "minimum": 0.0,
             "title": "Fee",
             "default": 36000000
           }
@@ -29318,6 +29323,7 @@
           },
           "fee": {
             "type": "integer",
+            "minimum": 0.0,
             "title": "Fee",
             "default": 36000000
           }

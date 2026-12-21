@@ -90,6 +90,12 @@ def build_deposit(
     validate_tx_fee(ctx, fee, allow_high_fee=allow_high_fee)
     if amount <= 0:
         abort(ctx, "amount must be positive.")
+    # Mirror the chain's v31/v32 gates before the build POST (#4966):
+    # lock_days int in [0, 36500], pool_id non-empty.
+    if not 0 <= lock_days <= 36500:
+        abort(ctx, "lock-days must be an integer between 0 and 36500")
+    if not pool_id:
+        abort(ctx, "pool-id must be a non-empty string")
     body = {
         "address": _resolve_address(ctx, address, wallet_name),
         "amount": int(ait_to_units(amount)),
