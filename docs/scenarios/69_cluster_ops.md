@@ -3,7 +3,7 @@
 **Level**: Beginner
 **Prerequisites**: Scenario 61 Node Mesh Management
 **Estimated Time**: 5 minutes
-**Last Updated**: 2026-10-25
+**Last Updated**: 2026-12-21
 **Version**: 1.0
 
 **Legs**: 1
@@ -26,11 +26,12 @@ breadcrumb: Home > Scenarios > Cluster Ops
 
 ## Scenario Overview
 
-> **Stub output:** the three `aitbc cluster` leaves currently return a
-> built-in local result — `status` reports a fixed health map and
-> `sync`/`balance` report a completed action — they do **not** query a live
-> cluster service. Treat the output as a CLI stub until a real cluster
-> backend lands; do not read fleet state into it.
+> **Static placeholder:** the three `aitbc cluster` leaves do **not** query
+> a cluster service (none is deployed). `status` prints an explicit
+> static-placeholder result (`cluster_health: unknown`,
+> `live_fleet_membership: False`) and `sync`/`balance` refuse with
+> "not implemented" (exit 1). Do not read fleet state into any of it; for
+> real state use `aitbc network status` / `aitbc network peers`.
 
 This scenario covers `aitbc cluster status`, `cluster sync`, and
 `cluster balance`.
@@ -43,7 +44,7 @@ not misled by the stub values.
 
 ### What You'll Learn
 
-- The three cluster leaves and their (stub) output shape
+- The three cluster leaves and their placeholder / not-implemented output
 - Why `cluster status` does not reflect the real fleet
 
 ---
@@ -65,26 +66,21 @@ aitbc cluster sync
 aitbc cluster balance
 ```
 
-**Expected output (stub):**
-
+**Expected output (static placeholder, replayed 21 Dec on the `test` hub):**
 ```
-Cluster Status
-  cluster_health: healthy
-  nodes: 3
-  active_nodes: 3
-
-Cluster Sync
-  action: cluster_sync
-  status: completed
-
-Cluster Balance
-  action: cluster_balance
-  status: completed
+No cluster service is deployed — this is a static placeholder, not live fleet state
+Cluster Status (Static — No Live Backend)
+  cluster_health: unknown
+  scope: static-placeholder
+  live_fleet_membership: False
+  detail: aitbc cluster has no live backend. For this node's real peer view
+          use 'aitbc network status' / 'aitbc network peers'.
 ```
-
-The `nodes: 3` figure is hardcoded in the CLI — it is not a count of the
-live fleet. For real node state use `aitbc node list` / `aitbc node
-chains` (scenario 61).
+`--output json cluster status` prints the same four fields as JSON (exit 0).
+`cluster sync` and `cluster balance` each print `Cluster sync is not
+implemented: no cluster service is deployed` (respectively `Cluster
+balance ...`) and **exit 1**. For real node state use `aitbc node list` /
+`aitbc node chains` (scenario 61).
 
 ---
 
@@ -98,8 +94,9 @@ chains` (scenario 61).
 
 ## Verification
 
-- Output shape matches the stub table above; any divergence means the
-  backend landed and this scenario needs updating.
+- Output matches the static-placeholder block above (status exit 0; sync and
+  balance exit 1); any divergence means a backend landed and this scenario
+  needs updating.
 
 ## Troubleshooting
 

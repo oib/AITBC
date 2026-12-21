@@ -105,6 +105,13 @@ answers 409 for the default chain / an already-live chain and 404 for an
 unknown stop target; `aitbc blockchain instances` lists what the manager
 hosts. Historically these commands were fail-clearly stubs (#2534) because
 the CLI predated the RPC surface — replayed 14 Dec on the sandbox shop.
+Replayed 21 Dec on the `test` hub: start → `blockchain instances` shows the
+chain `running` (own RPC/P2P ports, e.g. 8203/8201) → a second start is
+refused with HTTP 409 → stop works. A chain that was stopped stays in the
+manager as `stopped`, so a **second stop answers `Chain stop refused (status:
+stopped)` (exit 1), not 404**. The stopped entry stays listed in
+`blockchain instances`. (A stop for a chain id the manager never hosted was
+not replayed.)
 
 ### 4. Island health
 
