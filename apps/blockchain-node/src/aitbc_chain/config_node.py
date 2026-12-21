@@ -176,6 +176,12 @@ class NodeConfig(BaseModel):
     # sqlite backend means it survives restarts. Generous by design -- this is a
     # garbage collector for stranded entries, not a fee-pressure mechanism.
     mempool_entry_ttl: int = 3600  # seconds; 0 disables the sweeper
+    # #4967 arm A (v34+): how long a nonce-AHEAD apply refusal may keep
+    # deferring before it goes terminal as ``nonce_gap_unfilled``. The drain
+    # -> defer -> requeue cycle refreshes ``received_at``, so mempool_entry_ttl
+    # can never fire for these txs — this bound is their effective lifetime.
+    # 0 or negative disables the bound (pre-v34 infinite-deferral semantics).
+    mempool_nonce_gap_deferral_ttl_seconds: float = 3600.0
     # Per-transaction body cap at intake. Anything larger can never fit a block
     # (max_block_size_bytes) and would only squat in the pool until expiry.
     mempool_max_tx_size_bytes: int = 131072  # 128 KiB

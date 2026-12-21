@@ -52,8 +52,18 @@ if TYPE_CHECKING:
 
 _NONCE_AHEAD_RE = re.compile(r"^Invalid nonce for .+: expected (\d+), got (\d+)")
 
+# v34 rung (#4967 arm A): nonce-ahead deferrals are bounded — see
+# ``state_transition_v34_height`` in config.py.
+_NONCE_GAP_DEFERRAL_BOUND_RUNG = 34
 
-def _drop_deferrable_nonce_rejections(rejected: list[tuple[Any, str]] | None) -> None:
+
+def _drop_deferrable_nonce_rejections(
+    rejected: list[tuple[Any, str]] | None,
+    *,
+    deferrals: dict[str, float] | None = None,
+    ttl_seconds: float = 0.0,
+    now: float | None = None,
+) -> None:
     """Pull nonce-ahead refusals out of ``rejected`` in place (#4810).
 
     A drained tx refused only because its nonce sits ABOVE the sender's
@@ -74,16 +84,44 @@ def _drop_deferrable_nonce_rejections(rejected: list[tuple[Any, str]] | None) ->
     seal) and so does every other reason. Runs inside
     ``_process_proposal_txs`` so the post-gates re-apply compares filtered
     lists on both sides and stays byte-identical.
+
+    ``deferrals`` + ``ttl_seconds`` arm the #4967 arm-A bound (v34+): the
+    dict maps tx_hash -> wall-clock time of its first observed nonce-ahead
+    deferral on this proposer. A tx whose deferral age reaches
+    ``ttl_seconds`` is NOT withheld — it stays in ``rejected`` with its
+    reason prefixed ``nonce_gap_unfilled:`` so the terminal truth reaches
+    followers through the ``rejected_txs`` block metadata. ``deferrals=None``
+    or ``ttl_seconds <= 0`` keeps the pre-rung unbounded behaviour. The
+    clock is proposer-local wall time — never committed — so the post-gates
+    re-apply (seconds later) reaches the identical decision; a TTL boundary
+    crossed mid-round can only fail the byte-identical check and abort the
+    round, never fork.
     """
     if not rejected:
         return
+    now = time.time() if now is None else now
+    bounded = deferrals is not None and ttl_seconds > 0
     kept: list[tuple[Any, str]] = []
     for tx, reason in rejected:
         match = _NONCE_AHEAD_RE.match(reason)
         if match and int(match.group(2)) > int(match.group(1)):
+            tx_hash = getattr(tx, "tx_hash", None)
+            if bounded and deferrals is not None and isinstance(tx_hash, str) and tx_hash:
+                first = deferrals.setdefault(tx_hash, now)
+                if now - first >= ttl_seconds:
+                    metrics_registry.increment("mempool_nonce_gap_unfilled_total")
+                    deferrals.pop(tx_hash, None)
+                    kept.append((tx, f"nonce_gap_unfilled: {reason}"))
+                    continue
             metrics_registry.increment("mempool_nonce_deferral_total")
             continue
         kept.append((tx, reason))
+    if bounded and deferrals is not None:
+        # Clocks only matter while their tx keeps hitting the nonce-ahead
+        # refusal; drop entries for txs that stopped being deferred (sealed,
+        # evicted, or gone from the pool) so a long-absent tx restarts fresh.
+        for stale_hash in [h for h, first in deferrals.items() if now - first > ttl_seconds]:
+            deferrals.pop(stale_hash, None)
     rejected[:] = kept
 
 
@@ -856,6 +894,25 @@ class _ProposalGatesMixin(_PoaBaseMixin):
                 session.rollback()
                 self._logger.warning("[PROPOSE] Failed to commit rejected-tx records: %s", exc)
 
+    @staticmethod
+    def _nonce_gap_bound_armed(next_height: int) -> bool:
+        """v34+ (#4967 arm A): nonce-ahead deferrals carry a TTL bound."""
+        return get_block_version_for_height(next_height) >= _NONCE_GAP_DEFERRAL_BOUND_RUNG
+
+    def _nonce_gap_deferral_tracker(self) -> dict[str, float]:
+        """Lazily-created per-proposer deferral clock (#4967 arm A).
+
+        tx_hash -> wall-clock time of first observed nonce-ahead deferral.
+        Node-local proposal state — never committed and never stamped into
+        block metadata; only the bound's *outcome* (terminal
+        ``nonce_gap_unfilled`` vs deferred) is observable fleet-wide.
+        """
+        tracker = getattr(self, "_nonce_gap_deferrals", None)
+        if tracker is None:
+            tracker = {}
+            self._nonce_gap_deferrals = tracker
+        return tracker
+
     def _process_proposal_txs(
         self,
         session: Session,
@@ -871,11 +928,19 @@ class _ProposalGatesMixin(_PoaBaseMixin):
         ``_drop_deferrable_nonce_rejections`` runs on every exit — including
         the post-gates re-apply in ``_gate_reapply_matches``, which must see
         the same filtered ``rejected`` list to stay byte-identical (#4810).
+        At v34+ the deferral is TTL-bounded (#4967 arm A): the tracker is
+        only consulted when the block under construction stamps v34 or
+        higher, so pre-rung heights keep unbounded deferral.
         """
         result = self._process_proposal_txs_apply(
             session, pending_txs, account_map, existing_tx_map, next_height, timestamp, rejected
         )
-        _drop_deferrable_nonce_rejections(rejected)
+        _drop_deferrable_nonce_rejections(
+            rejected,
+            deferrals=self._nonce_gap_deferral_tracker() if self._nonce_gap_bound_armed(next_height) else None,
+            ttl_seconds=float(getattr(settings, "mempool_nonce_gap_deferral_ttl_seconds", 0.0) or 0.0),
+            now=time.time(),
+        )
         return result
 
     def _process_proposal_txs_apply(

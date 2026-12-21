@@ -369,6 +369,20 @@ class ChainSettings(ConsensusConfig, InfraConfig, BridgeConfig, SyncConfig, Node
     # dormant: pin fleet-wide only after every validator runs the code,
     # since a mixed set would apply different rules and fork.
     state_transition_v33_height: int | None = None
+    # v34 (DEFECT-NONCE-GAP-DEADLOCK-1 arm A, #4967, operator ruling A+D):
+    # at or above this height a nonce-AHEAD apply refusal is deferred only
+    # for ``mempool_nonce_gap_deferral_ttl_seconds`` since its first observed
+    # deferral; past the bound the refusal goes terminal as
+    # ``nonce_gap_unfilled`` — the tx is evicted, its ``rejected`` identity
+    # rides the block's ``rejected_txs`` metadata to followers, and the dead
+    # (sender, nonce) gap stops squatting the pool forever (#4810's deferral
+    # stays correct below the bound — a temporary gap still fills). The bound
+    # state is proposer-local wall-clock, never committed; the version pin
+    # exists so the behaviour change rolls out as a deliberate fleet-wide
+    # activation rather than silently on deploy. ``None`` (the default)
+    # keeps every deferral unbounded: byte-identical to pre-rung behaviour.
+    # Pin fleet-wide only after every validator runs the code.
+    state_transition_v34_height: int | None = None
     # #2257: node-local reconciler for stale ``pending`` bridge transfer rows.
     # Bookkeeping only (no tx, no consensus effect). Off by default; with
     # ``dry_run`` on (default) it only logs what it would change.
