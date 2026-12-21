@@ -6,7 +6,7 @@ from datetime import UTC, datetime
 from typing import Any
 
 from fastapi import APIRouter, HTTPException, Request
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from sqlmodel import select
 
 from aitbc.rate_limiting import rate_limit
@@ -31,7 +31,10 @@ router = APIRouter(prefix="/liquidity", tags=["liquidity"])
 
 class BuildDepositRequest(BaseModel):
     address: str
-    amount: int  # compute-units
+    # compute-units; the chain transition already refuses non-positive
+    # deposits ("deposit amount must be positive"), so the builder must not
+    # hand out an unsigned tx that can only fail at apply time (#4963).
+    amount: int = Field(..., gt=0)
     lock_days: int = 0
     pool_id: str = "main"
     fee: int = LIQUIDITY_FEE_UNITS  # 1 AIT default

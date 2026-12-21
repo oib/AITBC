@@ -88,6 +88,8 @@ def build_deposit(
 ):
     """Build an unsigned LIQUIDITY_DEPOSIT transaction."""
     validate_tx_fee(ctx, fee, allow_high_fee=allow_high_fee)
+    if amount <= 0:
+        abort(ctx, "amount must be positive.")
     body = {
         "address": _resolve_address(ctx, address, wallet_name),
         "amount": int(ait_to_units(amount)),

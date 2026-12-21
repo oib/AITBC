@@ -29275,6 +29275,7 @@
           },
           "amount": {
             "type": "integer",
+            "exclusiveMinimum": 0.0,
             "title": "Amount"
           },
           "lock_days": {
