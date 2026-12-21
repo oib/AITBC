@@ -1072,6 +1072,13 @@ class _PoaBaseMixin:
                 )
                 if verdict in ("gates_failed", "abort"):
                     self._logger.warning("[PROPOSE:%s] phase=consensus_gates failed %.3fs", chain, time.time() - _t4)
+                    # #4984: the sibling abort branches persist rejection
+                    # records standalone so they survive the abort; this branch
+                    # used to evict rejected txs whose only records were the
+                    # commit=False rows — rolled back with the session — leaving
+                    # a metric increment and a mempool eviction as the entire
+                    # trace (observed live: nonce_gap_unfilled on drill2).
+                    self._persist_rejections_after_abort(session, rejected_txs, next_height, timestamp)
                     ledger.release_hashes((tx.tx_hash for tx, _ in rejected_txs), "apply_rejected")
                     ledger.release_hashes((tx.tx_hash for tx in pending_txs), "gate_abort")
                     self._evict_mempool_txs(mempool, [tx for tx, _ in rejected_txs])
