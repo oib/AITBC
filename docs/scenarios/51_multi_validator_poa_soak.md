@@ -236,9 +236,35 @@ aitbc sync bulk --source http://hub.example:8202
 
 `aitbc network force-sync --peer-url http://node1.example:8202 --admin-private-key 0xK` is forces resync via the admin key — key operation.
 
+Replayed 21 Dec 2026 on the isolated soak node (never on a live chain). Needs:
+
+- the node's `BRIDGE_ADMIN_ADDRESSES` to name the admin address (a throwaway
+  key is enough on an isolated chain) — otherwise the request is refused
+  `no bridge_admin_addresses configured on this node`;
+- `BLOCKCHAIN_RPC_API_KEY` set on the node — otherwise HTTP 503 `Escrow RPC is
+  not configured for authentication`;
+- a **non-loopback** peer URL: a `127.0.0.1` peer is refused (400 `Peer URL
+  resolves to a forbidden address`, SSRF guard), so bind the peer's RPC to its
+  LAN address.
+
+Expected: `success True`, `synced_blocks` and `target_height` equal to the
+peer's block count.
+
 ### Step 15: Set the sync source
 
 `aitbc network set-sync-source --url http://hub.example:8202` is rewrites the node's sync-source env and restarts — env/service control.
+
+Replayed 21 Dec 2026 against the soak env file only:
+
+```bash
+aitbc network set-sync-source --url http://<peer>:8202 --env-file /root/mvpoa-soak.env --no-restart
+```
+
+Always pass `--env-file` and `--no-restart` on a sandbox. Without them the
+command edits the host's node env and restarts its systemd units. Expected: the
+JSON lists the four updated keys (`DEFAULT_PEER_RPC_URL`,
+`HUB_BLOCKCHAIN_RPC_URL`, `BLOCKCHAIN_RPC_URL`, `HUB_DISCOVERY_URL`) and
+`"restart": false`. The restart path is not covered by this replay.
 
 ---
 
