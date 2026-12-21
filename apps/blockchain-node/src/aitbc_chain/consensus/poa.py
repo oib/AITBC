@@ -926,11 +926,8 @@ class _PoaBaseMixin:
                 return False
             head, next_height, parent_hash, interval_seconds = resolved
             retry_cand = self._peek_same_hash_retry(next_height, parent_hash)
-            timestamp = retry_cand[2] if retry_cand is not None else datetime.now(UTC)
-            if session is not None:
-                # Journal every mutation this proposal makes so a later fork
-                # resolution can undo it — the same journal the import path keeps.
-                BlockDeltaJournal.attach(session, chain, next_height)
+            timestamp = self._proposal_timestamp(retry_cand)
+            self._attach_block_delta_journal(session, chain, next_height)
             # v0.7.6: Determine the intended proposer before draining the
             # mempool or touching account state. This prevents a node from
             # consuming transactions, creating Transaction records, or
@@ -1089,8 +1086,8 @@ class _PoaBaseMixin:
                 self._attach_unlock_justification(next_height, metadata_dict)
                 block.block_metadata = json.dumps(metadata_dict)
 
-                already_sealed = verdict == "sealed" or (
-                    self._commit_and_record_block(session, block, proposer, interval_seconds, timestamp) is False
+                already_sealed = self._commit_block_unless_import_sealed(
+                    session, block, proposer, interval_seconds, timestamp, verdict
                 )
                 _t5 = time.time()
                 self._propose_phase = "broadcast"
@@ -1123,8 +1120,102 @@ class _PoaBaseMixin:
                 ledger.release_hashes((tx.tx_hash for tx in pending_txs), "sealed")
                 self._evict_mempool_txs(mempool, [tx for tx, _ in rejected_txs])
                 return result
+            except BaseException:
+                # #4985: drain deletes mempool rows at selection time, so an
+                # exception escaping this block (observed live: sqlite
+                # "database is locked" at block commit, after 3/3 attestations)
+                # skips every verdict-path requeue and the txs vanish silently.
+                self._recover_drained_txs_after_exception(
+                    mempool, session, pending_txs, rejected_txs, mempool_hashes, next_height, timestamp
+                )
+                raise
             finally:
                 ledger.release_leftovers("cancelled")
+
+    @staticmethod
+    def _proposal_timestamp(retry_cand: tuple | None) -> datetime:
+        """Pin the same-hash retry's timestamp; fresh wall clock otherwise."""
+        return retry_cand[2] if retry_cand is not None else datetime.now(UTC)
+
+    @staticmethod
+    def _attach_block_delta_journal(session: Session | None, chain_id: str, next_height: int) -> None:
+        """Journal every mutation this proposal makes so a later fork
+        resolution can undo it — the same journal the import path keeps."""
+        if session is not None:
+            BlockDeltaJournal.attach(session, chain_id, next_height)
+
+    def _commit_block_unless_import_sealed(
+        self,
+        session: Session,
+        block: Block,
+        proposer: str,
+        interval_seconds: float,
+        timestamp: datetime,
+        verdict: str,
+    ) -> bool:
+        """True when the block is already durable — the gates verdict ``sealed``
+        (import path won the race, #2166) or the commit path reports the import
+        already recorded this exact block."""
+        return verdict == "sealed" or (
+            self._commit_and_record_block(session, block, proposer, interval_seconds, timestamp) is False
+        )
+
+    def _recover_drained_txs_after_exception(
+        self,
+        mempool: Any,
+        session: Session | None,
+        pending_txs: list[Any],
+        rejected_txs: list[tuple[Any, str]],
+        mempool_hashes: set[str],
+        next_height: int,
+        timestamp: datetime,
+    ) -> None:
+        """Best-effort accounting for drained txs when a proposal raises (#4985).
+
+        Runs inside the ``except BaseException`` boundary of ``_propose_block``:
+        persists decided rejections standalone, then returns the unsealed
+        remainder to the pool. Every step is internally guarded — this must
+        never divert or mask the propagating exception. Reservation release
+        stays with the caller's ``finally`` (``release_leftovers``).
+        """
+        self._persist_rejections_after_abort(session, rejected_txs, next_height, timestamp)
+        try:
+            _requeue_unsealed_txs(
+                mempool,
+                self._config.chain_id,
+                pending_txs,
+                rejected_txs,
+                mempool_hashes,
+                self._logger,
+                when="proposal exception",
+            )
+        except Exception as exc:  # noqa: BLE001
+            self._logger.warning("[PROPOSE] exception-path requeue failed: %s", exc)
+
+    def _persist_rejections_after_abort(
+        self,
+        session: Session | None,
+        rejected_txs: list[tuple[Any, str]],
+        next_height: int,
+        timestamp: datetime,
+    ) -> None:
+        """Persist apply-rejected txs standalone after an abort (#4984/#4985).
+
+        The ``commit=False`` rows written pre-gates join the block transaction
+        and roll back with it; every non-sealing exit must re-persist with
+        ``commit=True`` or the rejection leaves only a metric increment and a
+        mempool eviction as its trace. ``session.rollback()`` runs first:
+        with ``proposer_release_write_lock_during_gates`` off the session
+        still carries the applied state, and a bare commit would persist an
+        unsealed state transition. Never raises — failures are logged.
+        """
+        if session is None or not rejected_txs:
+            return
+        try:
+            session.rollback()  # ratchet: unawaited-async — sqlmodel Session.rollback is sync
+            self._persist_rejected_txs(session, rejected_txs, next_height, timestamp, commit=True)
+        except Exception as exc:  # noqa: BLE001
+            self._logger.warning("[PROPOSE] rejected-tx persist after abort failed: %s", exc)
 
     def _reservation_owner_for(self, proposer: str) -> str:
         """Reservation owner id when the P2 flag is armed, else "" (drain path)."""
