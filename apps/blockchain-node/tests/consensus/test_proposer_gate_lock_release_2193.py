@@ -19,12 +19,13 @@ from types import SimpleNamespace
 import pytest
 from aitbc_chain.config import settings
 from aitbc_chain.consensus.poa import PoAProposer
+import aitbc_chain.consensus.poa_proposal_gates as proposal_gates
 from aitbc_chain.metadata import chain_metadata
 from aitbc_chain.metrics import metrics_registry
-from aitbc_chain.models import Block
+from aitbc_chain.models import Block, Transaction
 from sqlalchemy import event
 from sqlalchemy.pool import NullPool
-from sqlmodel import create_engine
+from sqlmodel import create_engine, select
 
 CHAIN = "bc-2"
 NOW = datetime(2026, 11, 18, 12, 0, 0, tzinfo=UTC)
@@ -101,7 +102,7 @@ class _Calls:
         self.processed = list(processed)
         self.rejected = list(rejected)
 
-        def _process(session, pending, account_map, existing_map, height, ts, rejected_out=None):
+        def _process(session, pending, account_map, existing_map, height, ts, rejected_out=None, _plan=None):
             self.events.append("process")
             self.args.append((list(pending), dict(account_map), dict(existing_map), height, ts))
             if rejected_out is not None:
@@ -140,14 +141,14 @@ def test_flag_defaults_off():
 
 def test_plan_is_none_when_flag_off(proposer, monkeypatch):
     monkeypatch.setattr(settings, "proposer_release_write_lock_during_gates", False)
-    assert proposer._gate_release_plan([_tx("t1")], {}, {}) is None
+    assert proposer._gate_release_plan([_tx("t1")], {}, {}, []) is None
 
 
 def test_plan_snapshots_the_maps_the_apply_path_mutates(proposer, monkeypatch):
     """The apply path writes existing_tx_map/account_map; the re-apply must see the pre-apply copy."""
     monkeypatch.setattr(settings, "proposer_release_write_lock_during_gates", True)
     existing, accounts = {"t0": 5}, {"a": object()}
-    plan = proposer._gate_release_plan([_tx("t1")], accounts, existing)
+    plan = proposer._gate_release_plan([_tx("t1")], accounts, existing, [])
     existing["t1"] = 2  # what _seq_apply_and_record does
     accounts["b"] = object()
     assert plan.existing_tx_map == {"t0": 5}
@@ -157,7 +158,7 @@ def test_plan_snapshots_the_maps_the_apply_path_mutates(proposer, monkeypatch):
 def test_begin_frees_the_write_lock_for_a_second_writer(proposer, session, db_path, monkeypatch):
     """Regression for #2190/#2193: a flushed proposal holds the WAL write lock until begin()."""
     monkeypatch.setattr(settings, "proposer_release_write_lock_during_gates", True)
-    plan = proposer._gate_release_plan([], {}, {})
+    plan = proposer._gate_release_plan([], {}, {}, [])
     session.add(_blk(2, "0xhash", "0xparent"))
     session.flush()  # write lock now held by the proposal session
 
@@ -193,7 +194,7 @@ def test_finish_without_a_plan_is_ok_and_touches_nothing(proposer, session, monk
 
 def test_finish_reapplies_and_accepts_an_identical_hash(proposer, session, monkeypatch):
     monkeypatch.setattr(settings, "proposer_release_write_lock_during_gates", True)
-    plan = proposer._gate_release_plan([_tx("t1")], {"a": 1}, {"t0": 5})
+    plan = proposer._gate_release_plan([_tx("t1")], {"a": 1}, {"t0": 5}, [])
     calls = _Calls(proposer, monkeypatch)
     assert _finish(proposer, session, plan) == "ok"
     assert calls.events == ["process", "persist_rejected:False:0", "assemble"]
@@ -208,7 +209,7 @@ def test_finish_resets_the_replay_cache_before_reapplying(proposer, session, mon
     from aitbc_chain.consensus import poa as _poa
 
     monkeypatch.setattr(settings, "proposer_release_write_lock_during_gates", True)
-    plan = proposer._gate_release_plan([_tx("t1")], {}, {})
+    plan = proposer._gate_release_plan([_tx("t1")], {}, {}, [])
     st = _poa.get_state_transition()
     st._processed_tx_hashes.add("t1")
     calls = _Calls(proposer, monkeypatch)
@@ -227,7 +228,7 @@ def test_finish_resets_the_replay_cache_before_reapplying(proposer, session, mon
 
 def test_finish_aborts_on_hash_mismatch_and_never_commits_a_different_block(proposer, session, monkeypatch):
     monkeypatch.setattr(settings, "proposer_release_write_lock_during_gates", True)
-    plan = proposer._gate_release_plan([_tx("t1")], {}, {})
+    plan = proposer._gate_release_plan([_tx("t1")], {}, {}, [])
     _Calls(proposer, monkeypatch, hash2="0xDIFFERENT")
     assert _finish(proposer, session, plan) == "abort"
     assert metrics_registry._counters["proposer_gate_reapply_mismatch_total"] == 1
@@ -235,7 +236,7 @@ def test_finish_aborts_on_hash_mismatch_and_never_commits_a_different_block(prop
 
 def test_finish_aborts_when_the_processed_set_differs(proposer, session, monkeypatch):
     monkeypatch.setattr(settings, "proposer_release_write_lock_during_gates", True)
-    plan = proposer._gate_release_plan([_tx("t1"), _tx("t2")], {}, {})
+    plan = proposer._gate_release_plan([_tx("t1"), _tx("t2")], {}, {}, [])
     _Calls(proposer, monkeypatch, processed=("t2",))  # same hash by construction, different txs
     assert _finish(proposer, session, plan) == "abort"
     assert metrics_registry._counters["proposer_gate_reapply_mismatch_total"] == 1
@@ -243,14 +244,22 @@ def test_finish_aborts_when_the_processed_set_differs(proposer, session, monkeyp
 
 def test_finish_aborts_when_the_rejected_set_differs(proposer, session, monkeypatch):
     monkeypatch.setattr(settings, "proposer_release_write_lock_during_gates", True)
-    plan = proposer._gate_release_plan([_tx("t1")], {}, {})
+    plan = proposer._gate_release_plan([_tx("t1")], {}, {}, [])
     _Calls(proposer, monkeypatch, rejected=("tx9",))
     assert _finish(proposer, session, plan, rejected_txs=[]) == "abort"
 
 
+def test_finish_aborts_when_only_a_rejection_reason_differs(proposer, session, monkeypatch):
+    monkeypatch.setattr(settings, "proposer_release_write_lock_during_gates", True)
+    plan = proposer._gate_release_plan([_tx("t1")], {}, {}, [])
+    _Calls(proposer, monkeypatch, rejected=("tx9",))
+    assert _finish(proposer, session, plan, rejected_txs=[(_tx("tx9"), "different reason")]) == "abort"
+    assert metrics_registry._counters["proposer_gate_reapply_mismatch_total"] == 1
+
+
 def test_finish_aborts_when_the_reapply_itself_fails(proposer, session, monkeypatch):
     monkeypatch.setattr(settings, "proposer_release_write_lock_during_gates", True)
-    plan = proposer._gate_release_plan([_tx("t1")], {}, {})
+    plan = proposer._gate_release_plan([_tx("t1")], {}, {}, [])
     _Calls(proposer, monkeypatch, ok=False)
     assert _finish(proposer, session, plan) == "abort"
     assert metrics_registry._counters["proposer_gate_reapply_mismatch_total"] == 1
@@ -259,7 +268,7 @@ def test_finish_aborts_when_the_reapply_itself_fails(proposer, session, monkeypa
 def test_finish_aborts_when_the_head_moved_to_a_rival(proposer, session, monkeypatch):
     """The import path sealed a *different* block at our height while we waited — never commit on top of it."""
     monkeypatch.setattr(settings, "proposer_release_write_lock_during_gates", True)
-    plan = proposer._gate_release_plan([_tx("t1")], {}, {})
+    plan = proposer._gate_release_plan([_tx("t1")], {}, {}, [])
     session.add(_blk(2, "0xrival", "0xparent"))
     session.commit()
     calls = _Calls(proposer, monkeypatch)
@@ -270,7 +279,7 @@ def test_finish_aborts_when_the_head_moved_to_a_rival(proposer, session, monkeyp
 
 def test_finish_aborts_when_the_parent_changed(proposer, session, monkeypatch):
     monkeypatch.setattr(settings, "proposer_release_write_lock_during_gates", True)
-    plan = proposer._gate_release_plan([_tx("t1")], {}, {})
+    plan = proposer._gate_release_plan([_tx("t1")], {}, {}, [])
     calls = _Calls(proposer, monkeypatch)
     assert _finish(proposer, session, plan, parent_hash="0xnot-the-head") == "abort"
     assert calls.events == []
@@ -279,7 +288,7 @@ def test_finish_aborts_when_the_parent_changed(proposer, session, monkeypatch):
 def test_finish_reports_sealed_when_the_import_path_already_sealed_our_block(proposer, session, monkeypatch):
     """The PBFT cert fixes the hash, so a peer's copy can be imported while we wait — benign (#2166 shape)."""
     monkeypatch.setattr(settings, "proposer_release_write_lock_during_gates", True)
-    plan = proposer._gate_release_plan([_tx("t1")], {}, {})
+    plan = proposer._gate_release_plan([_tx("t1")], {}, {}, [])
     session.add(_blk(2, "0xhash", "0xparent"))
     session.commit()
     calls = _Calls(proposer, monkeypatch)
@@ -391,7 +400,7 @@ def real_proposer():
     return p
 
 
-def _first_apply(real_proposer, session, txs):
+def _first_apply(real_proposer, session, txs, *, stale_txs=()):
     """Exactly what _propose_block does up to signing; returns (plan, block, processed, rejected)."""
     from aitbc_chain.consensus import poa as _poa
 
@@ -400,9 +409,9 @@ def _first_apply(real_proposer, session, txs):
     session.commit()
     acc = session.get(Account, (CHAIN, ADDR_S))
     accounts, existing = {ADDR_S: acc}, {}
-    plan = real_proposer._gate_release_plan(txs, accounts, existing)
-    rejected: list[tuple[Any, str]] = []
-    processed, _c, ok = real_proposer._process_proposal_txs(session, txs, accounts, existing, 2, NOW, rejected)
+    rejected: list[tuple[Any, str]] = [(tx, "nonce_below_confirmed") for tx in stale_txs]
+    plan = real_proposer._gate_release_plan(txs, accounts, existing, rejected)
+    processed, _c, ok = real_proposer._process_proposal_txs(session, txs, accounts, existing, 2, NOW, rejected, plan)
     assert ok and processed
     real_proposer._persist_rejected_txs(session, rejected, 2, NOW, commit=False)
     block, block_hash = real_proposer._assemble_proposal_block(session, 2, "0xparent", NOW, processed, "0xprop")
@@ -454,5 +463,51 @@ def test_real_apply_aborts_when_state_changed_under_the_released_lock(real_propo
     assert verdict == "abort"
     assert metrics_registry._counters["proposer_gate_reapply_mismatch_total"] == 1
     # the aborted attempt left nothing behind in the session's transaction
-    session.rollback()
     assert session.get(Account, (CHAIN, ADDR_S)).balance == 10**9 + 7
+
+
+def test_real_apply_preserves_precollected_rejections(real_proposer, session, monkeypatch):
+    monkeypatch.setattr(settings, "proposer_release_write_lock_during_gates", True)
+    stale = _signed(4, 100, "stale")
+    pending = [_signed(5, 100, "valid"), _signed(6, 10**12, "too-rich")]
+    plan, _block, block_hash, processed, rejected = _first_apply(real_proposer, session, pending, stale_txs=[stale])
+    assert [tx.tx_hash for tx, _ in rejected] == [stale.tx_hash, pending[1].tx_hash]
+    real_proposer._gate_release_begin(session, plan)
+    assert _finish(real_proposer, session, plan, block_hash=block_hash, processed_txs=processed, rejected_txs=rejected) == "ok"
+    session.flush()  # what the production commit would do; autoflush is off in parity sessions
+    row = session.exec(select(Transaction).where(Transaction.tx_hash == stale.tx_hash)).one()
+    assert row.status == "rejected" and "nonce_below_confirmed" in row.tx_metadata
+
+
+@pytest.mark.parametrize(("first_seen", "expired"), [(90.0, True), (91.0, False)])
+def test_real_apply_reuses_nonce_gap_decision(real_proposer, session, monkeypatch, pin_heights_above, first_seen, expired):
+    monkeypatch.setattr(settings, "proposer_release_write_lock_during_gates", True)
+    pin_heights_above(34)
+    monkeypatch.setattr(settings, "state_transition_v7_height", 1)
+    monkeypatch.setattr(settings, "state_transition_v34_height", 1)
+    monkeypatch.setattr(settings, "mempool_nonce_gap_deferral_ttl_seconds", 10.0)
+    clock = SimpleNamespace(value=100.0)
+    monkeypatch.setattr(proposal_gates, "time", SimpleNamespace(time=lambda: clock.value))
+    ahead = _signed(7, 100, "ahead")
+    live = real_proposer._nonce_gap_deferral_tracker()
+    live[ahead.tx_hash] = first_seen
+    plan, _block, block_hash, processed, rejected = _first_apply(real_proposer, session, [_signed(5, 100, "valid"), ahead])
+    if expired:
+        assert len(rejected) == 1 and rejected[0][0] is ahead
+        assert rejected[0][1].startswith("nonce_gap_unfilled:")
+        assert live == {}
+    else:
+        assert rejected == []
+        assert live == {ahead.tx_hash: first_seen}
+    expected_counts = (int(not expired), int(expired))
+    clock.value += 2.0
+    live["unrelated"] = clock.value  # live proposer state is not the replay's workspace
+    live_after_first = dict(live)
+    real_proposer._gate_release_begin(session, plan)
+    assert _finish(real_proposer, session, plan, block_hash=block_hash, processed_txs=processed, rejected_txs=rejected) == "ok"
+    assert real_proposer._nonce_gap_deferral_tracker() is live
+    assert live == live_after_first
+    assert (
+        metrics_registry._counters.get("mempool_nonce_deferral_total", 0),
+        metrics_registry._counters.get("mempool_nonce_gap_unfilled_total", 0),
+    ) == expected_counts

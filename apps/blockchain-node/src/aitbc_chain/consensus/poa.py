@@ -985,9 +985,9 @@ class _PoaBaseMixin:
                     return False
                 timestamp, proposer, round_number = resolved_tx
                 # #2193 F2: pre-apply copies for the post-gates re-apply (None = flag off).
-                release_plan = self._gate_release_plan(pending_txs, account_map, existing_tx_map)
+                release_plan = self._gate_release_plan(pending_txs, account_map, existing_tx_map, rejected_txs)
                 processed_txs, changed_addresses, ok = self._process_proposal_txs(
-                    session, pending_txs, account_map, existing_tx_map, next_height, timestamp, rejected_txs
+                    session, pending_txs, account_map, existing_tx_map, next_height, timestamp, rejected_txs, release_plan
                 )
                 self._logger.debug("[PROPOSE:%s] phase=collect_txs done %.3fs", chain, time.time() - _t2)
                 if not ok:

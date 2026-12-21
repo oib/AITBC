@@ -18,6 +18,7 @@ from .poa import (
     _rejection_metadata,
 )
 
+from .poa_gate_release import GateReleasePlan, _NonceGapReplay
 from ..base_models import _to_ait_address
 from ..config import settings
 from ..cross_chain import bridge_lock_guard
@@ -63,6 +64,7 @@ def _drop_deferrable_nonce_rejections(
     deferrals: dict[str, float] | None = None,
     ttl_seconds: float = 0.0,
     now: float | None = None,
+    record_metrics: bool = True,
 ) -> None:
     """Pull nonce-ahead refusals out of ``rejected`` in place (#4810).
 
@@ -92,10 +94,8 @@ def _drop_deferrable_nonce_rejections(
     reason prefixed ``nonce_gap_unfilled:`` so the terminal truth reaches
     followers through the ``rejected_txs`` block metadata. ``deferrals=None``
     or ``ttl_seconds <= 0`` keeps the pre-rung unbounded behaviour. The
-    clock is proposer-local wall time — never committed — so the post-gates
-    re-apply (seconds later) reaches the identical decision; a TTL boundary
-    crossed mid-round can only fail the byte-identical check and abort the
-    round, never fork.
+    clock is proposer-local wall time. Post-gates replay uses the first pass's
+    tracker snapshot and clock and does not record a second metric event.
     """
     if not rejected:
         return
@@ -109,11 +109,13 @@ def _drop_deferrable_nonce_rejections(
             if bounded and deferrals is not None and isinstance(tx_hash, str) and tx_hash:
                 first = deferrals.setdefault(tx_hash, now)
                 if now - first >= ttl_seconds:
-                    metrics_registry.increment("mempool_nonce_gap_unfilled_total")
+                    if record_metrics:
+                        metrics_registry.increment("mempool_nonce_gap_unfilled_total")
                     deferrals.pop(tx_hash, None)
                     kept.append((tx, f"nonce_gap_unfilled: {reason}"))
                     continue
-            metrics_registry.increment("mempool_nonce_deferral_total")
+            if record_metrics:
+                metrics_registry.increment("mempool_nonce_deferral_total")
             continue
         kept.append((tx, reason))
     if bounded and deferrals is not None:
@@ -922,6 +924,7 @@ class _ProposalGatesMixin(_PoaBaseMixin):
         next_height: int,
         timestamp: datetime,
         rejected: list[tuple[Any, str]] | None = None,
+        release_plan: GateReleasePlan | None = None,
     ) -> tuple[list[Any], set[str], bool]:
         """Apply the drained transactions, then reclassify nonce-ahead refusals.
 
@@ -935,13 +938,35 @@ class _ProposalGatesMixin(_PoaBaseMixin):
         result = self._process_proposal_txs_apply(
             session, pending_txs, account_map, existing_tx_map, next_height, timestamp, rejected
         )
-        _drop_deferrable_nonce_rejections(
-            rejected,
-            deferrals=self._nonce_gap_deferral_tracker() if self._nonce_gap_bound_armed(next_height) else None,
-            ttl_seconds=float(getattr(settings, "mempool_nonce_gap_deferral_ttl_seconds", 0.0) or 0.0),
-            now=time.time(),
-        )
+        self._filter_proposal_nonce_gaps(rejected, next_height, release_plan)
         return result
+
+    def _filter_proposal_nonce_gaps(
+        self,
+        rejected: list[tuple[Any, str]] | None,
+        next_height: int,
+        release_plan: GateReleasePlan | None,
+    ) -> None:
+        snapshot = release_plan.nonce_gap if release_plan is not None else None
+        if snapshot is not None:
+            _drop_deferrable_nonce_rejections(
+                rejected,
+                deferrals=None if snapshot.deferrals is None else dict(snapshot.deferrals),
+                ttl_seconds=snapshot.ttl_seconds,
+                now=snapshot.now,
+                record_metrics=False,
+            )
+            return
+
+        deferrals = self._nonce_gap_deferral_tracker() if self._nonce_gap_bound_armed(next_height) else None
+        ttl_seconds = float(getattr(settings, "mempool_nonce_gap_deferral_ttl_seconds", 0.0) or 0.0)
+        now = time.time()
+        if release_plan is not None:
+            # Snapshot before filtering mutates the live tracker, not before transaction apply.
+            release_plan.nonce_gap = _NonceGapReplay(
+                None if deferrals is None or ttl_seconds <= 0 else dict(deferrals), ttl_seconds, now
+            )
+        _drop_deferrable_nonce_rejections(rejected, deferrals=deferrals, ttl_seconds=ttl_seconds, now=now)
 
     def _process_proposal_txs_apply(
         self,

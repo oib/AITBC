@@ -35,28 +35,42 @@ VERDICT_SEALED = "sealed"
 VERDICT_ABORT = "abort"
 
 
+@dataclass(frozen=True)
+class _NonceGapReplay:
+    deferrals: dict[str, float] | None
+    ttl_seconds: float
+    now: float
+
+
 @dataclass
 class GateReleasePlan:
     """Pre-apply copies of everything the apply path mutates.
 
     ``existing_tx_map`` and ``account_map`` are written by the apply loop (it marks
     applied txs as present and registers created accounts); a re-apply on the mutated
-    maps would skip every tx as already sealed.
+    maps would skip every tx as already sealed. The nonce-gap inputs are captured
+    immediately before the first filter pass.
     """
 
     pending_txs: list[Any]
     account_map: dict[str, Any]
     existing_tx_map: dict[str, int]
+    rejected_seed: tuple[tuple[Any, str], ...]
+    nonce_gap: _NonceGapReplay | None = None
 
 
 class _GateReleaseMixin(_PoaBaseMixin):
     def _gate_release_plan(
-        self, pending_txs: list[Any], account_map: dict[str, Any], existing_tx_map: dict[str, int]
+        self,
+        pending_txs: list[Any],
+        account_map: dict[str, Any],
+        existing_tx_map: dict[str, int],
+        rejected_seed: list[tuple[Any, str]],
     ) -> GateReleasePlan | None:
         """Snapshot the apply inputs, or None when the flag is off (the default)."""
         if not settings.proposer_release_write_lock_during_gates:
             return None
-        return GateReleasePlan(list(pending_txs), dict(account_map), dict(existing_tx_map))
+        return GateReleasePlan(list(pending_txs), dict(account_map), dict(existing_tx_map), tuple(rejected_seed))
 
     async def _run_gates_released(
         self,
@@ -169,7 +183,7 @@ class _GateReleaseMixin(_PoaBaseMixin):
         _poa.get_state_transition().reset_processed_cache()
         # The rollback marked the first journal incomplete — the commit needs a fresh capture.
         BlockDeltaJournal.attach(session, self._config.chain_id, next_height)
-        rejected: list[tuple[Any, str]] = []
+        rejected = list(plan.rejected_seed)
         processed, _changed, ok = self._process_proposal_txs(
             session,
             list(plan.pending_txs),
@@ -178,6 +192,7 @@ class _GateReleaseMixin(_PoaBaseMixin):
             next_height,
             timestamp,
             rejected,
+            plan,
         )
         if not ok:
             self._logger.warning("[PROPOSE] re-apply after the gates wait failed; aborting the round")
@@ -185,7 +200,7 @@ class _GateReleaseMixin(_PoaBaseMixin):
         self._persist_rejected_txs(session, rejected, next_height, timestamp, commit=False)
         _block, new_hash = self._assemble_proposal_block(session, next_height, parent_hash, timestamp, processed, proposer)
         same_txs = [t.tx_hash for t in processed] == [t.tx_hash for t in processed_txs]
-        same_rejects = [t.tx_hash for t, _ in rejected] == [t.tx_hash for t, _ in rejected_txs]
+        same_rejects = [(t.tx_hash, reason) for t, reason in rejected] == [(t.tx_hash, reason) for t, reason in rejected_txs]
         if new_hash != block_hash or not same_txs or not same_rejects:
             self._logger.error(
                 "[PROPOSE] re-apply after the gates wait is not byte-identical (hash %s vs voted %s, txs_equal=%s, rejects_equal=%s); aborting the round",
