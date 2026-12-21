@@ -227,10 +227,23 @@ def _touched_addresses(tx_data: dict[str, Any], sender_addr: str, recipient_addr
 
 
 def _account_snapshot(session: Session, chain_id: str, addresses: set[str]) -> dict[str, Any]:
+    """Post-tx account view read through ``read_current_account`` — the same
+    authoritative in-transaction source ``compute_state_root_full`` uses.
+
+    ``session.get`` returns weakly-referenced identity-map objects: apply's
+    raw ``UPDATE account`` writes bypass the ORM, so a mapped object can hold
+    pre-apply attributes — and whether it survives until this read is
+    GC-timing-dependent (#4979: the first replay in a process reported the
+    stale view, later replays reported committed state). Reading the row
+    directly makes the recorded view deterministic and equal to committed
+    state under every gate profile.
+    """
+    from aitbc_chain.state.authoritative_reads import read_current_account
+
     snap: dict[str, Any] = {}
     for addr in sorted(addresses):
-        acct = session.get(Account, (chain_id, addr))
-        snap[addr] = {"balance": acct.balance, "nonce": acct.nonce} if acct else "absent"
+        balance, nonce, exists = read_current_account(session, chain_id, addr)
+        snap[addr] = {"balance": balance, "nonce": nonce} if exists else "absent"
     return snap
 
 
