@@ -31,6 +31,7 @@ from coordinator_api.contexts.governance.services.grant_payout import (
     GrantPayoutService,
 )
 from coordinator_api.main import app
+from coordinator_api.storage import get_session
 
 BASE = "/v1/grants"
 WALLET = "0x" + "ab" * 20
@@ -660,3 +661,55 @@ async def test_reconcile_sealed_full_page_without_cursor_is_unknown(
     )
     assert (state, tx_hash) == ("unknown", None)
     assert len(calls) == 1  # stopped at the uncursorable full page
+
+
+@pytest.mark.unit
+def test_disburse_response_reports_post_disburse_state(payout_client, db_engine) -> None:
+    """#4990 — S67 live signature: the disburse response reported the
+    pre-disburse grant (approved / disbursed_amount=0) while the chain had
+    already completed the payout.
+
+    Prod sessions run ``expire_on_commit=False`` (``storage/db.py``); the
+    suite's ``db_session`` expires on commit, which masked the stale
+    identity-map read — ``complete_milestone_disburse``'s Core CAS UPDATEs
+    (``synchronize_session=False``) never touch the session, so the final
+    ``session.get()`` returned the object loaded during the claim. This
+    pin drives the route with prod session semantics so the stale read
+    actually reproduces without the fix.
+    """
+    client, session = payout_client
+    grant, milestone = _seed(session)
+    # Last-milestone shape: the disburse drains approved_amount, so the CAS
+    # flips status APPROVED -> COMPLETED — both stale fields at once.
+    grant.approved_amount = milestone.amount
+    session.add(grant)
+    session.commit()
+
+    prod_session = Session(db_engine, expire_on_commit=False)
+
+    def _prod_session():
+        yield prod_session
+
+    app.dependency_overrides[get_session] = _prod_session
+    _override_payout(_FakePayout())
+    try:
+        resp = client.post(
+            f"{BASE}/{grant.id}/disburse",
+            json={"milestone_id": milestone.id},
+            headers=_admin(),
+        )
+    finally:
+        app.dependency_overrides.pop(get_session, None)
+        prod_session.close()
+
+    assert resp.status_code == 200, resp.text
+    body = resp.json()
+    assert Decimal(body["disbursed_amount"]) == milestone.amount
+    assert body["status"] == GrantStatus.COMPLETED.value
+
+    with Session(db_engine) as verify:
+        fresh = verify.get(GrantProposal, grant.id)
+        assert fresh is not None
+        assert fresh.status == GrantStatus.COMPLETED
+        assert fresh.disbursed_amount == milestone.amount
+        assert fresh.payout_reserved_amount == Decimal("0")

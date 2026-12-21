@@ -529,6 +529,12 @@ class GrantService:
         grant = self.session.get(GrantProposal, grant_id)
         if grant is None:
             raise ValueError("Grant not found")
+        # #4990: the CAS UPDATEs above ran with synchronize_session=False and
+        # the request session has expire_on_commit=False, so session.get()
+        # returns the identity-map object loaded before the disburse —
+        # reporting pre-disburse status/disbursed_amount (observed live on
+        # S67: response said approved/0 while the chain had completed/0.5).
+        self.session.refresh(grant)
         return grant
 
     def record_milestone_payout_pending(self, milestone_id: str, *, tx_hash: str, payout: dict) -> None:
