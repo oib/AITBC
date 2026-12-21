@@ -353,11 +353,14 @@ def _resolve_next_nonce(rpc_url: str, sender_address: str, chain_id: str, nonce_
     The offset applies only when the probe itself failed and nothing better
     is known.
     """
-    from ..utils.nonce import pending_nonce_floor
+    from ..utils.nonce import pending_nonce_floor, warn_nonce_queue
 
     sealed = _resolve_nonce(rpc_url, sender_address)
     client = AITBCHTTPClient(base_url=rpc_url, timeout=5)
-    floor = pending_nonce_floor(client, sender_address, sealed, chain_id)
+    # warn_queued stays off inside the floor probe: this batch's own earlier
+    # entries are legitimate queue-ahead — the #4967 warning fires only when
+    # pending slots outnumber them, i.e. pre-existing (possibly dead) entries.
+    floor = pending_nonce_floor(client, sender_address, sealed, chain_id, warn_queued=False)
     if floor is None:
         warning(
             f"Pending-nonce probe failed for {sender_address}; falling back to "
@@ -366,6 +369,8 @@ def _resolve_next_nonce(rpc_url: str, sender_address: str, chain_id: str, nonce_
             "later send stalls."
         )
         return sealed + nonce_offset
+    if floor - sealed > nonce_offset:
+        warn_nonce_queue(sender_address, sealed, floor)
     return floor
 
 

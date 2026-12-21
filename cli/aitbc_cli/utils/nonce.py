@@ -36,6 +36,26 @@ def _valid_nonce_view_entry(tx: Any) -> bool:
     return isinstance(sender, str) and bool(sender.strip()) and type(nonce) is int and nonce >= 0
 
 
+def warn_nonce_queue(sender_address: str, sealed_nonce: int, nonce: int) -> None:
+    """Warn that the next send queues behind pending nonce slots (#4967 arm D).
+
+    Client-only visibility: an apply-rejected entry ahead of the chosen
+    nonce stalls the whole run silently — every follower defers, the mempool
+    TTL never fires, and the send reports success while nothing seals. The
+    honest signal available before signing is the queue depth itself.
+    """
+    from .output import warning
+
+    warning(
+        f"{sender_address}: next nonce {nonce} — {nonce - sealed_nonce} earlier "
+        f"nonce slot(s) still pending (sealed nonce {sealed_nonce}). This "
+        "transaction queues behind them and cannot seal until they do; a dead "
+        "or apply-rejected entry ahead stalls the run silently (#4967). If a "
+        "send stalls, check `aitbc transactions pending` — a fresh "
+        "transaction at the dead nonce slot refills the gap."
+    )
+
+
 def _nonce_mempool_entries(data: Any, require_nonce_view: bool) -> Any:
     """Validate the mempool answer's nonce-view markers and return entries.
 
@@ -73,6 +93,7 @@ def pending_nonce_floor(
     *,
     require_nonce_view: bool = False,
     mempool_path: str = "/rpc/mempool",
+    warn_queued: bool = True,
 ) -> int | None:
     """Lowest signable nonce: the first nonce at or above ``sealed_nonce``
     that no pending mempool transaction occupies.
@@ -99,6 +120,10 @@ def pending_nonce_floor(
     ``/rpc/mempool`` for the bare service origin every other caller uses,
     ``/mempool`` for clients whose base already ends in ``/rpc`` (#4907).
 
+    ``warn_queued`` emits the #4967 arm-D queue-depth warning when the
+    floor lands above ``sealed_nonce``; batch-aware callers that account
+    for their own earlier entries pass ``False`` and warn selectively.
+
     Returns None when the mempool probe itself failed (non-200, unreachable,
     malformed answer) — distinct from a successful probe that found nothing
     pending, which returns ``sealed_nonce`` (#2479). Callers that add a
@@ -124,6 +149,8 @@ def pending_nonce_floor(
         nonce = sealed_nonce
         while nonce in occupied:
             nonce += 1
+        if warn_queued and nonce > sealed_nonce:
+            warn_nonce_queue(sender_address, sealed_nonce, nonce)
         return nonce
     except _MEMPOOL_PROBE_ERRORS as exc:
         if require_nonce_view:
