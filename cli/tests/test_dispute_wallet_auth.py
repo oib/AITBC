@@ -246,7 +246,18 @@ class TestUnauthorizedHint:
         assert result.exit_code != 0
         assert "signature" in result.output.lower()
 
-    def test_403_shows_signing_hint(self, runner, recording_client, wallet_dir, monkeypatch):
+    def test_403_invalid_signature_shows_signing_hint(self, runner, recording_client, wallet_dir, monkeypatch):
+        def detail_error(status_code: int, detail: str) -> NetworkError:
+            response = requests.models.Response()
+            response.status_code = status_code
+            response.url = "http://node.test/rpc/disputes/vote"
+            response._content = json.dumps({"detail": detail}).encode()
+            response.headers["Content-Type"] = "application/json"
+            http_error = requests.HTTPError(f"{status_code} Client Error", response=response)
+            err = NetworkError(f"POST request failed: {http_error}")
+            err.__cause__ = http_error
+            return err
+
         class C:
             def __init__(self, base_url, timeout=10, **kwargs):
                 self.base_url = base_url
@@ -255,7 +266,7 @@ class TestUnauthorizedHint:
                 return {"chain_id": "test-chain"}
 
             def post(self, path, json=None, **kwargs):
-                raise _network_error(403)
+                raise detail_error(403, "Invalid wallet signature")
 
         monkeypatch.setattr(dispute_mod, "AITBCHTTPClient", C)
         result = _invoke_write(
@@ -264,11 +275,10 @@ class TestUnauthorizedHint:
         )
         assert result.exit_code != 0
         assert "signature" in result.output.lower()
+        assert "Authentication failed" in result.output
 
     def test_403_names_signer_node_and_server_detail(self, runner, wallet_dir, monkeypatch):
-        """#3937: a cross-host quorum 403 must say who signed, where, and what
-        the node answered — the bare #3052 hint alone could not distinguish
-        'wrong host holds the key' from 'not an authorized arbitrator'."""
+        """#3937 / #4980: signature-gate 403 names signer+node; business 403 relays detail."""
 
         def detail_error(status_code: int, detail: str) -> NetworkError:
             response = requests.models.Response()
@@ -289,7 +299,7 @@ class TestUnauthorizedHint:
                 return {"chain_id": "test-chain"}
 
             def post(self, path, json=None, **kwargs):
-                raise detail_error(403, "Not an authorized arbitrator")
+                raise detail_error(403, "Invalid wallet signature")
 
         monkeypatch.setattr(dispute_mod, "AITBCHTTPClient", C)
         result = _invoke_write(
@@ -311,8 +321,9 @@ class TestUnauthorizedHint:
         assert result.exit_code != 0
         assert ADDRESS in result.output
         assert "http://votes.example:8202" in result.output
-        assert "Not an authorized arbitrator" in result.output
+        assert "Invalid wallet signature" in result.output
         assert "--wallet" in result.output
+        assert "Authentication failed" in result.output
 
     def test_500_keeps_plain_rpc_error(self, runner, recording_client, wallet_dir, monkeypatch):
         class C:

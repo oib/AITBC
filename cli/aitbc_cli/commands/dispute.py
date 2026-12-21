@@ -253,6 +253,9 @@ def _signed_dispute_body(
     return address, {**payload, "signature": signature, **proof}
 
 
+_DISPUTE_SIGNATURE_FORBIDDEN_DETAIL = "Invalid wallet signature"
+
+
 def _chain_error(
     ctx,
     e: NetworkError,
@@ -260,17 +263,17 @@ def _chain_error(
     signer: str | None = None,
     node_url: str | None = None,
 ) -> None:
-    """Abort on a chain-RPC failure, with the signing hint on 401/403.
+    """Abort on a chain-RPC failure, with the signing hint on auth failures.
 
-    Names the signer address, the effective node URL and the server's own
-    ``detail`` — a cross-host quorum vote that 403s is usually the wrong
-    host holding the key or a non-arbitrator wallet, and the bare hint
-    alone does not say which (#3937). The node's ``detail`` body is also
-    appended on the generic branch so non-auth 4xx/5xx rejections stay
-    diagnosable.
+    401 and a 403 whose body is exactly ``Invalid wallet signature`` mean the
+    wallet proof failed — name the signer, node URL and keystore hint (#3052,
+    #3937). Other 403 responses carry definite business refusals (e.g. filer not
+    a participant); relay the server ``detail`` alone so a valid signature is
+    not blamed on the wrong wallet (#4980). Remaining statuses use the generic
+    Blockchain RPC error branch with the node's detail when present.
     """
     detail = http_error_detail(e)
-    if is_unauthorized(e) or _is_forbidden(e):
+    if is_unauthorized(e) or _is_dispute_signature_forbidden(e, detail):
         context = ""
         if signer:
             context += f" (signed as {signer})"
@@ -286,6 +289,8 @@ def _chain_error(
             "docs/scenarios/55_dispute_lifecycle.md.",
             from_exception=e,
         )
+    if _is_forbidden(e) and detail:
+        abort(ctx, detail, from_exception=e)
     node_said = f" Node said: {detail}" if detail else ""
     abort(ctx, f"Blockchain RPC error: {e}{node_said}", from_exception=e)
 
@@ -294,6 +299,11 @@ def _is_forbidden(network_error: NetworkError) -> bool:
     """True when the RPC error's underlying response was a 403."""
     response = getattr(network_error.__cause__, "response", None)
     return getattr(response, "status_code", None) == 403
+
+
+def _is_dispute_signature_forbidden(network_error: NetworkError, detail: str | None) -> bool:
+    """True when a 403 means the signed proof failed, not a business-rule refusal."""
+    return _is_forbidden(network_error) and detail == _DISPUTE_SIGNATURE_FORBIDDEN_DETAIL
 
 
 NODE_URL_OPTION = click.option("--node-url", "node_url", default=None, help="Blockchain node RPC URL")
