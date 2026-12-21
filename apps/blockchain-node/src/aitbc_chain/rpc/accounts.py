@@ -149,6 +149,10 @@ def get_balance_breakdown(request: Request, address: str, chain_id: str | None =
         if not tracker:
             raise HTTPException(status_code=503, detail="Balance tracker not initialized")
         chain_id = get_chain_id(chain_id)
+        try:
+            canonical_address(address, strict=True)
+        except ValueError:
+            raise HTTPException(status_code=400, detail="Invalid account address") from None
         address = address.lower().strip()
         breakdown = tracker.get_balance_breakdown(address, chain_id)
         return breakdown
@@ -176,6 +180,10 @@ def reconcile_balance(request: Request, address: str, chain_id: str | None = Non
         if not tracker:
             raise HTTPException(status_code=503, detail="Balance tracker not initialized")
         chain_id = get_chain_id(chain_id)
+        try:
+            canonical_address(address, strict=True)
+        except ValueError:
+            raise HTTPException(status_code=400, detail="Invalid account address") from None
         address = address.lower().strip()
         result = tracker.reconcile_balance(address, chain_id)
         return result

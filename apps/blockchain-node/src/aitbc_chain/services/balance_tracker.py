@@ -94,12 +94,16 @@ class BalanceTracker:
             account = session.get(Account, (chain_id, address))
             available = account.balance if account else 0
             statement = select(sql_func.sum(Stake.amount)).where(
-                Stake.chain_id == chain_id, Stake.address == address, Stake.status == "active"
+                Stake.chain_id == chain_id,
+                # Verbatim column, so match every spelling of the account (V23-65).
+                sql_func.lower(Stake.address).in_(address_spellings(address)),
+                Stake.status == "active",
             )
             staked = session.exec(statement).one() or 0
             statement = select(sql_func.sum(CrossChainTransfer.amount)).where(
                 CrossChainTransfer.source_chain == chain_id,
-                CrossChainTransfer.sender == address,
+                # Verbatim column — stored spellings vary; match case-insensitively.
+                sql_func.lower(CrossChainTransfer.sender).in_(address_spellings(address)),
                 CrossChainTransfer.status == "pending",
             )
             bridge_locked = session.exec(statement).one() or 0
@@ -137,7 +141,10 @@ class BalanceTracker:
             )
             total_sent = session.exec(sent_stmt).one() or 0
             staked_stmt = select(sql_func.sum(Stake.amount)).where(
-                Stake.chain_id == chain_id, Stake.address == address, Stake.status == "active"
+                Stake.chain_id == chain_id,
+                # Verbatim column, so match every spelling of the account (V23-65).
+                sql_func.lower(Stake.address).in_(address_spellings(address)),
+                Stake.status == "active",
             )
             total_staked = session.exec(staked_stmt).one() or 0
             expected_balance = initial + total_received - total_sent - total_staked
