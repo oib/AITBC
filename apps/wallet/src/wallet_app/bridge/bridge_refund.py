@@ -121,6 +121,24 @@ async def _submit_bridge_refund(
     if not wdm.GENESIS_WALLET_ADDRESS or not wdm.GENESIS_WALLET_PRIVATE_KEY:
         raise RuntimeError("GENESIS_WALLET_ADDRESS/PRIVATE_KEY not configured")
 
+    # #5030: the refund lane signs TRANSFERs from GENESIS_WALLET_ADDRESS —
+    # the same nonce-space collision the auto-mint refuses when the bridge
+    # monitor's payout account is the same key (#2831). The mint side has
+    # the guard; the refund side did not, so both services could sign the
+    # same nonce and burn each other's envelopes. Fail closed the same
+    # way: the refund retries on the monitor's own passes, and the fix is
+    # splitting the accounts — never signing blind. An unreadable state
+    # table (None) cannot prove the accounts differ, so it refuses too.
+    from .bridge_monitor import _shared_payout_account
+
+    shared = _shared_payout_account(wdm.GENESIS_WALLET_ADDRESS)
+    if shared is not False:
+        raise RuntimeError(
+            "refund refused: GENESIS_WALLET_ADDRESS is the bridge-monitor payout account "
+            "(or the monitor state is unreadable) — shared nonce space with no cross-service "
+            "serialization; split the accounts or run one watcher"
+        )
+
     from eth_keys import keys as eth_keys
     from eth_utils import keccak
 

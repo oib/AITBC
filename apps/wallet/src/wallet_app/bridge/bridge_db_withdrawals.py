@@ -422,6 +422,10 @@ _WITHDRAWAL_STATUSES = frozenset(
         "refunded",
         "failed",
         "orphaned",
+        # #5030: 'rejected' is written by the withdraw monitor on a chain
+        # refusal but was missing here — the rows an operator must find for
+        # the #5012 rejection path could not be listed (422 on the filter).
+        "rejected",
     }
 )
 

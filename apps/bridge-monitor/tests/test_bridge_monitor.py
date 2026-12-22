@@ -1659,15 +1659,42 @@ class TestCommittedVocabulary2829:
 
 
 class TestPayoutAccountPublish2831:
-    """#2831: init publishes the payout account into the shared
-    bridge_monitor_state so the wallet-side auto-mint can detect a shared
-    nonce space and refuse to race this service's envelopes."""
+    """#2831: the running service publishes the payout account into the
+    shared bridge_monitor_state so the wallet-side auto-mint can detect a
+    shared nonce space and refuse to race this service's envelopes.
 
-    def test_init_publishes_payout_account(self, monitor):
+    #5030 item 4: the publish moved OUT of the constructor into run() —
+    admin commands build a BridgeMonitor from the shell's environment, and
+    a shell env differing from the service's overwrote what the service
+    published, re-enabling the nonce-space sharing the wallet refuses."""
+
+    @staticmethod
+    def _run_one_tick(monitor):
+        """Start run() in a daemon thread long enough for the publish."""
+        import asyncio
+        import threading
+        import time
+
+        monitor.poll_ethereum = lambda: None
+        monitor.poll_blockchain = lambda: None
+        monitor._kick_mtime = lambda: None
+        t = threading.Thread(target=lambda: asyncio.run(monitor.run()), daemon=True)
+        t.start()
+        time.sleep(1.0)
+
+    def test_init_does_not_publish_payout_account(self, monitor):
+        """Constructor silence is the item-4 contract: an admin shell must
+        not overwrite what the running service published."""
+        from bridge_monitor.storage import get_monitor_state
+
+        assert get_monitor_state("payout_account") is None
+
+    def test_run_publishes_payout_account(self, monitor):
         from bridge_monitor.storage import get_monitor_state
 
         # Fixture: BRIDGE_PAYOUT_ADDRESS unset → payout falls back to
         # GENESIS_WALLET_ADDRESS = 0x + "b"*40.
+        self._run_one_tick(monitor)
         assert get_monitor_state("payout_account") == "0x" + "b" * 40
 
     def test_distinct_payout_address_published(self, tmp_path, monkeypatch):
@@ -1681,8 +1708,12 @@ class TestPayoutAccountPublish2831:
         monkeypatch.setenv("GENESIS_WALLET_PRIVATE_KEY", "0x" + "c" * 64)
         monkeypatch.setenv("BRIDGE_PAYOUT_ADDRESS", "0x" + "D" * 40)
         with patch("bridge_monitor.main.EthereumRPCClient"), patch("bridge_monitor.main.get_price_oracle"):
-            BridgeMonitor()
+            m = BridgeMonitor()
 
+        # Construction alone must not publish…
+        assert get_monitor_state("payout_account") is None
+        # …the running service does, lowercased, from its own env.
+        self._run_one_tick(m)
         assert get_monitor_state("payout_account") == "0x" + "d" * 40
 
 

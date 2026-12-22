@@ -33,6 +33,7 @@ from .storage import (
     record_outbound,
     release_sources,
     set_cursor,
+    set_monitor_state,
     sum_committed_ait,
     update_deposit,
 )
@@ -758,6 +759,20 @@ class BridgeMonitorRuntime:
         mtime starts a burst (polls every burst_interval for burst_window);
         between bursts the loop keeps the slow poll_interval as safety net.
         """
+        # Publish the payout account in the shared ledger state so the
+        # wallet-side auto-mint can detect a shared nonce space and refuse
+        # to race this service's envelopes (#2831). The publish lives in
+        # the running service, NOT the constructor (#5030): admin commands
+        # build a BridgeMonitor from the shell's environment, and a shell
+        # env that differs from the service's would overwrite what the
+        # service published — re-enabling the very nonce-space sharing the
+        # wallet side refuses. Refreshed every service start — a payout-
+        # account rotation propagates without a wallet restart.
+        try:
+            set_monitor_state("payout_account", self.genesis_wallet_address.lower())
+        # state publish is advisory; never block the loop
+        except Exception as e:  # noqa: BLE001
+            logger.warning("payout_account state publish failed: %s", e)
         logger.info("Starting bridge monitor polling loop")
         next_poll = 0.0
         while True:

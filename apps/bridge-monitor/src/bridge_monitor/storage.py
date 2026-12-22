@@ -812,9 +812,12 @@ def sum_committed_ait(
     ]
     if shared_mint_account:
         # Wallet-side mint rows pay from the same account: 'pending' awaits
-        # its mint, 'verified' has the TRANSFER in flight.
-        pipeline += [BridgeDepositStatus.PENDING.value, "verified"]
-        sql = "SELECT amount_ait, status, created_at, tx_hash FROM eth_deposits WHERE status IN (?, ?, ?, ?, ?)"
+        # its mint, 'verified' has the TRANSFER in flight. 'minting' is the
+        # in-between state #4407 added wallet-side — the mint is being
+        # signed right now; missing it here un-counts a payout-account
+        # debit in progress exactly while it is most exposed (#5030).
+        pipeline += [BridgeDepositStatus.PENDING.value, "verified", "minting"]
+        sql = "SELECT amount_ait, status, created_at, tx_hash FROM eth_deposits WHERE status IN (?, ?, ?, ?, ?, ?)"
     else:
         sql = "SELECT amount_ait, status, created_at, tx_hash FROM eth_deposits WHERE status IN (?, ?, ?)"
     params: list[object] = pipeline

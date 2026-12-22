@@ -31,7 +31,6 @@ from .storage import (
     get_deposits_for_retry,
     get_submitted_deposits,
     init_db,
-    set_monitor_state,
     sum_committed_ait,
     try_admin_lock,
     update_deposit,
@@ -157,6 +156,15 @@ def _price_result_age(result) -> float:
         return max(0.0, float(result.age_seconds()))
     except (AttributeError, TypeError, ValueError):
         return 0.0
+
+
+# Chain transaction statuses that PROVE no value moved (#5030). The chain's
+# sealed failure spelling is "rejected" (dead-letter with rejection metadata);
+# "failed" is retained defensively for older deployments. Anything else —
+# including spellings a future chain version may add — must NOT read as a
+# failure: an unrecognized status means the payout may still be live, and
+# abandoning it re-pays the deposit (the "sealed"-status double-pay trap).
+_SEALED_FAILURE_STATUSES = frozenset({"failed", "rejected"})
 
 
 class BridgeMonitor(BridgeMonitorRuntime):
@@ -299,15 +307,6 @@ class BridgeMonitor(BridgeMonitorRuntime):
         self._last_post_rejection = None
         self._rpc_http_client: httpx.Client | None = None
         init_db()
-        # Publish the payout account in the shared ledger state so the
-        # wallet-side auto-mint can detect a shared nonce space and refuse
-        # to race this service's envelopes (#2831). Refreshed every start —
-        # a payout-account rotation propagates without a wallet restart.
-        try:
-            set_monitor_state("payout_account", self.genesis_wallet_address.lower())
-        # state publish is advisory; never block startup
-        except Exception as e:  # noqa: BLE001
-            logger.warning("payout_account state publish failed: %s", e)
         logger.info("BridgeMonitor initialized - watching %s", self.bridge_eth_address)
 
     def _kick_mtime(self) -> float | None:
@@ -1477,7 +1476,7 @@ class BridgeMonitor(BridgeMonitorRuntime):
                 body = resp.json()
                 sealed_height = body.get("block_height")
                 st = (body.get("status") or "").lower()
-                failed = bool(st and st not in ("pending", "confirmed", "success", ""))
+                failed = st in _SEALED_FAILURE_STATUSES
                 return sealed_height, failed
         # status probe — a fetch failure leaves the payout SUBMITTED
         except Exception as e:  # noqa: BLE001
@@ -1848,7 +1847,7 @@ class BridgeMonitor(BridgeMonitorRuntime):
         verdict, slot_tx = self._nonce_slot_verdict(envelope)
         if verdict == "ours":
             slot_status = str((slot_tx or {}).get("status") or "").lower()
-            if slot_status not in ("", "pending", "confirmed", "success"):
+            if slot_status in _SEALED_FAILURE_STATUSES:
                 # Our envelope sealed-FAILED at its nonce slot: the apply
                 # verdict rejected it, no value moved, the nonce is spent
                 # — dead by revert and safe to re-sign (#2830). Confirmed,
