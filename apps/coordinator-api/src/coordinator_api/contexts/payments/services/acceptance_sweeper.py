@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import asyncio
 import os
+from datetime import UTC, datetime
 from typing import Any
 from collections.abc import Callable
 from decimal import InvalidOperation
@@ -33,7 +34,15 @@ from aitbc_shared import JobPayment
 
 from ....storage.db import get_engine
 from ...infrastructure.domain.job import Job
-from ..acceptance import DISPUTED, PENDING_ACCEPTANCE, deadline_passed, default_window_seconds
+from ..acceptance import (
+    DISPUTED,
+    PENDING_ACCEPTANCE,
+    deadline_from,
+    deadline_passed,
+    default_window_seconds,
+    opened_window,
+    window_seconds_for,
+)
 
 logger = get_logger(__name__)
 
@@ -120,7 +129,7 @@ class AcceptanceSweeper:
         """One sweep. Returns counts for logging and tests."""
         from .payments import PaymentService
 
-        counts = {"held": 0, "expired": 0, "released": 0, "failed": 0}
+        counts = {"held": 0, "expired": 0, "released": 0, "failed": 0, "opened": 0}
         with self._session_factory() as session:
             for job in self._find_held(session):
                 counts["held"] += 1
@@ -130,6 +139,25 @@ class AcceptanceSweeper:
                 if payment is None or payment.status == DISPUTED:
                     continue
                 if not deadline_passed(payment.meta_data):
+                    continue
+                if deadline_from(payment.meta_data) is None:
+                    # #5082: no deadline means the window never opened — upgraded
+                    # legacy rows, lost metadata. Treating that as expired released
+                    # the escrow on the very next sweep and the customer got no
+                    # acceptance window at all: exactly the review pause the whole
+                    # mechanism exists for, silently skipped. Open the window now
+                    # instead — the customer gets the same pause every other
+                    # customer gets and the provider is paid one window later.
+                    payment.meta_data = opened_window(payment.meta_data, window_seconds_for(job.constraints))
+                    payment.updated_at = datetime.now(UTC)
+                    session.add(payment)
+                    session.commit()  # ratchet: unawaited-async
+                    counts["opened"] += 1
+                    logger.info(
+                        "Acceptance window never opened for job %s; opened it now instead of releasing payment %s",
+                        job.id,
+                        job.payment_id,
+                    )
                     continue
                 counts["expired"] += 1
                 try:
