@@ -518,6 +518,10 @@ def stake(
         "action": "stake",
         "nonce": nonce,
         "timestamp": timestamp,
+        # #5031: lock_days joins the signed message so a captured auth cannot
+        # be re-enveloped with a griefing lock window — the node binds the
+        # payload's lock_days to the signed one.
+        "lock_days": duration,
     }
 
     try:

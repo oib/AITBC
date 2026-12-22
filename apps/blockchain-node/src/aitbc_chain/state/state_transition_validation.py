@@ -595,6 +595,31 @@ class _ValidationMixin(_ValidationGpuMixin):
             return (False, f"Invalid payload auth signature for transaction {ctx.tx_hash}")
         return None
 
+    def _vt_protocol_auth_fee_zero(self, ctx: _TxValidationCtx) -> tuple[bool, str] | None:
+        """v36 (#5031): unsigned protocol transfers must carry ``fee == 0``.
+
+        The envelope fee is outside the signed ``payload.auth`` while apply
+        debits ``value + fee`` from the payer — one crafted release could
+        burn the whole shared escrow, and the same shape drains the bounty
+        escrow. The protocol's own queueing path always uses fee 0, so no
+        legitimate envelope carries one. Gated on the unsigned-auth shape
+        rather than the bare type: a signed same-type envelope authorizes
+        its own fee. Below the rung the rule is absent — replay identical.
+        """
+        if ctx.block_version < 36:
+            return None
+        if ctx.tx_type not in _GOSSIP_ADMISSIBLE_PROTOCOL_TX_TYPES:
+            return None
+        if ctx.tx_data.get("signature") or ctx.tx_data.get("sig"):
+            return None
+        payload = ctx.tx_data.get("payload")
+        auth = payload.get("auth") if isinstance(payload, dict) else None
+        if not isinstance(auth, dict):
+            return None  # pre-auth legacy shape — absent-auth rules unchanged
+        if ctx.fee != 0:
+            return (False, f"{ctx.tx_type} unsigned protocol transfer must carry fee 0, got {ctx.fee}")
+        return None
+
     def _vt_sender_account(self, ctx: _TxValidationCtx) -> tuple[bool, str] | None:
         sender_account = ctx.session.get(Account, (ctx.chain_id, ctx.sender_addr))
         if ctx.block_version >= 24:
@@ -721,7 +746,7 @@ class _ValidationMixin(_ValidationGpuMixin):
         if ctx.tx_type != "STAKE_RELEASE" or ctx.block_version < 4:
             return None
         ok, why = _validate_stake_release_locks(
-            ctx.session, ctx.chain_id, ctx.tx_data, ctx.tx_hash, ctx.value, ctx.recipient_addr
+            ctx.session, ctx.chain_id, ctx.tx_data, ctx.tx_hash, ctx.value, ctx.recipient_addr, block_version=ctx.block_version
         )
         if not ok:
             return (False, why)

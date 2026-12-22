@@ -209,6 +209,15 @@ def unsigned_protocol_transfer_admissible(tx_data: dict[str, Any]) -> bool:
     """
     if not is_unsigned_protocol_transfer(tx_data):
         return False
+    # #5031 (AUDIT-BN-PROTOCOL-AUTH-FEE-UNBOUND-1): the envelope fee is outside
+    # the signed auth while apply debits ``value + fee`` from the payer — a
+    # crafted release can burn the shared escrow. The protocol's own queueing
+    # path always uses fee 0, so a nonzero fee is never legitimate here.
+    # Node-local policy: active immediately on deploy; the consensus backstop
+    # rides the v36 rung in validation.
+    fee = tx_data.get("fee") or 0
+    if isinstance(fee, bool) or not isinstance(fee, (int, float)) or fee != 0:
+        return False
     tx_type = _resolved_tx_type(tx_data)
     payload = tx_data.get("payload")
     auth = payload.get("auth") if isinstance(payload, dict) else None

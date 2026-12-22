@@ -75,6 +75,8 @@ def _payload_auth_binds_transfer(tx_type: str, message: dict[str, Any], tx_data:
         return False
     if not _payload_auth_amount_binds(tx_type, message, tx_data):
         return False
+    if not _payload_auth_lock_days_binds(tx_type, message, tx_data.get("payload") or {}):
+        return False
     return _payload_auth_ids_binds(tx_type, message, tx_data.get("payload") or {})
 
 
@@ -162,6 +164,33 @@ def _payload_auth_amount_binds(tx_type: str, message: dict[str, Any], tx_data: d
         return False
 
 
+def _payload_auth_lock_days_binds(tx_type: str, message: dict[str, Any], payload: dict[str, Any]) -> bool:
+    """STAKE_LOCK lock_days binding (#5031).
+
+    A signed message carrying ``lock_days`` must match the envelope payload's
+    — otherwise a captured stake auth can be re-enveloped with a griefing
+    lock window (the audit reproduced 1 -> 3650 days). Binds only when the
+    message carries the field: clients predating the binding sign without it,
+    and no sealed history can contain a lock_days-bearing auth, so the check
+    is a no-op on every replay — tightening it needs no rung, exactly like the
+    present-auth rules above. Legacy-shaped auths stay re-envelop-able until
+    they expire inside the freshness window; that pre-rung residue is the
+    documented cost of not breaking in-flight clients at deploy time.
+    """
+    if tx_type != "STAKE_LOCK":
+        return True
+    msg_days = message.get("lock_days")
+    if msg_days is None:
+        return True
+    tx_days = payload.get("lock_days")
+    if tx_days is None:
+        return False
+    try:
+        return int(str(msg_days)) == int(str(tx_days))
+    except (TypeError, ValueError):
+        return False
+
+
 def _payload_auth_ids_binds(tx_type: str, message: dict[str, Any], payload: dict[str, Any]) -> bool:
     """stake_id / bounty_id / submission_id / lock_tx_hashes cross-checks."""
     msg_stake = message.get("stake_id")
@@ -210,6 +239,8 @@ def _validate_stake_release_locks(
     tx_hash: str,
     value: int,
     recipient_addr: str,
+    *,
+    block_version: int | None = None,
 ) -> tuple[bool, str]:
     """v4 consensus check: a STAKE_RELEASE must fully reference matured locks.
 
@@ -225,7 +256,7 @@ def _validate_stake_release_locks(
     if isinstance(claimed, str):
         return (False, claimed)
 
-    locks = _load_claimed_locks(session, chain_id, claimed, recipient_addr, tx_hash, value)
+    locks = _load_claimed_locks(session, chain_id, claimed, recipient_addr, tx_hash, value, block_version=block_version)
     if isinstance(locks, str):
         return (False, locks)
 
@@ -255,8 +286,16 @@ def _load_claimed_locks(
     recipient_addr: str,
     tx_hash: str,
     value: int,
+    *,
+    block_version: int | None = None,
 ) -> list[Transaction] | str:
-    """Fetch each claimed lock; verify existence, payee, and principal coverage."""
+    """Fetch each claimed lock; verify existence, payee, and principal coverage.
+
+    v36 (#5031): the release value must equal the exact sum of the named
+    locks — under the legacy cover-check a dust release sealed first, burned
+    the whole lock set as spent, and stranded the remaining principal
+    forever. Below the rung (and for ``None`` non-consensus callers) the
+    cover-check replays unchanged."""
     locks: list[Transaction] = []
     for h in claimed:
         lock = session.exec(
@@ -276,6 +315,8 @@ def _load_claimed_locks(
     locked_total = sum(int(lock.value or 0) for lock in locks)
     if locked_total < value:
         return f"STAKE_RELEASE {tx_hash} value {value} exceeds locked principal {locked_total}"
+    if block_version is not None and block_version >= 36 and locked_total != value:
+        return f"STAKE_RELEASE {tx_hash} value {value} must equal the exact sum of its named locks {locked_total}"
     return locks
 
 

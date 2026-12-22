@@ -383,6 +383,19 @@ class ChainSettings(ConsensusConfig, InfraConfig, BridgeConfig, SyncConfig, Node
     # keeps every deferral unbounded: byte-identical to pre-rung behaviour.
     # Pin fleet-wide only after every validator runs the code.
     state_transition_v34_height: int | None = None
+    # v36 (#5031, AUDIT-BN-PROTOCOL-AUTH-FEE-UNBOUND-1): at or above this height
+    # unsigned protocol transfers (STAKE_LOCK/STAKE_RELEASE/STAKE_UNBOND/
+    # BOUNTY_LOCK/BOUNTY_PAYOUT/BOUNTY_REFUND authorised by ``payload.auth``)
+    # must carry ``fee == 0`` — the envelope fee is outside the signed auth
+    # while apply debits ``value + fee``, so a crafted release could burn the
+    # shared escrow — and a STAKE_RELEASE value must equal the exact sum of
+    # its named locks, so a dust release can no longer burn a large lock as
+    # spent and strand the remaining principal. Below the height both legacy
+    # rules replay byte-identically (no sealed row on the live chain violates
+    # either). ``None`` (the default) keeps the rung dormant: pin fleet-wide
+    # only after every validator runs the code, since a mixed set would fork.
+    # (v35 is #5032's liquidity rung, landing in the same batch.)
+    state_transition_v36_height: int | None = None
     # #2257: node-local reconciler for stale ``pending`` bridge transfer rows.
     # Bookkeeping only (no tx, no consensus effect). Off by default; with
     # ``dry_run`` on (default) it only logs what it would change.

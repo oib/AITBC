@@ -99,7 +99,7 @@ _STAKE_ACTION_WORDS = {"stake": ("staking", "staker"), "unstake": ("unstaking", 
 
 
 def _verified_staking_request(
-    data: dict[str, Any], *, action: str, extra_sign_fields: dict[str, Any]
+    data: dict[str, Any], *, action: str, extra_sign_fields: dict[str, Any], optional_sign_fields: tuple[str, ...] = ()
 ) -> tuple[str, str, dict[str, Any], str]:
     """Resolve the chain, canonicalize the staker and verify the signature.
 
@@ -137,9 +137,19 @@ def _verified_staking_request(
         "timestamp": timestamp,
         **extra_sign_fields,
     }
-    if not verify_request_signature(address, signature, sign_data):
-        raise HTTPException(status_code=403, detail=f"Invalid {signer_noun} signature")
-    return chain_id, address, sign_data, signature
+    if verify_request_signature(address, signature, sign_data):
+        return chain_id, address, sign_data, signature
+    if optional_sign_fields:
+        # #5031 rollout compat: clients predating the lock_days binding sign
+        # without it. Retry the reconstruction minus the optional fields —
+        # whichever shape actually verifies is the one that rides into
+        # ``payload.auth``, so the binding downstream sees exactly what was
+        # signed. Legacy-shaped auths stay unbound on the optional fields
+        # (accepted pre-rung residue); new-style auths are fully bound.
+        legacy_sign_data = {k: v for k, v in sign_data.items() if k not in optional_sign_fields}
+        if verify_request_signature(address, signature, legacy_sign_data):
+            return chain_id, address, legacy_sign_data, signature
+    raise HTTPException(status_code=403, detail=f"Invalid {signer_noun} signature")
 
 
 def _verified_governance_actor(
@@ -323,7 +333,12 @@ def stake_tokens(request: Request, stake_data: dict[str, Any]) -> dict[str, Any]
     if not isinstance(lock_days, int) or isinstance(lock_days, bool) or not 1 <= lock_days <= MAX_LOCK_DAYS:
         raise HTTPException(status_code=400, detail=f"lock_days must be an integer between 1 and {MAX_LOCK_DAYS}")
     chain_id, address, sign_data, signature = _verified_staking_request(
-        stake_data, action="stake", extra_sign_fields={"amount": amount}
+        stake_data,
+        action="stake",
+        extra_sign_fields={"amount": amount, "lock_days": lock_days},
+        # Clients predating #5031 sign without lock_days; accept the legacy
+        # shape during the rollout — new-style signatures bind it fully.
+        optional_sign_fields=("lock_days",),
     )
     nonce = sign_data["nonce"]
     with session_scope() as session:
