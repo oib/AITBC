@@ -1941,7 +1941,10 @@ class TestOutboundLedger:
         assert record_outbound("0xp1", "0xd1", value, 1, "refund", gas_wei=7)
         with sqlite3.connect(storage.DB_PATH) as con:
             row = con.execute("SELECT value_eth, value_wei FROM bridge_outbound WHERE tx_hash='0xp1'").fetchone()
-        assert row[1] == value
+        # #5023: the exact leg is stored as decimal TEXT — an INTEGER column
+        # caps at ~9.223 ETH in wei — so the raw read is the exact string.
+        assert row[1] == str(value)
+        assert int(row[1]) == value
         terms = outbound_totals_wei()
         assert terms["refund"] == value
         assert terms["gas_wei"] == 7

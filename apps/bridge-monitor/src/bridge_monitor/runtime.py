@@ -318,7 +318,29 @@ class BridgeMonitorRuntime:
         A receipt failure records the row ungassed rather than losing the
         leg; ``record_outbound`` dedupes on tx_hash so re-scans are safe.
         """
-        tx_hash = canon_tx_hash(tx.hash.hex())
+        tx_hash = ""
+        try:
+            tx_hash = canon_tx_hash(tx.hash.hex())
+            self._record_outbound_leg(w3, tx, tx_hash, block_num)
+        # Containment boundary (#5023): a failure ledgering one outbound leg
+        # (overflow, locked db, malformed receipt) must never escape into
+        # the scan loop — an unhandled raise here used to abort
+        # poll_ethereum before the cursor moved, so every later poll re-hit
+        # the same block and the deposit scan stopped for good. The leg is
+        # evidence, not deposit-critical: contain, alert, and mark the
+        # reconcile pass uncertain — it cannot account a leg it never saw.
+        except Exception as e:  # noqa: BLE001
+            self._recon_uncertain = True
+            key = tx_hash or f"block{block_num}"
+            self._float_alert(
+                f"outbound_record:{key}",
+                f"ALERT: outbound ledgering failed for {tx_hash or 'a send'} in block {block_num}: {e} — "
+                "the leg is missing from bridge_outbound; reconcile passes are uncertain until it is recorded",
+            )
+
+    def _record_outbound_leg(self, w3, tx, tx_hash: str, block_num: int) -> None:
+        """The leg-ledgering body of ``_record_outbound``, run inside its
+        containment boundary."""
         to_address = (tx.get("to") or "").lower()
         value_wei = int(tx.get("value", 0) or 0)
         gas_wei: int | None = None

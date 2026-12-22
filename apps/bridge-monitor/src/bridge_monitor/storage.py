@@ -255,6 +255,56 @@ _DEPOSIT_SELECT = """
 """
 
 
+def _migrate_outbound_wei_to_text(conn: sqlite3.Connection) -> None:
+    """Rebuild bridge_outbound when value_wei carries INTEGER affinity (#5023).
+
+    SQLite type affinity is fixed at table creation: a column declared
+    INTEGER stays INTEGER no matter what later DDL says, and an exact wei
+    value above 2**63-1 (~9.2 ETH) overflows the Python binding on insert —
+    the overflow escaped the scan loop and stalled the deposit scan for
+    good. The only way forward is a table rebuild: rename the legacy table,
+    recreate with value_wei TEXT, copy verbatim (integers land as their
+    decimal text, NULLs stay NULL), drop the original. tx_hash is the
+    declared PRIMARY KEY, so the new table carries its own autoindex.
+
+    The whole rebuild runs inside ONE explicit transaction — legacy sqlite3
+    autocommits DDL (#3322), so a crash between the RENAME and the CREATE
+    would otherwise orphan the data under ``_old_bridge_outbound``.
+    """
+    decl = {row[1]: (row[2] or "").upper() for row in conn.execute("PRAGMA table_info(bridge_outbound)")}
+    if "value_wei" not in decl or decl["value_wei"] == "TEXT":
+        return
+    columns = [row[1] for row in conn.execute("PRAGMA table_info(bridge_outbound)")]
+    col_list = ", ".join(columns)
+    conn.execute("BEGIN IMMEDIATE")
+    try:
+        conn.execute("ALTER TABLE bridge_outbound RENAME TO _old_bridge_outbound")
+        conn.execute("""
+            CREATE TABLE bridge_outbound (
+                tx_hash       TEXT PRIMARY KEY,
+                to_address    TEXT NOT NULL,
+                value_eth     NUMERIC NOT NULL,
+                value_wei     TEXT,
+                gas_wei       INTEGER,
+                block_height  INTEGER NOT NULL,
+                kind          TEXT NOT NULL,
+                matched_deposit_tx TEXT,
+                note          TEXT,
+                created_at    TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+            )
+        """)
+        # col_list is built from PRAGMA table_info of the table being
+        # migrated — schema-internal names, never external input. The
+        # explicit target column list keeps the copy correct when a legacy
+        # table lacks trailing columns added by later versions.
+        conn.execute(f"INSERT INTO bridge_outbound ({col_list}) SELECT {col_list} FROM _old_bridge_outbound")  # nosec
+        conn.execute("DROP TABLE _old_bridge_outbound")
+        conn.commit()
+    except BaseException:
+        conn.rollback()
+        raise
+
+
 def init_db() -> None:
     """Initialize bridge deposits database."""
     canonical_dir = os.path.realpath(os.path.join(DATA_DIR, "data"))
@@ -351,7 +401,7 @@ def init_db() -> None:
                 tx_hash       TEXT PRIMARY KEY,
                 to_address    TEXT NOT NULL,
                 value_eth     NUMERIC NOT NULL,
-                value_wei     INTEGER,
+                value_wei     TEXT,
                 gas_wei       INTEGER,
                 block_height  INTEGER NOT NULL,
                 kind          TEXT NOT NULL,
@@ -361,13 +411,17 @@ def init_db() -> None:
             )
         """)
 
-        # value_wei is the exact integer leg; value_eth's NUMERIC affinity
-        # stores REAL, so sub-wei precision is already gone there (#2927).
+        # value_wei is the exact integer leg as decimal TEXT (#5023): an
+        # SQLite INTEGER binding overflows above 2**63-1 (~9.2 ETH in wei),
+        # and affinity is fixed at CREATE time — legacy INTEGER tables are
+        # rebuilt forward by _migrate_outbound_wei_to_text below. value_eth's
+        # NUMERIC affinity stores REAL, so sub-wei precision is already gone
+        # there (#2927).
         cursor.execute("PRAGMA table_info(bridge_outbound)")
         outbound_columns = {row[1] for row in cursor.fetchall()}
         if "value_wei" not in outbound_columns:
             try:
-                cursor.execute("ALTER TABLE bridge_outbound ADD COLUMN value_wei INTEGER")
+                cursor.execute("ALTER TABLE bridge_outbound ADD COLUMN value_wei TEXT")
             except sqlite3.OperationalError:
                 cursor.execute("PRAGMA table_info(bridge_outbound)")
                 if "value_wei" not in {row[1] for row in cursor.fetchall()}:
@@ -397,6 +451,11 @@ def init_db() -> None:
         """)
 
         conn.commit()
+
+        # After the CREATE/ALTER section so the table definitely exists:
+        # fresh databases are created TEXT and this no-ops; legacy INTEGER
+        # tables are rebuilt forward with rows preserved (#5023).
+        _migrate_outbound_wei_to_text(conn)
 
 
 def _apply_pragmas(conn: sqlite3.Connection) -> None:
@@ -869,7 +928,7 @@ def record_outbound(
                 tx_hash,
                 to_address,
                 str(Decimal(value_wei) / Decimal(10**18)),
-                int(value_wei),
+                str(value_wei),
                 gas_wei,
                 block_height,
                 kind,

@@ -746,6 +746,7 @@ def init_db() -> None:
             tx_hash       TEXT PRIMARY KEY,
             to_address    TEXT NOT NULL,
             value_eth     NUMERIC NOT NULL,
+            value_wei     TEXT,
             gas_wei       INTEGER,
             block_height  INTEGER NOT NULL,
             kind          TEXT NOT NULL,
