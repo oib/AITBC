@@ -97,6 +97,7 @@ if TYPE_CHECKING:
         get_awaiting_depth_withdrawals,
         get_pending_release_withdrawals,
         get_pending_withdrawals,
+        get_refund_interrupted_withdrawals,
         get_release_attempts,
         get_resumable_withdrawals,
         get_withdrawal_by_ait_tx_hash,
@@ -105,6 +106,7 @@ if TYPE_CHECKING:
         insert_withdrawal,
         record_release_attempt,
         set_withdraw_scan_cursor,
+        set_withdrawal_refund_intent,
         update_release_attempt,
         update_withdrawal_block,
         update_withdrawal_pricing,
@@ -556,6 +558,11 @@ def init_db() -> None:
     # paying and detect a reorg that moved the tx to a different block.
     _add_column_if_not_exists(conn, "eth_withdrawals", "ait_block_height", "INTEGER")
     _add_column_if_not_exists(conn, "eth_withdrawals", "ait_block_hash", "TEXT")
+    # #5011: the full signed refund envelope (JSON) beside its hash — a stop
+    # after the refund POST is finished by re-sending the identical bytes,
+    # never by signing a second envelope (same pattern as the sell lane's
+    # escrow_out_tx).
+    _add_column_if_not_exists(conn, "eth_withdrawals", "refund_envelope", "TEXT")
     cursor.execute("""
         CREATE TABLE IF NOT EXISTS eth_withdrawal_release_attempts (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -923,6 +930,8 @@ _NAME_TO_MODULE = {
     "count_withdrawals": "bridge_db_withdrawals",
     "_WITHDRAWAL_STATUSES": "bridge_db_withdrawals",
     "update_withdrawal_status": "bridge_db_withdrawals",
+    "set_withdrawal_refund_intent": "bridge_db_withdrawals",
+    "get_refund_interrupted_withdrawals": "bridge_db_withdrawals",
     "release_failure_outcome_label": "bridge_db_withdrawals",
     "_WITHDRAWAL_ETH_COMMITTED_STATUSES": "bridge_db_withdrawals",
     "get_withdrawal_eth_committed_since": "bridge_db_withdrawals",
@@ -1017,6 +1026,7 @@ __all__ = [
     "insert_withdrawal",
     "get_withdrawal_by_ait_tx_hash",
     "get_pending_withdrawals",
+    "get_refund_interrupted_withdrawals",
     "get_pending_release_withdrawals",
     "get_resumable_withdrawals",
     "get_awaiting_depth_withdrawals",
@@ -1024,6 +1034,7 @@ __all__ = [
     "update_withdrawal_pricing",
     "get_all_withdrawals",
     "update_withdrawal_status",
+    "set_withdrawal_refund_intent",
     "get_withdrawal_eth_committed_since",
     "get_withdraw_scan_cursor",
     "set_withdraw_scan_cursor",

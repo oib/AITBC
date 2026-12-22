@@ -14,7 +14,7 @@
 | `insufficient_reserve` | release attempt found the ETH float short — parked, reserve-counted | pending-release drain retries once the float recovers |
 | `releasing` | intent persisted (nonce + deterministic `eth_tx_hash`), broadcast attempted | resume pass every poll: proven `sent` → `completed`; proven `not_sent` → `failed` + AIT refund; `unknown` → stays |
 | `completed` | a status-1 receipt for the recorded hash exists at `BRIDGE_RELEASE_CONFIRMATIONS` depth | terminal |
-| `failed` | release provably never sent and refund submit failed, or refund path errored | `refund-retry` (below) or operator |
+| `failed` | release provably never sent and refund submit failed, or refund path errored | the interrupted-refund resume pass finishes any recorded refund envelope automatically (every poll, byte-identical re-send — never a second signature); rows it cannot finish are for `refund-retry` (below) or operator |
 | `refunded` | AIT refund broadcast done (`refund_tx_hash`) | terminal |
 | `needs_review` | release outcome unverifiable (RPC failures, foreign nonce consumption) | resume pass keeps re-checking; `mark-review`/`release-retry` are the operator exits |
 | `releasing_retry` | operator `release-retry` broadcast in flight | resume pass: `sent` → `completed`; `not_sent` → `needs_review_release` (parked, **never auto-refunded**) |
@@ -115,11 +115,30 @@ URL's credential path is never printed or stored (ETH-15).
 - `refund-retry <ait_tx_hash>` — **dry-run default** (#2917): re-issues
   the AIT refund for a `failed` row — the terminal state `_refund_withdrawal`
   writes when the refund submission itself failed, leaving the burn
-  unreturned with no other path revisiting it. Refuses when a
-  `refund_tx_hash` is already recorded (double-pay guard) or the status is
-  not `failed`. `--confirm --note "…"` runs the monitor's own refund lane
-  (pending-aware nonce, CAS on `failed`): `refunded` on success; a failed
+  unreturned with no other path revisiting it. Refuses unless the status
+  is `failed`. `--confirm --note "…"` runs the monitor's own refund lane
+  (pending-aware nonce, CAS on `failed`) with a chain probe under the
+  release flock (#3330/#4428): a matching refund already on chain is
+  adopted as `refunded` instead of paying twice, a recorded hash still
+  pending or unclassifiable refuses, and a proven-dead (`rejected`) or
+  proven-absent envelope is replaced with a fresh signature. A failed
   submit leaves the row `failed` for another retry.
+
+### The interrupted-refund resume pass (#5011)
+
+Every refund — automatic or operator-driven — persists the **full signed
+envelope** beside its deterministic hash on the row BEFORE the broadcast.
+A stop or timeout in the broadcast window therefore no longer loses the
+refund: the monitor's resume pass (every poll, before the release drains)
+finishes exactly that envelope — adopts it when the chain already sealed
+it, re-sends the identical bytes otherwise. It never signs a second
+envelope for a row that carries one, which is what makes a restart in
+the broadcast window safe. Rows it deliberately leaves for the operator:
+legacy hash-only intents (pre-#5011), chain-`rejected` (dead) envelopes —
+`refund-retry`'s probe-driven replacement owns those — and anything
+unclassifiable. A `pending`/`insufficient_reserve` row carrying a refund
+intent is refund-owned: the pending-release drain never re-drives its
+release.
 
 Eligibility, enforced in the same run before any send: `completed` rows
 whose recorded release proves failed, and `needs_review_release` rows.

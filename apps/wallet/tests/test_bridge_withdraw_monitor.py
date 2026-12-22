@@ -3024,7 +3024,7 @@ class TestRefundIntentPersist:
         monkeypatch.setattr(monitor_env.httpx, "AsyncClient", _factory)
 
         with pytest.raises(RuntimeError, match="intent"):
-            await monitor_env._submit_bridge_refund("0x" + "22" * 20, Decimal("1"), on_intent=lambda h: False)
+            await monitor_env._submit_bridge_refund("0x" + "22" * 20, Decimal("1"), on_intent=lambda h, env: False)
         assert posts == []
 
 

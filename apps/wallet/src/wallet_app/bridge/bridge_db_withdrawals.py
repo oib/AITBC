@@ -93,7 +93,7 @@ def get_withdrawal_by_ait_tx_hash(ait_tx_hash: str) -> dict[str, Any] | None:
                 id, ait_tx_hash, from_address, eth_address, amount_ait, fee_ait, net_ait,
                 amount_eth, status, eth_tx_hash, refund_tx_hash, error, created_at,
                 released_at, completed_at, refunded_at, release_nonce, retry_count,
-                ait_block_height, ait_block_hash
+                ait_block_height, ait_block_hash, refund_envelope
             FROM eth_withdrawals
             WHERE ait_tx_hash = ?
             """,
@@ -125,6 +125,7 @@ def get_withdrawal_by_ait_tx_hash(ait_tx_hash: str) -> dict[str, Any] | None:
         "retry_count",
         "ait_block_height",
         "ait_block_hash",
+        "refund_envelope",
     ]
     return dict(zip(keys, row, strict=False))
 
@@ -296,7 +297,7 @@ def get_pending_release_withdrawals() -> list[dict[str, Any]]:
             """
             SELECT
                 id, ait_tx_hash, from_address, eth_address, amount_ait, amount_eth,
-                status, created_at
+                status, created_at, refund_tx_hash
             FROM eth_withdrawals
             WHERE status IN ('pending', 'insufficient_reserve')
             ORDER BY created_at ASC
@@ -314,6 +315,7 @@ def get_pending_release_withdrawals() -> list[dict[str, Any]]:
         "amount_eth",
         "status",
         "created_at",
+        "refund_tx_hash",
     ]
     return [dict(zip(keys, row, strict=False)) for row in rows]
 
@@ -553,6 +555,74 @@ def update_withdrawal_status(
     finally:
         conn.close()
     return rows_affected > 0
+
+
+def set_withdrawal_refund_intent(
+    ait_tx_hash: str,
+    refund_tx_hash: str,
+    refund_envelope: str,
+    expected_statuses: Collection[str] | None = None,
+) -> bool:
+    """#5011: persist the refund intent — the deterministic envelope hash AND
+    the full signed bytes — before the broadcast they belong to.
+
+    Unlike ``update_withdrawal_status`` the pair OVERWRITES: the only writer
+    is the nonce-refusal retry inside one submission call, whose earlier
+    envelope was definitively refused at admission (never in the mempool,
+    can never seal), so replacing it cannot lose a live intent. The status
+    is untouched — the row stays in whatever lifecycle state the refund
+    lane found it, and the CAS predicate is what proves the lane still
+    owns it. rowcount 0 -> False (the row moved on; the broadcast aborts).
+    """
+    ait_tx_hash = _canon_tx_hash(ait_tx_hash)  # #3341
+    conn = _connect_db()
+    cursor = conn.cursor()
+    query = "UPDATE eth_withdrawals SET refund_tx_hash = ?, refund_envelope = ? WHERE ait_tx_hash = ?"
+    params: list = [refund_tx_hash, refund_envelope, ait_tx_hash]
+    if expected_statuses:
+        expected = tuple(expected_statuses)
+        query += f" AND status IN ({', '.join('?' for _ in expected)})"
+        params += list(expected)
+    try:
+        cursor.execute(query, params)
+        conn.commit()
+        rows_affected = cursor.rowcount
+    finally:
+        conn.close()
+    return rows_affected > 0
+
+
+# Statuses in which an interrupted refund may be resumed automatically:
+# terminal-ish parks and pre-release states only — 'needs_review*' rows are
+# operator-owned, and 'refunded' rows are done by definition.
+_REFUND_RESUMABLE_STATUSES = ("pending", "insufficient_reserve", "failed", "rejected")
+
+
+def get_refund_interrupted_withdrawals() -> list[dict[str, Any]]:
+    """Rows carrying a recorded refund intent (hash or envelope) whose
+    refund never completed — the resume-pass selection (#5011).
+
+    A row in here was mid-refund when the process stopped or the broadcast
+    failed: the intent write only lands inside the refund lane under a CAS
+    predicate, so its presence proves the refund decision was already made
+    for this row. Finishing exactly that intent can never double-pay.
+    """
+    conn = _connect_db()
+    cursor = conn.cursor()
+    placeholders = ", ".join("?" for _ in _REFUND_RESUMABLE_STATUSES)
+    cursor.execute(
+        f"""
+        SELECT {_WITHDRAWAL_SELECT_COLS}
+        FROM eth_withdrawals
+        WHERE refund_tx_hash IS NOT NULL
+          AND status IN ({placeholders})
+        ORDER BY created_at ASC
+        """,  # nosec
+        tuple(_REFUND_RESUMABLE_STATUSES),
+    )
+    rows = cursor.fetchall()
+    conn.close()
+    return [dict(zip(_WITHDRAWAL_KEYS, row, strict=False)) for row in rows]
 
 
 _RELEASE_FAILURE_OUTCOME_LABELS = {

@@ -40,6 +40,7 @@ from . import bridge_withdraw_config as wcfg
 from .bridge_db import (
     get_awaiting_depth_withdrawals,
     get_pending_release_withdrawals,
+    get_refund_interrupted_withdrawals,
     get_resumable_withdrawals,
     get_withdraw_scan_cursor,
     get_withdrawal_by_ait_tx_hash,
@@ -51,6 +52,9 @@ from .bridge_db import (
     release_failure_outcome_label,
     try_eth_release_lock,
     set_withdraw_scan_cursor,
+    # re-exported for bridge_refund's lazy wdm resolution — the redundant
+    # alias is the intentional re-export idiom ruff respects.
+    set_withdrawal_refund_intent as set_withdrawal_refund_intent,
     update_withdrawal_block,
     update_withdrawal_pricing,
     update_withdrawal_status,
@@ -1540,6 +1544,43 @@ async def _drain_over_cap_row(row: dict[str, Any]) -> str:
     return "still_waiting"
 
 
+async def _resume_interrupted_refunds() -> dict[str, int]:
+    """#5011: finish refunds whose intent persisted but whose completion
+    write never landed.
+
+    The refund lane writes the signed envelope + hash onto the row BEFORE
+    broadcast. A stop in the broadcast window — or a timeout after the
+    node accepted — leaves the row in a pre-refund status carrying that
+    intent. Every row here re-enters ``_refund_withdrawal``, which finishes
+    exactly the recorded envelope (probe-adopt when the chain sealed it,
+    byte-identical re-send otherwise) and never signs a second one; rows
+    whose intent is legacy hash-only, rejected-dead, or unclassifiable are
+    left for the operator's probe-driven refund-retry. Per-row containment:
+    one failed row must not kill the pass for the rows behind it.
+    """
+    resumed = {"finished": 0, "still_waiting": 0}
+    for row in get_refund_interrupted_withdrawals():
+        ait_tx_hash = row["ait_tx_hash"]
+        try:
+            await _refund_withdrawal(
+                ait_tx_hash,
+                row["from_address"],
+                Decimal(str(row["amount_ait"])),
+                row.get("error") or "interrupted refund resumed",
+                expected_statuses={row["status"]},
+            )
+            after = get_withdrawal_by_ait_tx_hash(ait_tx_hash)
+            if after and after["status"] == "refunded":
+                resumed["finished"] += 1
+            else:
+                resumed["still_waiting"] += 1
+        # containment: one failed row must not kill the pass — retried next poll
+        except Exception as e:  # noqa: BLE001
+            resumed["still_waiting"] += 1
+            logger.error("Interrupted-refund resume failed for withdrawal %s: %s", ait_tx_hash, e)
+    return resumed
+
+
 async def _drain_pending_releases() -> dict[str, int]:
     """Re-drive priced 'pending' withdrawals whose release never ran.
 
@@ -1552,6 +1593,13 @@ async def _drain_pending_releases() -> dict[str, int]:
     """
     drained = {"released": 0, "refunded": 0, "still_waiting": 0}
     for row in get_pending_release_withdrawals():
+        # #5011: a row carrying a recorded refund intent belongs to the
+        # refund lane — the resume pass finishes exactly that envelope.
+        # Re-driving the release here could race a half-completed refund
+        # into a double compensation.
+        if row.get("refund_tx_hash"):
+            drained["still_waiting"] += 1
+            continue
         amount_eth = Decimal(str(row["amount_eth"] or 0))
         if amount_eth <= 0:
             drained["still_waiting"] += 1
@@ -1665,6 +1713,17 @@ async def _run_release_drains(head_height: int) -> None:
     # drain containment — logged, retried next poll
     except Exception as e:  # noqa: BLE001
         logger.error("Awaiting-depth drain failed: %s", e)
+
+    # #5011: interrupted refunds finish FIRST — a row carrying a refund
+    # intent belongs to the refund lane, and the pending-release drain
+    # below leaves such rows to it.
+    try:
+        resumed = await _resume_interrupted_refunds()
+        if any(resumed.values()):
+            logger.info("Interrupted-refund resume: %s", resumed)
+    # pass containment — logged, retried next poll
+    except Exception as e:  # noqa: BLE001
+        logger.error("Interrupted-refund resume pass failed: %s", e)
 
     try:
         pending_drained = await _drain_pending_releases()

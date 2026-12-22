@@ -111,11 +111,12 @@ async def _submit_bridge_refund(
 ) -> str:
     """Submit the refund transaction returning AIT to the user.
 
-    ``on_intent`` (#3330) is invoked with the deterministic tx hash after
-    each signing attempt and before the POST — the caller persists it so a
-    timeout-after-acceptance or a post-submit crash still leaves the
-    envelope hash on the row. Returning False aborts the broadcast: the
-    row moved on and paying it would double-refund."""
+    ``on_intent`` (#3330) is invoked with the deterministic tx hash and the
+    full signed envelope after each signing attempt and before the POST —
+    the caller persists both so a timeout-after-acceptance or a post-submit
+    crash leaves the exact bytes on the row for the resume pass (#5011).
+    Returning False aborts the broadcast: the row moved on and paying it
+    would double-refund."""
     from . import bridge_withdraw_monitor as wdm
 
     if not wdm.GENESIS_WALLET_ADDRESS or not wdm.GENESIS_WALLET_PRIVATE_KEY:
@@ -184,7 +185,10 @@ async def _submit_bridge_refund(
                 # POST — a timeout after node acceptance or a stop leaves
                 # 'failed' WITH refund_tx_hash, so refund-retry can prove
                 # the refund exists on chain instead of paying twice.
-                if not on_intent(wdm._compute_tx_hash(tx_payload)):
+                # #5011: the full signed envelope persists beside the hash,
+                # so an interrupted refund is finished by re-sending the
+                # identical bytes — never by signing a second envelope.
+                if not on_intent(wdm._compute_tx_hash(tx_payload), dict(tx_payload)):
                     raise RuntimeError("refund intent persist lost CAS — row moved on; refund not broadcast")
 
             try:
@@ -201,6 +205,129 @@ async def _submit_bridge_refund(
                 if not wdm._refund_nonce_refusal(e) or _attempt == wdm._REFUND_NONCE_ATTEMPTS - 1:
                     raise
         raise last_error if last_error is not None else RuntimeError("refund submission failed")
+
+
+async def _rebroadcast_refund_envelope(envelope: dict[str, Any]) -> str:
+    """Re-POST the exact stored refund envelope bytes (#5011).
+
+    Byte-identical re-sends can never double-pay: the node admits a
+    duplicate hash as a silent no-op, and no second signature ever exists.
+    """
+    from . import bridge_withdraw_monitor as wdm
+
+    async with httpx.AsyncClient(timeout=30.0) as client:
+        response = await client.post(f"{wdm.BLOCKCHAIN_RPC_URL}/rpc/transaction", json=envelope)
+        response.raise_for_status()
+        result = response.json()
+    return str(result.get("transaction_hash") or result.get("tx_hash") or "")
+
+
+async def _finish_recorded_refund(
+    ait_tx_hash: str,
+    row: dict[str, Any],
+) -> str | None:
+    """#5011: finish the refund intent already recorded on the row, or None
+    when no finish was possible and the row must be left for the operator.
+
+    Never signs anything. The verdict ladder for the recorded hash:
+
+    - confirmed+sealed on chain -> adopt: the refund already paid; the
+      caller writes 'refunded' with the recorded hash, no re-broadcast.
+    - pending/absent -> re-send the stored envelope bytes. Absence means
+      the broadcast never landed anywhere (single canonical mempool), and
+      a byte-identical re-send of an in-flight one is a server-side no-op.
+    - rejected -> the envelope is durably dead; replacing it is the
+      operator lane's probe-driven judgment (#4428), never automatic.
+    - unclassifiable -> absence must be proven, never assumed: leave.
+
+    A row with a hash but no envelope (pre-#5011 shape) can be adopted
+    when sealed but is otherwise left — re-signing blind is exactly the
+    double-refund this row closes. Probe transport errors raise: the
+    caller's failure path parks the row with its intent intact, and the
+    resume pass retries on the next pass.
+    """
+    from . import bridge_withdraw_monitor as wdm
+
+    recorded = str(row.get("refund_tx_hash") or "")
+    if not recorded:
+        return None
+    sealed = await wdm._fetch_withdraw_tx(recorded)
+    tx_status = (sealed or {}).get("status")
+    if sealed and tx_status == "confirmed" and sealed.get("block_height") is not None:
+        logger.info("Adopting chain-sealed refund %s for withdrawal %s", recorded, ait_tx_hash)
+        return recorded
+    if sealed and tx_status == "rejected":
+        logger.error(
+            "Recorded refund %s for withdrawal %s is rejected on chain — dead envelope; "
+            "operator refund-retry owns replacement",
+            recorded,
+            ait_tx_hash,
+        )
+        return None
+    if sealed and tx_status not in (None, "pending") and sealed.get("state") != "pending":
+        logger.error(
+            "Recorded refund %s for withdrawal %s has unclassifiable chain status %r — refusing to finish blind",
+            recorded,
+            ait_tx_hash,
+            tx_status,
+        )
+        return None
+
+    envelope_json = row.get("refund_envelope")
+    if not envelope_json:
+        logger.warning(
+            "Withdrawal %s carries refund hash %s but no stored envelope (pre-#5011 row) — "
+            "leaving for the operator's probe-driven refund-retry",
+            ait_tx_hash,
+            recorded,
+        )
+        return None
+    try:
+        envelope = json.loads(envelope_json)
+    except (RecursionError, ValueError):
+        logger.error("Withdrawal %s refund envelope is unparseable — refusing to finish blind", ait_tx_hash)
+        return None
+    if not isinstance(envelope, dict) or wdm._compute_tx_hash(envelope) != recorded:
+        logger.error(
+            "Withdrawal %s refund envelope does not hash to the recorded %s — refusing to finish blind",
+            ait_tx_hash,
+            recorded,
+        )
+        return None
+    rebroadcast = await _rebroadcast_refund_envelope(envelope)
+    if rebroadcast and rebroadcast != recorded:
+        raise RuntimeError(
+            f"rebroadcast of refund {recorded} acknowledged as {rebroadcast} — hash mismatch, not writing completion"
+        )
+    logger.info("Re-sent recorded refund envelope %s for withdrawal %s", recorded, ait_tx_hash)
+    return recorded
+
+
+async def _adopt_probed_refund(
+    wdm: Any,
+    chain_probe: Any,
+    ait_tx_hash: str,
+    reason: str,
+    expected_statuses: Collection[str] | None,
+) -> bool:
+    """Operator lane (#3330): adopt the refund the probe found on chain as
+    'refunded' instead of paying a second time. True when the row was
+    adopted (or moved on) and the caller must stop; False when the probe
+    proved absence and the broadcast path continues."""
+    found = await chain_probe()
+    if not found:
+        return False
+    if wdm.update_withdrawal_status(
+        ait_tx_hash, "refunded", refund_tx_hash=found, error=reason, expected_statuses=expected_statuses
+    ):
+        logger.info("Adopted existing refund %s for withdrawal %s", found, ait_tx_hash)
+    else:
+        logger.warning(
+            "Withdrawal %s refund adoption (%s) lost CAS — row moved on",
+            ait_tx_hash,
+            found,
+        )
+    return True
 
 
 async def _refund_withdrawal(
@@ -229,33 +356,43 @@ async def _refund_withdrawal(
 
     try:
         async with wdm._eth_release_file_lock():
-            if chain_probe is not None:
-                found = await chain_probe()
-                if found:
-                    if wdm.update_withdrawal_status(
-                        ait_tx_hash, "refunded", refund_tx_hash=found, error=reason, expected_statuses=expected_statuses
-                    ):
-                        logger.info("Adopted existing refund %s for withdrawal %s", found, ait_tx_hash)
-                    else:
-                        logger.warning(
-                            "Withdrawal %s refund adoption (%s) lost CAS — row moved on",
-                            ait_tx_hash,
-                            found,
-                        )
-                    return
-            # The row keeps its current status; only refund_tx_hash lands.
-            # Every caller passes a single-element expected_statuses set.
-            park_status = next(iter(expected_statuses), "failed") if expected_statuses else "failed"
+            if chain_probe is not None and await _adopt_probed_refund(
+                wdm, chain_probe, ait_tx_hash, reason, expected_statuses
+            ):
+                return
+            refund_tx_hash: str | None = None
+            if chain_probe is None:
+                # #5011: a row already carrying a refund intent is FINISHED,
+                # never re-signed — a stop after the first broadcast must not
+                # produce a second envelope at a fresh nonce (the double
+                # refund of the row card). The operator lane (chain_probe)
+                # keeps its probe-driven replacement judgment; when it does
+                # sign fresh, the intent persist below replaces the dead
+                # envelope atomically.
+                row = wdm.get_withdrawal_by_ait_tx_hash(ait_tx_hash) or {}
+                if row.get("refund_tx_hash"):
+                    refund_tx_hash = await _finish_recorded_refund(ait_tx_hash, row)
+                    if refund_tx_hash is None:
+                        # rejected-dead, unclassifiable, legacy hash-only, or
+                        # corrupt intent — leave the row as it is; the error
+                        # log already fired. Never sign blind.
+                        return
+            if refund_tx_hash is None:
+                # #5011: the intent write now carries the full signed envelope
+                # beside its hash, overwriting any dead predecessor — the only
+                # overwriter is this lane's own nonce-refusal retry or the
+                # operator's deliberate replacement, both after the earlier
+                # envelope provably never entered the mempool.
 
-            def _persist_refund_intent(tx_hash: str) -> bool:
-                return wdm.update_withdrawal_status(
-                    ait_tx_hash,
-                    park_status,
-                    refund_tx_hash=tx_hash,
-                    expected_statuses=expected_statuses,
-                )
+                def _persist_refund_intent(tx_hash: str, envelope: dict[str, Any]) -> bool:
+                    return wdm.set_withdrawal_refund_intent(
+                        ait_tx_hash,
+                        tx_hash,
+                        json.dumps(envelope, sort_keys=True),
+                        expected_statuses=expected_statuses,
+                    )
 
-            refund_tx_hash = await wdm._submit_bridge_refund(user, gross_ait, on_intent=_persist_refund_intent)
+                refund_tx_hash = await wdm._submit_bridge_refund(user, gross_ait, on_intent=_persist_refund_intent)
         if wdm.update_withdrawal_status(
             ait_tx_hash, "refunded", refund_tx_hash=refund_tx_hash, error=reason, expected_statuses=expected_statuses
         ):
