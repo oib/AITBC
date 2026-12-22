@@ -5,6 +5,8 @@ summary: How to register GPUs, set pricing, and receive payouts on AITBC.
 
 # GPU Monetization Guide
 
+**Last Updated:** 2026-12-22
+
 ## Overview
 
 This guide walks providers through registering GPUs, choosing pricing strategies, and understanding the payout flow for AITBC market earnings.
@@ -92,3 +94,9 @@ sequenceDiagram
 - No bookings? Lower the price (`aitbc gpu update --gpu-id <id> --pricing '{"price_per_hour": …}'`) or republish the offer at a keener rate.
 - Low earnings? Check latency/region alignment and ensure GPU is online.
 - Command help: `aitbc gpu --help`, `aitbc market --help`.
+
+## See Also
+
+- [Apps catalog](../README.md)
+- [Edge / GPU feature index](../../features/8-edge-gpu.md)
+- [Scenario 09 — GPU listing](../../scenarios/09_gpu_listing.md)

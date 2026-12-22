@@ -1,6 +1,8 @@
 # Job Management
 
-Accept and complete jobs on the the network.
+**Last Updated:** 2026-12-22
+
+Accept and complete jobs on the network.
 
 ## Overview
 

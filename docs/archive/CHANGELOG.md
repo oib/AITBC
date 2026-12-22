@@ -1,9 +1,10 @@
 # Documentation Changelog
 
 
-> **Retired (2026-09-30).** This docs-only changelog stopped being
-> maintained in June 2026. Real history lives in the per-version logs
-> under `docs/releases/` — do not add entries here.
+> **Archive tombstone — not in navigation.** This docs-only changelog stopped being
+> maintained in June 2026. Do not add entries here. Current release tracking:
+> [Release STATUS](../releases/STATUS.md); topic-organized history:
+> [2026 release index](../releases/2026/README.md).
 **Last Updated**: 2026-06-30
 **Version**: 1.0
 

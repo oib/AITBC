@@ -2,6 +2,9 @@
 
 **Last Updated**: 2026-12-22
 
+> **Doc note:** Feature-section index — documentation column links must resolve to live `docs/` pages; update row targets here when deep pages move.
+
+
 ## 1. Blockchain Core
 
 ### Node Operations

@@ -1,10 +1,11 @@
 # Release notes — 2026 topic-organized index
 
 > **Historical index** — topic-organized engineering log, not the supported-release page.
+> For **supported release posture** see [Release STATUS](../STATUS.md).
 > See [RELEASE-2026.md](RELEASE-2026.md) for the annual release narrative.
 
 **Level**: All Levels
-**Last Updated**: December 21, 2026
+**Last Updated**: December 22, 2026
 
 > This is a historical engineering index. The `v0.x` and `v1.0.0`
 > headings are archival development-window labels, not a list of supported

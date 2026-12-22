@@ -21,6 +21,7 @@ breadcrumb: Home > Scenarios > Fire-and-Forget Logging
 - **Previous Scenario**: [Scenario 34 Hub↔Customer Node End-to-End](./34_hub_customer_node_e2e.md)
 - **Next Scenario**: [Scenario 36 Pool Hub SLA End-to-End](./36_pool_hub_sla_e2e.md)
 - **Related Scenario**: [Scenario 24 Fire-and-Forget Task Error Logging](./24_task_error_logging.md)
+- **Ops reference**: [Health checks](../deployment/health-checks.md)
 
 ---
 

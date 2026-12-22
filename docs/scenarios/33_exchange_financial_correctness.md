@@ -21,6 +21,7 @@ breadcrumb: Home > Scenarios > Exchange Financial Correctness
 - **Previous Scenario**: [Scenario 32 Hardcoded Secrets Fail-Fast](./32_hardcoded_secrets_failfast.md)
 - **Next Scenario**: [Scenario 34 Hub↔Customer Node End-to-End](./34_hub_customer_node_e2e.md)
 - **Related beginner play**: [Scenario 06 Basic Trading](./06_basic_trading.md)
+- **Feature index**: [Trading](../features/7-trading.md)
 
 ---
 

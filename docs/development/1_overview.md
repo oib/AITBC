@@ -5,6 +5,8 @@ description: Introduction to developing on the AITBC platform
 
 # Developer Overview
 
+**Last Updated:** 2026-12-22
+
 Welcome to the AITBC developer documentation. This guide explains how to build applications and services on the AITBC network.
 
 > **Status:** AITBC is under active development. Core blockchain, coordinator, wallet, market, and CLI services are implemented. Some application categories below are designed capabilities — they are marked as such.

@@ -1,10 +1,10 @@
 # Market Escrow & Jobs Listing Options
 
 **Level**: Intermediate
-**Prerequisites**: Scenario 07 AI Job Submission (for job IDs and offers)
+**Prerequisites**: [Scenario 07 — AI Job Submission](./07_ai_job_submission.md) (for job IDs and offers)
 **Estimated Time**: 10 minutes
-**Last Updated**: 2026-11-21
-**Version**: 1.0
+**Last Updated**: 2026-12-22
+**Version**: 1.1
 
 **Legs**: 3
 
@@ -90,9 +90,8 @@ found as a file wallet.` (non-zero exit; nothing signed, nothing spent).
 
 ## See Also
 
-- **Scenario 34**: [Hub–Customer E2E](./34_hub_customer_node_e2e.md) — live paid job + escrow release
+- **Previous**: [Scenario 07 — AI Job Submission](./07_ai_job_submission.md)
+- **Live escrow play**: [Scenario 34 — Hub↔Customer E2E](./34_hub_customer_node_e2e.md)
+- **Feature index**: [Market](../features/3-market.md)
 
 ---
-
-*Last updated: 2026-11-21 (drift notes corrected — both ESCROW-OPTS-1 defects fixed)*
-*Version: 1.0*

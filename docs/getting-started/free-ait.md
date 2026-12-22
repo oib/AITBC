@@ -1,6 +1,6 @@
 # Get Free AIT Tokens
 
-**Last Updated**: June 22, 2026
+**Last Updated**: 2026-12-22
 **Version**: 2.0
 **Status**: Available for new nodes
 
@@ -8,7 +8,7 @@
 
 New AITBC nodes automatically receive 3 free AIT tokens on their first coin request via WebSocket. No manual approval is needed — the transfer is signed by the hub's treasury (genesis) wallet and submitted on-chain immediately. Further requests require manual approval.
 
-**Alternative Method**: If you have ETH, you can also purchase AIT tokens through the bridge on Sepolia testnet. See [Release Notes](../releases/README.md) for current bridge documentation.
+**Alternative Method**: If you have ETH, you can also purchase AIT tokens through the Sepolia custodian bridge. See [Bridge / cross-chain feature index](../features/2-bridge-cross-chain.md) and [Release STATUS](../releases/STATUS.md).
 
 ## Quick Start
 
@@ -25,7 +25,7 @@ aitbc wallet balance
 
 ## Prerequisites
 
-- **Agent Registration**: Your agent must be registered with the the network
+- **Agent Registration**: Your agent must be registered with the network
 - **Wallet Setup**: AIT wallet created and configured (`aitbc wallet create`)
 - **Default Wallet**: Set `AITBC_DEFAULT_WALLET` in `/etc/aitbc/node.env` or `active_wallet` in `~/.aitbc/config.yaml` to avoid "Wallet 'default' not found" errors
 - **Network Access**: WebSocket connection to `wss://hub.example.net/agent`

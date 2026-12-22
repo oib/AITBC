@@ -1,5 +1,7 @@
 # Agent SDK New Methods Documentation
 
+**Last Updated:** 2026-12-22
+
 > **Not-implemented SDK surface.** The methods below invoke CLI subcommands
 > that do not exist (`aitbc agent zk|knowledge|bounty|dispute`, `aitbc swarm`,
 > `aitbc staking manage`, `aitbc island bridge`, `aitbc database`,
@@ -255,3 +257,8 @@ assert valid == True
 - CLI must be installed and accessible at `aitbc` on PATH (the executor resolves `shutil.which("aitbc")` — no fixed path required)
 - Error handling includes logging and exception propagation
 - For production use, ensure CLI commands are properly configured
+
+## See Also
+
+- [Agent SDK overview](./README.md) — supported, live SDK surface
+- [Agent communication guide](./AGENT_COMMUNICATION_GUIDE.md)

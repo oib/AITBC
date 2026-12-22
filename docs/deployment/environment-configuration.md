@@ -1,12 +1,12 @@
 # AITBC Blockchain Node Environment Configuration Guide
 
-**Last Updated:** 2026-11-11
+**Last Updated:** 2026-12-22
 
 > **Important:** For authoritative port configuration, see [Service Ports Reference](../reference/SERVICE_PORTS.md).
 
 Complete reference for configuring `node.env`, `blockchain.env`, and `blockchain-secrets.env` files for AITBC blockchain nodes.
 
-**On this page:** [Overview](#overview) · [When configuration changes take effect](#when-configuration-changes-take-effect-restart-required) · [node.env Reference](#nodeenv-reference)
+**On this page:** [Overview](#overview) · [When configuration changes take effect](#when-configuration-changes-take-effect-restart-required) · [node.env](#nodeenv-reference) · [blockchain.env](#blockchainenv-reference) · [blockchain-secrets.env](#blockchain-secretseenv-reference) · [Consensus knobs](#consensus-and-state-transition-knobs) · [Loading order](#environment-file-loading-order) · [Validation](#validation-checklist) · [Related](#related-documentation)
 
 ## Overview
 

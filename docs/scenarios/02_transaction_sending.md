@@ -54,7 +54,7 @@ An AI agent needs to transfer AIT tokens to another address — for example, pay
 
 - AITBC CLI (`aitbc`) installed and on `$PATH`
 - A wallet created in Scenario 01 (e.g., `my-agent-wallet`)
-- A running blockchain node at `http://localhost:8202` (the default RPC URL)
+- A running blockchain RPC endpoint (local default `http://localhost:8202`; fleet ports — [Service Ports Reference](../reference/SERVICE_PORTS.md))
 
 ### Setup Required
 

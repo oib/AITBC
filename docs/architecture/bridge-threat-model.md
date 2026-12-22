@@ -6,6 +6,8 @@
 
 > **Important — default operational model:** The bridge is deployed as a **trusted-custodian bridge** by default. `bridge_release_enabled`, `bridge_multisig_enabled`, and `bridge_require_merkle_proof` all default to `False`. The cryptographic verification layers listed below (multi-sig, Merkle proofs, block-header validation) are implemented and regression-tested, but they are only enforced when an operator explicitly enables the corresponding flags and supplies a validator set and source-chain block headers.
 
+**On this page:** [Components](#1-bridge-components) · [Security layers](#2-security-layers-defense-in-depth) · [Attack vectors](#3-attack-vectors) · [HTLC settlement (historical)](#settlement--htlc-env-keys-historical--not-live-bridge-release-defaults) · [References](#9-references)
+
 ---
 
 ## 1. Bridge Components
