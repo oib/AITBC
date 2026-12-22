@@ -94,8 +94,29 @@ def _env_evm_address(name: str) -> str:
 
 
 def _is_nonce_refusal(exc: Exception) -> bool:
+    """The node's nonce-refusal admission texts (see bond_slashing for the
+    full drift note — #5054): 'nonce slot (...) already occupied', 'stale
+    nonce for sender', 'nonce too far ahead for sender'; 'invalid nonce'
+    stays as a legacy match for mixed-fleet nodes."""
     s = str(exc).lower()
-    return "nonce slot" in s or "invalid nonce" in s
+    return (
+        "nonce slot" in s
+        or "invalid nonce" in s
+        or "stale nonce" in s
+        or "nonce too far ahead" in s
+    )
+
+
+async def _drop_cached_payout_nonce() -> None:
+    """#5054: release the process-wide nonce cache after a submit that
+    produced no hash. The allocated nonce may never have entered the
+    mempool; marching the cache forward past it opens a permanent gap —
+    later payouts queue behind a nonce that never exists and never apply.
+    Dropping is safe in every case: the next ``_get_nonce`` re-reads
+    chain+mempool, and the mempool probe sees the tx when it WAS admitted."""
+    global _payout_nonce
+    async with _payout_nonce_lock:
+        _payout_nonce = None
 
 
 class GrantPayoutService:
@@ -372,7 +393,6 @@ class GrantPayoutService:
         }
 
     async def _submit_with_nonce_retry(self, tx: dict[str, Any]) -> str:
-        global _payout_nonce
         last_exc: Exception | None = None
         for attempt in (0, 1):
             tx["nonce"] = await self._get_nonce(self.treasury_address)
@@ -382,16 +402,28 @@ class GrantPayoutService:
             except AmbiguousRequestError as exc:
                 # Post-send failure: the tx may have been admitted — do not
                 # retry and do not let the caller release the reservation.
+                # #5054: drop the cached nonce either way — the mempool probe
+                # sees the tx on the re-read when it was admitted, and the
+                # cache must not march past a phantom slot when it was not.
+                await _drop_cached_payout_nonce()
                 raise GrantPayoutAmbiguousSubmit(f"grant payout submit outcome unknown: {exc}") from exc
             except NetworkError as exc:
                 last_exc = exc
                 if not _is_nonce_refusal(exc):
+                    # #5054: a definitive refusal consumed no chain slot —
+                    # drop the cached nonce so the next submit re-reads
+                    # chain+mempool instead of signing past the gap.
+                    await _drop_cached_payout_nonce()
                     raise GrantPayoutError(f"grant payout submit failed: {exc}") from exc
                 if attempt == 1:
                     raise GrantPayoutError(f"grant payout refused on nonce twice: {exc}") from exc
                 logger.warning("Grant payout nonce %s refused; re-reading chain+mempool and retrying once", tx["nonce"])
-                async with _payout_nonce_lock:
-                    _payout_nonce = None
+                await _drop_cached_payout_nonce()
+            except GrantPayoutError:
+                # #5054: the hashless/success=False refusals raised inside
+                # _submit_tx never produced a hash — same cache drop.
+                await _drop_cached_payout_nonce()
+                raise
         raise GrantPayoutError(f"grant payout submit failed: {last_exc}")
 
     def _sign_tx(self, tx: dict[str, Any]) -> str:

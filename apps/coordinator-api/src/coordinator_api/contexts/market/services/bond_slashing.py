@@ -135,10 +135,35 @@ def _sealed_slash_tx_match(tx: dict[str, Any], row: PendingBondSlash, expected_a
 
 
 def _is_nonce_refusal(exc: Exception) -> bool:
-    """The rpc refused the tx on its nonce — 'nonce slot (addr, n) already
-    occupied' or 'Invalid nonce', both embedded in the NetworkError detail."""
+    """The rpc refused the tx on its nonce, embedded in the NetworkError
+    detail. The node's admission texts (``_check_admission_account`` in the
+    transactions RPC plus the mempool slot conflict) are 'nonce slot (...)
+    already occupied', 'stale nonce for sender' and 'nonce too far ahead
+    for sender' — #5054: the matcher carried only the slot text and a dead
+    'invalid nonce' string no node emits, so the two live drift refusals
+    never triggered the reset+retry and every later submit signed into the
+    same wall. 'invalid nonce' stays as a legacy match for mixed-fleet
+    nodes that still emit it."""
     s = str(exc).lower()
-    return "nonce slot" in s or "invalid nonce" in s
+    return (
+        "nonce slot" in s
+        or "invalid nonce" in s
+        or "stale nonce" in s
+        or "nonce too far ahead" in s
+    )
+
+
+async def _drop_cached_slash_nonce() -> None:
+    """#5054: release the process-wide nonce cache after a submit that
+    produced no hash. The allocated nonce may never have entered the
+    mempool; marching the cache forward past it opens a permanent gap —
+    later txs queue behind a nonce that never exists, are recorded EXECUTED
+    on mempool acceptance and never apply. Dropping is safe in every case:
+    the next ``_get_nonce`` re-reads chain+mempool, and the mempool probe
+    sees the tx when it WAS admitted."""
+    global _slash_nonce
+    async with _slash_nonce_lock:
+        _slash_nonce = None
 
 
 class SlashNonceUnavailableError(RuntimeError):
@@ -871,21 +896,37 @@ class BondSlashingService:
         uvicorn worker took the same slot — drop the cached counter, re-read
         chain+mempool, re-sign (the nonce is inside the signature) and resubmit
         exactly once; a second refusal is logged and reported unslashed."""
-        global _slash_nonce
         result: dict[str, Any] | None = None
         for attempt in (0, 1):
             tx["nonce"] = await self._get_nonce(self.slash_authority)
             signed = self._sign_tx(tx)
             try:
                 result = await self._submit_tx(tx, signed)
+                if not (result.get("transaction_hash") or result.get("tx_hash")):
+                    # #5054: a 200 without a hash is the same post-send
+                    # ambiguity as a transport failure (the grant payout
+                    # path's doctrine) — the tx may have been admitted.
+                    # Recording it EXECUTED with hash 'unknown' is terminal:
+                    # the chain-truth reclaim scans EXECUTING rows only.
+                    # Raising into the ambiguous channel below drops the
+                    # cached nonce on the way out.
+                    raise AmbiguousRequestError(f"slash submit returned no transaction hash: {result}")
                 break
             except AmbiguousRequestError:
                 # Post-send failure (timeout/5xx): the tx may have been
                 # admitted — never retry it here; the caller leaves the row
                 # executing and the reclaim decides from chain truth (#4207).
+                # #5054: drop the cached nonce either way — the re-read sees
+                # the tx in the mempool probe when it was admitted, and avoids
+                # the phantom-slot gap when it was not.
+                await _drop_cached_slash_nonce()
                 raise
             except NetworkError as e:
                 if not _is_nonce_refusal(e):
+                    # #5054: a definitive refusal consumed no chain slot —
+                    # drop the cached nonce so the next submit re-reads
+                    # chain+mempool instead of signing past the gap.
+                    await _drop_cached_slash_nonce()
                     raise
                 if attempt == 1:
                     logger.error("BOND_SLASH for job %s refused on nonce twice; slash not submitted", job_id)
@@ -895,8 +936,7 @@ class BondSlashingService:
                     tx["nonce"],
                     job_id,
                 )
-                async with _slash_nonce_lock:
-                    _slash_nonce = None
+                await _drop_cached_slash_nonce()
         return result
 
     def _sign_tx(self, tx: dict[str, Any]) -> str:
