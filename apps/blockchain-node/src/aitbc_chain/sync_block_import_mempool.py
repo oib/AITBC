@@ -15,6 +15,7 @@ from typing import Any
 from sqlalchemy.exc import SQLAlchemyError
 from sqlmodel import Session, select
 
+from .cross_chain import bridge_lock_guard
 from .base_models import Transaction as ChainTransaction
 from .logger import get_logger
 from .sync_base import SyncBase
@@ -82,7 +83,9 @@ class ImportMempoolMixin(SyncBase):
             return []
         return [e for e in entries if isinstance(e, dict) and isinstance(e.get("tx_hash"), str) and e["tx_hash"]]
 
-    def _persist_import_rejections(self, session: Session, block_data: dict[str, Any]) -> None:
+    def _persist_import_rejections(
+        self, session: Session, block_data: dict[str, Any], *, close_pending_locks: bool = False
+    ) -> None:
         """Write service-state ``rejected`` rows for txs the proposer reports as
         apply-rejected, so every host's chain.db carries the terminal marker
         the mempool admission and sweeper paths consult (R14-M1, #1248).
@@ -127,7 +130,13 @@ class ImportMempoolMixin(SyncBase):
                         existing.status = "rejected"
                         existing.tx_metadata = metadata_note
                         session.add(existing)
+                        # #4999 (quorum recovery only): reproduce the
+                        # proposer-side #2251 side effect — a rejected
+                        # BRIDGE_LOCK closes its node-local pending transfer.
+                        if close_pending_locks and (existing.type or "").upper() == "BRIDGE_LOCK":
+                            bridge_lock_guard.fail_pending_lock_transfer(session, self._chain_id, tx_hash)
                     continue
+                sparse_type = str(e.get("type") or "TRANSFER").upper()
                 session.add(
                     ChainTransaction(
                         chain_id=self._chain_id,
@@ -138,12 +147,16 @@ class ImportMempoolMixin(SyncBase):
                         nonce=nonce if isinstance(nonce, int) and not isinstance(nonce, bool) else 0,
                         value=0,
                         fee=0,
-                        type=str(e.get("type") or "TRANSFER").upper(),
+                        type=sparse_type,
                         status="rejected",
                         block_height=None,
                         tx_metadata=metadata_note,
                     )
                 )
+                # #4999 (quorum recovery only): same close-out for a lock the
+                # node never applied — the pending transfer must not squat.
+                if close_pending_locks and sparse_type == "BRIDGE_LOCK":
+                    bridge_lock_guard.fail_pending_lock_transfer(session, self._chain_id, tx_hash)
             except (SQLAlchemyError, ValueError, TypeError, KeyError, AttributeError) as exc:
                 logger.warning("Failed to record import-side rejection for tx %s: %s", tx_hash, exc)
 

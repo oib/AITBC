@@ -139,6 +139,23 @@ class _PhasesMixin(_PbftBaseMixin):
             # byte-identical to the pre-#2005 wire format.
             block_payload = None
             new_view_payload = None
+        # #4999: a retry of THIS view's already-emitted hash is the same
+        # value and passes; a rival of the checkpointed quorum envelope is
+        # refused before anything is signed or broadcast.
+        _rival_probe = getattr(self, "_pending_quorum_blocks_rival", None)
+        if _rival_probe is not None and _rival_probe(sequence, block_hash):
+            logger.warning(
+                "PBFT refusing pre-prepare at height %s view %s: rival of pending quorum commit",
+                sequence,
+                view,
+            )
+            pbft_trace.trace(
+                "refuse.pre_prepare",
+                hr=f"{sequence}:{view}",
+                reason="pending_quorum_commit_rival",
+                hash=pbft_trace.short_hash(block_hash),
+            )
+            return False
         digest = self.get_message_digest(block_hash, sequence, view)
 
         message = PBFTMessage(
@@ -625,6 +642,22 @@ class _PhasesMixin(_PbftBaseMixin):
                 hash=pbft_trace.short_hash(pre_prepare_msg.block_hash),
             )
             return False
+        # #4999: after the last await, before any durable prepare marking —
+        # a pending quorum commit pins this height to its exact hash.
+        _rival_probe = getattr(self, "_pending_quorum_blocks_rival", None)
+        if _rival_probe is not None and _rival_probe(height, pre_prepare_msg.block_hash):
+            logger.warning(
+                "PBFT refusing prepare at height %s round %s: rival of pending quorum commit",
+                height,
+                view,
+            )
+            pbft_trace.trace(
+                "refuse.prepare",
+                hr=f"{height}:{view}",
+                reason="pending_quorum_commit_rival",
+                hash=pbft_trace.short_hash(pre_prepare_msg.block_hash),
+            )
+            return False
         # The durable prepared record persists BEFORE the prepare is
         # broadcast — a restart must not forget this vote (design §7).
         if view_change_active(height) and not self._vc_prepared_arm(height, view, pre_prepare_msg.block_hash):
@@ -651,6 +684,20 @@ class _PhasesMixin(_PbftBaseMixin):
         if validator == self._local_validator:
             if key in self._local_committed:
                 return len(self.state.committed_messages.get(key, [])) >= self.required_messages
+            # #4999: never commit a rival of the checkpointed quorum envelope.
+            _rival_probe = getattr(self, "_pending_quorum_blocks_rival", None)
+            if _rival_probe is not None and _rival_probe(prepare_msg.sequence_number, prepare_msg.block_hash):
+                logger.warning(
+                    "PBFT refusing commit at height %s: rival of pending quorum commit",
+                    prepare_msg.sequence_number,
+                )
+                pbft_trace.trace(
+                    "refuse.commit",
+                    hr=f"{prepare_msg.sequence_number}:{prepare_msg.view_number}",
+                    reason="pending_quorum_commit_rival",
+                    hash=pbft_trace.short_hash(prepare_msg.block_hash),
+                )
+                return False
             # #1940 F3-B: once the cross-view commit lock is armed for this
             # sequence, this node may not emit a commit for a different
             # block_hash in a later view — the first committed value is

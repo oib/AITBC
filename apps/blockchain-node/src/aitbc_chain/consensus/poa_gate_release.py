@@ -10,15 +10,18 @@ a fresh transaction. The block is committed only if the re-assembled block hash 
 byte-identical to the one the mesh voted on, so this is a local scheduling change —
 the sealed block is unchanged and no consensus rule or height gate is involved.
 Anything that does not reproduce exactly aborts the round (never commits a
-different block): the vote stays recorded, so the next round re-proposes the same
-hash through the same-hash-retry pin.
+different block). #4999: once the gates pass with accepted quorum evidence the
+exact signed envelope is checkpointed regardless of the valve setting, so an
+abort is recovered through the quorum-commit path — there is no fallback that
+re-proposes a fresh hash for a checkpointed height.
 """
 
 from __future__ import annotations
 
+import json
 from dataclasses import dataclass
 from datetime import datetime
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from sqlalchemy import text
 from sqlmodel import Session, select
@@ -60,6 +63,12 @@ class GateReleasePlan:
 
 
 class _GateReleaseMixin(_PoaBaseMixin):
+    if TYPE_CHECKING:
+
+        def _block_payload(
+            self, block: Block, transactions: list[dict[str, Any]], *, block_metadata: str | None = None
+        ) -> dict[str, Any]: ...
+
     def _gate_release_plan(
         self,
         pending_txs: list[Any],
@@ -92,13 +101,39 @@ class _GateReleaseMixin(_PoaBaseMixin):
         """Run the journaled gates; with a plan, free the write lock for the wait and re-apply after.
 
         Returns ``ok`` / ``sealed`` / ``abort`` (re-apply) or ``gates_failed``. With no plan
-        (flag off) this is exactly ``_run_journaled_gates`` plus ``ok``.
+        (flag off) this is exactly ``_run_journaled_gates`` plus ``ok`` — except
+        for the #4999 capture: a passed gate carrying accepted quorum evidence
+        checkpoints the exact signed envelope in both modes before any commit
+        write, so the flag chooses the lock schedule, never the recoverability.
         """
         self._gate_release_begin(session, release_plan)
-        if not await self._run_journaled_gates(
+        gates_passed = await self._run_journaled_gates(
             session, block, block_hash, proposer, round_number, next_height, metadata_dict, transactions=transactions
-        ):
+        )
+        # #4999: the quorum marker is a reserved internal key — pop it
+        # unconditionally and immediately after the gates, before any
+        # metadata serialization, so it never reaches the sealed block or
+        # the wire. Only a passed gate carrying quorum evidence arms the
+        # durable commit checkpoint.
+        quorum_commit_ready = metadata_dict.pop("_quorum_commit_ready", False)
+        if not gates_passed:
             return "gates_failed"
+        if quorum_commit_ready:
+            # #1281: the justification must be part of the checkpointed
+            # envelope — the post-gates attach below is then a no-op because
+            # the per-height entry is already consumed.
+            self._attach_unlock_justification(next_height, metadata_dict)
+            payload = self._block_payload(block, transactions, block_metadata=json.dumps(metadata_dict))
+            # ``round`` is local-only recovery context — stripped on replay
+            # broadcast, never part of the wire envelope.
+            payload["round"] = round_number
+            # Save BEFORE the post-gates write/re-apply boundary: a crash or
+            # failure anywhere in the commit sequence below must leave the
+            # exact signed envelope recoverable. A checkpoint failure raises
+            # — fail closed, never commit unrecoverable quorum work. The save
+            # synchronously fsyncs the checkpoint record before the block
+            # write below; it is deliberately not awaited anywhere.
+            self._quorum_checkpoint.save(payload)  # ratchet: unawaited-async
         return self._gate_release_finish(
             session,
             release_plan,

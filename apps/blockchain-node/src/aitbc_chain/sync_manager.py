@@ -27,6 +27,7 @@ from .logger import get_logger
 from .metrics import metrics_registry, sync_lag_blocks, sync_peer_reachable
 from .subscription_client import SubscriptionClient
 from .sync import ChainSync
+from .sync_block_import import QuorumAppendResult
 from .sync_divergence import Divergence, clear_divergence, report_divergence
 from .sync_validator import ImportResult
 
@@ -499,6 +500,49 @@ class SyncManager:
 
             await self._handle_block_rejection(state, chain_sync, chain_id, block_data, block_hash, source, result)
             return result
+
+    async def append_quorum_candidate(self, chain_id: str, envelope: dict[str, Any]) -> QuorumAppendResult:
+        """#4999: run a strict quorum-candidate recovery append under the chain lock.
+
+        Serialized through the same per-chain lock as ordinary imports so the
+        tip position the append checks cannot move underneath it. No dedup
+        cache and no gossip/peer ingress handling — a transient rejection
+        must never be cached against a later retry of the exact envelope.
+
+        Cancellation safety: the lock-holding coroutine runs as its own task
+        behind ``asyncio.shield`` — if the caller is cancelled mid-append the
+        lock stays held until the in-flight sqlite work finishes instead of
+        releasing around a still-running append, and the task's eventual
+        exception is collected so it cannot surface as an unretrieved-task
+        warning.
+        """
+        state = self._chain_states.get(chain_id)
+        if state is None or state.chain_sync is None:
+            return QuorumAppendResult(status="held", reason=f"no chain sync state for {chain_id}")
+        chain_sync = state.chain_sync
+
+        async def _locked_append() -> QuorumAppendResult:
+            async with state.lock:
+                return await asyncio.to_thread(chain_sync.append_quorum_candidate, envelope)
+
+        task = asyncio.ensure_future(_locked_append())
+        try:
+            return await asyncio.shield(task)
+        except asyncio.CancelledError:
+
+            def _collect(done: asyncio.Task) -> None:
+                if done.cancelled():
+                    return
+                exc = done.exception()
+                if exc is not None:
+                    logger.error(
+                        "quorum candidate append task failed after caller cancellation: %s: %s",
+                        type(exc).__name__,
+                        exc,
+                    )
+
+            task.add_done_callback(_collect)
+            raise
 
     @staticmethod
     def _is_transient_rejection(result: ImportResult) -> bool:

@@ -71,6 +71,10 @@ class _JournalMixin(_PoaBaseMixin):
             self._recover_orphaned_proposals(tip_height)
         every = float(getattr(settings, "vote_journal_abandon_reannounce_seconds", 30.0))
         for height, block_hash, owed_round, proposer in self._abandon_ledger.due(tip_height, every, _poa.time.time()):
+            # #4999: an active quorum checkpoint is not an orphan and never
+            # dead — do not re-announce it as abandoned while recovery owns it.
+            if self._quorum_checkpoint.holds(height, block_hash):
+                continue
             if await _send_abandon(
                 self._config.chain_id, self._validator_keys, self._logger, height, block_hash, proposer, owed_round
             ):
@@ -107,6 +111,16 @@ class _JournalMixin(_PoaBaseMixin):
         journal = get_vote_journal(self._config.chain_id)
         for address in self._validator_keys:
             for rec in journal.proposals_above(address, tip_height):
+                # #4999: a checkpointed quorum commit is not an orphan — the
+                # recovery path owns it. Never retract the vote or owe an
+                # abandon for it; either would free a rival at its height.
+                if self._quorum_checkpoint.holds(rec.height, rec.block_hash):
+                    self._logger.info(
+                        "[PROPOSE] journal proposal %s at height %s is a pending quorum commit — no orphan retract",
+                        rec.block_hash[:18],
+                        rec.height,
+                    )
+                    continue
                 self._abandon_ledger.record(rec.height, rec.block_hash, rec.round, address, 0.0)
                 journal.retract(rec.height, address, rec.block_hash)
                 metrics_registry.increment("vote_journal_orphan_proposal_retracted_total")

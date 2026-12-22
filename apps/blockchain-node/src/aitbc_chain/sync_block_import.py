@@ -16,7 +16,7 @@ import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
-from typing import Any
+from typing import Any, Literal
 
 from sqlalchemy import func, text
 from sqlmodel import Session, select
@@ -125,6 +125,27 @@ class _AppendContext:
     skip_state_root_validation: bool
     declared_lock_hashes: set[str] = field(default_factory=set)
     successful_lock_hashes: set[str] = field(default_factory=set)
+    # #4999: quorum-recovery appends reproduce the proposer's original
+    # rejection side effects (pending BRIDGE_LOCK transfers close failed);
+    # ordinary imports never set this.
+    quorum_recovery: bool = False
+
+
+@dataclass(frozen=True)
+class QuorumAppendResult:
+    """Outcome of a strict quorum-candidate recovery append (#4999).
+
+    ``committed`` — the exact envelope was appended as the next tip.
+    ``already_sealed`` — the exact hash is already canonical at its height.
+    ``height_resolved`` — the height was consumed by a different canonical
+    block; the candidate is retired, never appended.
+    ``held`` — nothing was written; the reason says why. A held candidate
+    stays in its checkpoint for a later turn or authoritative sync
+    resolution — it is never converted into a fresh proposal.
+    """
+
+    status: Literal["committed", "already_sealed", "height_resolved", "held"]
+    reason: str = ""
 
 
 class BlockImportMixin(
@@ -216,6 +237,178 @@ class BlockImportMixin(
                 parent_hash,
                 start,
             )
+
+    def append_quorum_candidate(self, block_data: dict[str, Any]) -> QuorumAppendResult:
+        """#4999: strict next-tip-only append of a locally checkpointed quorum envelope.
+
+        This is the recovery seam for a block that already collected quorum
+        evidence locally but never became durable. It is deliberately NOT the
+        peer-import path: no fork resolution, no conflict retry, no busy
+        backoff, no dedup cache — one fresh session per call, strict
+        tip-position checks inside a ``BEGIN IMMEDIATE`` transaction (sqlite
+        only — any other store offers no atomic tip guarantee here), the
+        normal signature/proof verification and the normal append route's own
+        root checks (``_verify_signed_tx_list_hash`` included — no second hash
+        algorithm lives in this seam). SQLite lock errors escape so the
+        caller retries on a fresh session next turn; any other failure maps
+        to ``held`` and the candidate is never converted into fresh proposal
+        work.
+
+        ``block_data`` is the chain-matching, shape-validated checkpoint
+        envelope; consensus-rule validation is the caller's job, exactly like
+        the checkpoint helper's shape-only contract.
+        """
+        height = block_data["height"]
+        block_hash = block_data["hash"]
+        parent_hash = block_data["parent_hash"]
+        block_data = self._normalize_block_metadata(block_data)
+        with self._session_factory() as session:
+            connection = session.connection()
+            if connection.dialect.name != "sqlite":
+                return QuorumAppendResult(
+                    status="held",
+                    reason=f"strict recovery requires sqlite for the atomic tip guarantee, not {connection.dialect.name}",
+                )
+            # Take the write lock before ANY head read so the tip position
+            # checked below cannot be consumed by a concurrent writer between
+            # the read and the append.
+            connection.exec_driver_sql("BEGIN IMMEDIATE")
+            from .database import ensure_chain_db_healthy
+
+            db_ok, db_reason = ensure_chain_db_healthy(self._chain_id, session=session)
+            if not db_ok:
+                return QuorumAppendResult(status="held", reason=f"chain.db integrity check failed: {db_reason}")
+            classification = self._classify_quorum_tip(session, height, block_hash, parent_hash)
+            if classification is not None:
+                return classification
+            return self._apply_quorum_envelope(session, block_data, height, block_hash)
+
+    def _classify_quorum_tip(
+        self, session: Session, height: int, block_hash: str, parent_hash: str
+    ) -> QuorumAppendResult | None:
+        """Tip-position classification for a quorum candidate (#4999).
+
+        Canonical-resolution decisions run BEFORE any proof validation: a
+        candidate whose height the canonical DB has already decided can be
+        retired safely even under a changed validator configuration — no new
+        write depends on the proof either way. Returns ``None`` only for the
+        exact next-tip position, where the caller proceeds to validation and
+        append.
+        """
+        head = session.exec(
+            select(Block).where(Block.chain_id == self._chain_id).order_by(text("height DESC")).limit(1)
+        ).first()
+        if head is not None and height <= head.height:
+            row = session.exec(select(Block).where(Block.chain_id == self._chain_id).where(Block.height == height)).first()
+            if row is not None and row.hash == block_hash:
+                return QuorumAppendResult(status="already_sealed", reason="exact block already canonical at its height")
+            if row is not None:
+                return QuorumAppendResult(
+                    status="height_resolved",
+                    reason=f"height {height} already consumed by canonical block {row.hash}",
+                )
+            return QuorumAppendResult(
+                status="held",
+                reason=f"height {height} is at/below head {head.height} but no canonical row exists — gap; hold for sync",
+            )
+        if head is None:
+            return QuorumAppendResult(status="held", reason="no canonical head — recovery does not invent a genesis path")
+        if height != head.height + 1:
+            return QuorumAppendResult(
+                status="held",
+                reason=f"candidate height {height} is not the next tip height {head.height + 1} — hold for sync",
+            )
+        if parent_hash != head.hash:
+            return QuorumAppendResult(
+                status="held",
+                reason=f"candidate parent {parent_hash} is not the current tip {head.hash} — hold for sync",
+            )
+        return None
+
+    def _apply_quorum_envelope(
+        self, session: Session, block_data: dict[str, Any], height: int, block_hash: str
+    ) -> QuorumAppendResult:
+        """Proof validation and append classification for an exact-next-tip
+        quorum candidate (#4999).
+
+        No recovery that bypasses normal proof: when header signatures are
+        not required, or no quorum proof mechanism is effectively configured
+        at all (strict-era certificate in the metadata, or multi-validator
+        attestation verification with a positive effective minimum), this
+        path refuses rather than appending a block the network would have no
+        reason to accept.
+        """
+        if not getattr(settings, "bridge_block_signature_required", True):
+            return QuorumAppendResult(
+                status="held",
+                reason="bridge_block_signature_required is off — quorum recovery requires normal proof verification",
+            )
+        if not self._quorum_proof_effectively_configured(block_data, height):
+            return QuorumAppendResult(
+                status="held",
+                reason="no quorum proof validation effectively configured — refusing proofless recovery",
+            )
+        valid, reason = self._validator.validate_block_signature(block_data)
+        if not valid:
+            return QuorumAppendResult(status="held", reason=f"signature validation failed: {reason}")
+        try:
+            # An isolated StateTransition — never the process singleton:
+            # a recovery append must not inherit or poison replay-cache
+            # state shared with the proposal path.
+            result = self._append_block(
+                session,
+                block_data,
+                block_data["transactions"],
+                skip_state_root_validation=False,
+                _state_transition=StateTransition(),
+                _quorum_recovery=True,
+            )
+        except Exception as exc:  # noqa: BLE001
+            # Classification boundary, deliberate: lock errors are re-raised
+            # so the caller retries on a fresh session; every other failure
+            # maps to held and the checkpoint is retained for a later turn.
+            session.rollback()
+            if _is_sqlite_lock_error(exc):
+                raise
+            # Never log the raw exception text here: sqlite errors can
+            # carry statement parameters. Type, height and hash suffice.
+            logger.error(
+                "Quorum candidate append failed at height %s hash %s: %s",
+                height,
+                block_hash,
+                type(exc).__name__,
+                extra={"height": height, "hash": block_hash},
+            )
+            return QuorumAppendResult(status="held", reason=f"append error: {type(exc).__name__}")
+        if result.accepted:
+            return QuorumAppendResult(status="committed", reason=result.reason)
+        return QuorumAppendResult(status="held", reason=result.reason)
+
+    def _quorum_proof_effectively_configured(self, block_data: dict[str, Any], height: int) -> bool:
+        """True when some real quorum proof will actually be verified on append.
+
+        Either the strict PBFT certificate contract is active at this height
+        and the envelope carries a certificate (which the normal validator
+        then verifies strictly), or multi-validator attestation verification
+        is configured with a positive effective minimum. Anything less means
+        a configuration where every proof check is a no-op — recovery must
+        not append under it.
+        """
+        from .consensus.pbft_certificate import strict_certificate_active
+
+        if strict_certificate_active(height):
+            metadata = block_data.get("block_metadata")
+            try:
+                parsed = json.loads(metadata) if isinstance(metadata, str) else metadata
+            except (ValueError, TypeError):
+                parsed = None
+            if isinstance(parsed, dict) and parsed.get("pbft_certificate"):
+                return True
+        if getattr(settings, "multi_validator_consensus_enabled", False) and getattr(settings, "validator_set", ""):
+            effective_min = getattr(self._validator, "_effective_min_attestations", None)
+            if callable(effective_min) and effective_min() > 0:
+                return True
+        return False
 
     def _import_block_in_session(
         self,
@@ -673,6 +866,7 @@ class BlockImportMixin(
         _probe: bool = False,
         _state_transition: StateTransition | None = None,
         _probe_deadline: float | None = None,
+        _quorum_recovery: bool = False,
     ) -> ImportResult:
         """Append a block to the chain tip.
 
@@ -746,6 +940,7 @@ class BlockImportMixin(
             probe_deadline=_probe_deadline,
             journal=journal,
             skip_state_root_validation=skip_state_root_validation,
+            quorum_recovery=_quorum_recovery,
         )
 
         # #1940 F5 era gate + declared-lock scan, then the v20 signed
@@ -1256,7 +1451,14 @@ class BlockImportMixin(
         then run the post-commit side effects (shadow roots, mempool eviction,
         rejection counter, metrics, logging)."""
         block_data = ctx.block_data
-        self._persist_import_rejections(ctx.session, block_data)
+        if ctx.quorum_recovery:
+            # #4999: the recovered block reproduces the proposer's original
+            # rejection side effects — a rejected BRIDGE_LOCK closes its
+            # node-local pending bridge transfer exactly as the proposer's
+            # own commit would have.
+            self._persist_import_rejections(ctx.session, block_data, close_pending_locks=True)
+        else:
+            self._persist_import_rejections(ctx.session, block_data)
         if ctx.journal is not None and not ctx.probe:
             # #1940 F4: persist also advances the process-global prune
             # watermark — a speculative apply must not move it.

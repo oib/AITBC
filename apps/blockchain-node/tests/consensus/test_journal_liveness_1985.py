@@ -19,6 +19,7 @@ flag-gated hardening of the abandon path (``vote_journal_liveness_enabled``):
 from __future__ import annotations
 
 import json
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -28,6 +29,7 @@ from aitbc_chain.consensus import poa as poa_module
 from aitbc_chain.consensus import remote_attestation as ra_module
 from aitbc_chain.consensus.abandon import AbandonLedger
 from aitbc_chain.consensus.poa import PoAProposer
+from aitbc_chain.consensus.quorum_commit_checkpoint import QuorumCommitCheckpoint
 from aitbc_chain.consensus.remote_attestation import RemoteAttestationService
 from aitbc_chain.consensus.vote_journal import (
     KIND_ATTEST,
@@ -185,6 +187,9 @@ def _restarted(stub):
         _abandon_ledger=AbandonLedger(path=abandon.ledger_path(CHAIN)),
         _abandon_orphans_done=False,
         _tip=stub._tip,
+        # #4999: explicit empty quorum checkpoint — nothing pending, so the
+        # abandon/orphan skip never fires for these pre-#4999 scenarios.
+        _quorum_checkpoint=QuorumCommitCheckpoint(Path("/dev/null/nonexistent-4999.json"), CHAIN),
     )
     fresh._session_factory = lambda: _Session(fresh)
     for name in ("_abandon_liveness_tick", "_recover_orphaned_proposals", "_abandon_tick_from_loop"):
@@ -206,6 +211,8 @@ def _proposer_stub(monkeypatch, clock: _Clock):
         _abandon_ledger=AbandonLedger(path=abandon.ledger_path(CHAIN)),
         _abandon_orphans_done=False,
         _tip=H - 1,
+        # #4999: explicit empty quorum checkpoint — see _restarted above.
+        _quorum_checkpoint=QuorumCommitCheckpoint(Path("/dev/null/nonexistent-4999.json"), CHAIN),
     )
     stub._session_factory = lambda: _Session(stub)
     # bind the real methods onto the stub so the test drives production code, not a copy

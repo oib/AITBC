@@ -16,6 +16,7 @@ import json as json
 import time as time
 from dataclasses import dataclass
 from enum import Enum
+from collections.abc import Callable
 from typing import Any
 
 from aitbc.aitbc_logging import get_logger
@@ -168,6 +169,10 @@ class _PbftBaseMixin:
         self._view_change_count = 0
         self._message_event = asyncio.Event()
         self._local_prepared: set[str] = set()
+        # #4999: optional refusal oracle — ``(height, hash) -> True`` when a
+        # checkpointed quorum commit pins a different hash at that height.
+        # Assigned by the proposer; adds refusals only, never permissions.
+        self._pending_quorum_blocks_rival: Callable[[int, str], bool] | None = None
         self._local_committed: set[str] = set()
         # The (round, block hash) this node has prepared at each height: one
         # block per round, and rounds only ever move forward. See prepare_phase

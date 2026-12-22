@@ -29,6 +29,76 @@ import json
 import time
 
 
+async def _apply_attestation_gate(
+    proposer,
+    block: Block,
+    block_hash: str,
+    metadata_dict: dict[str, Any],
+    pbft_certificate: list[dict[str, Any]],
+    transactions: list[dict[str, Any]] | None,
+    round_number: int | None,
+) -> bool | None:
+    """The multi-validator attestation gate body of
+    ``_collect_and_gate_attestations``.
+
+    Module-level on purpose: neighbour tests bind the real gate onto
+    partial SimpleNamespace proposer doubles, so an instance-method
+    dependency would not exist on them.
+
+    Returns True when the gossip attestation minimum is actually met
+    (#4999 quorum evidence), False when the gate passes short of it (no
+    minimum configured, or the certificate covers the shortfall), and
+    None when the gate FAILS — the caller aborts the proposal.
+    Standalone/no-minimum configurations never arm a recovery checkpoint.
+    """
+    self = proposer
+    if not self._multi_validator:
+        return False
+    certificate_commits = (
+        self._certificate_commit_count(pbft_certificate, block_hash, self._multi_validator.get_consensus_participants())
+        if pbft_certificate
+        else 0
+    )
+    attestations = await self._collect_attestations(
+        block,
+        transactions=transactions,
+        round_number=round_number,
+        certificate_commits=certificate_commits,
+    )
+    configured_min = getattr(settings, "multi_validator_min_attestations", 0)
+    # _collect_attestations already ran the #693 anomaly re-read, so the
+    # participants here are the post-recovery view.
+    effective_min: int = self._effective_min_attestations(
+        block, self._multi_validator.get_consensus_participants(), configured_min
+    )
+    if attestations:
+        metadata_dict["attestations"] = attestations
+    if not (effective_min and len(attestations) < effective_min):
+        return effective_min > 0 and len(attestations) >= effective_min
+    commit_count = self._certificate_commit_count(
+        pbft_certificate, block_hash, self._multi_validator.get_consensus_participants()
+    )
+    if commit_count < effective_min:
+        self._logger.warning(
+            "Not enough attestations for multi-validator block %s: got %d attestation(s) and %d PBFT commit(s), need %d",
+            block.height,
+            len(attestations),
+            commit_count,
+            effective_min,
+        )
+        await self._publish_abandon(block, block_hash, round_number)
+        return None
+    self._logger.info(
+        "Block %s carries %d attestation(s), below the %d minimum, but its PBFT certificate "
+        "holds %d commits; proceeding on the certificate",
+        block.height,
+        len(attestations),
+        effective_min,
+        commit_count,
+    )
+    return False
+
+
 class _OpsMixin(_PoaBaseMixin):
     if TYPE_CHECKING:
 
@@ -37,6 +107,33 @@ class _OpsMixin(_PoaBaseMixin):
         def _empty_bridge_root(self, *args: Any, **kwargs: Any) -> Any: ...
         async def _publish_abandon(self, *args: Any, **kwargs: Any) -> Any: ...
         def _remote_validators_configured(self, *args: Any, **kwargs: Any) -> Any: ...
+
+    def _block_payload(
+        self, block: Block, transactions: list[dict[str, Any]], *, block_metadata: str | None = None
+    ) -> dict[str, Any]:
+        """The canonical gossip/checkpoint envelope for a block (#4999 factored).
+
+        Byte-identical to what ``_broadcast_block`` always published; the
+        quorum-commit checkpoint captures the same shape so a recovery
+        append and a post-commit rebroadcast see the exact bytes the mesh
+        voted on. ``block_metadata`` overrides the block's current stamp —
+        the checkpoint capture happens before the post-gates serialization.
+        """
+        return {
+            "chain_id": self._config.chain_id,
+            "height": block.height,
+            "hash": block.hash,
+            "parent_hash": block.parent_hash,
+            "proposer": block.proposer,
+            "timestamp": block.timestamp.isoformat(),
+            "tx_count": block.tx_count,
+            "state_root": block.state_root,
+            "bridge_state_root": block.bridge_state_root,
+            "aux_state_root": block.aux_state_root,
+            "signature": block.signature,
+            "block_metadata": block.block_metadata if block_metadata is None else block_metadata,
+            "transactions": transactions,
+        }
 
     async def _broadcast_block(self, block: Block, processed_txs: list[Any]) -> bool:
         """Publish a committed block to the gossip broker.
@@ -51,24 +148,13 @@ class _OpsMixin(_PoaBaseMixin):
         # values per node — breaking every cross-node reference (v4
         # lock_tx_hashes being the first consumer).
         tx_list = [{**(tx.content or {}), "tx_hash": tx.tx_hash} for tx in processed_txs] if processed_txs else []
+        return await self._broadcast_block_payload(self._block_payload(block, tx_list))
+
+    async def _broadcast_block_payload(self, payload: dict[str, Any]) -> bool:
+        """Publish an already-assembled block envelope; owns the broker fan-out."""
         gossip_topic = f"blocks.{self._config.chain_id}"
         if self._stop_event.is_set():
             return False
-        payload = {
-            "chain_id": self._config.chain_id,
-            "height": block.height,
-            "hash": block.hash,
-            "parent_hash": block.parent_hash,
-            "proposer": block.proposer,
-            "timestamp": block.timestamp.isoformat(),
-            "tx_count": block.tx_count,
-            "state_root": block.state_root,
-            "bridge_state_root": block.bridge_state_root,
-            "aux_state_root": block.aux_state_root,
-            "signature": block.signature,
-            "block_metadata": block.block_metadata,
-            "transactions": tx_list,
-        }
         try:
             subscribers = await lease_tracker.get_valid_subscribers(self._config.chain_id)
             subscriber_count = len(subscribers)
@@ -77,7 +163,7 @@ class _OpsMixin(_PoaBaseMixin):
                 subscriber_count
             )
             self._logger.info(
-                "[BROADCAST] block=%s, topic=%s, valid_subscribers=%s", block.height, gossip_topic, subscriber_count
+                "[BROADCAST] block=%s, topic=%s, valid_subscribers=%s", payload["height"], gossip_topic, subscriber_count
             )
             if self._stop_event.is_set():
                 return False
@@ -87,12 +173,12 @@ class _OpsMixin(_PoaBaseMixin):
             # propagation now that multiple validators may produce.
             await _poa.gossip_broker.publish(gossip_topic, payload)
             self._logger.info(
-                "[BROADCAST SUCCESS] block=%s, topic=%s, subscribers=%s", block.height, gossip_topic, subscriber_count
+                "[BROADCAST SUCCESS] block=%s, topic=%s, subscribers=%s", payload["height"], gossip_topic, subscriber_count
             )
         # gossip publish fan-out is a pluggable backend (in-memory/redis/websocket); driver error families differ per backend
         except Exception as e:  # noqa: BLE001
             poa_broadcast_skipped_total.labels(chain_id=self._config.chain_id).inc()
-            self._logger.error("Failed to broadcast block %s: %s", block.height, e)
+            self._logger.error("Failed to broadcast block %s: %s", payload["height"], e)
         if getattr(settings, "seal_republish_enabled", False):  # #1268: flag off never touches the new path
             self._schedule_seal_republish(gossip_topic, payload)
         return True
@@ -623,49 +709,15 @@ class _OpsMixin(_PoaBaseMixin):
             if pbft_certificate:
                 metadata_dict["pbft_certificate"] = pbft_certificate
 
-        if self._multi_validator:
-            certificate_commits = (
-                self._certificate_commit_count(
-                    pbft_certificate, block_hash, self._multi_validator.get_consensus_participants()
-                )
-                if pbft_certificate
-                else 0
-            )
-            attestations = await self._collect_attestations(
-                block,
-                transactions=transactions,
-                round_number=round_number,
-                certificate_commits=certificate_commits,
-            )
-            configured_min = getattr(settings, "multi_validator_min_attestations", 0)
-            # _collect_attestations already ran the #693 anomaly re-read, so the
-            # participants here are the post-recovery view.
-            effective_min = self._effective_min_attestations(
-                block, self._multi_validator.get_consensus_participants(), configured_min
-            )
-            if attestations:
-                metadata_dict["attestations"] = attestations
-            if effective_min and len(attestations) < effective_min:
-                commit_count = self._certificate_commit_count(
-                    pbft_certificate, block_hash, self._multi_validator.get_consensus_participants()
-                )
-                if commit_count < effective_min:
-                    self._logger.warning(
-                        "Not enough attestations for multi-validator block %s: got %d attestation(s) "
-                        "and %d PBFT commit(s), need %d",
-                        block.height,
-                        len(attestations),
-                        commit_count,
-                        effective_min,
-                    )
-                    await self._publish_abandon(block, block_hash, round_number)
-                    return False
-                self._logger.info(
-                    "Block %s carries %d attestation(s), below the %d minimum, but its PBFT certificate "
-                    "holds %d commits; proceeding on the certificate",
-                    block.height,
-                    len(attestations),
-                    effective_min,
-                    commit_count,
-                )
+        attestation_quorum = await _apply_attestation_gate(
+            self, block, block_hash, metadata_dict, pbft_certificate, transactions, round_number
+        )
+        if attestation_quorum is None:
+            return False
+        # #4999: the gates are about to pass WITH accepted quorum evidence —
+        # mark the shared metadata so ``_run_gates_released`` can checkpoint
+        # the exact envelope before the commit write. The key is reserved:
+        # popped there before any serialization, it never reaches the wire.
+        if pbft_certificate or attestation_quorum:
+            metadata_dict["_quorum_commit_ready"] = True
         return True

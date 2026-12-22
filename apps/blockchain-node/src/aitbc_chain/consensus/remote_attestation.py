@@ -15,6 +15,7 @@ import threading
 import time
 from datetime import datetime
 from typing import Any
+from collections.abc import Callable
 
 from sqlalchemy import text
 from sqlmodel import select
@@ -64,6 +65,11 @@ class _RaBaseMixin:
         # requests stay attestable while v9 is inactive (shadow mode only)
         # and are refused once it is.
         self._session_factory = session_factory
+        # #4999: optional refusal oracle — ``(height, hash) -> True`` when a
+        # checkpointed quorum commit pins a DIFFERENT hash at that height.
+        # Assigned by the proposer after construction; None keeps every
+        # pre-#4999 rule byte-identical. It only ever adds refusals.
+        self._pending_quorum_blocks_rival: Callable[[int, str], bool] | None = None
         # #1940 F4: at most one post-state probe worker at a time per
         # service. Non-blocking acquire -> "post_state_busy" refusal; the
         # worker that wins the permit releases it when it actually finishes
@@ -204,6 +210,16 @@ class _RaBaseMixin:
             refuse, justification = await self._journal_conflict_gate(height, header_hash, address, conflicts, request_cert)
             if refuse:
                 return True
+        # #4999: the conflict gate above can suspend (peer lookup/valve), and
+        # a quorum checkpoint may have landed meanwhile — never write a
+        # durable journal record for a rival of the pinned hash.
+        _rival_probe = getattr(self, "_pending_quorum_blocks_rival", None)
+        if _rival_probe is not None and _rival_probe(height, header_hash):
+            logger.info(
+                "Vote journal: refusing attestation at height %s — rival of pending quorum commit",
+                height,
+            )
+            return True
         try:
             journal.record(height, address, header_hash, KIND_ATTEST, request_round, proposer, justification=justification)
         except VoteJournalError as exc:

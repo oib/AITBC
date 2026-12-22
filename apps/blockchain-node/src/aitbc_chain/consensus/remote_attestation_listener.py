@@ -773,6 +773,18 @@ class _ListenerMixin(_RaBaseMixin):
             request_cert=ctx.request_cert,
         ):
             return False
+        # #4999: the last-line refusal, AFTER every await and immediately
+        # before the lock/sign — a checkpoint that landed mid-request still
+        # pins the height. It adds a refusal only; it never grants anything
+        # the window/round-lock/signed-once/vote-journal rules deny.
+        _rival_probe = getattr(self, "_pending_quorum_blocks_rival", None)
+        if _rival_probe is not None and _rival_probe(ctx.height_int, ctx.header_hash):
+            logger.info(
+                "Refusing to sign rival of pending quorum commit: height=%s hash=%.18s",
+                ctx.height_int,
+                ctx.header_hash,
+            )
+            return False
         if not ctx.lock_minted:
             if not self._record_pre_sign_lock(
                 ctx.height_int, ctx.request_round, ctx.header_hash, ctx.proposer, ctx.header, ctx.round_lock
@@ -891,6 +903,17 @@ class _ListenerMixin(_RaBaseMixin):
         if fields is None:
             return
         header, proposer, height_int, header_hash, header_age = fields
+        # #4999: an obvious rival of the checkpointed quorum commit never
+        # reaches the vote journal at all — the last-line pre-sign refusal
+        # below covers the race; this one spares the durable writes.
+        _rival_probe = getattr(self, "_pending_quorum_blocks_rival", None)
+        if _rival_probe is not None and _rival_probe(height_int, header_hash):
+            logger.info(
+                "Refusing attestation for rival of pending quorum commit: height=%s hash=%.18s",
+                height_int,
+                header_hash,
+            )
+            return
         if self._refuse_stale_header(header_age, height_int):
             return
 

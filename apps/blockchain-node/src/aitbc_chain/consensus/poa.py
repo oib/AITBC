@@ -16,6 +16,7 @@ from . import abandon, unavail
 from .block_hash import compute_block_hash as compute_block_hash
 from .pbft import PBFTConsensus
 from .remote_attestation import RemoteAttestationService, attestation_lock_window_seconds as attestation_lock_window_seconds
+from .quorum_commit_checkpoint import QuorumCommitCheckpoint
 from .vote_fetch import contention_hold, kick_pull, locate_voted_block
 from .vote_journal import (
     get_vote_journal,
@@ -27,6 +28,7 @@ from sqlalchemy import text
 from sqlalchemy.exc import SQLAlchemyError
 from sqlmodel import Session, select
 
+from aitbc.constants import DATA_DIR
 from aitbc.async_tasks import create_task_with_logging as create_task_with_logging
 from aitbc.network import SharedHttpClient as SharedHttpClient
 from aitbc.parallel import DependencyGraph, ParallelExecutor as ParallelExecutor
@@ -539,6 +541,7 @@ class _PoaBaseMixin:
         def _peek_same_hash_retry(self, *args: Any, **kwargs: Any) -> Any: ...
         def _persist_rejected_txs(self, *args: Any, **kwargs: Any) -> Any: ...
         def _process_proposal_txs(self, *args: Any, **kwargs: Any) -> Any: ...
+        async def _recover_quorum_commit(self, envelope: dict[str, Any]) -> bool: ...
         def _reject_if_all_invalid(self, *args: Any, **kwargs: Any) -> Any: ...
         def _resolve_post_collect_proposal(self, *args: Any, **kwargs: Any) -> Any: ...
         def _resolve_proposal_head(self, *args: Any, **kwargs: Any) -> Any: ...
@@ -640,6 +643,13 @@ class _PoaBaseMixin:
                 self._config.proposer_id,
             )
 
+        # #4999: durable quorum-commit checkpoint — one pending envelope per
+        # chain, next to the vote/abandon journals. Loaded in ``start()``
+        # before any signing path opens; shape-only validation, consensus
+        # rules stay with the pipeline.
+        self._quorum_checkpoint = QuorumCommitCheckpoint(
+            DATA_DIR / "data" / config.chain_id / "pending_quorum_commit.json", config.chain_id
+        )
         if self._multi_validator is not None and self._validator_keys:
             self._remote_attestation = RemoteAttestationService(
                 self._config.chain_id, self._validator_keys, session_factory=self._session_factory
@@ -647,11 +657,19 @@ class _PoaBaseMixin:
             if self._sync_manager is not None:
                 # #1268: lets the attester's fetch-before-unlock pull a voted block.
                 self._remote_attestation.pull_hook = self._sync_manager.pull_from_peer
+            # #4999: the last pre-sign refusal — a pending quorum commit at
+            # this height pins the exact hash, so this node never attests a
+            # rival while recovery is outstanding.
+            self._remote_attestation._pending_quorum_blocks_rival = self._quorum_checkpoint.blocks_rival
             self._logger.info(
                 "Remote attestation service initialized for chain %s with %s local key(s)",
                 self._config.chain_id,
                 len(self._validator_keys),
             )
+        if self._pbft_consensus is not None:
+            # #4999: same refusal inside the PBFT machine — no prepare/commit
+            # for a rival of the checkpointed hash, no re-run of the wire for it.
+            self._pbft_consensus._pending_quorum_blocks_rival = self._quorum_checkpoint.blocks_rival
 
     def _sync_pbft_to_head(self, head: Block | None = None) -> None:
         """#2145: PBFT's intake window is based on its local sequence; keep it at the sealed head."""
@@ -911,6 +929,14 @@ class _PoaBaseMixin:
         chain = self._config.chain_id
         self._propose_phase = "idle"
         _t0 = time.time()
+        # #4999: a checkpointed quorum commit outranks every fresh proposal
+        # path — recover the exact signed envelope before any slot selection,
+        # mempool collection, signing or gates run. The checkpoint is the
+        # in-process rival lock as well: while it is pending this node never
+        # signs anything else at that height.
+        pending_quorum = self._quorum_checkpoint.pending()
+        if pending_quorum is not None:
+            return await self._recover_quorum_commit(pending_quorum)
         self._propose_phase = "early_gates"
         self._logger.debug("[PROPOSE:%s] phase=early_gates start", chain)
         mempool = await self._passes_early_gates()
@@ -918,28 +944,10 @@ class _PoaBaseMixin:
         if mempool is None:
             return False
         with self._session_factory() as session:
-            _t1 = time.time()
-            self._propose_phase = "resolve_head"
-            resolved = self._resolve_proposal_head(session)
-            self._logger.debug("[PROPOSE:%s] phase=resolve_head done %.3fs", chain, time.time() - _t1)
-            if resolved is None:
+            round_ctx = await self._resolve_round_context(session, chain)
+            if round_ctx is None:
                 return False
-            head, next_height, parent_hash, interval_seconds = resolved
-            retry_cand = self._peek_same_hash_retry(next_height, parent_hash)
-            timestamp = self._proposal_timestamp(retry_cand)
-            self._attach_block_delta_journal(session, chain, next_height)
-            # v0.7.6: Determine the intended proposer before draining the
-            # mempool or touching account state. This prevents a node from
-            # consuming transactions, creating Transaction records, or
-            # mutating balances when it is not this validator's turn to
-            # propose.
-            selected = self._select_round_proposer(head, next_height, timestamp)
-            if selected is None:
-                return False
-            proposer, round_number = selected
-            if await self._honor_prior_votes(next_height, round_number, proposer):
-                return False
-            self._propose_phase = "collect_txs"
+            head, next_height, parent_hash, interval_seconds, timestamp, proposer, round_number, retry_cand = round_ctx
             _t2 = time.time()
             reservation_owner = self._reservation_owner_for(proposer)
             # #4607: drain deletes mempool rows at selection time, so abort
@@ -973,16 +981,15 @@ class _PoaBaseMixin:
             # row, a block_metadata entry for follower eviction, and mempool
             # release on every exit path.
             rejected_txs: list[tuple[Any, str]] = [(tx, "nonce_below_confirmed") for tx in stale_nonce_txs]
+            # #4999: initialized so the exception path can ask the checkpoint
+            # question without conflating an unassembled block with a false.
+            block_hash: str | None = None
             try:
                 resolved_tx = await self._resolve_post_collect_proposal(
                     head, next_height, timestamp, proposer, round_number, retry_cand, pending_txs
                 )
                 if resolved_tx is None:
-                    ledger.release_hashes((tx.tx_hash for tx in pending_txs), "post_collect_abort")
-                    _requeue_unsealed_txs(
-                        mempool, self._config.chain_id, pending_txs, rejected_txs, mempool_hashes, self._logger
-                    )
-                    return False
+                    return self._abort_post_collect(mempool, pending_txs, rejected_txs, mempool_hashes, ledger)
                 timestamp, proposer, round_number = resolved_tx
                 # #2193 F2: pre-apply copies for the post-gates re-apply (None = flag off).
                 release_plan = self._gate_release_plan(pending_txs, account_map, existing_tx_map, rejected_txs)
@@ -993,23 +1000,29 @@ class _PoaBaseMixin:
                 if not ok:
                     # The apply path already rolled the session back; commit the
                     # rejection records on their own so they survive the abort.
-                    self._persist_rejected_txs(session, rejected_txs, next_height, timestamp, commit=True)
-                    ledger.release_hashes((tx.tx_hash for tx, _ in rejected_txs), "apply_rejected")
-                    ledger.release_hashes((tx.tx_hash for tx in pending_txs), "apply_abort")
-                    self._evict_mempool_txs(mempool, [tx for tx, _ in rejected_txs])
-                    _requeue_unsealed_txs(
-                        mempool, self._config.chain_id, pending_txs, rejected_txs, mempool_hashes, self._logger
+                    return self._abort_apply_invalid(
+                        mempool,
+                        session,
+                        pending_txs,
+                        rejected_txs,
+                        mempool_hashes,
+                        next_height,
+                        timestamp,
+                        ledger,
+                        "apply_abort",
                     )
-                    return False
                 if self._reject_if_all_invalid(session, pending_txs, processed_txs):
-                    self._persist_rejected_txs(session, rejected_txs, next_height, timestamp, commit=True)
-                    ledger.release_hashes((tx.tx_hash for tx, _ in rejected_txs), "apply_rejected")
-                    ledger.release_hashes((tx.tx_hash for tx in pending_txs), "all_invalid_abort")
-                    self._evict_mempool_txs(mempool, [tx for tx, _ in rejected_txs])
-                    _requeue_unsealed_txs(
-                        mempool, self._config.chain_id, pending_txs, rejected_txs, mempool_hashes, self._logger
+                    return self._abort_apply_invalid(
+                        mempool,
+                        session,
+                        pending_txs,
+                        rejected_txs,
+                        mempool_hashes,
+                        next_height,
+                        timestamp,
+                        ledger,
+                        "all_invalid_abort",
                     )
-                    return False
                 # Success path: the rows join the proposal's own transaction and
                 # commit (or roll back) with the block.
                 self._persist_rejected_txs(session, rejected_txs, next_height, timestamp, commit=False)
@@ -1072,68 +1085,57 @@ class _PoaBaseMixin:
                 )
                 if verdict in ("gates_failed", "abort"):
                     self._logger.warning("[PROPOSE:%s] phase=consensus_gates failed %.3fs", chain, time.time() - _t4)
-                    # #4984: the sibling abort branches persist rejection
-                    # records standalone so they survive the abort; this branch
-                    # used to evict rejected txs whose only records were the
-                    # commit=False rows — rolled back with the session — leaving
-                    # a metric increment and a mempool eviction as the entire
-                    # trace (observed live: nonce_gap_unfilled on drill2).
-                    self._persist_rejections_after_abort(session, rejected_txs, next_height, timestamp)
-                    ledger.release_hashes((tx.tx_hash for tx, _ in rejected_txs), "apply_rejected")
-                    ledger.release_hashes((tx.tx_hash for tx in pending_txs), "gate_abort")
-                    self._evict_mempool_txs(mempool, [tx for tx, _ in rejected_txs])
-                    _requeue_unsealed_txs(
-                        mempool, self._config.chain_id, pending_txs, rejected_txs, mempool_hashes, self._logger
+                    return self._handle_gate_verdict_failure(
+                        verdict,
+                        mempool,
+                        session,
+                        pending_txs,
+                        rejected_txs,
+                        mempool_hashes,
+                        next_height,
+                        timestamp,
+                        block_hash,
+                        ledger,
                     )
-                    return False
                 self._logger.debug("[PROPOSE:%s] phase=consensus_gates done %.3fs", chain, time.time() - _t4)
-                # #1281: the sealed block carries its unlock justification so
-                # late validators and auditors can verify the valve release
-                # post-hoc. Additive field; absent for ordinary proposals.
-                self._attach_unlock_justification(next_height, metadata_dict)
-                block.block_metadata = json.dumps(metadata_dict)
-
-                already_sealed = self._commit_block_unless_import_sealed(
-                    session, block, proposer, interval_seconds, timestamp, verdict
-                )
-                _t5 = time.time()
-                self._propose_phase = "broadcast"
-                self._logger.debug("[PROPOSE:%s] phase=broadcast start", chain)
-                # #2166: a duplicate of a block the import path already sealed is
-                # not re-broadcast; its txs are sealed all the same.
-                result = True if already_sealed else await self._broadcast_block(block, processed_txs)
-                # #4810: nonce-ahead txs were withheld from ``rejected_txs``
-                # by ``_process_proposal_txs`` — they are drained-but-unsealed,
-                # so return them to the pool now that the block is durable.
-                # The next proposal seals them once the nonce gap fills.
-                _requeue_unsealed_after_seal(
+                return await self._commit_broadcast_and_cleanup(
+                    chain,
                     mempool,
-                    self._config.chain_id,
-                    pending_txs,
+                    session,
+                    block,
+                    block_hash,
+                    proposer,
+                    interval_seconds,
+                    timestamp,
+                    verdict,
+                    next_height,
+                    metadata_dict,
                     processed_txs,
+                    pending_txs,
                     rejected_txs,
                     mempool_hashes,
-                    self._logger,
+                    ledger,
+                    _t0,
                 )
-                self._logger.debug(
-                    "[PROPOSE:%s] phase=broadcast done %.3fs total=%.3fs", chain, time.time() - _t5, time.time() - _t0
-                )
-                self._propose_phase = None
-                # Commit ack reached: sealed txs' reservations die here; pool
-                # rows are swept by reconcile_sealed. Rejected rows are
-                # terminal — evict them and release their markers.
-                ledger.release_hashes((tx.tx_hash for tx in processed_txs), "sealed")
-                ledger.release_hashes((tx.tx_hash for tx, _ in rejected_txs), "apply_rejected")
-                ledger.release_hashes((tx.tx_hash for tx in pending_txs), "sealed")
-                self._evict_mempool_txs(mempool, [tx for tx, _ in rejected_txs])
-                return result
             except BaseException:
                 # #4985: drain deletes mempool rows at selection time, so an
                 # exception escaping this block (observed live: sqlite
                 # "database is locked" at block commit, after 3/3 attestations)
                 # skips every verdict-path requeue and the txs vanish silently.
+                # #4999: with a quorum commit checkpointed at this exact
+                # height/hash the canonical outcome is unresolved — every
+                # mempool-sourced drain goes back, including apply-rejected
+                # ones, and no standalone rejection rows are written.
+                quorum_pending = block_hash is not None and self._quorum_checkpoint.holds(next_height, block_hash)
                 self._recover_drained_txs_after_exception(
-                    mempool, session, pending_txs, rejected_txs, mempool_hashes, next_height, timestamp
+                    mempool,
+                    session,
+                    pending_txs,
+                    rejected_txs,
+                    mempool_hashes,
+                    next_height,
+                    timestamp,
+                    quorum_pending=quorum_pending,
                 )
                 raise
             finally:
@@ -1167,6 +1169,185 @@ class _PoaBaseMixin:
             self._commit_and_record_block(session, block, proposer, interval_seconds, timestamp) is False
         )
 
+    async def _resolve_round_context(self, session: Session, chain: str) -> tuple | None:
+        """Head/slot/proposer resolution ahead of the mempool drain.
+
+        Returns ``(head, next_height, parent_hash, interval_seconds,
+        timestamp, proposer, round_number, retry_cand)``, or None when the
+        round must abort before any tx is consumed. v0.7.6: the intended
+        proposer is determined before draining the mempool or touching
+        account state, so a node never consumes transactions, creates
+        Transaction records, or mutates balances when it is not this
+        validator's turn to propose.
+        """
+        _t1 = time.time()
+        self._propose_phase = "resolve_head"
+        resolved = self._resolve_proposal_head(session)
+        self._logger.debug("[PROPOSE:%s] phase=resolve_head done %.3fs", chain, time.time() - _t1)
+        if resolved is None:
+            return None
+        head, next_height, parent_hash, interval_seconds = resolved
+        retry_cand = self._peek_same_hash_retry(next_height, parent_hash)
+        timestamp = self._proposal_timestamp(retry_cand)
+        self._attach_block_delta_journal(session, chain, next_height)
+        selected = self._select_round_proposer(head, next_height, timestamp)
+        if selected is None:
+            return None
+        proposer, round_number = selected
+        if await self._honor_prior_votes(next_height, round_number, proposer):
+            return None
+        self._propose_phase = "collect_txs"
+        return head, next_height, parent_hash, interval_seconds, timestamp, proposer, round_number, retry_cand
+
+    def _abort_post_collect(
+        self,
+        mempool: Any,
+        pending_txs: list[Any],
+        rejected_txs: list[tuple[Any, str]],
+        mempool_hashes: set[str],
+        ledger: Any,
+    ) -> bool:
+        """Post-collect abort accounting for ``_propose_block`` — always False."""
+        ledger.release_hashes((tx.tx_hash for tx in pending_txs), "post_collect_abort")
+        _requeue_unsealed_txs(mempool, self._config.chain_id, pending_txs, rejected_txs, mempool_hashes, self._logger)
+        return False
+
+    def _abort_apply_invalid(
+        self,
+        mempool: Any,
+        session: Session | None,
+        pending_txs: list[Any],
+        rejected_txs: list[tuple[Any, str]],
+        mempool_hashes: set[str],
+        next_height: int,
+        timestamp: datetime,
+        ledger: Any,
+        abort_tag: str,
+    ) -> bool:
+        """Shared abort accounting for the apply-failed and all-invalid exits
+        of ``_propose_block`` — always returns False."""
+        self._persist_rejected_txs(session, rejected_txs, next_height, timestamp, commit=True)
+        ledger.release_hashes((tx.tx_hash for tx, _ in rejected_txs), "apply_rejected")
+        ledger.release_hashes((tx.tx_hash for tx in pending_txs), abort_tag)
+        self._evict_mempool_txs(mempool, [tx for tx, _ in rejected_txs])
+        _requeue_unsealed_txs(mempool, self._config.chain_id, pending_txs, rejected_txs, mempool_hashes, self._logger)
+        return False
+
+    async def _commit_broadcast_and_cleanup(
+        self,
+        chain: str,
+        mempool: Any,
+        session: Session,
+        block: Block,
+        block_hash: str,
+        proposer: str,
+        interval_seconds: float,
+        timestamp: datetime,
+        verdict: str,
+        next_height: int,
+        metadata_dict: dict[str, Any],
+        processed_txs: list[Any],
+        pending_txs: list[Any],
+        rejected_txs: list[tuple[Any, str]],
+        mempool_hashes: set[str],
+        ledger: Any,
+        t0: float,
+    ) -> bool:
+        """Post-gates commit, broadcast and pool accounting tail of ``_propose_block``."""
+        # #1281: the sealed block carries its unlock justification so
+        # late validators and auditors can verify the valve release
+        # post-hoc. Additive field; absent for ordinary proposals.
+        self._attach_unlock_justification(next_height, metadata_dict)
+        block.block_metadata = json.dumps(metadata_dict)
+
+        already_sealed = self._commit_block_unless_import_sealed(
+            session, block, proposer, interval_seconds, timestamp, verdict
+        )
+        _t5 = time.time()
+        self._propose_phase = "broadcast"
+        self._logger.debug("[PROPOSE:%s] phase=broadcast start", chain)
+        # #2166: a duplicate of a block the import path already sealed is
+        # not re-broadcast; its txs are sealed all the same.
+        result = True if already_sealed else await self._broadcast_block(block, processed_txs)
+        # #4810: nonce-ahead txs were withheld from ``rejected_txs``
+        # by ``_process_proposal_txs`` — they are drained-but-unsealed,
+        # so return them to the pool now that the block is durable.
+        # The next proposal seals them once the nonce gap fills.
+        _requeue_unsealed_after_seal(
+            mempool,
+            self._config.chain_id,
+            pending_txs,
+            processed_txs,
+            rejected_txs,
+            mempool_hashes,
+            self._logger,
+        )
+        self._logger.debug("[PROPOSE:%s] phase=broadcast done %.3fs total=%.3fs", chain, time.time() - _t5, time.time() - t0)
+        self._propose_phase = None
+        # Commit ack reached: sealed txs' reservations die here; pool
+        # rows are swept by reconcile_sealed. Rejected rows are
+        # terminal — evict them and release their markers.
+        ledger.release_hashes((tx.tx_hash for tx in processed_txs), "sealed")
+        ledger.release_hashes((tx.tx_hash for tx, _ in rejected_txs), "apply_rejected")
+        ledger.release_hashes((tx.tx_hash for tx in pending_txs), "sealed")
+        self._evict_mempool_txs(mempool, [tx for tx, _ in rejected_txs])
+        # #4999: the normal commit succeeded — retire the checkpoint
+        # captured at the gates. Exact height/hash only: a mismatch
+        # means the pending envelope belongs to an earlier round and
+        # stays. If the broadcast was interrupted the checkpoint
+        # survives deliberately — the next iteration recognizes the
+        # durable duplicate (already_sealed) and clears without a
+        # second wire copy.
+        if result and self._quorum_checkpoint.holds(next_height, block_hash):
+            self._quorum_checkpoint.clear(height=next_height, block_hash=block_hash)
+        return result
+
+    def _handle_gate_verdict_failure(
+        self,
+        verdict: str,
+        mempool: Any,
+        session: Session | None,
+        pending_txs: list[Any],
+        rejected_txs: list[tuple[Any, str]],
+        mempool_hashes: set[str],
+        next_height: int,
+        timestamp: datetime,
+        block_hash: str,
+        ledger: Any,
+    ) -> bool:
+        """Abort/gates_failed accounting for ``_propose_block`` — always returns False."""
+        # #4999: an abort AFTER a quorum-checkpointed gate is not
+        # an ordinary abort — the envelope is recoverable, the
+        # exact rejection effects belong to its future atomic
+        # commit, and every drained tx returns to the pool with
+        # its outcome unresolved. No standalone rejection
+        # persistence, no eviction.
+        if verdict == "abort" and self._quorum_checkpoint.holds(next_height, block_hash):
+            # the helper rolls the session back best-effort itself
+            self._recover_drained_txs_after_exception(
+                mempool,
+                session,
+                pending_txs,
+                rejected_txs,
+                mempool_hashes,
+                next_height,
+                timestamp,
+                quorum_pending=True,
+            )
+            return False
+        # #4984: the sibling abort branches persist rejection
+        # records standalone so they survive the abort; this branch
+        # used to evict rejected txs whose only records were the
+        # commit=False rows — rolled back with the session — leaving
+        # a metric increment and a mempool eviction as the entire
+        # trace (observed live: nonce_gap_unfilled on drill2).
+        self._persist_rejections_after_abort(session, rejected_txs, next_height, timestamp)
+        ledger.release_hashes((tx.tx_hash for tx, _ in rejected_txs), "apply_rejected")
+        ledger.release_hashes((tx.tx_hash for tx in pending_txs), "gate_abort")
+        self._evict_mempool_txs(mempool, [tx for tx, _ in rejected_txs])
+        _requeue_unsealed_txs(mempool, self._config.chain_id, pending_txs, rejected_txs, mempool_hashes, self._logger)
+        return False
+
     def _recover_drained_txs_after_exception(
         self,
         mempool: Any,
@@ -1176,6 +1357,8 @@ class _PoaBaseMixin:
         mempool_hashes: set[str],
         next_height: int,
         timestamp: datetime,
+        *,
+        quorum_pending: bool = False,
     ) -> None:
         """Best-effort accounting for drained txs when a proposal raises (#4985).
 
@@ -1184,14 +1367,29 @@ class _PoaBaseMixin:
         remainder to the pool. Every step is internally guarded — this must
         never divert or mask the propagating exception. Reservation release
         stays with the caller's ``finally`` (``release_leftovers``).
+
+        ``quorum_pending`` (#4999): a checkpointed quorum commit owns the
+        canonical outcome for this drain. The session is rolled back
+        best-effort, NO standalone rejection rows are written (the exact
+        rejection effects commit atomically with the recovered block or not
+        at all), and every mempool-sourced drain returns to the pool —
+        including apply-rejected txs, whose terminal rows a future
+        independent canonical block would otherwise contradict.
         """
-        self._persist_rejections_after_abort(session, rejected_txs, next_height, timestamp)
+        if quorum_pending:
+            if session is not None:
+                try:
+                    session.rollback()  # ratchet: unawaited-async — sqlmodel Session.rollback is sync
+                except Exception as exc:  # noqa: BLE001
+                    self._logger.warning("[PROPOSE] quorum-pending rollback failed: %s", exc)
+        else:
+            self._persist_rejections_after_abort(session, rejected_txs, next_height, timestamp)
         try:
             _requeue_unsealed_txs(
                 mempool,
                 self._config.chain_id,
                 pending_txs,
-                rejected_txs,
+                [] if quorum_pending else rejected_txs,
                 mempool_hashes,
                 self._logger,
                 when="proposal exception",

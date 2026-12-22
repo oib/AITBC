@@ -11,8 +11,12 @@ import traceback
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
 
+if TYPE_CHECKING:
+    from ..sync_block_import import QuorumAppendResult
+
 from . import poa as _poa
 from .poa import _PoaBaseMixin
+from .quorum_commit_checkpoint import QuorumCheckpointError
 
 from ..base_models import _to_ait_address
 from ..config import settings
@@ -33,6 +37,9 @@ from sqlmodel import Session, select
 # attestations. Retrying the iteration on a fresh session re-derives
 # head/txs deterministically and shrinks the exposed window to one attempt;
 # the #2261 importer retry is the precedent for this failure class.
+# #4999: that re-derivation applies to pre-quorum iterations only — once
+# quorum evidence is checkpointed the retried iteration takes the recovery
+# branch and re-runs nothing but the commit append.
 _PROPOSE_LOCK_RETRIES = 2
 _PROPOSE_LOCK_BACKOFF_S = 1.0
 
@@ -48,6 +55,7 @@ class _LifecycleMixin(_PoaBaseMixin):
     if TYPE_CHECKING:
 
         def _abandon_tick_from_loop(self, *args: Any, **kwargs: Any) -> Any: ...
+        async def _broadcast_block_payload(self, payload: dict[str, Any]) -> bool: ...
         def _ensure_genesis_block(self, *args: Any, **kwargs: Any) -> Any: ...
         def _same_hash_retry_horizon_seconds(self, *args: Any, **kwargs: Any) -> Any: ...
 
@@ -55,6 +63,29 @@ class _LifecycleMixin(_PoaBaseMixin):
         if self._task is not None:
             return
         from ..config import settings
+
+        # #4999: load the durable quorum-commit checkpoint BEFORE the
+        # attestation listener or any production check opens a signing path.
+        # A corrupt or incompatible record raises here — the proposer does
+        # not start, so nothing can sign a rival of an envelope this node
+        # already owes the mesh. A missing file is the ordinary fresh start.
+        try:
+            self._quorum_checkpoint.load()
+        except QuorumCheckpointError as exc:
+            self._logger.error(
+                "[PROPOSE] quorum commit checkpoint for chain %s failed to load (%s) — refusing to start signing; "
+                "preserve the checkpoint and investigate",
+                self._config.chain_id,
+                exc,
+            )
+            raise
+        pending = self._quorum_checkpoint.pending()
+        if pending is not None:
+            self._logger.warning(
+                "[PROPOSE] quorum commit checkpoint pending at height %s hash %.18s — recovery precedes any fresh proposal",
+                pending["height"],
+                pending["hash"],
+            )
 
         # Answering attestation requests is a validator duty, not a proposer duty:
         # a validator with ENABLE_BLOCK_PRODUCTION=false still has to sign other
@@ -198,6 +229,81 @@ class _LifecycleMixin(_PoaBaseMixin):
             finally:
                 watcher.cancel()
         raise AssertionError("unreachable: proposal retry loop exhausted without result")
+
+    async def _recover_quorum_commit(self, envelope: dict[str, Any]) -> bool:
+        """#4999: retry only the commit of a checkpointed quorum envelope.
+
+        Never re-signs, never re-runs gates or PBFT, never selects a fresh
+        slot. Returns False (hold) when the node is stopping, unsynced or
+        the append is not yet possible — the checkpoint stays for a later
+        turn. SQLite lock errors bubble up to the bounded #4986 retry in
+        the watchdog, whose re-entered iteration takes this same recovery
+        branch because the checkpoint is still pending.
+        """
+        height = envelope["height"]
+        block_hash = envelope["hash"]
+        if self._stop_event.is_set():
+            return False
+        if self._sync_manager is None:
+            # Loudly hold: without the sync manager's serialized append seam
+            # there is no recovery path — and absolutely no fallback to
+            # fresh signing while a quorum envelope is outstanding.
+            self._logger.error(
+                "[PROPOSE] quorum commit pending at height %s hash %.18s but no sync manager is configured — "
+                "holding all proposal work; configure sync or resolve the checkpoint deliberately",
+                height,
+                block_hash,
+            )
+            return False
+        if not await self._ensure_synced_before_proposal():
+            return False
+        # #4999: the checkpoint record must be durable BEFORE any block
+        # write rides on this envelope — a save whose fsync failed left the
+        # in-memory refusal armed but the disk record unrepaired. Raises
+        # again while the write still fails: no recovery append then either.
+        self._quorum_checkpoint.ensure_durable()
+        self._propose_phase = "quorum_commit_recovery"
+        try:
+            result: QuorumAppendResult = await self._sync_manager.append_quorum_candidate(self._config.chain_id, envelope)
+        except Exception:
+            self._propose_phase = None
+            raise
+        status = result.status
+        self._logger.info(
+            "[PROPOSE] quorum commit recovery at height %s hash %.18s: status=%s reason=%s",
+            height,
+            block_hash,
+            status,
+            result.reason,
+        )
+        if status == "held":
+            self._logger.warning(
+                "[PROPOSE] quorum commit recovery held at height %s hash %.18s: %s — checkpoint kept for a later turn",
+                height,
+                block_hash,
+                result.reason,
+            )
+            self._propose_phase = None
+            return False
+        if status == "committed":
+            # Publish the original envelope — the local-only ``round`` never
+            # leaves the node. An interrupted publish keeps the checkpoint:
+            # the next iteration recognizes the durable duplicate instead of
+            # re-broadcasting.
+            payload = {key: value for key, value in envelope.items() if key != "round"}
+            published = await self._broadcast_block_payload(payload)
+            if not published:
+                self._propose_phase = None
+                return False
+        # committed / already_sealed / height_resolved all retire the
+        # checkpoint — the canonical DB now decides this height. Only
+        # ``committed`` published above; the other two must not re-publish.
+        self._quorum_checkpoint.clear(height=height, block_hash=block_hash)
+        # Retire the legacy same-hash pin with the recovery — it pinned the
+        # pre-checkpoint world and must not resurrect a completed height.
+        self._same_hash_retry = None
+        self._propose_phase = None
+        return status != "height_resolved"
 
     async def _wait_until_next_slot(self) -> None:
         head = self._fetch_chain_head()
