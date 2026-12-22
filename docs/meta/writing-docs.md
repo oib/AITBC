@@ -42,7 +42,7 @@ Use one lifecycle class when planning or reviewing a file:
 | `generated` | Machine-owned output. | Edit the generator/templates/input data, then regenerate. |
 | `generated-curated` | Generated structure with intentional curated copy. | Change curated inputs or generator logic; do not casually hand-edit output. |
 | `release-history` | Release notes/logs under `docs/releases/`. | Frozen history. Add new entries through the release process; do not rewrite old entries as current documentation. |
-| `archive-historical` | Historical material under `docs/archive/`. | Label clearly. Delete only active misleading duplicates after preserving unique content. |
+| `archive-historical` | Retired historical docs (legacy `docs/archive/` removed 2026-12-22). | Frozen inventory class only; do not recreate an in-repo archive tree. |
 | `scenario-corpus` | Scenario evidence under `docs/scenarios/`. | Update only from reproducible live/sealed evidence or state the blocker honestly. |
 | `source-adjacent` | Markdown outside `docs/`, beside code or configuration. | Keep short, accurate, and close to the owning component; move detailed documentation to the canonical topic page. |
 
@@ -93,7 +93,7 @@ Generated files must not be hand-edited. Common examples:
 
 - `docs/cli/commands/*` — generated from the CLI command tree.
 - `docs/MASTER_INDEX.md` — generator-framed with curated copy (lists active
-  docs only; paths under `docs/archive/` are omitted from the per-file catalog).
+  docs only; removed legacy `docs/archive/` paths are omitted from the catalog).
 - `cli/README.md` and `cli/CLI_USAGE_GUIDE.md` — generated structure with
   curated copy.
 - `docs/reference/record-types.md`, `docs/reference/cli-rpc-route-map.md`, and

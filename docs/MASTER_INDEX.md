@@ -17,7 +17,6 @@ docs/
 ├── api/
 ├── apps/
 ├── architecture/
-├── archive/
 ├── audit/
 ├── blockchain/
 ├── ci-cd/
@@ -57,7 +56,7 @@ docs/
 
 ## Directory stats
 
-- **Top-level directories**: 36
+- **Top-level directories**: 35
 - **Markdown files under docs/**: 1447
 
 | Directory | Files | Description |
@@ -69,7 +68,6 @@ docs/
 | [api](api/) | 7 | API integration, usage docs, and generated OpenAPI specs |
 | [apps](apps/) | 15 | Application catalog and per-app landing pages |
 | [architecture](architecture/) | 13 | System architecture and design patterns |
-| `archive/` | 76 | Historical documents and archive; ignore for navigation (pre-delete). |
 | [audit](audit/) | 1 | Documentation audit and refresh status |
 | [blockchain](blockchain/) | 16 | Blockchain node, consensus, networking |
 | [ci-cd](ci-cd/) | 2 | CI/CD pipeline and operations |

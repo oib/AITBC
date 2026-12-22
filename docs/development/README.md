@@ -49,7 +49,6 @@
 - [Validation patterns](validation-patterns.md) — request-validation middleware notes
 - [FHE service](fhe-service.md) — homomorphic-encryption service notes
 
-Stale or never-implemented dev notes were moved to `docs/archive/` (legacy, pre-delete).
 Use [CONTRIBUTING.md](../CONTRIBUTING.md) and the guides in this directory for current practice.
 
 ---

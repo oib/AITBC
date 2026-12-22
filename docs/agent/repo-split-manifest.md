@@ -64,7 +64,7 @@ Base commit: `ae618255e9`. Generated inventory count: **420 tracked path entries
 
 - `scripts/README.md` — **PRODUCT** — refs: test: tests/README.md, tests/unit/test_v2399_health_gate_paths.py; doc: docs/README.md
 - `scripts/agent/register-agent.sh` — **PRODUCT** — refs: no exact static refs
-- `scripts/aitbc-cli` — **PRODUCT** — refs: app/cli/pkg: cli/tests/test_cli_basic.py, cli/tests/test_cli_comprehensive.py; test: cli/tests/test_cli_basic.py, cli/tests/test_cli_comprehensive.py; doc: 9 refs incl. docs/archive/development/CLI_PACKAGING_PLAN.md, docs/cli/testing.md
+- `scripts/aitbc-cli` — **PRODUCT** — refs: app/cli/pkg: cli/tests/test_cli_basic.py, cli/tests/test_cli_comprehensive.py; test: cli/tests/test_cli_basic.py, cli/tests/test_cli_comprehensive.py; doc: 8 refs incl. docs/cli/testing.md
 - `scripts/aitbc-miner` — **PRODUCT** — tracked absolute-symlink convenience launcher for miner CLI; dangling in a clean clone — repair or delete in carve-out, not fleet OPS; refs: no exact static refs
 - `scripts/audit/reconcile_agent_wallets.py` — **OPS** — refs: doc: docs/releases/2026/versions/v0.12/v0.12.0_AGENTS.md
 - `scripts/check-production-readiness.py` — **DEV-INFRA** — release/deploy readiness gate; Makefile/test references; refs: test: tests/unit/test_deploy_migrations.py; doc: 4 refs incl. docs/releases/2026/README.md#v023, docs/releases/2026/README.md#v02334; other: Makefile
@@ -91,7 +91,7 @@ Base commit: `ae618255e9`. Generated inventory count: **420 tracked path entries
 - `scripts/ci/check-unawaited-async.py` — **DEV-INFRA** — refs: hook: .pre-commit-config.yaml; test: tests/ci/test_check_unawaited_async.py; script: scripts/ci/run-suite-manual.sh
 - `scripts/ci/check-version-consistency.py` — **DEV-INFRA** — refs: app/cli/pkg: cli/tests/test_version.py; test: cli/tests/test_version.py; script: scripts/ci/run-suite-manual.sh; doc: docs/releases/README.md; other: Makefile
 - `scripts/ci/check-website-stamp.sh` — **DEV-INFRA** — refs: hook: .pre-commit-config.yaml
-- `scripts/ci/check-zk-circuit-sync.sh` — **DEV-INFRA** — refs: hook: .pre-commit-config.yaml; app/cli/pkg: apps/coordinator-api/src/coordinator_api/contexts/zk_applications/services/zk_proofs.py; doc: docs/archive/security/audit-findings.md, docs/releases/2026/README.md#v0259
+- `scripts/ci/check-zk-circuit-sync.sh` — **DEV-INFRA** — refs: hook: .pre-commit-config.yaml; app/cli/pkg: apps/coordinator-api/src/coordinator_api/contexts/zk_applications/services/zk_proofs.py; doc: docs/releases/2026/README.md#v0259
 - `scripts/ci/check_deprecation_cleanup.sh` — **DEV-INFRA** — refs: script: scripts/ci/run-suite-manual.sh; doc: docs/releases/2026/versions/v0.11/v0.11.0_AGENTS.md, docs/web/README.md
 - `scripts/ci/check_phase4_gates.py` — **DEV-INFRA** — refs: doc: docs/releases/2026/versions/v0.11/v0.11.0_AGENTS.md, docs/releases/2026/README.md#v0110, docs/releases/2026/versions/v0.11/v0.11.0_phase4_gates.yml
 - `scripts/ci/check_test_suite_parity.py` — **DEV-INFRA** — refs: script: scripts/ci/run-suite-manual.sh, scripts/ci/test_suites.py; other: Makefile
@@ -116,7 +116,7 @@ Base commit: `ae618255e9`. Generated inventory count: **420 tracked path entries
 - `scripts/deployment/aitbc-logrotate.conf` — **PRODUCT** — logrotate config installed by update.sh; workflow reference is a documentation comment, not an execution dependency; XB->OPS scripts/workflow/37_contract_event_monitoring.sh; refs: test: tests/unit/test_logrotate_config.py; script: scripts/deployment/update.sh, scripts/workflow/16_monitoring_setup.sh; doc: docs/deployment/SERVICE_USERS.md
 - `scripts/deployment/blockchain-communication-test.sh` — **OPS** — multi-node deployment communication probe; refs: doc: docs/releases/2026/README.md#v0515
 - `scripts/deployment/create_aitbc_user.sh` — **PRODUCT** — refs: doc: docs/deployment/SERVICE_USERS.md, docs/releases/2026/README.md#v050
-- `scripts/deployment/deploy.sh` — **PRODUCT** — refs: test: tests/unit/test_env_source_as_shell_2787.py; script: scripts/ci/check-shell-strict-mode.py; doc: docs/archive/security/testing-procedures.md, docs/deployment/STAGING.md, docs/releases/2026/README.md#v058
+- `scripts/deployment/deploy.sh` — **PRODUCT** — refs: test: tests/unit/test_env_source_as_shell_2787.py; script: scripts/ci/check-shell-strict-mode.py; doc: docs/deployment/STAGING.md, docs/releases/2026/README.md#v058
 - `scripts/deployment/deploy/.env.deploy.example` — **OPS** — refs: no exact static refs
 - `scripts/deployment/deploy/container-deploy.py` — **OPS** — XB->PRODUCT-SIDE scripts/deployment/setup.sh; refs: script: scripts/deployment/deploy/deploy-domain.sh; doc: docs/releases/2026/README.md#v023, docs/releases/2026/README.md#v02334
 - `scripts/deployment/deploy/deploy-all-remote.sh` — **OPS** — refs: no exact static refs
@@ -243,7 +243,7 @@ Base commit: `ae618255e9`. Generated inventory count: **420 tracked path entries
 - `scripts/monitoring/examples/monitor.py` — **OPS** — refs: no exact static refs
 - `scripts/monitoring/examples/tests/__init__.py` — **OPS** — refs: no exact static refs
 - `scripts/monitoring/fleet-config-check.sh` — **OPS** — refs: app/cli/pkg: apps/blockchain-node/src/aitbc_chain/consensus_digest.py, cli/aitbc_cli/commands/network.py; test: tests/security/test_no_fleet_details_are_published.py; script: scripts/ops/gpu-registry-sweep.py; doc: 11 refs incl. docs/cli/commands/network-gossip.md, docs/deployment/bc3-env-map.md
-- `scripts/monitoring/health_check.sh` — **PRODUCT** — explicit issue ruling; product health endpoint check used by deployment/control paths; refs: app/cli/pkg: cli/aitbc_cli/commands/control.py, cli/aitbc_cli/commands/health.py, cli/tests/test_control_installed_filter.py; test: 4 refs incl. cli/tests/test_control_installed_filter.py, tests/unit/test_env_source_as_shell_2787.py; script: 8 refs incl. scripts/deployment/deploy.sh, scripts/deployment/setup.sh; doc: 13 refs incl. docs/archive/security/testing-procedures.md, docs/deployment/STAGING.md; other: health-check.sh
+- `scripts/monitoring/health_check.sh` — **PRODUCT** — explicit issue ruling; product health endpoint check used by deployment/control paths; refs: app/cli/pkg: cli/aitbc_cli/commands/control.py, cli/aitbc_cli/commands/health.py, cli/tests/test_control_installed_filter.py; test: 4 refs incl. cli/tests/test_control_installed_filter.py, tests/unit/test_env_source_as_shell_2787.py; script: 8 refs incl. scripts/deployment/deploy.sh, scripts/deployment/setup.sh; doc: 12 refs incl. docs/deployment/STAGING.md; other: health-check.sh
 - `scripts/monitoring/hub-watch-deadman-textfile.py` — **OPS** — refs: unit: scripts/monitoring/aitbc-hub-watch-deadman.service; script: scripts/monitoring/aitbc-hub-watch-deadman.service; LEAK(operator-domain)
 - `scripts/monitoring/island-subscription-check.sh` — **OPS** — refs: unit: scripts/monitoring/aitbc-island-subscription-check.service; script: scripts/monitoring/aitbc-island-subscription-check.service, scripts/testing/test_link_systemd_preserve.sh
 - `scripts/monitoring/island-swarm-probe-textfile.py` — **OPS** — refs: unit: scripts/monitoring/aitbc-island-swarm-probe.service; script: scripts/monitoring/aitbc-island-swarm-probe.service; LEAK(operator-domain)
@@ -348,7 +348,7 @@ Base commit: `ae618255e9`. Generated inventory count: **420 tracked path entries
 - `scripts/security/mutation_spots.py` — **DEV-INFRA** — mutation-testing target analyzer; refs: script: scripts/security/nightly-security.sh
 - `scripts/security/nightly-security.sh` — **DEV-INFRA** — security test-suite orchestrator; fleet timer pairing is OPS but the suite itself is engineering verification; refs: ci: .gitea/workflows/nightly.yml; unit: scripts/security/aitbc-security-nightly.service; script: scripts/security/aitbc-security-nightly.service
 - `scripts/security/scan_secrets.py` — **DEV-INFRA** — repository secret scanner; refs: ci: .github/SECURITY.md; script: scripts/ci/check_deprecation_cleanup.sh; doc: docs/releases/RELEASE_PREP.md, docs/releases/2026/versions/v0.11/v0.11.0_AGENTS.md, docs/releases/2026/README.md#v0161
-- `scripts/security/security_audit.py` — **PRODUCT** — XB->OPS scripts/monitoring/aitbc-env-watch.service, scripts/monitoring/aitbc-hub-watch-deadman.service, scripts/monitoring/aitbc-island-subscription-check.service, scripts/ops/offsite-pull-backups.service, scripts/security/aitbc-security-nightly.service; refs: ci: .github/SECURITY.md; test: tests/test_security_audit_paths.py; doc: 4 refs incl. docs/archive/security/SECURITY_FIXES_SUMMARY.md, docs/getting-started/installation/installation.md
+- `scripts/security/security_audit.py` — **PRODUCT** — XB->OPS scripts/monitoring/aitbc-env-watch.service, scripts/monitoring/aitbc-hub-watch-deadman.service, scripts/monitoring/aitbc-island-subscription-check.service, scripts/ops/offsite-pull-backups.service, scripts/security/aitbc-security-nightly.service; refs: ci: .github/SECURITY.md; test: tests/test_security_audit_paths.py; doc: 3 refs incl. docs/getting-started/installation/installation.md
 - `scripts/security/security_monitor.sh` — **PRODUCT** — refs: no exact static refs
 - `scripts/service-management/check-container.sh` — **OPS** — refs: no exact static refs
 - `scripts/service-management/diagnose-services.sh` — **OPS** — refs: no exact static refs
@@ -428,7 +428,7 @@ Base commit: `ae618255e9`. Generated inventory count: **420 tracked path entries
 - `scripts/utils/end_to_end_workflow.py` — **OPS** — live multi-service end-to-end scenario; refs: doc: docs/releases/2026/README.md#v023, docs/releases/2026/README.md#v02334
 - `scripts/utils/env_config.sh` — **OPS** — legacy multi-node mesh workflow configuration helper; refs: test: tests/test_env_config.py; script: scripts/ci/check-shell-strict-mode.py
 - `scripts/utils/fix-permissions.sh` — **DEV-INFRA** — developer checkout permission repair helper; refs: script: scripts/utils/setup-dev-permissions.sh
-- `scripts/utils/generate-api-keys.py` — **DEV-INFRA** — test/development API-key generator; refs: doc: docs/archive/security/SECURITY_FIXES_SUMMARY.md, docs/releases/2026/README.md#v023, docs/releases/2026/README.md#v02334
+- `scripts/utils/generate-api-keys.py` — **DEV-INFRA** — test/development API-key generator; refs: doc: docs/releases/2026/README.md#v023, docs/releases/2026/README.md#v02334
 - `scripts/utils/genesis-init.py` — **OPS** — legacy/historical chain initialization and reset helper; refs: test: tests/unit/test_genesis_legacy_guards.py; doc: docs/deployment/bc2-consumers.md
 - `scripts/utils/git-pre-commit-hook.sh` — **DEV-INFRA** — developer hook installation/helper; refs: test: tests/test_git_pre_commit_hook.py
 - `scripts/utils/harden-systemd-services.py` — **DEV-INFRA** — one-off source-tree systemd hardening migration; refs: test: tests/unit/test_harden_systemd_services.py; doc: docs/releases/2026/README.md#v050, docs/releases/2026/README.md#v058, docs/releases/2026/README.md#v059
@@ -436,7 +436,7 @@ Base commit: `ae618255e9`. Generated inventory count: **420 tracked path entries
 - `scripts/utils/install-path-packages.sh` — **PRODUCT** — refs: app/cli/pkg: mcp-server/sync-venv.sh; script: scripts/deployment/setup.sh, scripts/deployment/update.sh, scripts/dev/setup.sh
 - `scripts/utils/keystore.py` — **PRODUCT** — refs: test: tests/unit/test_keystore_util.py
 - `scripts/utils/link-systemd.sh` — **PRODUCT** — refs: unit: scripts/utils/aitbc-recovery.service; script: 6 refs incl. scripts/deployment/deploy.sh, scripts/deployment/setup.sh; doc: 12 refs incl. docs/agent/guides/open-island-joining-guide.md, docs/getting-started/UPDATE.md
-- `scripts/utils/load-keystore-secrets.sh` — **PRODUCT** — refs: unit: scripts/utils/aitbc-load-secrets.service, scripts/utils/aitbc-recovery.service; script: 4 refs incl. scripts/deployment/deploy.sh, scripts/deployment/setup.sh; doc: 8 refs incl. docs/archive/security/SECURITY_FIXES_SUMMARY.md, docs/getting-started/SETUP.md
+- `scripts/utils/load-keystore-secrets.sh` — **PRODUCT** — refs: unit: scripts/utils/aitbc-load-secrets.service, scripts/utils/aitbc-recovery.service; script: 4 refs incl. scripts/deployment/deploy.sh, scripts/deployment/setup.sh; doc: 7 refs incl. docs/getting-started/SETUP.md
 - `scripts/utils/manage-services.sh` — **OPS** — fleet/service control helper coupled to sync.sh deploy action; refs: script: scripts/utils/sync.sh
 - `scripts/utils/migrate_addresses_to_0x.py` — **PRODUCT** — refs: test: tests/unit/test_migrate_addresses_0x.py
 - `scripts/utils/migrate_secrets_to_keystore.py` — **PRODUCT** — refs: doc: docs/releases/2026/versions/v0.4/v0.4.25_SYSPATH_DEBT.md
@@ -445,7 +445,7 @@ Base commit: `ae618255e9`. Generated inventory count: **420 tracked path entries
 - `scripts/utils/rotate_service_accounts.py` — **OPS** — fleet wallet/account rotation operation; refs: test: tests/test_rotate_service_accounts.py; other: .secrets.baseline
 - `scripts/utils/run_comprehensive_planning_cleanup.sh` — **OPS** — internal documentation/planning cleanup operation; refs: no exact static refs
 - `scripts/utils/security_hardening.sh` — **PRODUCT** — refs: test: tests/unit/test_security_hardening.py; doc: docs/getting-started/installation/installation.md, docs/releases/2026/README.md#v023, docs/releases/2026/README.md#v02334; LEAK(operator-domain)
-- `scripts/utils/setup-credentials.py` — **PRODUCT** — refs: doc: docs/archive/security/SECURITY_FIXES_SUMMARY.md
+- `scripts/utils/setup-credentials.py` — **PRODUCT** — refs: (no doc refs at base commit scan)
 - `scripts/utils/setup-dev-permissions.sh` — **DEV-INFRA** — development workstation permission setup; refs: no exact static refs
 - `scripts/utils/sync.sh` — **OPS** — gitea-to-GitHub mirror/fleet synchronization tool; refs: no exact static refs
 - `scripts/utils/systemd-env.sh` — **PRODUCT** — refs: test: tests/unit/test_deploy_env_parsing.py, tests/unit/test_env_source_as_shell_2787.py, tests/unit/test_validate_env.py; script: 8 refs incl. scripts/deployment/deploy.sh, scripts/deployment/run-migrations.sh
@@ -820,11 +820,6 @@ Static tracked-file scan found **207 lines** containing the literal `/opt/aitbc/
 - `cli/aitbc_cli/commands/system.py:1505` — `"/opt/aitbc/scripts/",`
 - `cli/aitbc_cli/commands/system.py:1530` — `aitbc system run-script --path /opt/aitbc/scripts/maintenance/backup.sh""",`
 - `docs/agent/guides/open-island-joining-guide.md:176` — `/opt/aitbc/scripts/utils/link-systemd.sh`
-- `docs/archive/reference/8_blockchain-deployment-summary.md:163` — `- \`/opt/aitbc/scripts/deployment/deploy-first-node.sh\``
-- `docs/archive/reference/8_blockchain-deployment-summary.md:164` — `- \`/opt/aitbc/scripts/deployment/deploy-second-node.sh\``
-- `docs/archive/reference/8_blockchain-deployment-summary.md:165` — `- \`/opt/aitbc/scripts/deployment/setup-gossip-relay.sh\``
-- `docs/archive/security/SECURITY_FIXES_SUMMARY.md:131` — `- **Updated /opt/aitbc/scripts/deployment/setup.sh**:`
-- `docs/archive/security/SECURITY_FIXES_SUMMARY.md:136` — `- **Updated /opt/aitbc/scripts/utils/setup_production.py**:`
 - `docs/cli/commands/script-list.md:17` — `| \`--script-dir\` | text | \`/opt/aitbc/scripts\` | no | Scripts directory |`
 - `docs/cli/permission-setup.md:38` — `/opt/aitbc/scripts/clean-permissions-fix.sh`
 - `docs/cli/permission-setup.md:41` — `/opt/aitbc/scripts/test-permissions.sh`

@@ -37,7 +37,7 @@ would create noise without improving correctness.
 | `active-curated` | Hand-maintained product, developer, operator, or design documentation under `docs/`. | Full content read against current code and services. |
 | `generated` | Machine-owned or generator-framed output, including generated output that intentionally preserves curated copy. | Review the generator, templates, and representative output; never casual hand-edits. |
 | `release-history` | Topic-organized release notes/logs and their index/status files under `docs/releases/`. | Frozen history. Index/status files may be maintained as indexes, but old entries must not be rewritten as current docs. |
-| `archive-historical` | Material already placed under `docs/archive/`. | Preserve useful history with explicit labels; delete only active misleading duplicates after confirming no unique content is lost. |
+| `archive-historical` | Legacy class for the removed `docs/archive/` tree (deleted 2026-12-22). | Retained in the schema for old inventory rows only. |
 | `scenario-corpus` | Scenario evidence and walkthroughs under `docs/scenarios/`. | Read as evidence. Update only from reproducible live/sealed evidence or mark the blocker honestly. |
 | `source-adjacent` | Markdown outside `docs/`, such as app, package, script, test, contract, website, and CI-adjacent READMEs. | Read beside the owning code. Keep short and authoritative or merge detail into the right `docs/` topic. |
 
