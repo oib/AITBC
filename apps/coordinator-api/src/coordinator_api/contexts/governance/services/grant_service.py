@@ -567,6 +567,23 @@ class GrantService:
         self.session.refresh(grant)
         return grant
 
+    def record_milestone_payout_attempt(self, milestone_id: str, *, payout: dict) -> None:
+        """Record the payout intent on a DISBURSING milestone *before* the chain
+        submit (#5055). A crash between the submit and the response-time hash
+        recording used to leave the reservation with empty evidence — nothing to
+        reconcile against. With the intent durable first, the DISBURSING
+        reconciler always knows the recipient and amount to look for; the hash,
+        when the submit returns one, is merged in later."""
+        milestone = self.session.get(GrantMilestone, milestone_id)
+        if milestone is None or milestone.status != MilestoneStatus.DISBURSING:
+            raise ValueError("Milestone is not awaiting disbursement")
+        evidence = dict(milestone.evidence) if isinstance(milestone.evidence, dict) else {}
+        evidence["disbursement"] = {**payout, "state": "submitting"}
+        milestone.evidence = evidence
+        milestone.updated_at = _utc_now()
+        self.session.add(milestone)
+        self.session.commit()
+
     def record_milestone_payout_pending(self, milestone_id: str, *, tx_hash: str, payout: dict) -> None:
         """Record a submitted-but-unsealed transfer on a DISBURSING milestone.
 

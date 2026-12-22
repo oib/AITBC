@@ -379,6 +379,10 @@ async def disburse_grant(
         "recipient": recipient,
         "amount_ait": str(milestone.amount),
     }
+    # #5055: the intent goes durable before the submit — a crash mid-submit
+    # used to leave the DISBURSING reservation with empty evidence and nothing
+    # to reconcile against.
+    await run_in_threadpool(service.record_milestone_payout_attempt, milestone.id, payout=payout_meta)
     try:
         tx_hash = await payout.submit_transfer(
             to_address=recipient,

@@ -306,6 +306,20 @@ async def _start_sweepers(task_manager) -> None:
         "Acceptance window disabled (COORDINATOR_ACCEPTANCE_WINDOW_SECONDS=0); escrow releases on result",
         stagger_index=2,
     )
+    from .contexts.governance.services.grant_disbursing_reconciler import (
+        GrantDisbursingReconciler,
+        reconciler_enabled as grant_disbursing_reconciler_enabled,
+    )
+
+    await _maybe_start_sweeper(
+        task_manager,
+        "grant_disbursing_reconciler",
+        grant_disbursing_reconciler_enabled,
+        GrantDisbursingReconciler,
+        "Grant DISBURSING reconciler enabled",
+        "Grant DISBURSING reconciler disabled (set GRANT_DISBURSING_RECONCILER_ENABLED=true to enable)",
+        stagger_index=4,
+    )
     await _maybe_start_sweeper(
         task_manager,
         "stuck_escrow_sweeper",
