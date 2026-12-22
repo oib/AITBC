@@ -12,7 +12,7 @@ from typing import TYPE_CHECKING
 from . import state_transition as _st
 
 import json
-from ..base_models import Bond, _to_ait_address
+from ..base_models import Bond, IPFSSubscription, _to_ait_address
 from ..chain_isolation_metrics import (
     record_chain_id_validation_failure,
     record_chain_isolation_violation,
@@ -1015,11 +1015,54 @@ class _ValidationMixin(_ValidationGpuMixin):
             return (False, "IPFS_SUBSCRIPTION payload must include non-negative quota_bytes")
         if ctx.value <= 0:
             return (False, "IPFS_SUBSCRIPTION requires value > 0")
+        v37_verdict = self._ipfs_subscription_v37_verdict(ctx)
+        if v37_verdict is not None:
+            return v37_verdict
         # Ensure recipient (island treasury) exists so the payment can be credited.
         # v22 (CONSENSUS-STATE-001, #1169): read-only validation — apply
         # ensures the recipient on its success path.
         if ctx.block_version < 22:
             _ensure_account(ctx.session, ctx.chain_id, ctx.recipient_addr)
+        return None
+
+    def _ipfs_subscription_v37_verdict(self, ctx: _TxValidationCtx) -> tuple[bool, str] | None:
+        """v37 (#5039): strict typing + overflow-safety bounds. Pre-rung
+        these fields need only exist with the right sign, so a 2**63
+        duration or quota passes validation here and raises
+        OverflowError at flush, a list island_id raises
+        sqlite3.ProgrammingError at bind — and the proposer aborts the
+        whole block proposal for it, repeatable at no cost to the
+        sender. The pure-path validation refuses the same shapes; the
+        accumulated row-quota bound is only enforceable here, where
+        chain state is readable (the pure path is deliberately
+        session-free; it is also production-inert above v8, and the
+        per-transaction cap it does enforce bounds the growth rate).
+        """
+        if ctx.block_version < 37:
+            return None
+        from .pure_state_transition_compute import (
+            IPFS_SUB_MAX_QUOTA_BYTES_TOTAL,
+            _ipfs_subscription_v37_field_error,
+        )
+
+        strict_error = _ipfs_subscription_v37_field_error(ctx.payload)
+        if strict_error is not None:
+            return (False, strict_error)
+        existing_sub = ctx.session.exec(
+            select(IPFSSubscription).where(
+                IPFSSubscription.chain_id == ctx.chain_id,
+                IPFSSubscription.island_id == str(ctx.payload.get("island_id")),
+                IPFSSubscription.member_address == ctx.sender_addr,
+            )
+        ).first()
+        if existing_sub is None:
+            return None
+        try:
+            accumulated = int(existing_sub.quota_bytes or 0) + int(ctx.payload.get("quota_bytes") or 0)
+        except (TypeError, ValueError, OverflowError):
+            return (False, "IPFS_SUBSCRIPTION quota accumulation overflow")
+        if accumulated > IPFS_SUB_MAX_QUOTA_BYTES_TOTAL:
+            return (False, f"IPFS_SUBSCRIPTION accumulated quota {accumulated} would exceed {IPFS_SUB_MAX_QUOTA_BYTES_TOTAL}")
         return None
 
     def _vt_bond_lock_v20(self, ctx: _TxValidationCtx) -> tuple[bool, str] | None:

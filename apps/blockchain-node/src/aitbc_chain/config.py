@@ -383,6 +383,24 @@ class ChainSettings(ConsensusConfig, InfraConfig, BridgeConfig, SyncConfig, Node
     # keeps every deferral unbounded: byte-identical to pre-rung behaviour.
     # Pin fleet-wide only after every validator runs the code.
     state_transition_v34_height: int | None = None
+    # v37 (AUDIT-IPFS-SUB-UNBOUNDED-FIELDS-1, #5039): at or above this height
+    # IPFS_SUBSCRIPTION payload fields are bounded in validation — both the
+    # sequential validator and the pure-path validation delta. Today
+    # ``duration_blocks``/``quota_bytes`` need only be positive/non-negative
+    # ints and ``island_id`` only truthy, so a 2**63 duration or quota passes
+    # validation and raises OverflowError at flush, a list island_id raises
+    # sqlite3.ProgrammingError, and the proposer aborts the whole block
+    # proposal for it — with nothing limiting how often, since the sender is
+    # never charged and the eviction never propagates. Bounds are
+    # overflow-safety bounds, not policy: duration caps at ten years of
+    # blocks, per-transaction quota at 1 PiB, accumulated row quota below
+    # the int64 ceiling, island_id a strict string of at most 128 chars.
+    # v35/v36 are allocated to sibling audit rows in flight; the cascade
+    # skips unset numbers, so the gap is mechanically harmless regardless
+    # of landing order. ``None`` (the default) keeps the rung dormant:
+    # byte-identical pre-rung rules. Pin fleet-wide only after every
+    # validator runs the code.
+    state_transition_v37_height: int | None = None
     # v35 (#5032, AUDIT-BN-LIQUIDITY-APY-REPAID-EVERY-CLAIM-1): at or above this
     # height ``_realize_fixed_apy`` realizes only the delta between the lifetime
     # fixed-APY owed and the stake's ``fixed_rewards_realized`` watermark, so

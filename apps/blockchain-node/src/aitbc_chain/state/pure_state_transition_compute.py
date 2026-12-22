@@ -407,7 +407,47 @@ def _escrow_dispatch_delta(
     return None
 
 
-def _ipfs_subscription_field_error(payload: dict[str, Any], value: int) -> str | None:
+# v37 (#5039) overflow-safety bounds for IPFS_SUBSCRIPTION payload fields.
+# These are not policy limits: they exist because unbounded ints pass the
+# pre-rung presence checks and then raise at flush (sqlite int64) — the
+# audit repro flushed a 2**63 duration/quota into OverflowError and a list
+# island_id into sqlite3.ProgrammingError, and each raise aborts the whole
+# block proposal with no cost to the sender. Every bound passes the real
+# fleet purchase on record (100000 blocks / 10 GiB / 36-char island id)
+# with orders of magnitude of headroom.
+IPFS_SUB_MAX_DURATION_BLOCKS = 5_256_000  # 3650 days at the fixed 60s cadence
+IPFS_SUB_MAX_QUOTA_BYTES_PER_TX = 2**50  # 1 PiB per purchase
+IPFS_SUB_MAX_QUOTA_BYTES_TOTAL = 2**62  # accumulated row total, below int64
+IPFS_SUB_MAX_ISLAND_ID_LEN = 128
+
+
+def _ipfs_subscription_v37_field_error(payload: dict[str, Any]) -> str | None:
+    """Strict typing + upper bounds, active from the v37 rung (#5039).
+
+    ``isinstance(x, int)`` passes booleans — the mistyped-fields class the
+    audit names — so the strict checks exclude bool explicitly. The
+    accumulated row-quota check is the sequential validator's (it reads
+    chain state); this pure check covers everything knowable from the
+    envelope itself."""
+    island_id = payload.get("island_id")
+    if not isinstance(island_id, str):
+        return "IPFS_SUBSCRIPTION island_id must be a string"
+    if len(island_id) > IPFS_SUB_MAX_ISLAND_ID_LEN:
+        return f"IPFS_SUBSCRIPTION island_id must be at most {IPFS_SUB_MAX_ISLAND_ID_LEN} chars"
+    duration_blocks = payload.get("duration_blocks")
+    if isinstance(duration_blocks, bool) or not isinstance(duration_blocks, int):
+        return "IPFS_SUBSCRIPTION duration_blocks must be an integer"
+    if duration_blocks > IPFS_SUB_MAX_DURATION_BLOCKS:
+        return f"IPFS_SUBSCRIPTION duration_blocks must be at most {IPFS_SUB_MAX_DURATION_BLOCKS}"
+    quota_bytes = payload.get("quota_bytes")
+    if isinstance(quota_bytes, bool) or not isinstance(quota_bytes, int):
+        return "IPFS_SUBSCRIPTION quota_bytes must be an integer"
+    if quota_bytes > IPFS_SUB_MAX_QUOTA_BYTES_PER_TX:
+        return f"IPFS_SUBSCRIPTION quota_bytes must be at most {IPFS_SUB_MAX_QUOTA_BYTES_PER_TX}"
+    return None
+
+
+def _ipfs_subscription_field_error(payload: dict[str, Any], value: int, block_version: int = 2) -> str | None:
     """Field validation for an IPFS_SUBSCRIPTION payload; error string or None."""
     if not payload.get("island_id"):
         return "IPFS_SUBSCRIPTION payload must include island_id"
@@ -419,6 +459,8 @@ def _ipfs_subscription_field_error(payload: dict[str, Any], value: int) -> str |
         return "IPFS_SUBSCRIPTION payload must include non-negative quota_bytes"
     if value <= 0:
         return "IPFS_SUBSCRIPTION requires value > 0"
+    if block_version >= 37:
+        return _ipfs_subscription_v37_field_error(payload)
     return None
 
 
@@ -429,6 +471,7 @@ def _ipfs_subscription_validate(
     value: int,
     tx_type: str,
     tx_hash: str,
+    block_version: int = 2,
 ) -> StateDelta | None:
     """Validate the IPFS_SUBSCRIPTION payload; failure delta or None."""
     if tx_type != "IPFS_SUBSCRIPTION":
@@ -442,7 +485,7 @@ def _ipfs_subscription_validate(
             payload = json.loads(payload)
         except (RecursionError, TypeError, ValueError):  # malformed payload JSON decodes to the empty/default branch
             return _fail_delta(sender, recipient, "IPFS_SUBSCRIPTION payload is not valid JSON", tx_type, tx_hash)
-    field_error = _ipfs_subscription_field_error(payload, value)
+    field_error = _ipfs_subscription_field_error(payload, value, block_version)
     if field_error is not None:
         return _fail_delta(sender, recipient, field_error, tx_type, tx_hash)
     return None
@@ -455,6 +498,7 @@ def _pre_transfer_validation_delta(
     recipient: str,
     value: int,
     tx_hash: str,
+    block_version: int = 2,
 ) -> StateDelta | None:
     """Value-zero and IPFS_SUBSCRIPTION payload validation, in order."""
     # Value-zero types: MESSAGE and GPU_MARKET must not move funds.
@@ -462,7 +506,7 @@ def _pre_transfer_validation_delta(
     # execute as a plain transfer.
     if tx_type in {"MESSAGE", "GPU_MARKET"} and value != 0:
         return _fail_delta(sender, recipient, f"{tx_type} transactions must have value=0, got {value}", tx_type, tx_hash)
-    return _ipfs_subscription_validate(tx_data, sender, recipient, value, tx_type, tx_hash)
+    return _ipfs_subscription_validate(tx_data, sender, recipient, value, tx_type, tx_hash, block_version)
 
 
 def _bridge_lock_signature_error(
@@ -711,7 +755,7 @@ def compute_state_delta(
     if early_delta is not None:
         return early_delta
 
-    early_delta = _pre_transfer_validation_delta(tx_data, tx_type, sender, recipient, value, tx_hash)
+    early_delta = _pre_transfer_validation_delta(tx_data, tx_type, sender, recipient, value, tx_hash, block_version)
     if early_delta is not None:
         return early_delta
 
