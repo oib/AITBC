@@ -1,234 +1,177 @@
-# Smart Contracts
+# Smart Contracts (EVM reference)
 
-> **⚠️ Reference design — not the live implementation.**
->
-> The EVM/Solidity contracts described in this document (`contracts/governance/`) are **not part of the live Python chain's governance path** and are not deployed or executed by it. The operating governance implementation is:
->
-> - the **governance service** on port 8105 (`apps/governance/`, endpoints under `/v1/governance/`), which derives voting power **server-side** from the voter's on-chain balance/stake — a `voting_power` field supplied in a vote request is ignored and overwritten;
-> - the **chain-side governance routes** (`/rpc/governance/*` on the blockchain node, `X-API-Key` gated) submitting `GOVERNANCE_PROPOSE` / `GOVERNANCE_VOTE` / `GOVERNANCE_EXECUTE` transactions — `GOVERNANCE_EXECUTE` is restricted to addresses in the `governance_executors` chain parameter.
->
-> Mechanics described below — the 30-day stake lock, the **2x voting multiplier**, 10% quorum, 1-day execution delay, multi-sig — are contract-design content kept for reference and are **not enforced by the running system**.
+**Last Updated:** 2026-12-22
+**Governance doc set:** [README](README.md) · [Architecture](01-ARCHITECTURE.md) · [API](04-API_ENDPOINTS.md) · [CLI](05-CLI_COMMANDS.md)
+
+## Navigation
+
+| Live operations | Reference / tests |
+|-----------------|-------------------|
+| [Governance architecture](01-ARCHITECTURE.md) — service, chain RPC, advisory votes (V-7) | [Foundry project README](../../contracts/governance/README.md) — full contract set |
+| [Feature index § Governance](../features/4-governance.md) | This document — `AITBCGovernanceToken` + `AITBCVoting` mechanics |
+| [Scenario 17: Governance voting](../scenarios/17_governance_voting.md) — CLI replay | [Testing](07-TESTING.md) — Python service tests |
+| [OpenClaw / DAO design](../blockchain/governance/openclaw-dao-governance.md) | `forge test` under `contracts/governance/` |
+
+## Live fleet vs this document
+
+> **Reference design — not the live Python chain governance path.**
+
+The Solidity contracts in `contracts/governance/` are exercised by Foundry tests and
+document an EVM-shaped voting model. They are **not** deployed or executed by the
+2026 fleet Python chain. Operating governance is:
+
+- **Governance service** (`apps/governance/`, port **8105**, `/v1/governance/*`) —
+  proposals, votes, delegation, and execution logging in SQLite/PostgreSQL; voting
+  power is derived **server-side** from the voter's on-chain balance/stake snapshot
+  (a caller-supplied `voting_power` field is overwritten and ignored).
+- **Blockchain node** — `/rpc/v1/governance/*` (X-API-Key gated) submits
+  `GOVERNANCE_PROPOSE`, `GOVERNANCE_VOTE`, and `GOVERNANCE_EXECUTE` transactions.
+  `GOVERNANCE_EXECUTE` is accepted only from addresses listed in the
+  `governance_executors` chain parameter. Votes are **advisory** (V-7): tallies do not
+  bind execution.
+- **CLI** — `aitbc governance` talks to the service; staking uses `aitbc stake` /
+  `aitbc wallet stake`, not the governance group (see [05-CLI_COMMANDS.md](05-CLI_COMMANDS.md)).
+
+Mechanics below — 30-day stake lock, **2× voting multiplier**, 10% quorum,
+1-day execution delay, creator-only execution in the sample voting contract — are
+**contract-design content**. They are **not** enforced by the running system (no 2×
+multiplier on the live path; execution is executor-gated, not token-quorum-gated).
+
+The Foundry tree also ships additional reference contracts (`AgentDAO`, `GPUStaking`,
+`GovernanceAgentWallet`, …). See
+[contracts/governance/README.md](../../contracts/governance/README.md) for the full
+table and build instructions.
 
 ## Overview
 
-The AITBC Governance reference design includes two smart contracts: AITBCGovernanceToken (ERC20 with staking) and AITBCVoting (proposal management and voting).
+This page documents the two foundational governance contracts used in early design
+and tests:
 
-## AITBCGovernanceToken.sol
+- **AITBCGovernanceToken** — ERC-20 with staking-weighted voting power.
+- **AITBCVoting** — proposal lifecycle, token-weighted votes, quorum, and delayed
+  execution.
+
+Sources: `contracts/governance/src/AITBCGovernanceToken.sol`,
+`contracts/governance/src/AITBCVoting.sol`.
+
+## AITBCGovernanceToken
 
 ### Description
 
-ERC20 token with staking capabilities for enhanced voting power. Staked tokens receive a 2x voting power multiplier.
-
-### Location
-
-`/opt/aitbc/contracts/governance/src/AITBCGovernanceToken.sol`
+ERC-20 token with staking for enhanced voting power. Staked balances use a 2×
+voting power multiplier in this reference contract.
 
 ### Features
 
-- **Token Supply:** 1,000,000,000 GOV tokens
+- **Token supply:** 1,000,000,000 GOV tokens (design constant)
 - **Decimals:** 18
-- **Staking:** Minimum 30-day lock period
-- **Voting Power Multiplier:** 2x for staked tokens
-- **Automatic Recalculation:** Voting power updates on transfers
+- **Staking:** minimum 30-day lock period
+- **Voting power multiplier:** 2× for staked tokens
+- **Automatic recalculation:** voting power updates on transfers
 
-### Key Functions
+### Key functions
 
-#### stake(amount, lockPeriod)
+#### `stake(amount, lockPeriod)`
 
 Stake tokens for enhanced voting power.
 
 **Parameters:**
 
-- `amount` (uint256): Amount of tokens to stake
-- `lockPeriod` (uint256): Lock period in seconds (minimum 30 days)
+- `amount` (`uint256`): tokens to stake
+- `lockPeriod` (`uint256`): lock duration in seconds (minimum 30 days)
 
 **Requirements:**
 
-- Sufficient token balance
-- Lock period >= 30 days
-- No existing active stake
+- sufficient balance
+- `lockPeriod` ≥ 30 days
+- no other active stake for the address
 
-**Events:**
+**Events:** `TokensStaked`, `VotingPowerUpdated`
 
-- `TokensStaked(staker, amount, lockPeriod)`
-- `VotingPowerUpdated(account, newPower)`
+#### `unstake(amount)`
 
-#### unstake(amount)
+Unstake after the lock expires.
 
-Unstake tokens after lock period expires.
+**Requirements:** sufficient staked balance; lock ended.
 
-**Parameters:**
+**Events:** `TokensUnstaked`, `VotingPowerUpdated`
 
-- `amount` (uint256): Amount of tokens to unstake
+#### `getVotingPower(address)`
 
-**Requirements:**
+Returns total voting power (balance + staked × 2).
 
-- Sufficient staked tokens
-- Lock period expired
-
-**Events:**
-
-- `TokensUnstaked(staker, amount)`
-- `VotingPowerUpdated(account, newPower)`
-
-#### getVotingPower(address)
-
-Get total voting power for an address.
-
-**Parameters:**
-
-- `address` (address): Address to query
-
-**Returns:**
-
-- `uint256`: Total voting power (balance + staked * 2)
-
-### State Variables
+### State variables (reference)
 
 | Variable | Type | Description |
 |----------|------|-------------|
-| stakedTokens | mapping(address → uint256) | Staked token amounts |
-| votingPower | mapping(address → uint256) | Voting power per address |
-| stakeLockEnd | mapping(address → uint256) | Lock end timestamps |
-| MIN_LOCK_PERIOD | uint256 | 30 days |
-| STAKING_MULTIPLIER | uint256 | 2 |
+| `stakedTokens` | `mapping(address → uint256)` | Staked amounts |
+| `votingPower` | `mapping(address → uint256)` | Cached power |
+| `stakeLockEnd` | `mapping(address → uint256)` | Lock end timestamps |
+| `MIN_LOCK_PERIOD` | `uint256` | 30 days |
+| `STAKING_MULTIPLIER` | `uint256` | 2 |
 
-### Test Coverage
+### Test coverage
 
-**7/7 tests passing:**
+`contracts/governance/test/AITBCGovernanceToken.t.sol` — seven tests (initial state,
+stake/unstake, lock rules, power calculation).
 
-- testInitialState
-- testStakeTokens
-- testStakeMinimumLockPeriod
-- testCannotStakeTwice
-- testUnstakeTokens
-- testCannotUnstakeBeforeLockPeriod
-- testVotingPowerCalculation
+## AITBCVoting
 
-## AITBCVoting.sol
+### Description
 
-### Description — AITBCVoting.sol
+Proposal creation, voting, quorum (10% of supply), and execution after a one-day
+delay.
 
-Proposal creation, voting, and execution contract with quorum requirements and execution delays.
+### Features
 
-### Location — AITBCVoting.sol
+- Configurable voting periods (1–30 days)
+- Token-weighted votes via `AITBCGovernanceToken.getVotingPower`
+- Quorum: 10% of total supply
+- Execution delay: 1 day after voting ends
+- Proposal types: `parameter_change`, `spending`, `contract_upgrade`, `emergency`, `other`
 
-`/opt/aitbc/contracts/governance/src/AITBCVoting.sol`
+### Key functions
 
-### Features — AITBCVoting.sol
+#### `createProposal(type, title, description, value, votingPeriod)`
 
-- **Proposal Creation:** Configurable voting periods (1-30 days)
-- **Token-Weighted Voting:** Voting power from token contract
-- **Quorum Requirement:** 10% of total supply
-- **Execution Delay:** 1 day after voting ends
-- **Proposal Types:** parameter_change, spending, contract_upgrade, emergency, other
+Creates a proposal; returns `bytes32` proposal id.
 
-### Key Functions — AITBCVoting.sol
+**Requirements:** voting period between 1 and 30 days.
 
-#### createProposal(type, title, description, value, votingPeriod)
+**Events:** `ProposalCreated`
 
-Create a new governance proposal.
+#### `vote(proposalId, support)`
 
-**Parameters:**
+Casts a yes/no vote weighted by voting power.
 
-- `type` (string): Proposal type
-- `title` (string): Proposal title
-- `description` (string): Proposal description
-- `value` (bytes): Proposal value/data
-- `votingPeriod` (uint256): Voting period in seconds
+**Requirements:** active proposal, inside voting window, no prior vote, power > 0.
 
-**Requirements:**
+**Events:** `VoteCast`
 
-- Voting period >= 1 day
-- Voting period <= 30 days
+#### `executeProposal(proposalId)`
 
-**Returns:**
+Executes a passed proposal after the delay.
 
-- `bytes32`: Proposal ID
+**Requirements:** voting ended, delay elapsed, quorum met, yes > no.
 
-**Events:**
+**Events:** `ProposalExecuted`
 
-- `ProposalCreated(proposalId, proposer)`
+#### `getProposal(proposalId)` / `hasVotedOn(voter, proposalId)`
 
-#### vote(proposalId, support)
+Read proposal state and vote status.
 
-Vote on a proposal.
-
-**Parameters:**
-
-- `proposalId` (bytes32): Proposal to vote on
-- `support` (bool): True for yes, False for no
-
-**Requirements:**
-
-- Proposal is active
-- Voting period has started
-- Voting period has not ended
-- Address has not already voted
-- Address has voting power > 0
-
-**Events:**
-
-- `VoteCast(proposalId, voter, support, power)`
-
-#### executeProposal(proposalId)
-
-Execute a passed proposal.
-
-**Parameters:**
-
-- `proposalId` (bytes32): Proposal to execute
-
-**Requirements:**
-
-- Proposal is active
-- Voting period has ended
-- Execution delay has passed (1 day)
-- Quorum met (10% of total supply)
-- More yes votes than no votes
-
-**Events:**
-
-- `ProposalExecuted(proposalId)`
-
-#### getProposal(proposalId)
-
-Get proposal details.
-
-**Parameters:**
-
-- `proposalId` (bytes32): Proposal to query
-
-**Returns:**
-
-- `Proposal`: Proposal struct with all details
-
-#### hasVotedOn(voter, proposalId)
-
-Check if an address has voted on a proposal.
-
-**Parameters:**
-
-- `voter` (address): Voter address
-- `proposalId` (bytes32): Proposal to check
-
-**Returns:**
-
-- `bool`: True if voted, False otherwise
-
-### State Variables — AITBCVoting.sol
+### State variables (reference)
 
 | Variable | Type | Description |
 |----------|------|-------------|
-| proposals | mapping(bytes32 → Proposal) | Proposal storage |
-| hasVoted | mapping(bytes32 → mapping(address → bool)) | Vote tracking |
-| governanceToken | AITBCGovernanceToken | Token contract reference |
-| QUORUM_PERCENTAGE | uint256 | 10% |
-| EXECUTION_DELAY | uint256 | 1 day |
-| MIN_VOTING_PERIOD | uint256 | 1 day |
-| MAX_VOTING_PERIOD | uint256 | 30 days |
+| `proposals` | `mapping(bytes32 → Proposal)` | Stored proposals |
+| `hasVoted` | `mapping(bytes32 → mapping(address → bool))` | Vote flags |
+| `governanceToken` | `AITBCGovernanceToken` | Token reference |
+| `QUORUM_PERCENTAGE` | `uint256` | 10% |
+| `EXECUTION_DELAY` | `uint256` | 1 day |
+| `MIN_VOTING_PERIOD` / `MAX_VOTING_PERIOD` | `uint256` | 1–30 days |
 
-### Proposal Struct
+### Proposal struct
 
 ```solidity
 struct Proposal {
@@ -247,113 +190,52 @@ struct Proposal {
 }
 ```
 
-### ProposalStatus Enum
+`ProposalStatus`: Draft, Active, Passed, Rejected, Executed.
 
-- Draft
-- Active
-- Passed
-- Rejected
-- Executed
+### Test coverage
 
-### Test Coverage — AITBCVoting.sol
-
-**7/7 tests passing:**
-
-- testCreateProposal
-- testCreateProposalInvalidVotingPeriod
-- testVoteOnProposal
-- testCannotVoteTwice
-- testCannotVoteAfterVotingEnds
-- testExecuteProposal
-- testCannotExecuteRejectedProposal
+`contracts/governance/test/AITBCVoting.t.sol` — seven tests (create/vote/execute paths
+and guard rails).
 
 ## Testing
 
-### Running Tests
+From a checkout with Foundry and populated `lib/` submodules:
 
 ```bash
-cd /opt/aitbc/contracts/governance
+cd contracts/governance
 forge test
 ```
 
-### Test Results
+CI runs this suite via the repository workflows (see
+[docs/ci-cd/README.md](../ci-cd/README.md)). Example historical output showed
+**14/14** passing across the two test contracts; run `forge test` locally for current
+gas and status.
 
-```
-Ran 7 tests for test/AITBCGovernanceToken.t.sol:AITBCGovernanceTokenTest
-[PASS] testCannotStakeTwice() (gas: 184953)
-[PASS] testCannotUnstakeBeforeLockPeriod() (gas: 164498)
-[PASS] testInitialState() (gas: 28987)
-[PASS] testStakeMinimumLockPeriod() (gas: 81151)
-[PASS] testStakeTokens() (gas: 166131)
-[PASS] testUnstakeTokens() (gas: 188993)
-[PASS] testVotingPowerCalculation() (gas: 184584)
+Service-level governance tests live under `apps/governance/` and are described in
+[07-TESTING.md](07-TESTING.md).
 
-Ran 7 tests for test/AITBCVoting.t.sol:AITBCVotingTest
-[PASS] testCannotExecuteRejectedProposal() (gas: 413762)
-[PASS] testCannotVoteAfterVotingEnds() (gas: 328630)
-[PASS] testCannotVoteTwice() (gas: 377182)
-[PASS] testCreateProposal() (gas: 341315)
-[PASS] testCreateProposalInvalidVotingPeriod() (gas: 17347)
-[PASS] testExecuteProposal() (gas: 428985)
-[PASS] testVoteOnProposal() (gas: 376474)
+## Deployment (EVM only)
 
-Total: 14/14 tests passing
-```
+> Applies only if these contracts are deployed to an EVM chain. The live AITBC Python
+> chain does not require this step for governance to operate.
 
-## Deployment
+**Prerequisites:** Foundry, OpenZeppelin via `lib/` submodules, RPC endpoint and key
+material outside the repo.
 
-> These steps apply only if the contracts are ever deployed to an EVM chain. The live AITBC Python chain does not execute them — no deployment step is needed for governance to operate.
+1. `forge build`
+2. Deploy `AITBCGovernanceToken` (`forge create …`)
+3. Deploy `AITBCVoting` with the token address as constructor arg
+4. Verify with `cast call` on `totalSupply()` and `governanceToken()`
 
-### Prerequisites
+Never commit keys or RPC secrets to the repository.
 
-- Foundry installed
-- OpenZeppelin contracts installed
-- Testnet/Mainnet RPC endpoint configured
+## Gas and security (reference contracts)
 
-### Deployment Steps
+- Packed structs and indexed events for cheaper reads/filters
+- Solidity ^0.8 overflow checks
+- Reference `AITBCVoting` uses simplified execution authority (proposer-centric in
+  v0.4.12 docs) — unlike the fleet's `governance_executors` gate
+- Timestamps use block time with explicit delays to reduce manipulation surface
 
-1. **Compile contracts:**
-
-   ```bash
-   forge build
-   ```
-
-2. **Deploy AITBCGovernanceToken:**
-
-   ```bash
-   forge create src/AITBCGovernanceToken.sol:AITBCGovernanceToken \
-     --rpc-url <RPC_URL> \
-     --private-key <PRIVATE_KEY>
-   ```
-
-3. **Deploy AITBCVoting:**
-
-   ```bash
-   forge create src/AITBCVoting.sol:AITBCVoting \
-     --rpc-url <RPC_URL> \
-     --private-key <PRIVATE_KEY> \
-     --constructor-args <TOKEN_ADDRESS>
-   ```
-
-4. **Verify deployment:**
-
-   ```bash
-   cast call <TOKEN_ADDRESS> "totalSupply()" --rpc-url <RPC_URL>
-   cast call <VOTING_ADDRESS> "governanceToken()" --rpc-url <RPC_URL>
-   ```
-
-## Gas Optimization
-
-The contracts include several gas optimization techniques:
-
-- **Packed structs:** Proposal struct uses efficient data types
-- **Event indexing:** Key parameters indexed for filtering
-- **View functions:** Read-only functions marked as view
-- **Storage optimization:** Mappings for efficient lookups
-
-## Security Considerations
-
-- **Reentrancy:** No external calls in critical paths
-- **Integer Overflow:** Solidity 0.8+ has built-in overflow protection
-- **Access Control:** Only proposal creator can execute (simplified for v0.4.12)
-- **Time Manipulation:** Block timestamp used with delays to prevent manipulation
+For production governance operations on the fleet, start with
+[01-ARCHITECTURE.md](01-ARCHITECTURE.md) and [10-SECURITY.md](10-SECURITY.md).
