@@ -60,6 +60,13 @@ def test_floor_warns_when_queued_behind_pending(capsys):
     assert "2 earlier nonce slot(s) still pending" in err
     assert "sealed nonce 5" in err
     assert "transactions pending" in err
+    # #4994: the ruling-mandated framing is recoverability-centered —
+    # "queued behind an unfilled gap — may sit until refill". The forbidden
+    # overstatements ("deadlock", "stalls ... silently") must never return.
+    assert "unfilled gap" in err
+    assert "may sit" in err
+    assert "silently" not in err
+    assert "deadlock" not in err
 
 
 def test_floor_silent_when_sealed_is_next(capsys):

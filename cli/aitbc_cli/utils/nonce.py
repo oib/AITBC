@@ -49,10 +49,11 @@ def warn_nonce_queue(sender_address: str, sealed_nonce: int, nonce: int) -> None
     warning(
         f"{sender_address}: next nonce {nonce} — {nonce - sealed_nonce} earlier "
         f"nonce slot(s) still pending (sealed nonce {sealed_nonce}). This "
-        "transaction queues behind them and cannot seal until they do; a dead "
-        "or apply-rejected entry ahead stalls the run silently (#4967). If a "
-        "send stalls, check `aitbc transactions pending` — a fresh "
-        "transaction at the dead nonce slot refills the gap."
+        "transaction queues behind them and cannot seal until they do. A dead "
+        "or apply-rejected entry ahead leaves an unfilled gap — the queue may "
+        "sit unsealed until refill (#4967). If a send stalls, check "
+        "`aitbc transactions pending` — a fresh transaction at the dead "
+        "nonce slot refills the gap."
     )
 
 
