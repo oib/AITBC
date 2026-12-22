@@ -82,6 +82,44 @@ def _result_is_delivered(job: Job) -> bool:
     return job.state == JobState.completed
 
 
+def _is_market_host_rail(job: Job) -> bool:
+    """#2970: whether the job row is a market-host escrow rail.
+
+    Hosted IPFS rentals register a coordinator row carrying
+    ``payload.source == "market_host"`` purely as the accounting mirror of
+    the escrow lock; the row is excluded from miner dispatch, so it never
+    carries a result and the delivery gate can never fire for it.
+    """
+    payload = job.payload or {}
+    return isinstance(payload, dict) and payload.get("source") == "market_host"
+
+
+def _guard_self_serve_refund(job: Job, payment: JobPayment, *, is_admin: bool) -> None:
+    """Raise 403 where a non-operator money-moving refund must not execute.
+
+    Two independent refusals: the market_host rail gate (#5077 — settlement
+    of these rows is market-owned end-to-end, and a coordinator-side refund
+    corrupts the market's accounting at ANY delivery state) and the
+    delivery gate (refunding after delivery or in a non-escrowed held state
+    is an arbiter call). The already-refunded reconcile pass moves no money
+    and stays open for both, as does the operator admin path.
+    """
+    if not is_admin and payment.status != "refunded" and _is_market_host_rail(job):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail=(
+                "market host rentals settle through the market: cancel the market job "
+                "or open a dispute there; refunds at this stage need an operator"
+            ),
+        )
+    delivered = _result_is_delivered(job)
+    if not is_admin and payment.status != "refunded" and (payment.status != "escrowed" or delivered):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="the result has been delivered or is under dispute; refunds at this stage need an operator",
+        )
+
+
 def _upstream_error_detail(status_error: httpx.HTTPStatusError) -> str | None:
     """Best-effort extraction of the node's ``detail`` message."""
     try:
@@ -355,12 +393,13 @@ class PaymentRefundMixin(PaymentCoreMixin):
         # value and keeps the self-serve refund (#2244).
         # Without this gate a client could collect the result and refund the
         # escrow afterwards — keeping the work and the money.
-        delivered = _result_is_delivered(job)
-        if not is_admin and payment.status != "refunded" and (payment.status != "escrowed" or delivered):
-            raise HTTPException(
-                status_code=status.HTTP_403_FORBIDDEN,
-                detail="the result has been delivered or is under dispute; refunds at this stage need an operator",
-            )
+        # #5077: the rail gate and the delivery gate live in one guard —
+        # a market_host rail's settlement belongs to the market end-to-end,
+        # and a coordinator-side refund corrupts the market's accounting at
+        # ANY delivery state (post-confirmation it claws back payment for
+        # delivered service — the auditor's repro; pre-delivery it strands
+        # the market job payment and the rental token keeps being served).
+        _guard_self_serve_refund(job, payment, is_admin=is_admin)
         try:
             # Resolve via the facade module: tests patch ``payments.AsyncAITBCHTTPClient``.
             from . import payments as _pm
