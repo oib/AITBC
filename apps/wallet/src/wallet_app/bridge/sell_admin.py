@@ -148,6 +148,58 @@ _LANE_FINAL_STATUS = {"settle": "settled", "refund": "refunded"}
 _LANE_HASH_FIELD = {"settle": "settle_tx_hash", "refund": "refund_tx_hash"}
 
 
+async def _refund_target_release_refusal(row: dict[str, Any]) -> str | None:
+    """#5014: a refund target is only honest when the recorded ETH release
+    is proven never sent. 'sent' means the shop already holds the ETH —
+    refunding its AIT on top double-pays; 'unknown' means the verdict
+    cannot be proven either way, which is not evidence the value never
+    moved. Rows without a recorded release intent never paid ETH, so they
+    pass trivially. Returns the refusal text, or None."""
+    if not (row.get("eth_tx_hash") or row.get("release_nonce") is not None):
+        return None
+    # Deferred import + module-attribute resolution, same pattern as the
+    # settlement module's own delegates: the outcome verify must bind the
+    # implementation module's current attribute, not the monitor's
+    # import-time re-export copy.
+    from . import sell_escrow_settlement as _ses
+
+    outcome, reason = await _ses._verify_sell_release_outcome(row)
+    if outcome == "not_sent":
+        return None
+    return (
+        f"the recorded ETH release outcome is {outcome!r} ({reason}) — not proven never sent; "
+        "a refund on top of a paid (or possibly-paid) release double-pays the shop. "
+        "Use the settle lane when the release sealed, or resolve the release verdict first"
+    )
+
+
+async def _revive_target_refusal(row: dict[str, Any], target: str) -> str | None:
+    """revive's target admission gates — the refusal text, or None.
+
+    '--to locked' re-runs the ETH release path, which is only honest while
+    the ETH leg never left. '--to refund_pending' is the #5014 case: the
+    refund double-pays the shop on top of a paid release, so it is admitted
+    only on positive proof of no send."""
+    if target == "locked" and (row.get("eth_tx_hash") or row.get("released_at")):
+        return (
+            "--to locked re-runs the ETH release path but this row's ETH leg already "
+            "left — use --to released when the release sealed (settle owed), or --to refund_pending "
+            "only when the release is proven never sent (the target itself verifies this and refuses otherwise)"
+        )
+    if target == "refund_pending":
+        return await _refund_target_release_refusal(row)
+    return None
+
+
+async def _refund_lane_refusal(row: dict[str, Any], lane: str) -> str | None:
+    """The #5014 release gate scoped to a refund sweep lane — settle lanes
+    are the correct resolution when the ETH was paid and pass
+    unconditionally."""
+    if lane != "refund":
+        return None
+    return await _refund_target_release_refusal(row)
+
+
 def _intent_metadata(row: dict[str, Any]) -> dict[str, Any] | None:
     """Log-safe view of the persisted sweep intent — parsed fields only,
     never the signed blob or its signature."""
@@ -549,6 +601,13 @@ async def _cmd_resweep(db: Any, sellmon: Any, args: argparse.Namespace) -> int:
     if _inflight_refusal(db) is not None:
         return 1
 
+    # #5014: resweep-to-refund on a row whose ETH already paid double-pays
+    # the shop — the target is only honest on positive proof of no send.
+    refund_refusal = await _refund_lane_refusal(row, lane)
+    if refund_refusal is not None:
+        click.echo(f"refusing: {refund_refusal}")
+        return 1
+
     refusal = await _resweep_absence_proof(sellmon, cfg, row)
     if refusal is not None:
         click.echo(f"refusing: {refusal}")
@@ -644,11 +703,9 @@ async def _cmd_revive(db: Any, sellmon: Any, args: argparse.Namespace) -> int:
         click.echo(f"refusing: status={row['status']} — revive only accepts {list(_REVIVE_SOURCES)}")
         return 1
     target = args.to
-    if target == "locked" and (row.get("eth_tx_hash") or row.get("released_at")):
-        click.echo(
-            "refusing: --to locked re-runs the ETH release path but this row's ETH leg already "
-            "left — use --to released (settle owed) or --to refund_pending (refund owed)"
-        )
+    target_refusal = await _revive_target_refusal(row, target)
+    if target_refusal is not None:
+        click.echo(f"refusing: {target_refusal}")
         return 1
     cfg = _load_sell_config(sellmon)
     if cfg is None:

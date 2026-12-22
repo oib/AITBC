@@ -405,6 +405,18 @@ async def _mirror_trade_state(cfg: ExchangeCfg, ref_id: str, target: str, row: d
     if current == target:
         return True
     path = _mirror_path(current, target)
+    if not path and _mirror_path(target, current) is not None:
+        # #5013: the ledger regressed to a state the mirror already passed
+        # through canonically — redrive returns rows to released/
+        # refund_pending, and the mirror can only have reached
+        # needs_review_sweep (or beyond) BY passing those states. The
+        # mirror is a high-watermark of trade progress, not a positional
+        # copy: re-painting a regression would rewrite history the tape
+        # already truthfully advanced past, and the replay lanes are
+        # single-valued forward walks that cannot express it. Treat the
+        # regression as confirmed — when the machine re-advances the row,
+        # the forward walk resumes from the watermark.
+        return True
     if not path:
         logger.error(
             "Settlement mirror for trade %s diverged: mirror %s, ledger %s — cannot replay; operator check",
@@ -706,6 +718,44 @@ def _match_exchange_outflow(
     return None
 
 
+async def _refund_release_recheck(cfg: ExchangeCfg, row: dict[str, Any], intent_status: str, prior_status: str) -> bool:
+    """#5014: True when a refund sweep must NOT sign because the recorded ETH
+    release is not proven never sent.
+
+    A refund sweep is only honest on positive proof of no send. Operator
+    verbs gate on this too, but the machine's own paths (release-failure
+    resolver, inflight resume, redriven rows) reach the sweep directly —
+    the re-check must live where value actually moves. Rows without a
+    recorded release intent never paid ETH (order_refund, pre-release
+    parks) and pass trivially. 'sent' AND 'unknown' both refuse: unknown
+    is not evidence the value never moved. The park target is the
+    release-verification lane — needs_review re-verifies every poll and
+    resolves the row honestly (sent → released → the SETTLE lane pays the
+    seller its owed AIT; proven not-sent → refund)."""
+    if intent_status != "refunding" or not _settlement_release_intent_recorded(row):
+        return False
+    outcome, eth_reason = await _verify_settlement_release_outcome(row)
+    if outcome == "not_sent":
+        return False
+    await _set_status_and_mirror(
+        cfg,
+        row,
+        "needs_review",
+        error=(
+            f"refund sweep refused — recorded ETH release outcome is {outcome!r} ({eth_reason}), "
+            "not proven never sent; the release-verification lane owns this row"
+        ),
+        expected_statuses={prior_status},
+    )
+    logger.error(
+        "Settlement %s: refund sweep blocked — ETH release outcome %s (%s); parked needs_review",
+        row["id"],
+        outcome,
+        eth_reason,
+    )
+    return True
+
+
 async def _escrow_sweep(
     cfg: ExchangeCfg,
     row: dict[str, Any],
@@ -731,6 +781,10 @@ async def _escrow_sweep(
         if _inflight_sweep():
             logger.info("Settlement %s: escrow sweep deferred — another sweep in flight", row["id"])
             return "deferred"
+        # #5014: the refund ETH-outcome re-check lives where value moves —
+        # see _refund_release_recheck.
+        if await _refund_release_recheck(cfg, row, intent_status, prior_status):
+            return "release_outcome_blocked"
         # #2888: never build an escrow outflow on an inbound lock the
         # canonical chain no longer seals — that pays out AIT that never
         # arrived (settle legs) or "refunds" AIT that was never escrowed.

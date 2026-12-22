@@ -402,7 +402,10 @@ def test_redrive_consumed_nonce_clears_and_refreshes(ledger):
     rc = asyncio.run(admin._cmd_redrive(bridge_db, fake_mon, _fake_drv(), _fake_sellmon(8), _args(ref=sid, confirm=True)))
     assert rc == 0
     row = _by_id(sid)
-    assert row["status"] == "settling"
+    # #5013: the row goes back to the PRE-SWEEP status — writing the
+    # in-flight status with a cleared intent self-blocked the sweep
+    # serialization and head-of-line blocked every escrow payout.
+    assert row["status"] == "released"
     assert row["escrow_out_nonce"] is None and row["escrow_out_tx"] is None
     assert row["sweep_rebroadcasts"] == 0
     assert "operator:redrive" in (row["error"] or "")
@@ -441,7 +444,7 @@ def test_redrive_blobless_order_refund(ledger):
     rc = asyncio.run(admin._cmd_redrive(bridge_db, fake_mon, _fake_drv(), _fake_sellmon(0), _args(ref=sid, confirm=True)))
     assert rc == 0
     row = _by_id(sid)
-    assert row["status"] == "refunding"
+    assert row["status"] == "refund_pending"  # #5013: pre-sweep status, not the in-flight one
 
 
 def test_redrive_blobless_settle_hash_lane(ledger):
@@ -457,7 +460,7 @@ def test_redrive_blobless_settle_hash_lane(ledger):
     fake_mon = SimpleNamespace(_exchange_config=_cfg_ns)
     rc = asyncio.run(admin._cmd_redrive(bridge_db, fake_mon, _fake_drv(), _fake_sellmon(0), _args(ref=sid, confirm=True)))
     assert rc == 0
-    assert _by_id(sid)["status"] == "settling"
+    assert _by_id(sid)["status"] == "released"  # #5013
 
 
 def test_redrive_blobless_requires_lane_assertion(ledger):
@@ -473,7 +476,7 @@ def test_redrive_blobless_requires_lane_assertion(ledger):
         admin._cmd_redrive(bridge_db, fake_mon, _fake_drv(), _fake_sellmon(0), _args(ref=sid, lane="refund", confirm=True))
     )
     assert rc == 0
-    assert _by_id(sid)["status"] == "refunding"
+    assert _by_id(sid)["status"] == "refund_pending"  # #5013
 
 
 def test_redrive_rejects_wrong_lane_on_order_refund(ledger):
@@ -588,3 +591,100 @@ def test_prepay_refund_refuses_unreadable_exchange_db(ledger):
     rc = asyncio.run(admin._cmd_prepay_refund(bridge_db, fake_mon, _prepay_args(confirm=True)))
     assert rc == 1
     assert bridge_db.get_deposit_by_tx_hash(PREPAY_TX)["status"] == "exchange_prepay"
+
+
+# --- #5014: redrive refund lane refused unless the ETH release is proven not sent ---
+
+
+def _parked_with_release(**over):
+    """A needs_review_sweep trade row carrying a recorded ETH release intent."""
+    sid = _parked_row(**over)
+    bridge_db.update_exchange_settlement(
+        sid,
+        "needs_review_sweep",
+        eth_tx_hash="0x" + "ee" * 32,
+        release_nonce=3,
+        expected_statuses={"needs_review_sweep"},
+    )
+    return sid
+
+
+def _fake_drv_verify(outcome: str):
+    drv = _fake_drv()
+
+    async def _verify(row):
+        return outcome, "test"
+
+    drv._verify_settlement_release_outcome = _verify
+    return drv
+
+
+def test_redrive_refund_refused_when_release_sent(ledger):
+    """#5014: the ETH already left — accepting the refund would pay the
+    seller twice (they keep the ETH and get the AIT back)."""
+    sid = _parked_with_release()
+    fake_mon = SimpleNamespace(_exchange_config=_cfg_ns)
+    rc = asyncio.run(
+        admin._cmd_redrive(
+            bridge_db, fake_mon, _fake_drv_verify("sent"), _fake_sellmon(8), _args(ref=sid, lane="refund", confirm=True)
+        )
+    )
+    assert rc == 1
+    assert _by_id(sid)["status"] == "needs_review_sweep"
+
+
+def test_redrive_refund_refused_when_release_unknown(ledger):
+    """Undecidable is not proof of absence — the refund must refuse."""
+    sid = _parked_with_release()
+    fake_mon = SimpleNamespace(_exchange_config=_cfg_ns)
+    rc = asyncio.run(
+        admin._cmd_redrive(
+            bridge_db, fake_mon, _fake_drv_verify("unknown"), _fake_sellmon(8), _args(ref=sid, lane="refund", confirm=True)
+        )
+    )
+    assert rc == 1
+    assert _by_id(sid)["status"] == "needs_review_sweep"
+
+
+def test_redrive_refund_accepted_when_release_proven_not_sent(ledger):
+    sid = _parked_with_release()
+    fake_mon = SimpleNamespace(_exchange_config=_cfg_ns)
+    rc = asyncio.run(
+        admin._cmd_redrive(
+            bridge_db, fake_mon, _fake_drv_verify("not_sent"), _fake_sellmon(8), _args(ref=sid, lane="refund", confirm=True)
+        )
+    )
+    assert rc == 0
+    assert _by_id(sid)["status"] == "refund_pending"
+
+
+def test_redrive_settle_lane_not_blocked_by_release_guard(ledger):
+    """The settle lane is the correct resolution when the ETH was paid —
+    the guard only protects refund targets."""
+    sid = _parked_with_release()
+    fake_mon = SimpleNamespace(_exchange_config=_cfg_ns)
+    rc = asyncio.run(
+        admin._cmd_redrive(
+            bridge_db, fake_mon, _fake_drv_verify("sent"), _fake_sellmon(8), _args(ref=sid, lane="settle", confirm=True)
+        )
+    )
+    assert rc == 0
+    assert _by_id(sid)["status"] == "released"
+
+
+def test_redrive_refund_without_release_intent_needs_no_proof(ledger):
+    """No release was ever broadcast — nothing to check, the refund lane
+    opens without an outcome verdict (order_refund parity)."""
+    sid = _parked_row()  # no eth_tx_hash / release_nonce
+    fake_mon = SimpleNamespace(_exchange_config=_cfg_ns)
+
+    async def _boom(row):  # pragma: no cover - must not be called
+        raise AssertionError("verify must not run without a recorded release intent")
+
+    drv = _fake_drv()
+    drv._verify_settlement_release_outcome = _boom
+    rc = asyncio.run(
+        admin._cmd_redrive(bridge_db, fake_mon, drv, _fake_sellmon(8), _args(ref=sid, lane="refund", confirm=True))
+    )
+    assert rc == 0
+    assert _by_id(sid)["status"] == "refund_pending"

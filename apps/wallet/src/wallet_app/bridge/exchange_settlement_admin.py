@@ -130,6 +130,47 @@ def _sweep_reasons() -> tuple[frozenset[str], frozenset[str]]:
 
 _LANE_TARGET = {"settle": "settling", "refund": "refunding"}
 
+# #5013: redrive must NOT reuse _LANE_TARGET. confirm-swept/requeue write
+# the in-flight statuses deliberately (the blob is alive or already
+# sealed — the monitor only re-drives/re-broadcasts it), but redrive is
+# precisely the case where the recorded intent is DEAD and cleared: a row
+# written to settling/refunding with no blob matches the monitor's own
+# _inflight_sweep() probe by nonce-blob identity forever, and the shared
+# payout serialization then defers every sweep in BOTH lanes behind a row
+# that can never clear. Redrive instead returns the row to the pre-sweep
+# statuses — released/refund_pending — where the machine's own gates
+# (release verification, refund ETH outcome) re-run before any value
+# moves, and no in-flight vocabulary is ever occupied.
+_REDRIVE_TARGET = {"settle": "released", "refund": "refund_pending"}
+
+
+async def _refund_target_release_refusal(drv: Any, row: dict[str, Any]) -> str | None:
+    """#5014: a refund target is only honest when the recorded ETH release
+    is proven never sent. 'sent' means the buyer/shop already holds the
+    ETH — refunding the AIT on top double-pays; 'unknown' means the
+    verdict cannot be proven either way, which is not evidence the value
+    never moved. Rows without a recorded release intent never paid ETH,
+    so they pass trivially. Returns the refusal text, or None."""
+    if not (row.get("eth_tx_hash") or row.get("release_nonce") is not None):
+        return None
+    outcome, reason = await drv._verify_settlement_release_outcome(row)
+    if outcome == "not_sent":
+        return None
+    return (
+        f"the recorded ETH release outcome is {outcome!r} ({reason}) — not proven never sent; "
+        "a refund on top of a paid (or possibly-paid) release double-pays. "
+        "Use the settle lane when the release sealed, or resolve the release verdict first"
+    )
+
+
+async def _redrive_refund_lane_refusal(drv: Any, row: dict[str, Any], lane: str) -> str | None:
+    """The #5014 release gate scoped to redrive's refund lane — settle-lane
+    redrives are the correct resolution when the ETH was paid and pass
+    unconditionally."""
+    if lane != "refund":
+        return None
+    return await _refund_target_release_refusal(drv, row)
+
 
 def _intent_metadata(row: dict[str, Any]) -> dict[str, Any] | None:
     """Log-safe view of the persisted sweep intent — parsed fields only,
@@ -573,13 +614,21 @@ async def _cmd_redrive(db: Any, mon: Any, drv: Any, sellmon: Any, args: argparse
     if _inflight_refusal(db):
         return 1
 
+    # #5014: refund on top of a paid ETH release double-pays the shop —
+    # the refund lane is admitted only on positive proof of no send.
+    refund_refusal = await _redrive_refund_lane_refusal(drv, row, lane)
+    if refund_refusal is not None:
+        click.echo(f"refusing: {refund_refusal}")
+        return 1
+
     if not await _redrive_dead_proof(cfg, drv, sellmon, row, lane):
         return 1
 
-    target = _LANE_TARGET[lane]
+    target = _REDRIVE_TARGET[lane]
     click.echo(
         f"planned write: status={target} ({lane} lane), escrow_out_nonce/tx cleared, "
-        "sweep_rebroadcasts=0 — the monitor's next poll signs a FRESH intent at the current nonce"
+        "sweep_rebroadcasts=0 — the machine re-drives the row from the pre-sweep status, "
+        "re-running its own gates before signing a FRESH intent at the current nonce"
     )
     if not args.confirm:
         click.echo("dry-run: no write. Re-run with --confirm --note '…' to redrive.")
@@ -587,13 +636,15 @@ async def _cmd_redrive(db: Any, mon: Any, drv: Any, sellmon: Any, args: argparse
     note = _require_note(args)
     if note is None:
         return 2
-    # Redrive is another write into an in-flight sweep status, so it uses
-    # the same atomic union guard as requeue/confirm-swept (#3371); the
-    # #3365 intent-clear and fresh rebroadcast budget ride in that write.
+    # Redrive writes a PRE-SWEEP status — deliberately not the in-flight
+    # vocabulary of requeue/confirm-swept (#5013: an in-flight write with a
+    # cleared intent self-blocks every payout in both lanes). The atomic
+    # union guard still applies; the #3365 intent-clear and fresh
+    # rebroadcast budget ride in that write.
     rc = _guarded_resolve(db, row, target, args, "redrive", note, sweep_rebroadcasts=0, clear_escrow_intent=True)
     if rc != 0:
         return rc
-    click.echo(f"row → {target} with cleared intent; the monitor signs a fresh sweep next poll")
+    click.echo(f"row → {target} with cleared intent; the machine re-drives and signs a fresh sweep")
     return 0
 
 

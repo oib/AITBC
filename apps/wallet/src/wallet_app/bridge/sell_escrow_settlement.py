@@ -510,6 +510,37 @@ async def _escrow_sweep(
             )
             return "deferred"
 
+        # #5014: a refund sweep is only honest when the recorded ETH
+        # release is proven never sent. Operator verbs gate on this too,
+        # but the machine's own paths (release-failure resolver, inflight
+        # resume, revived/reswept rows) reach the sweep directly — the
+        # re-check must live where value actually moves. Rows without a
+        # recorded release intent never paid ETH and pass trivially.
+        # 'sent' AND 'unknown' both refuse: unknown is not evidence the
+        # value never moved. The park target is the release-verification
+        # lane — needs_review re-verifies every poll and resolves the row
+        # honestly (sent → released → the SETTLE lane pays treasury;
+        # proven not-sent → refund).
+        if intent_status == "refunding" and _sell_release_intent_recorded(row["ait_tx_hash"]):
+            outcome, eth_reason = await _verify_sell_release_outcome(row)
+            if outcome != "not_sent":
+                update_sell_lock_status(
+                    row["ait_tx_hash"],
+                    "needs_review",
+                    error=(
+                        f"refund sweep refused — recorded ETH release outcome is {outcome!r} ({eth_reason}), "
+                        "not proven never sent; the release-verification lane owns this row"
+                    ),
+                    expected_statuses={row["status"]},
+                )
+                logger.error(
+                    "Sell lock %s: refund sweep blocked — ETH release outcome %s (%s); parked needs_review",
+                    row["ait_tx_hash"],
+                    outcome,
+                    eth_reason,
+                )
+                return "release_outcome_blocked"
+
         # #2889: never build an escrow outflow on an inbound lock the
         # canonical chain no longer seals — that pays out AIT that never
         # arrived (settle) or "refunds" AIT that was never escrowed.

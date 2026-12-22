@@ -1046,3 +1046,137 @@ class TestCapAccounting:
         """The reserve is for ETH not yet paid — an abandoned row frees it."""
         _seed_lock("written_off", tx=LOCK_HASH, ait=Decimal("10"), eth=Decimal("0.005"))
         assert get_sell_pending_eth_reserve() == 0
+
+
+class TestRefundTargetEthGuard5014:
+    """#5014 AUDIT-WALLET-ADMIN-REFUND-AFTER-ETH-PAID-1: revive/resweep must
+    refuse a refund target unless the recorded ETH release is proven never
+    sent, and the refund sweep path itself re-checks before signing."""
+
+    def _with_release(self, status: str, **kw) -> str:
+        tx = _seed_lock(status, eth=Decimal("0.001"), **kw)
+        update_sell_lock_status(tx, status, eth_tx_hash="0x" + "ee" * 32, release_nonce=3)
+        return tx
+
+    @staticmethod
+    def _verify_as(monkeypatch, outcome: str):
+        async def _verify(row):
+            return outcome, "test"
+
+        monkeypatch.setattr(ses, "_verify_sell_release_outcome", _verify)
+
+    # --- revive --to refund_pending ---
+
+    def test_revive_refund_refused_when_release_sent(self, admin_env, monkeypatch):
+        self._verify_as(monkeypatch, "sent")
+        self._with_release("reorged")
+        rc = _run(admin_env, ["revive", LOCK_HASH, "--to", "refund_pending", "--confirm", "--note", "n"])
+        assert rc == 1
+        assert get_sell_lock_by_ait_tx_hash(LOCK_HASH)["status"] == "reorged"
+        assert admin_env["ait_sends"] == []
+
+    def test_revive_refund_refused_when_release_unknown(self, admin_env, monkeypatch):
+        self._verify_as(monkeypatch, "unknown")
+        self._with_release("reorged")
+        rc = _run(admin_env, ["revive", LOCK_HASH, "--to", "refund_pending", "--confirm", "--note", "n"])
+        assert rc == 1
+        assert get_sell_lock_by_ait_tx_hash(LOCK_HASH)["status"] == "reorged"
+
+    def test_revive_refund_accepted_when_release_proven_not_sent(self, admin_env, monkeypatch):
+        self._verify_as(monkeypatch, "not_sent")
+        self._with_release("reorged")
+        rc = _run(admin_env, ["revive", LOCK_HASH, "--to", "refund_pending", "--confirm", "--note", "n"])
+        assert rc == 0
+        assert get_sell_lock_by_ait_tx_hash(LOCK_HASH)["status"] == "refund_pending"
+        # And the monitor's own sweep then pays the shop — the honest refund.
+        asyncio.run(sellmon._process_sell_lock(sellmon._sell_config(), get_sell_lock_by_ait_tx_hash(LOCK_HASH)))
+        assert len(admin_env["ait_sends"]) == 1
+        assert admin_env["ait_sends"][0]["to"].lower() == SHOP_AIT.lower()
+
+    def test_revive_released_target_not_blocked_by_guard(self, admin_env, monkeypatch):
+        """--to released is the correct resolution when the ETH was paid —
+        the guard only protects the refund target."""
+        self._verify_as(monkeypatch, "sent")
+        self._with_release("reorged")
+        rc = _run(admin_env, ["revive", LOCK_HASH, "--to", "released", "--confirm", "--note", "n"])
+        assert rc == 0
+        assert get_sell_lock_by_ait_tx_hash(LOCK_HASH)["status"] == "released"
+
+    # --- resweep --lane refund ---
+
+    def test_resweep_refund_refused_when_release_sent(self, admin_env, monkeypatch):
+        self._verify_as(monkeypatch, "sent")
+        tx = _sweep_review_lock(lane="refund")  # refund-lane blob, recorded nonce 5
+        update_sell_lock_status(tx, "needs_review_sweep", eth_tx_hash="0x" + "ee" * 32, release_nonce=3)
+        admin_env["escrow_nonce"] = 6  # nonce 5 dead — absence proof passes
+        rc = _run(admin_env, ["resweep", LOCK_HASH, "--lane", "refund", "--confirm", "--note", "n"])
+        assert rc == 1
+        assert get_sell_lock_by_ait_tx_hash(LOCK_HASH)["status"] == "needs_review_sweep"
+
+    def test_resweep_refund_refused_when_release_unknown(self, admin_env, monkeypatch):
+        self._verify_as(monkeypatch, "unknown")
+        tx = _sweep_review_lock(lane="refund")
+        update_sell_lock_status(tx, "needs_review_sweep", eth_tx_hash="0x" + "ee" * 32, release_nonce=3)
+        admin_env["escrow_nonce"] = 6
+        rc = _run(admin_env, ["resweep", LOCK_HASH, "--lane", "refund", "--confirm", "--note", "n"])
+        assert rc == 1
+        assert get_sell_lock_by_ait_tx_hash(LOCK_HASH)["status"] == "needs_review_sweep"
+
+    def test_resweep_refund_accepted_when_release_proven_not_sent(self, admin_env, monkeypatch):
+        self._verify_as(monkeypatch, "not_sent")
+        tx = _sweep_review_lock(lane="refund")
+        update_sell_lock_status(tx, "needs_review_sweep", eth_tx_hash="0x" + "ee" * 32, release_nonce=3)
+        admin_env["escrow_nonce"] = 6
+        rc = _run(admin_env, ["resweep", LOCK_HASH, "--lane", "refund", "--confirm", "--note", "n"])
+        assert rc == 0
+        assert get_sell_lock_by_ait_tx_hash(LOCK_HASH)["status"] == "refund_pending"
+
+    # --- the runtime net in the refund path itself ---
+
+    def test_refund_sweep_rechecks_release_sent(self, admin_env, monkeypatch):
+        """A row already sitting in refund_pending (raced/legacy write)
+        whose release proves sent must not pay the shop — the machine
+        parks it back onto the release-verification lane instead."""
+        self._verify_as(monkeypatch, "sent")
+        self._with_release("refund_pending")
+        asyncio.run(sellmon._process_sell_lock(sellmon._sell_config(), get_sell_lock_by_ait_tx_hash(LOCK_HASH)))
+        assert admin_env["ait_sends"] == []
+        row = get_sell_lock_by_ait_tx_hash(LOCK_HASH)
+        assert row["status"] == "needs_review"
+
+    def test_refund_sweep_rechecks_release_unknown(self, admin_env, monkeypatch):
+        self._verify_as(monkeypatch, "unknown")
+        self._with_release("refund_pending")
+        asyncio.run(sellmon._process_sell_lock(sellmon._sell_config(), get_sell_lock_by_ait_tx_hash(LOCK_HASH)))
+        assert admin_env["ait_sends"] == []
+        assert get_sell_lock_by_ait_tx_hash(LOCK_HASH)["status"] != "refunding"
+
+    def test_refund_sweep_proceeds_when_release_proven_not_sent(self, admin_env, monkeypatch):
+        """Control: the honest refund still signs and broadcasts."""
+        self._verify_as(monkeypatch, "not_sent")
+        self._with_release("refund_pending")
+        asyncio.run(sellmon._process_sell_lock(sellmon._sell_config(), get_sell_lock_by_ait_tx_hash(LOCK_HASH)))
+        assert len(admin_env["ait_sends"]) == 1
+        assert admin_env["ait_sends"][0]["to"].lower() == SHOP_AIT.lower()
+
+    def test_refund_sweep_without_release_intent_unaffected(self, admin_env, monkeypatch):
+        """Rows that never released ETH carry no intent — absence is proof
+        by construction, so the re-check passes them for free and the
+        orphan/deadline refund paths keep working."""
+        _seed_lock("refund_pending", eth=None)
+        asyncio.run(sellmon._process_sell_lock(sellmon._sell_config(), get_sell_lock_by_ait_tx_hash(LOCK_HASH)))
+        assert len(admin_env["ait_sends"]) == 1
+
+    # --- the corrected refusal text ---
+
+    def test_locked_target_refusal_no_longer_offers_bare_refund(self, admin_env, capsys):
+        """The old text offered '--to refund_pending (refund owed)' as a
+        plain alternative — the refund is only valid when the release is
+        proven never sent, and the text must say so."""
+        _seed_lock("reorged")
+        update_sell_lock_status(LOCK_HASH, "reorged", eth_tx_hash="0x" + "ee" * 32)
+        rc = _run(admin_env, ["revive", LOCK_HASH, "--to", "locked", "--confirm", "--note", "n"])
+        assert rc == 1
+        out = capsys.readouterr().out
+        assert "(refund owed)" not in out
+        assert "proven" in out

@@ -2981,3 +2981,372 @@ class TestPerPollScanBounds:
         assert stats["refunds"] == 0
         assert monitor_mark(f"straylock:{oid}")["outcome"] == "no_remainder"
         assert get_exchange_settlement("order_refund", oid) is None
+
+
+# ---------------------------------------------------------------------------
+# #5013/#5014 — redrive recovery + refund-after-ETH-paid guards
+# ---------------------------------------------------------------------------
+
+
+def _redrive_args(ref, **kw):
+    from types import SimpleNamespace
+
+    base = {"ref": ref, "confirm": True, "note": "audit repro", "operator": "op", "lane": None, "tx": None, "reason": "r"}
+    base.update(kw)
+    return SimpleNamespace(**base)
+
+
+def _xadmin():
+    from wallet_app.bridge import exchange_settlement_admin as xadmin
+
+    return xadmin
+
+
+def _sweep_blob(row_id: str, lane: str, nonce: int = 7) -> str:
+    """A persisted escrow-sweep intent as _escrow_sweep writes it (shape only)."""
+    reason = "settling" if lane == "settle" else "refunding"
+    return json.dumps(
+        {
+            "to": BUYER_AIT if lane == "settle" else SELLER_AIT,
+            "nonce": nonce,
+            "payload": {"exs_ref": str(row_id), "reason": reason},
+            "signature": "ab" * 65,
+        }
+    )
+
+
+ETH_HASH = "0x" + "ee" * 32
+
+
+def _parked_review(ref_id: int = 1, *, lane: str = "settle", eth_intent: bool = True, **over):
+    """A trade row parked in needs_review_sweep with a recorded nonce-7
+    sweep intent — the operator surface redrive exists for."""
+    upd: dict[str, Any] = {}
+    if eth_intent:
+        upd["eth_tx_hash"] = ETH_HASH
+        upd["release_nonce"] = 3
+    row = _trade_row(ref_id, status="needs_review_sweep", **upd, **over)
+    update_exchange_settlement(
+        row["id"],
+        "needs_review_sweep",
+        escrow_out_nonce=7,
+        escrow_out_tx=_sweep_blob(row["id"], lane),
+        expected_statuses={"needs_review_sweep"},
+    )
+    fresh = get_exchange_settlement("trade", ref_id)
+    assert fresh is not None
+    return fresh
+
+
+def _receipt(env, tx_hash: str, status: str) -> None:
+    env["receipts"][tx_hash] = {"status": status, "blockNumber": "0x100"}
+
+
+class TestRedriveRecovery5013:
+    """#5013 AUDIT-WALLET-EXCHANGE-REDRIVE-SELF-BLOCK-1: redrive wrote the row
+    straight back into the in-flight sweep status with its intent cleared —
+    the monitor's serialization then counted the row itself as 'another
+    sweep in flight', deferred it forever, and head-of-line blocked every
+    escrow payout in BOTH lanes (shared escrow nonce space). The verb now
+    returns the row to the pre-sweep status ('released'/'refund_pending')
+    and the monitor's own gates sign the fresh sweep."""
+
+    @pytest.mark.asyncio
+    async def test_redrive_writes_presweep_status_not_inflight(self, exchange_env):
+        exchange_env["escrow_nonce"] = 8  # nonce 7 consumed — dead intent proof passes
+        _receipt(exchange_env, ETH_HASH, "0x1")
+        row = _parked_review()
+        rc = await _xadmin()._cmd_redrive(bridge_db, esm, esd, sellmon, _redrive_args(row["id"]))
+        assert rc == 0
+        fresh = get_exchange_settlement("trade", 1)
+        # The pre-sweep status — never the in-flight one that self-blocks.
+        assert fresh["status"] == "released"
+        assert fresh["escrow_out_nonce"] is None and fresh["escrow_out_tx"] is None
+
+    @pytest.mark.asyncio
+    async def test_redriven_settle_row_sweeps_next_poll(self, exchange_env):
+        """The core regression: after redrive the row must actually sweep —
+        pre-fix it sat in 'settling' with no intent and never sent."""
+        exchange_env["escrow_nonce"] = 8
+        _receipt(exchange_env, ETH_HASH, "0x1")
+        row = _parked_review()
+        rc = await _xadmin()._cmd_redrive(bridge_db, esm, esd, sellmon, _redrive_args(row["id"]))
+        assert rc == 0
+        await esm.poll_exchange_settlements_once()
+        fresh = get_exchange_settlement("trade", 1)
+        assert len(exchange_env["ait_sends"]) == 1
+        send = exchange_env["ait_sends"][0]
+        # Settle leg 1: amount → buyer, fresh nonce, row in flight.
+        assert send["to"].lower() == BUYER_AIT.lower()
+        assert fresh["status"] == "settling"
+        assert fresh["escrow_out_nonce"] == 8
+
+    @pytest.mark.asyncio
+    async def test_redriven_row_does_not_head_of_line_block_both_lanes(self, exchange_env):
+        """The incident shape: a redriven row plus open work in both lanes —
+        every row must reach terminal as each intent seals (the escrow
+        nonce space is shared, so one stuck row used to stop the sell
+        lane too — serialization itself is correct and stays)."""
+        exchange_env["escrow_nonce"] = 8
+        _receipt(exchange_env, ETH_HASH, "0x1")
+        row = _parked_review(1)
+        # A second exchange row waiting on its refund sweep (no ETH intent —
+        # nothing released, so its refund is honest).
+        _trade_row(2, status="refund_pending", lock_tx_hash="0x" + "cd" * 32)
+        # A sell-lane lock waiting on its refund sweep (same escrow account).
+        insert_sell_lock(
+            ait_tx_hash="0x" + "99" * 32,
+            shop_ait_address=SELLER_AIT,
+            shop_eth_address=SELLER_ETH,
+            amount_ait=Decimal("5"),
+            eth_amount=None,
+            quote_id=None,
+            status="refund_pending",
+            locked_height=1,
+        )
+        rc = await _xadmin()._cmd_redrive(bridge_db, esm, esd, sellmon, _redrive_args(row["id"]))
+        assert rc == 0
+
+        sealed = 0
+
+        async def _step() -> None:
+            nonlocal sealed
+            await esm.poll_exchange_settlements_once()
+            sell_row = get_sell_lock_by_ait_tx_hash("0x" + "99" * 32)
+            if sell_row is not None and sell_row["status"] in ("refund_pending", "queued_fee_refund", "refunding"):
+                await sellmon._process_sell_lock(sellmon._sell_config(), sell_row)
+            # Seal every broadcast not yet on chain — the scan-side view the
+            # resolver matches (sender/nonce/recipient/value/exs_ref).
+            while sealed < len(exchange_env["ait_sends"]):
+                send = exchange_env["ait_sends"][sealed]
+                exchange_env["transfers"].append(
+                    {
+                        "tx_hash": "0xseal" + str(sealed),
+                        "sender": exchange_env["escrow"],
+                        "recipient": send["to"],
+                        "value": send["amount"],
+                        "block_height": 900,
+                        "status": "confirmed",
+                        "nonce": send["nonce"],
+                        "payload": send["payload"],
+                    }
+                )
+                exchange_env["escrow_nonce"] = int(send["nonce"]) + 1
+                sealed += 1
+
+        for _ in range(10):
+            await _step()
+        # Pre-fix nothing ever sent (the redriven row self-blocked and
+        # head-of-line blocked the rest). Post-fix every row walked its
+        # lane to terminal, in serialization order.
+        assert len(exchange_env["ait_sends"]) >= 4  # settle legs 1+2, exchange refund, sell refund
+        assert get_exchange_settlement("trade", 1)["status"] == "settled"
+        assert get_exchange_settlement("trade", 2)["status"] == "refunded"
+        assert get_sell_lock_by_ait_tx_hash("0x" + "99" * 32)["status"] in ("refunding", "refunded", "queued_fee_refund")
+        recipients = [t["to"].lower() for t in exchange_env["ait_sends"]]
+        assert BUYER_AIT.lower() in recipients  # redriven settle leg 1
+        assert TEST_TREASURY.lower() in recipients  # settle leg 2 fee
+        assert recipients.count(SELLER_AIT.lower()) >= 2  # both refunds
+
+    @pytest.mark.asyncio
+    async def test_half_paid_settle_redrive_sends_fee_only(self, exchange_env):
+        """Auditor-requested pin (comment 149958): leg 1 already paid —
+        settle_ait_tx_hash recorded — the redriven row must sweep ONLY the
+        fee leg to the treasury, never the buyer amount again."""
+        exchange_env["escrow_nonce"] = 8
+        _receipt(exchange_env, ETH_HASH, "0x1")
+        row = _parked_review(1, settle_ait_tx_hash="0x" + "1a" * 32)
+        rc = await _xadmin()._cmd_redrive(bridge_db, esm, esd, sellmon, _redrive_args(row["id"]))
+        assert rc == 0
+        await esm.poll_exchange_settlements_once()
+        assert len(exchange_env["ait_sends"]) == 1
+        send = exchange_env["ait_sends"][0]
+        assert send["to"].lower() == TEST_TREASURY.lower()
+        assert Decimal(str(send["amount"])) / 36_000_000 == Decimal("0.05")
+        assert all(t["to"].lower() != BUYER_AIT.lower() for t in exchange_env["ait_sends"])
+
+    @pytest.mark.asyncio
+    async def test_redrive_refund_lane_sweeps_to_seller(self, exchange_env):
+        """Refund-lane control: no ETH release was ever recorded on this
+        row, so nothing can have been paid — the redriven refund sweeps."""
+        exchange_env["escrow_nonce"] = 8
+        row = _parked_review(1, lane="refund", eth_intent=False)
+        rc = await _xadmin()._cmd_redrive(bridge_db, esm, esd, sellmon, _redrive_args(row["id"], lane="refund"))
+        assert rc == 0
+        assert get_exchange_settlement("trade", 1)["status"] == "refund_pending"
+        await esm.poll_exchange_settlements_once()
+        assert len(exchange_env["ait_sends"]) == 1
+        assert exchange_env["ait_sends"][0]["to"].lower() == SELLER_AIT.lower()
+
+    @pytest.mark.asyncio
+    async def test_order_refund_redrive_sweeps(self, exchange_env):
+        """order_refund rows have no ETH leg — redrive infers the refund
+        lane from kind and the fresh sweep goes out next poll."""
+        exchange_env["escrow_nonce"] = 8
+        sid = insert_exchange_settlement(
+            "order_refund",
+            -5013,
+            seller_address=SELLER_AIT,
+            amount_ait=Decimal("10"),
+            lock_tx_hash="0x" + "ab" * 32,
+        )
+        assert sid
+        update_exchange_settlement(
+            sid,
+            "needs_review_sweep",
+            escrow_out_nonce=7,
+            escrow_out_tx=_sweep_blob(sid, "refund"),
+            expected_statuses={"locked"},
+        )
+        rc = await _xadmin()._cmd_redrive(bridge_db, esm, esd, sellmon, _redrive_args(sid))
+        assert rc == 0
+        await esm.poll_exchange_settlements_once()
+        assert len(exchange_env["ait_sends"]) == 1
+        assert exchange_env["ait_sends"][0]["to"].lower() == SELLER_AIT.lower()
+
+
+class TestMirrorWatermark5013:
+    """#5013: redrive regresses the ledger to released/refund_pending — states
+    the mirror necessarily passed through on its way to needs_review_sweep.
+    The mirror is a high-watermark of trade progress: the regression is a
+    no-op (no backward re-paint, no divergence error), and the forward walk
+    resumes when the machine re-advances the row."""
+
+    @pytest.mark.asyncio
+    async def test_regressed_released_is_watermark_noop(self, exchange_env, caplog):
+        cfg = _cfg(exchange_env)
+        tid = _insert_trade(exchange_env, settlement_state="needs_review_sweep")
+        sid = insert_exchange_settlement("trade", tid, amount_ait=Decimal("10"), eth_amount=Decimal("0.01"))
+        update_exchange_settlement(sid, "released")
+        with caplog.at_level(logging.ERROR):
+            await esm._mirror_pass(cfg)
+        posts = [p for p in exchange_env["posts"] if p["event"] == "trade_state"]
+        assert posts == []  # no backward re-paint
+        assert not [r for r in caplog.records if "diverged" in str(r.message)]  # no false divergence alarm
+
+    @pytest.mark.asyncio
+    async def test_regressed_refund_pending_is_watermark_noop(self, exchange_env, caplog):
+        cfg = _cfg(exchange_env)
+        tid = _insert_trade(exchange_env, settlement_state="needs_review_sweep")
+        sid = insert_exchange_settlement("trade", tid, amount_ait=Decimal("10"), eth_amount=Decimal("0.01"))
+        update_exchange_settlement(sid, "refund_pending")
+        with caplog.at_level(logging.ERROR):
+            await esm._mirror_pass(cfg)
+        posts = [p for p in exchange_env["posts"] if p["event"] == "trade_state"]
+        assert posts == []
+        assert not [r for r in caplog.records if "diverged" in str(r.message)]
+
+    @pytest.mark.asyncio
+    async def test_forward_walk_resumes_from_watermark(self, exchange_env):
+        """After the redriven row re-advances, the mirror catches up from
+        its watermark position — needs_review_sweep -> settling is the
+        canonical resume edge."""
+        cfg = _cfg(exchange_env)
+        tid = _insert_trade(exchange_env, settlement_state="needs_review_sweep")
+        sid = insert_exchange_settlement("trade", tid, amount_ait=Decimal("10"), eth_amount=Decimal("0.01"))
+        update_exchange_settlement(sid, "released")
+        await esm._mirror_pass(cfg)  # watermark no-op; sync mark written for 'released'
+        assert [p for p in exchange_env["posts"] if p["event"] == "trade_state"] == []
+        # The machine re-drives: released -> settling. The pass must pick the
+        # row up again (the 'released' sync mark no longer matches) and replay.
+        update_exchange_settlement(sid, "settling", escrow_out_nonce=3, escrow_out_tx="{}")
+        await esm._mirror_pass(cfg)
+        states = [p["state"] for p in exchange_env["posts"] if p["event"] == "trade_state"]
+        assert states == ["settling"]
+
+    @pytest.mark.asyncio
+    async def test_genuine_divergence_still_refuses(self, exchange_env, caplog):
+        """Guard against over-watering: a cross-lane scramble (mirror
+        refunding, ledger settling) is NOT a canonical regression — the
+        divergence error must still fire."""
+        cfg = _cfg(exchange_env)
+        tid = _insert_trade(exchange_env, settlement_state="refunding")
+        sid = insert_exchange_settlement("trade", tid, amount_ait=Decimal("10"), eth_amount=Decimal("0.01"))
+        update_exchange_settlement(sid, "settling")
+        with caplog.at_level(logging.ERROR):
+            await esm._mirror_pass(cfg)
+        assert [p for p in exchange_env["posts"] if p["event"] == "trade_state"] == []
+        assert any("diverged" in str(r.message) for r in caplog.records)
+
+
+class TestRefundAfterEthPaidGuard5014:
+    """#5014 AUDIT-WALLET-ADMIN-REFUND-AFTER-ETH-PAID-1: a refund target must
+    be refused unless the recorded ETH release is proven never sent —
+    in the admin verb AND again in the refund sweep path itself."""
+
+    @pytest.mark.asyncio
+    async def test_redrive_refund_refused_when_release_sent(self, exchange_env):
+        exchange_env["escrow_nonce"] = 8
+        _receipt(exchange_env, ETH_HASH, "0x1")  # deep confirmed receipt — the ETH was paid
+        row = _parked_review(1, lane="refund")
+        rc = await _xadmin()._cmd_redrive(bridge_db, esm, esd, sellmon, _redrive_args(row["id"], lane="refund"))
+        assert rc == 1
+        fresh = get_exchange_settlement("trade", 1)
+        assert fresh["status"] == "needs_review_sweep"  # untouched
+        assert exchange_env["ait_sends"] == []
+
+    @pytest.mark.asyncio
+    async def test_redrive_refund_refused_when_release_unknown(self, exchange_env):
+        exchange_env["escrow_nonce"] = 8
+        # No receipt at all — outcome undecidable; refund must refuse.
+        row = _parked_review(1, lane="refund")
+        rc = await _xadmin()._cmd_redrive(bridge_db, esm, esd, sellmon, _redrive_args(row["id"], lane="refund"))
+        assert rc == 1
+        assert get_exchange_settlement("trade", 1)["status"] == "needs_review_sweep"
+
+    @pytest.mark.asyncio
+    async def test_redrive_refund_accepted_when_release_proven_not_sent(self, exchange_env):
+        exchange_env["escrow_nonce"] = 8
+        _receipt(exchange_env, ETH_HASH, "0x0")  # buried reverted receipt — ETH provably never moved
+        row = _parked_review(1, lane="refund")
+        rc = await _xadmin()._cmd_redrive(bridge_db, esm, esd, sellmon, _redrive_args(row["id"], lane="refund"))
+        assert rc == 0
+        assert get_exchange_settlement("trade", 1)["status"] == "refund_pending"
+        await esm.poll_exchange_settlements_once()
+        assert len(exchange_env["ait_sends"]) == 1
+        assert exchange_env["ait_sends"][0]["to"].lower() == SELLER_AIT.lower()
+
+    @pytest.mark.asyncio
+    async def test_redrive_settle_lane_still_accepted_when_release_sent(self, exchange_env):
+        """The correct lane when the ETH was paid is settle — the guard
+        must not block it."""
+        exchange_env["escrow_nonce"] = 8
+        _receipt(exchange_env, ETH_HASH, "0x1")
+        row = _parked_review(1)
+        rc = await _xadmin()._cmd_redrive(bridge_db, esm, esd, sellmon, _redrive_args(row["id"], lane="settle"))
+        assert rc == 0
+        assert get_exchange_settlement("trade", 1)["status"] == "released"
+
+    @pytest.mark.asyncio
+    async def test_refund_sweep_rechecks_release_sent(self, exchange_env):
+        """The runtime net: a row already sitting in refund_pending (raced
+        or legacy write) whose ETH release proves SENT must not sweep AIT
+        back to the seller — the settle lane owns the row instead."""
+        _receipt(exchange_env, ETH_HASH, "0x1")
+        _trade_row(1, status="refund_pending", eth_tx_hash=ETH_HASH, release_nonce=3)
+        for _ in range(4):
+            await esm.poll_exchange_settlements_once()
+        recipients = [t["to"].lower() for t in exchange_env["ait_sends"]]
+        # Never a refund to the seller; the machine re-verifies and the
+        # settle lane takes over (buyer leg is the honest resolution).
+        assert SELLER_AIT.lower() not in recipients
+
+    @pytest.mark.asyncio
+    async def test_refund_sweep_rechecks_release_unknown(self, exchange_env):
+        """Undecidable outcome — no refund may sign while the release
+        cannot be proven absent."""
+        _trade_row(1, status="refund_pending", eth_tx_hash=ETH_HASH, release_nonce=3)
+        for _ in range(3):
+            await esm.poll_exchange_settlements_once()
+        assert exchange_env["ait_sends"] == []
+        fresh = get_exchange_settlement("trade", 1)
+        assert fresh["status"] not in ("refunding", "refunded")
+
+    @pytest.mark.asyncio
+    async def test_refund_sweep_proceeds_when_release_proven_not_sent(self, exchange_env):
+        """Control: proven not-sent — the refund path still pays the seller."""
+        _receipt(exchange_env, ETH_HASH, "0x0")
+        _trade_row(1, status="refund_pending", eth_tx_hash=ETH_HASH, release_nonce=3)
+        await esm.poll_exchange_settlements_once()
+        assert len(exchange_env["ait_sends"]) == 1
+        assert exchange_env["ait_sends"][0]["to"].lower() == SELLER_AIT.lower()
