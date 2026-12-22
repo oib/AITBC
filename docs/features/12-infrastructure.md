@@ -18,7 +18,7 @@
 | Runtime Directories | Directory structure for runtime data — `AITBC_DATA_DIR` | [docs/infrastructure/RUNTIME_DIRECTORIES.md](../infrastructure/RUNTIME_DIRECTORIES.md) | ✅ | — |
 | Logs Organization | Log file organization and management — `LOG_DIR` | [docs/infrastructure/RUNTIME_DIRECTORIES.md](../infrastructure/RUNTIME_DIRECTORIES.md) | ✅ | — |
 | Network Security | Network security recommendations — `ufw` | [docs/infrastructure/NETWORK_SECURITY_RECOMMENDATIONS.md](../infrastructure/NETWORK_SECURITY_RECOMMENDATIONS.md) | ✅ | — |
-| Microservices Migration | Status of microservices migration — `api_gateway` | [docs/archive/infrastructure/migration/microservices-migration-status.md](../archive/infrastructure/migration/microservices-migration-status.md) | ✅ | — |
+| Microservices Migration | Status of microservices migration — `api_gateway` | [Monitoring setup](../infrastructure/monitoring-setup.md), [active apps](../architecture/active_apps.md) | ✅ | — |
 
 ### Monitoring
 

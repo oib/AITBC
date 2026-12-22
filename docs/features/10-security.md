@@ -49,7 +49,7 @@
 | Audit Logging | Comprehensive audit logging for security events — `audit_log` | [security overview](../security/SECURITY.md) | ✅ | — |
 | Security Architecture | Overall security architecture — `security_headers` | [docs/security/2_security-architecture.md](../security/2_security-architecture.md) | ✅ | — |
 | Threat Model | Threat modeling documentation — documentation only — no code artifact to verify | [docs/security/threat-model.md](../security/threat-model.md) | ⚠️ | — |
-| Security Audits | Security audit framework and findings — `security_audit` | [security overview](../security/SECURITY.md), [docs/releases/AUDIT.md](../archive/releases/AUDIT.md) | ✅ | — |
+| Security Audits | Security audit framework and findings — `security_audit` | [security overview](../security/SECURITY.md), [bridge threat model](../architecture/bridge-threat-model.md), [audit framework](../security/4_security-audit-framework.md) | ✅ | — |
 | Route Security Matrix | Route-level security requirements — `security_matrix` | [docs/architecture/route_security_matrix.md](../architecture/route_security_matrix.md) | ✅ | — |
 
 ---

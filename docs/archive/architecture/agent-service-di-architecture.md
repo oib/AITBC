@@ -1,5 +1,7 @@
 # Agent Service Dependency Injection Architecture
 
+> **Historical — see live doc:** [Coordinator router architecture](../../agent-coordinator/ROUTER_ARCHITECTURE.md)
+
 > **Historical note:** `apps/agent-management` was removed from the current checkout. The agent service DI architecture described here was originally designed to de-duplicate logic between the removed `apps/agent-management` and `apps/coordinator-api`. Current agent SDK and lifecycle functionality lives in the CLI (`cli/aitbc_cli/commands/agent_sdk.py`) and `apps/agent-coordinator` (`apps/agent-coordinator/src/agent_app`). References to `apps/agent-management` paths below are intentionally marked as removed/historical.
 
 ## Problem Statement

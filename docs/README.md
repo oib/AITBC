@@ -125,10 +125,8 @@ Operator procedures for the live fleet:
   [pricing / energy / exchange](ops/pricing-energy-exchange.md),
   [exchange public endpoints](ops/exchange-public-endpoints.md) — the two
   GET-only nginx aliases for the read-only order book page;
-  [website version.json proposal](archive/ops/website-version-json.md) — a
-  docs-only proposal for surfacing the hub checkout commit to the site
-  footer via a gitignored file written by an operator-installed
-  post-merge hook (not implemented).
+  website version.json proposal (docs-only, archived under
+  [archive/ops/](archive/README.md)) — not implemented.
 - [Messaging operability](ops/messaging-operability.md) — the
   `aitbc_messaging_*` metrics, the checkpoint index digest, what each
   alert means and the first read-only commands for it (MSG-6).
@@ -141,8 +139,8 @@ Operator procedures for the live fleet:
 - [Security overview](security/SECURITY.md),
   [bridge custodian model](security/bridge-custodian.md),
   [key escrow threshold](security/KEY-ESCROW-THRESHOLD.md),
-  [remediation plan](archive/security/remediation-plan.md) and its
-  [testing procedures](archive/security/testing-procedures.md).
+  [audit framework](security/4_security-audit-framework.md),
+  [threat model](security/threat-model.md).
 - [Website CSP proposal](ops/website-csp-proposal.md) — a docs-only
   Content-Security-Policy draft for the hub website: report-only first,
   with the inventory of inline scripts/handlers/styles that block a
@@ -160,11 +158,10 @@ Operator procedures for the live fleet:
 - [Messaging spam economics](features/messaging-spam-economics.md) —
   MSG-9 measured storage growth, the cost model for spam at the current
   fee, and ranked non-consensus mitigations (report only).
-- Audits: [security audit summary](archive/security/security_audit_summary.md),
-  [CLI audit findings](archive/security/aitbc-audit-4-cli-findings.md),
-  [audit framework](security/4_security-audit-framework.md),
-  [chaos testing](archive/security/3_chaos-testing.md),
-  [fixes summary](archive/security/SECURITY_FIXES_SUMMARY.md).
+- Audits: [audit framework](security/4_security-audit-framework.md),
+  [bridge threat model](architecture/bridge-threat-model.md),
+  [incident response](security/incident-response.md). Historical audit reports:
+  [archive/security/](archive/README.md).
 
 ## Reference
 
@@ -177,27 +174,23 @@ Operator procedures for the live fleet:
 [backend](reference/backend.md).
 Also: [glossary](reference/GLOSSARY.md), [quick reference](reference/QUICK_REFERENCE.md),
 [fleet roles](deployment/fleet-roles.md), [features](FEATURES.md),
-docs [changelog](archive/CHANGELOG.md) (retired docs-only log — history lives in
-[releases/](releases/)), [type checking](development/TYPE_CHECKING.md),
+[releases/](releases/) change logs (retired docs-only
+[archive/CHANGELOG.md](archive/README.md) indexed from the archive), [type checking](development/TYPE_CHECKING.md),
 [support](support.md).
 
 ## Development
 
 [Index](development/README.md) —
-[project guidelines](archive/development/PROJECT_GUIDELINES.md),
+[CONTRIBUTING.md](CONTRIBUTING.md),
 [API reference](development/api_reference.md),
 [validation patterns](development/validation-patterns.md),
-[coordinator-api exports](archive/development/coordinator-api-exports.md),
-[CLI packaging plan](archive/development/CLI_PACKAGING_PLAN.md),
-[workspace strategy](archive/development/workspace/WORKSPACE_STRATEGY.md).
-GPU work: [refactoring guide](archive/development/gpu/REFACTORING_GUIDE.md),
-[benchmarks](archive/development/gpu/benchmarks.md),
-[CUDA analysis](archive/development/gpu/cuda_performance_analysis.md),
-[research findings](archive/development/gpu/research_findings.md).
+[repository structure](reference/REPOSITORY_STRUCTURE.md),
+[CLI docs](cli/README.md),
+[agent-coordinator](agent-coordinator/README.md).
 Testing: [infrastructure](testing/test-infrastructure.md),
 [coverage requirements](testing/TEST_COVERAGE_REQUIREMENTS.md),
-[usage guide](testing/USAGE_GUIDE.md),
-[staking test plan](archive/testing/staking_test_plan.md).
+[usage guide](testing/USAGE_GUIDE.md).
+Stale dev notes: [archive/development/](archive/README.md).
 Docs standards live under [meta](meta/README.md) — start with
 [writing-docs](meta/writing-docs.md); UI notes in
 [theming](ui/theming.md).
@@ -217,13 +210,13 @@ Docs standards live under [meta](meta/README.md) — start with
   [GPU monetization](apps/market/gpu_monetization_guide.md),
   [wallet daemon](apps/wallet/wallet.md).
 - Architecture: [active apps](architecture/active_apps.md),
-  [agent-service DI](archive/architecture/agent-service-di-architecture.md).
+  [coordinator router](agent-coordinator/ROUTER_ARCHITECTURE.md),
+  [bridge threat model](architecture/bridge-threat-model.md).
 - Deployment/infra: [SLA monitoring](deployment/sla-monitoring.md),
-  [monitoring setup](infrastructure/monitoring-setup.md),
-  [app-shell classification](archive/infrastructure/app-shell-classification.md).
+  [monitoring setup](infrastructure/monitoring-setup.md).
 - Market: [advanced features](market/advanced-market/01-overview.md),
   [Nemotron cloud inference](market/nemotron-quick-start.md).
-- Design: [design system](archive/design/DESIGN_SYSTEM.md).
+- Design / UI: [theming](ui/theming.md).
 - Governance: [governance service docs](governance/README.md),
   [DAO framework](blockchain/governance/openclaw-dao-governance.md),
   [GPU registration](contracts/GPU-REGISTRATION.md),
@@ -280,7 +273,7 @@ market, and CLI services are implemented and run on the public island at
 - [Markdown inventory](audit/markdown-inventory.jsonl) — census of every
   Markdown-like file with lifecycle class and placement-review flags
   (schema: [audit/markdown-inventory-schema.md](audit/markdown-inventory-schema.md))
-- [Docs refresh audit](archive/audit/DOCS_REFRESH_AUDIT.md) — closed record of the August 2026 refresh (historical)
+- [Markdown inventory](audit/markdown-inventory.jsonl) — live doc census (August 2026 refresh record: [archive/audit/](archive/README.md))
 - [Service Ports](reference/SERVICE_PORTS.md) — authoritative port reference
 
 ---

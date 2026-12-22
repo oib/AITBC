@@ -44,12 +44,10 @@ Safety, Bandit, CodeQL) and the local scan commands.
   [bridge threat model](../architecture/bridge-threat-model.md) —
   including the payout-monitor vectors (envelope nonce collision,
   head-of-line blocking, dust/funding confusion, hot-key exposure).
-- Audits and findings: [audit summary](../archive/security/security_audit_summary.md),
-  [CLI audit findings](../archive/security/aitbc-audit-4-cli-findings.md),
-  [audit framework](4_security-audit-framework.md),
-  [chaos testing](../archive/security/3_chaos-testing.md),
-  [remediation plan](../archive/security/remediation-plan.md) +
-  [testing procedures](../archive/security/testing-procedures.md).
+- Audits and findings: [audit framework](4_security-audit-framework.md),
+  [incident response](incident-response.md),
+  [vulnerability scanning](vulnerability-scanning.md).
+  Point-in-time audit reports live under [archive/security/](../archive/README.md).
 
 ## Operational hardening
 
@@ -62,5 +60,4 @@ Safety, Bandit, CodeQL) and the local scan commands.
   [dependency monitoring](DEPENDENCY_MONITORING.md).
 - Wallet specifics:
   [agent wallet protection](SECURITY_AGENT_WALLET_PROTECTION.md),
-  [wallet fixes summary](../archive/security/WALLET_SECURITY_FIXES_SUMMARY.md),
   [key escrow threshold](KEY-ESCROW-THRESHOLD.md).

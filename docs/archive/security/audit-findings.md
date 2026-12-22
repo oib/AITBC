@@ -4,7 +4,8 @@
 > reflect the pre-2026-07-07 layout: the `src/app/` package in each app was
 > renamed to a per-service package (`src/coordinator_api/`, `src/wallet_app/`,
 > `src/agent_app/`). Do not treat paths or endpoints listed here as current —
-> verify against the source tree.
+> verify against the source tree. **Live posture:** [threat model](../../security/threat-model.md)
+> · [audit framework](../../security/4_security-audit-framework.md).
 
 
 This document tracks security findings from audits and reviews of the AITBC platform.

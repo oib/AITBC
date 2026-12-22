@@ -1,5 +1,8 @@
 # Dotenv Configuration Discipline
 
+> **Historical — see live docs:** [Security overview](../../security/SECURITY.md)
+> · [AGENTS.md](../../../AGENTS.md) (no secrets in the repo)
+
 > **Proposal, not implemented.** The `scripts/focused_dotenv_linter.py`
 > tool and `.github/workflows/dotenv-check.yml` workflow described here do
 > not exist — nothing runs this check. There is also no root `.env.example`

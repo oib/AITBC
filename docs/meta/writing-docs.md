@@ -92,7 +92,8 @@ active runbook/reference page instead of rewriting history.
 Generated files must not be hand-edited. Common examples:
 
 - `docs/cli/commands/*` — generated from the CLI command tree.
-- `docs/MASTER_INDEX.md` — generator-framed with curated copy.
+- `docs/MASTER_INDEX.md` — generator-framed with curated copy (lists active
+  docs only; paths under `docs/archive/` are omitted from the per-file catalog).
 - `cli/README.md` and `cli/CLI_USAGE_GUIDE.md` — generated structure with
   curated copy.
 - `docs/reference/record-types.md`, `docs/reference/cli-rpc-route-map.md`, and

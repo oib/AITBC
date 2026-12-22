@@ -8,7 +8,7 @@ This directory contains production deployment guides and procedures for the AITB
 
 - [Single Server](single-server.md) - Single server production deployment
 - [Multi Server](multi-server.md) - Multi-server deployment
-- [Staging Environment](../archive/deployment/STAGING.md) - Staging environment setup and management
+- Staging notes (historical): [archive/deployment/](../archive/README.md)
 - [Configuration](configuration.md) - Environment configuration
 - [Redis fleet layout](redis-fleet.md) - logical DB indexes, key prefixes, and gossip channels
 - [Script environment variables](script-environment.md) - the `AITBC_*` variables the operational scripts read

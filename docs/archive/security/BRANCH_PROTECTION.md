@@ -1,5 +1,8 @@
 # Branch Protection Configuration Guide
 
+> **Historical — see live docs:** [CONTRIBUTING.md](../../CONTRIBUTING.md)
+> · [Security overview](../../security/SECURITY.md)
+
 > **Proposal — partially fictional.** This policy names required status
 > checks from workflow files that do not exist
 > (`.github/workflows/contracts-ci.yml`, `dotenv-check.yml`,

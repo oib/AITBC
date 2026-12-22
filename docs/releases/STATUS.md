@@ -119,7 +119,9 @@ See the [annual notes](2026/RELEASE-2026.md) and [cutover checklist](RELEASE_PRE
 
 ## Security Audit Summary
 
-See [AUDIT.md](../archive/releases/AUDIT.md) for the full bridge security audit report.
+Living summary: [Bridge threat model](../architecture/bridge-threat-model.md)
+and [scenario 22](../scenarios/22_bridge_rpc_validation.md). Historical write-up:
+[AUDIT.md](../archive/releases/AUDIT.md).
 
 | Bug | Severity | Status | Summary |
 |-----|----------|--------|---------|

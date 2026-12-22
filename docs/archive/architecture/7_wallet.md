@@ -1,5 +1,7 @@
 # AITBC Browser Wallet Documentation
 
+> **Historical — see live doc:** [Wallet daemon](../../apps/wallet/wallet.md)
+
 The most secure way to store, send, and receive the network tokens. Connect to the AITBC Trade Exchange with just one click.
 
 ## Why Choose the wallet?

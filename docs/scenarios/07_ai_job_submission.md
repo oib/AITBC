@@ -19,7 +19,7 @@ breadcrumb: Home > Scenarios > AI Job Submission
 ## See Also
 
 - **Previous Scenario**: [Basic Trading](./06_basic_trading.md)
-- **Next Scenario**: [Market Offers and Price Discovery](../archive/scenarios/08_market_bidding.md)
+- **Next Scenario**: [GPU Listing](./09_gpu_listing.md) (retired scenario 08: [archive](../archive/README.md))
 - **Agent SDK**: [Agent SDK Documentation](../agent-sdk/README.md)
 - **Feature Documentation**: [AI CLI Commands](../../cli/aitbc_cli/commands/ai/__init__.py), [ComputeConsumer](../../packages/py/aitbc-agent-sdk/src/aitbc_agent/compute_consumer.py)
 
@@ -419,7 +419,7 @@ aitbc ai jobs --status completed --limit 5
 
 - Source: `cli/aitbc_cli/commands/ai/` (submit, jobs, status, results, service group)
 - SDK: `packages/py/aitbc-agent-sdk/src/aitbc_agent/compute_consumer.py` (`ComputeConsumer.submit_job`, `get_job_status`, `cancel_job`, `get_spending_summary`)
-- [Next Scenario: Market Offers and Price Discovery](../archive/scenarios/08_market_bidding.md)
+- [Next Scenario: GPU Listing](./09_gpu_listing.md)
 
 ---
 

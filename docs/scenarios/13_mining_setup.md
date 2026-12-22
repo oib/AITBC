@@ -19,7 +19,7 @@ breadcrumb: Home > Scenarios > Mining Setup
 ## See Also
 
 - **Previous Scenario**: [Reputation Management](./12_reputation_management.md)
-- **Next Scenario**: [Staking Basics](../archive/scenarios/14_staking_basics.md)
+- **Next Scenario**: [Blockchain Monitoring](./15_blockchain_monitoring.md) (retired scenario 14: [archive](../archive/README.md))
 - **Agent SDK**: [Agent SDK Documentation](../agent-sdk/README.md)
 - **Feature Documentation**: [Mining CLI source](../../cli/aitbc_cli/commands/mining.py)
 
@@ -341,7 +341,7 @@ aitbc mining stop --wallet miner-wallet --password-file /path/to/wallet.pw \
 
 - [Mining CLI source](../../cli/aitbc_cli/commands/mining.py)
 - [Wallet Basics](./01_wallet_basics.md)
-- Next: [Staking Basics](../archive/scenarios/14_staking_basics.md)
+- Next: [Blockchain Monitoring](./15_blockchain_monitoring.md)
 
 ---
 

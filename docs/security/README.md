@@ -25,21 +25,15 @@ what remains is AITBC-specific.
 
 ## Audits and findings
 
-- [Security audit summary](../archive/security/security_audit_summary.md)
-- [CLI audit findings](../archive/security/aitbc-audit-4-cli-findings.md)
-- [Audit framework](4_security-audit-framework.md)
-- [Chaos testing](../archive/security/3_chaos-testing.md)
-- [Remediation plan](../archive/security/remediation-plan.md) and
-  [testing procedures](../archive/security/testing-procedures.md)
-- [Fixes summary](../archive/security/SECURITY_FIXES_SUMMARY.md),
-  [cleanup guide](../archive/security/1_security-cleanup-guide.md),
-  [audit findings](../archive/security/audit-findings.md)
+- [Audit framework](4_security-audit-framework.md) — how audits are run today
+- [Threat model](threat-model.md) and [bridge threat model](../architecture/bridge-threat-model.md)
+- [Incident response](incident-response.md) and [vulnerability scanning](vulnerability-scanning.md)
+- Historical audit write-ups (v0.2.0 summaries, remediation plans, chaos notes):
+  [archive/security/](../archive/README.md) — see the live-replacement table there
 
 ## Wallets and economics
 
 - [Agent wallet protection](SECURITY_AGENT_WALLET_PROTECTION.md)
-- [Wallet security fixes summary](../archive/security/WALLET_SECURITY_FIXES_SUMMARY.md)
-- [Economic analysis](../archive/security/economic-analysis.md),
-  [performance features](performance-features.md)
+- [Performance features](performance-features.md)
 
 See also [policies/](policies/) for project policies.

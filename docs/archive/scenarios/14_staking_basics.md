@@ -1,3 +1,6 @@
+> **Historical — see live docs:** [scenario 15](../../scenarios/15_blockchain_monitoring.md)
+> · [v9 unsigned protocol transfers](../../design/v9-unsigned-protocol-transfers.md)
+
 # Staking Basics
 
 **Level**: Beginner
@@ -8,7 +11,7 @@
 
 ## Navigation Path
 
-[Documentation Home](../README.md) > [Agent Scenarios](./README.md) > *You are here*
+[Documentation Home](../../README.md) > [Agent Scenarios](../../scenarios/README.md) > *You are here*
 
 breadcrumb: Home > Scenarios > Staking Basics
 
@@ -20,14 +23,14 @@ breadcrumb: Home > Scenarios > Staking Basics
 > transfers cannot seal unsigned); the CLI prints a "Retired RPC surface"
 > message. `GET /rpc/staking/{address}` and liquidity staking via
 > `/rpc/transaction` are unaffected. See
-> [v9-unsigned-protocol-transfers](../design/v9-unsigned-protocol-transfers.md).
+> [v9-unsigned-protocol-transfers](../../design/v9-unsigned-protocol-transfers.md).
 > The walkthrough below is kept as history/background.
 
 ## See Also
 
-- **Previous Scenario**: [Mining Setup](./13_mining_setup.md)
-- **Next Scenario**: [Blockchain Monitoring](./15_blockchain_monitoring.md)
-- **Agent SDK**: [Agent SDK Documentation](../agent-sdk/README.md)
+- **Previous Scenario**: [Mining Setup](../../scenarios/13_mining_setup.md)
+- **Next Scenario**: [Blockchain Monitoring](../../scenarios/15_blockchain_monitoring.md)
+- **Agent SDK**: [Agent SDK Documentation](../../agent-sdk/README.md)
 - **Feature Documentation**: [Staking CLI source](../../cli/aitbc_cli/commands/wallet/staking.py)
 
 ---

@@ -8,6 +8,9 @@ did, and every per-directory file count was wrong. This script is that generator
 Directory descriptions are hand-written and preserved in DESCRIPTIONS below; a new
 directory with no entry is listed with an empty description for someone to fill in.
 
+Per-file inventory (Referenced by, markdown counts) skips ``docs/archive/``; see
+``_in_archive`` / ``_iter_docs_md``. The top-level ``archive/`` directory row remains.
+
 Usage:
     python3 scripts/docs/gen_master_index.py           # rewrite MASTER_INDEX.md
     python3 scripts/docs/gen_master_index.py --check   # exit 1 if out of date
@@ -56,6 +59,26 @@ DESCRIPTIONS = {
     "web": "Website and rendered docs assets",
 }
 
+# Per-file paths under docs/archive/ are frozen history (see gen_markdown_inventory);
+# MASTER_INDEX catalogs active docs only — no archive/*.md rows or archive link targets.
+_ARCHIVE_DIR = "archive"
+
+
+def _in_archive(md: Path, docs: Path) -> bool:
+    try:
+        md.relative_to(docs / _ARCHIVE_DIR)
+        return True
+    except ValueError:
+        return False
+
+
+def _iter_docs_md(docs: Path, *, include_archive: bool = False):
+    for md in sorted(docs.rglob("*.md")):
+        if not include_archive and _in_archive(md, docs):
+            continue
+        yield md
+
+
 ENTRY_POINTS = [
     ("Documentation home", "README.md"),
     ("Getting started", "getting-started/README.md"),
@@ -100,10 +123,12 @@ def _inbound_graph(docs: Path) -> dict[Path, set[Path]]:
     inbound links, making --check permanently dirty."""
     self_ref = (docs / "MASTER_INDEX.md").resolve()
     inbound: dict[Path, set[Path]] = {}
-    for md in sorted(docs.rglob("*.md")):
+    for md in _iter_docs_md(docs):
         if md.resolve() == self_ref:
             continue
         for target in _doc_links(md, docs):
+            if _in_archive(target, docs):
+                continue
             if target != md.resolve():
                 inbound.setdefault(target, set()).add(md.resolve())
     return inbound
@@ -118,9 +143,12 @@ def _referenced_by(docs: Path, inbound: dict[Path, set[Path]], cap: int = 3) -> 
         "| Document | Referenced by |",
         "|---|---|",
     ]
-    for md in sorted(docs.rglob("*.md"), key=lambda p: p.relative_to(docs).as_posix()):
+    for md in _iter_docs_md(docs):
         rel = md.relative_to(docs).as_posix()
-        refs = sorted(inbound.get(md.resolve(), ()), key=lambda p: p.relative_to(docs).as_posix())
+        refs = sorted(
+            (r for r in inbound.get(md.resolve(), ()) if not _in_archive(r, docs)),
+            key=lambda p: p.relative_to(docs).as_posix(),
+        )
         if not refs:
             cell = "—"
         else:
@@ -138,7 +166,7 @@ def _referenced_by(docs: Path, inbound: dict[Path, set[Path]], cap: int = 3) -> 
 def render(docs: Path) -> str:
     dirs = sorted((p for p in docs.iterdir() if p.is_dir()), key=lambda p: p.name.lower())
     root_files = sorted((p for p in docs.iterdir() if p.is_file()), key=lambda p: p.name.lower())
-    total_md = sum(1 for _ in docs.rglob("*.md"))
+    total_md = sum(1 for _ in _iter_docs_md(docs))
 
     tree = ["docs/"] + [f"├── {d.name}/" for d in dirs] + [f"├── {f.name}" for f in root_files[:-1]]
     if root_files:

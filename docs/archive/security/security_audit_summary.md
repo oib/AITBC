@@ -1,5 +1,9 @@
 # AITBC Production Security Audit Summary - v0.2.0
 
+> **Historical — see live docs:** [Security overview](../../security/SECURITY.md)
+> · [threat model](../../security/threat-model.md)
+> · [audit framework](../../security/4_security-audit-framework.md)
+
 ## 🛡️ Executive Summary
 
 **Overall Security Score: 72.5/100** - **GOOD** with improvements needed

@@ -3,7 +3,7 @@
 Technical design docs and option papers. For dated operator choices and
 ADRs see [decisions/](../decisions/) instead — this directory holds the
 designs themselves. Archived option papers and templates live under
-[../archive/design/](../archive/design/).
+[../archive/README.md](../archive/README.md) (historical design notes under `archive/design/`).
 
 | Document | Status (from the doc itself) |
 |---|---|

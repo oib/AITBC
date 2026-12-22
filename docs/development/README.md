@@ -49,12 +49,8 @@
 - [Validation patterns](validation-patterns.md) — request-validation middleware notes
 - [FHE service](fhe-service.md) — homomorphic-encryption service notes
 
-Archived (stale or never-implemented material):
-[12_market-extensions](../archive/development/12_market-extensions.md) (deprecated auction tutorial),
-[15_ecosystem-initiatives](../archive/development/15_ecosystem-initiatives.md) (aspirational, never built),
-[PROJECT_GUIDELINES](../archive/development/PROJECT_GUIDELINES.md),
-[gpu/](../archive/development/gpu/) (research notes),
-[workspace/](../archive/development/workspace/) (proposal).
+Archived (stale or never-implemented material): [docs/archive/](../archive/README.md)
+(see the live-replacement table; individual archived dev notes are not linked from here).
 
 ---
 
