@@ -7,9 +7,13 @@ source for scenario coverage issues. This file is **not** auto-regenerated when
 the CLI changes; counts below reflect the census that produced this copy unless
 someone reruns the tooling and commits a refresh.
 
-**Regenerate:** `scripts/dev/option-coverage.py` on `node2` or `hub.aitbc`
-(writes the staging progress report). Use fresh output before citing counts in
-new scenario or audit work.
+## On this page
+
+- [What this list means](#what-this-list-means)
+- [Regenerate or refresh](#regenerate-or-refresh)
+- [Coverage by CLI group](#agent--0-unexercised-3-)
+
+## What this list means
 
 **Unexercised** means no scenario playbook step is recorded as exercising that
 flag. Secret-value flags (🔒) are listed separately and are intentionally
@@ -18,6 +22,23 @@ left out of scenario drills.
 Legend: 🔒 = secret-value flag, intentionally unexercised.
 **1 non-secret unexercised, 120 secret-excluded.** *(census snapshot — verify before reuse.)*
 
+Related: [scenario coverage README](scenarios/README.md), [required-flags play](scenarios/80_required_flags.md).
+
+## Regenerate or refresh
+
+On a dev checkout (`node2` or `hub.aitbc` under `/opt/aitbc`):
+
+```bash
+cd /opt/aitbc
+export TMPDIR=/nvme-tmp/ptmp   # on node2; optional elsewhere
+/opt/aitbc/venv/bin/python scripts/dev/option-coverage.py \
+  --out /tmp/SCENARIO-COVERAGE-OPTIONS.md
+```
+
+Prerequisites: `tasks/progress/SCENARIO-PLAY-1/census.json` plus the newest
+`cli-tree-*.json` in that directory (from the SCENARIO-PLAY-1 census pipeline).
+The script writes a **staging** report; copy the relevant sections into this
+committed snapshot when you refresh OPTION-DOCS-1 counts.
 
 ## `agent` — 0 unexercised (+3 🔒)
 

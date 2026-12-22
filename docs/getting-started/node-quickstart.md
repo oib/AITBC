@@ -2,7 +2,18 @@
 
 **Last updated:** 2026-12-22
 
-This guide shows how to set up a follower node to join the AITBC blockchain network on the open island at `https://hub.example.net`. Prefer the one-command path in [SETUP.md](./SETUP.md#join-an-island-as-a-follower) when you can run `setup.sh` on the host.
+Follower join in five steps. For the one-command path, start with
+[SETUP.md — Join an island as a follower](./SETUP.md#join-an-island-as-a-follower)
+(`setup.sh --open-island` with the hub **base URL**, `https`, no `/rpc` suffix).
+
+## On this page
+
+1. [Download chain configuration](#1-download-chain-configuration)
+2. [Node configuration](#2-create-your-node-configuration)
+3. [Start the node](#3-start-the-node)
+4. [Verify connection](#4-verify-connection)
+5. [Welcome grant](#5-claim-your-welcome-grant)
+6. [Next hops](#additional-resources)
 
 ## 1. Download Chain Configuration
 
@@ -21,7 +32,9 @@ curl -fsS -X POST https://hub.example.net/rpc/join \
 # → add the returned value: echo 'BLOCKCHAIN_RPC_API_KEY=<peer_key>' >> /etc/aitbc/node.env
 ```
 
-A node that follows the chain needs **only** the two files plus the peer key above. `blockchain-secrets.env` is not required for following and must not be downloaded from any public URL. If you also run the wallet, agent-coordinator, or event-bridge, get that file from the hub operator over an authenticated channel.
+A follower needs **only** the two files above plus the peer key. `blockchain-secrets.env` is not required for following and must not be downloaded from any public URL. Wallet, agent-coordinator, or event-bridge installs need that file from the hub operator over an authenticated channel.
+
+Manual downloads are optional when you use `setup.sh` (below), which fetches bootstrap and genesis for you.
 
 ## 2. Create Your Node Configuration
 
@@ -37,12 +50,15 @@ HARDWARE_PROFILE=nogpu
 EOF
 ```
 
-Set `default_peer_rpc_url` to the hub's **base URL** (no `/rpc` suffix, **https**). The setup script can do this for you:
+Preferred: clone to `/opt/aitbc` and run the setup script (same pattern as [SETUP.md](./SETUP.md)):
 
 ```bash
+git clone https://github.com/oib/AITBC.git /opt/aitbc
 cd /opt/aitbc
 sudo ./scripts/deployment/setup.sh --open-island https://hub.example.net --node-id yournode.example.com
 ```
+
+This sets `default_peer_rpc_url` to the hub base URL, creates the fleet venv, and installs follower units. Deeper env and genesis notes: [Blockchain setup](node/blockchain-setup.md).
 
 ## 3. Start the Node
 
@@ -64,6 +80,8 @@ journalctl -u aitbc-blockchain-node -f | grep -iE 'subscribed|lease|websocket|Im
 watch -n 5 'echo local=$(curl -s http://localhost:8202/rpc/head | jq .height) hub=$(curl -s https://hub.example.net/rpc/head | jq .height)'
 ```
 
+Same checks as [SETUP.md — Check that it is up](./SETUP.md#3-check-that-it-is-up): `systemctl is-active` and `aitbc blockchain height`.
+
 ## 5. Claim Your Welcome Grant
 
 Every new node gets a one-time **3 AIT** grant (≈ 3 compute-hours) — enough to try market jobs and transactions:
@@ -77,7 +95,8 @@ The request authenticates with the `FOLLOWER_API_KEY` already in your `bootstrap
 
 ## Additional Resources
 
-- [Open Island Joining Guide](https://github.com/oib/AITBC/blob/main/docs/agent/guides/open-island-joining-guide.md)
-- [Full Setup Guide](https://github.com/oib/AITBC/blob/main/docs/getting-started/SETUP.md)
-- [README](https://github.com/oib/AITBC/blob/main/README.md)
-- [Network Discovery](https://hub.example.net/rpc/network-info)
+- [Open island joining guide](../agent/guides/open-island-joining-guide.md)
+- [Full setup guide](./SETUP.md)
+- [Blockchain setup (env + genesis)](node/blockchain-setup.md)
+- [Repository README](../../README.md)
+- Hub network discovery: `https://hub.example.net/rpc/network-info`
