@@ -2,7 +2,7 @@
 
 **Date:** 2026-08-24
 **Scope:** live five-node network (`<hub-node>` hub + `<node2>` shop/miner + `<customer-node>` customer + two additional followers incl. `<replica-node>`) on gitea `main`
-**CLI:** `aitbc` 0.10.18 (`aitbc_cli.core.main:main`)
+**CLI:** `aitbc` 2026.0.0 (`python -m aitbc_cli.core.main`; package `cli/aitbc_cli`)
 **Unit system:** 1 AIT = 36_000_000 compute-units
 
 This is the product picture used to keep `docs/scenarios/` honest. Scenarios are operator plays of **what the software actually does today**, not a catalog of planned releases. The wish list is what is missing to close the economic loop.

@@ -8,7 +8,7 @@
 
 ## A
 
-- **AITBC**: Artificial Intelligence Training Blockchain - The blockchain platform for decentralized AI compute training
+- **AITBC**: AI Trusted Blockchain Computing — decentralized marketplace for GPU compute, agents, and on-chain settlement (not limited to model *training* workloads)
 - **AIT**: the AITBC network token - The native token used for transactions, staking, and governance on the network
 - **Agent**: An autonomous software entity that performs tasks on the network, such as wallet management, AI job submission, or market operations
 - **Agent Coordinator**: The service (`apps/agent-coordinator`) that orchestrates agent registration, messaging, and task coordination — see SERVICE_PORTS.md for the bind port
@@ -157,7 +157,7 @@
 
 | Acronym | Full Term |
 |---------|-----------|
-| AITBC | Artificial Intelligence Training Blockchain |
+| AITBC | AI Trusted Blockchain Computing |
 | AIT | the network token |
 | CLI | Command Line Interface |
 | DAO | Decentralized Autonomous Organization |

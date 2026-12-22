@@ -1,6 +1,19 @@
 # Quick Start
 
-This guide provides the fastest way to install AITBC on a new host.
+This guide provides the fastest way to install AITBC on a new host. For the
+full setup narrative (profiles, upgrades, permissions), see
+[SETUP.md](../SETUP.md).
+
+## Python environments
+
+| Context | Interpreter / venv |
+|---------|-------------------|
+| **Fleet node** (`setup.sh`) | Single venv at `/opt/aitbc/venv` — created by `setup_venvs()` in `scripts/deployment/setup.sh`, dependencies via `install-profiles.sh` / central `requirements*.txt` |
+| **Local development** | `poetry install` at the repo root → `source .venv/bin/activate` (see [CONTRIBUTING.md](../../CONTRIBUTING.md)) |
+
+The `aitbc` wrapper on PATH execs `python -m aitbc_cli.core.main` inside the
+fleet venv. Optional Poetry extras are documented in
+[requirements-management.md](requirements-management.md).
 
 ## One-Command Installation
 
@@ -33,10 +46,10 @@ chmod +x scripts/deployment/setup.sh
    - Clones AITBC repository to `/opt/aitbc`
    - Handles multiple repository URLs for reliability
 
-3. **Virtual Environments**
-   - Creates Python venvs for each service
-   - Installs dependencies from central requirements system
-   - Uses profile-based installation via `install-profiles.sh`
+3. **Python environment**
+   - Creates `/opt/aitbc/venv` if missing (`python3 -m venv venv`)
+   - Installs dependencies from the central requirements system
+   - Uses profile-based installation via `install-profiles.sh` (not one venv per service)
 
 4. **Runtime Directories**
    - Creates standard Linux directories:

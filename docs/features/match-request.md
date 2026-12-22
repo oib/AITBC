@@ -1,30 +1,27 @@
 # Match Request
 
-Match a compute request to best GPU offer (price-time priority)
+> **Doc note:** This page is a **short operator summary**, not an auto-generated
+> route index. For CLI usage see
+> [market-match](../cli/commands/market-match.md); for market overview see
+> [3-market](./3-market.md).
+
+Match a compute request to the best GPU offer (price-time priority).
 
 - **Status**: ✅
 - **Release**: v0.6.6
 
-## Implementation Details
+## What it does
 
-- `apps/trading/src/trading_service/services/offer_sync_service.py` — Service for synchronizing offers across AITBC chains.
-- `aitbc/trading/offer_types.py` — from **future** import annotations from dataclasses import dataclass, field from enum import StrEnum...
-- `apps/coordinator-api/src/coordinator_api/contexts/market/routers/market_gpu.py` — Get pricing engine instance
-- `Market` exposes `POST /v1/market/match` (operation `match_request_v1_market_match_post`) — Match Request
-- `Blockchain Node` exposes `POST /rpc/islands/bridge` (operation `request_bridge_route_rpc_islands_bridge_post`) — Request a bridge to another island
+`aitbc market match` queries the blockchain RPC (and falls back to the hub) for
+`GET /rpc/transactions/market/match`, returning purchasable GPU market matches
+filtered for listings that include service type, model, or price. It supports
+`--output json` for machine-readable output.
 
-## Examples
+Coordinator HTTP `POST /v1/market/match` exists for API clients; the CLI path
+above is what operators use for price discovery on the fleet.
 
-- `POST /requests` (`submit_compute_request` in `apps/edge/src/aitbc_edge/routers/serve.py`)
-- `GET /requests` (`list_compute_requests` in `apps/edge/src/aitbc_edge/routers/serve.py`)
-- `GET /requests/{request_id}` (`get_compute_request` in `apps/edge/src/aitbc_edge/routers/serve.py`)
-- `POST /requests/{request_id}/cancel` (`cancel_compute_request` in `apps/edge/src/aitbc_edge/routers/serve.py`)
-- `GET /requests/{request_id}/result` (`get_compute_result` in `apps/edge/src/aitbc_edge/routers/serve.py`)
-- `POST /v1/market/match` (`match_request_v1_market_match_post`) on `Market`
-- `POST /rpc/islands/bridge` (`request_bridge_route_rpc_islands_bridge_post`) on `Blockchain Node`
+## Related
 
-## Operational Notes
-
-- **Status / Release:** `✅` / `v0.6.6`
-- Handles agent discovery, load balancing, and real-time messaging between agents.
-- Provides unified entry point with authentication, rate limiting, and request forwarding.
+- CLI: `aitbc market match` — [market-match](../cli/commands/market-match.md)
+- Edge compute requests: `docs/features/submit-compute-request.md`,
+  `docs/features/list-compute-requests.md`

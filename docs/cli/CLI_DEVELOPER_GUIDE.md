@@ -1,396 +1,135 @@
 # AITBC CLI Developer Guide
 
-**Last Updated:** 2026-05-28
+**Last Updated:** 2026-12-22
 
-This guide explains how to extend the AITBC CLI by adding new commands, handlers, and parsers following the established architecture patterns.
+This guide explains how to extend the production `aitbc` CLI (`aitbc_cli`) built on **Click**. The legacy argparse `unified_cli.py` stack is retired; new work belongs in `cli/aitbc_cli/`.
 
 ## Table of Contents
 
 1. [Architecture Overview](#architecture-overview)
 2. [Command Registration Flow](#command-registration-flow)
-3. [Handler Execution Flow](#handler-execution-flow)
-4. [Creating a New Command](#creating-a-new-command)
+3. [Execution Flow](#execution-flow)
+4. [Adding a New Command](#adding-a-new-command)
 5. [Common Patterns](#common-patterns)
-6. [Best Practices](#best-practices)
+6. [Testing and Tooling](#testing-and-tooling)
 
 ## Architecture Overview
 
-The AITBC CLI follows a modular architecture with three main components:
+| Piece | Location |
+|-------|----------|
+| Entry point | `/usr/local/bin/aitbc` → `python -m aitbc_cli.core.main` (fleet venv: `/opt/aitbc/venv`) |
+| Root group | `cli/aitbc_cli/core/main.py` |
+| Command groups | `cli/aitbc_cli/commands/` (one module or package per domain) |
+| Shared helpers | `cli/aitbc_cli/utils/` (`output`, `http_client`, `error_handling`, wallet helpers) |
 
-- **Parsers** (`/opt/aitbc/cli/parsers/`) - Define command structure and arguments using argparse
-- **Handlers** (`/opt/aitbc/cli/handlers/`) - Implement command logic and backend interactions
-- **Unified CLI** (`/opt/aitbc/cli/unified_cli.py`) - Entry point that coordinates parsers and handlers
+Groups and top-level commands are registered on the root `@click.group` in `main.py`. Most groups use **`LazyGroup` / `LazyCommand`** proxies so `aitbc --help` stays fast and survives missing optional dependencies.
 
 ```
-User Input → Parser → Handler Wrapper → Handler Implementation → Backend Service
+User → click (main.py) → command module → AITBCHTTPClient / wallet / RPC → formatted output
 ```
+
+Further reference: [CLICK_CLI.md](./CLICK_CLI.md), `docs/cli/commands/` per-command pages.
 
 ## Command Registration Flow
 
-### Step 1: Create Parser Module
+### 1. Implement the command in a group module
 
-Create a new parser file in `/opt/aitbc/cli/parsers/`:
+Commands live as Click decorators on a `@click.group()` in `cli/aitbc_cli/commands/<area>.py` (or a subpackage such as `market/offers.py` re-exported from `market/__init__.py`).
 
 ```python
-# /opt/aitbc/cli/parsers/mycommand.py
-"""My command registration for the unified CLI."""
+# cli/aitbc_cli/commands/example.py
+from __future__ import annotations
 
-import argparse
-from parser_context import ParserContext
+import click
 
-def register(subparsers: argparse._SubParsersAction, ctx: ParserContext) -> None:
-    mycommand_parser = subparsers.add_parser("mycommand", help="My command description")
-    mycommand_parser.set_defaults(handler=lambda parsed, parser=mycommand_parser: parser.print_help())
-    mycommand_subparsers = mycommand_parser.add_subparsers(dest="mycommand_action")
+from ..utils import output, success
+from ..utils.error_handling import abort
 
-    # Add subcommands
-    mycommand_action_parser = mycommand_subparsers.add_parser("action", help="Action description")
-    mycommand_action_parser.add_argument("--option", help="Option description")
-    mycommand_action_parser.set_defaults(handler=ctx.handle_mycommand_action)
+
+@click.group(name="example")
+def example():
+    """Example command group."""
+
+
+@example.command()
+@click.option("--name", required=True, help="Name to greet")
+@click.pass_context
+def hello(ctx: click.Context, name: str):
+    """Print a greeting."""
+    success(f"Hello, {name}!")
+    output({"name": name}, ctx.obj.get("output_format", "table"))
 ```
 
-### Step 2: Register Parser in **init**.py
+### 2. Wire the group in `main.py`
 
-Add your parser to the import list and registration function:
+Add a lazy proxy next to the other groups:
 
 ```python
-# /opt/aitbc/cli/parsers/__init__.py
-from . import ai, agent, analytics, blockchain, mycommand  # Add import
-
-def register_all(subparsers, ctx):
-    # ... existing registrations ...
-    mycommand.register(subparsers, ctx)  # Add registration
+example = _lazy("aitbc_cli.commands.example", "example", name="example", group=True)
 ```
 
-### Step 3: Create Handler Module
+Attach it to the root CLI object (search for `cli.add_command` in `main.py`).
 
-Create a handler file in `/opt/aitbc/cli/handlers/`:
+### 3. Optional: document the command
 
-```python
-# /opt/aitbc/cli/handlers/mycommand.py
-"""My command handlers."""
+Add or update a page under `docs/cli/commands/` and link it from the feature index if the command is user-facing.
 
-def handle_mycommand_action(args, render_mapping):
-    """Handle mycommand action."""
-    option_value = getattr(args, "option", "default")
+## Execution Flow
 
-    result = {
-        "action": "mycommand",
-        "option": option_value,
-        "status": "success"
-    }
+1. **Parse** — Click resolves global options (`--format`, `--debug`, config paths) on the root context (`ctx.obj`).
+2. **Load** — First use of a group imports its module (or surfaces `_UnavailableCommand` with a clear error).
+3. **Run** — The command callback calls services via `AITBCHTTPClient`, wallet loaders, or subprocess helpers.
+4. **Output** — Use `output()`, `success()`, `warning()`, and `abort()` from `aitbc_cli.utils` instead of raw `print`/`sys.exit`.
 
-    print(f"My command executed with option: {option_value}")
-    render_mapping("Result:", result)
-```
+## Adding a New Command
 
-### Step 4: Register Handler in Unified CLI
+**Example: `aitbc example ping`**
 
-Add handler import, wrapper function, and registration:
+1. Add `ping` as a subcommand on the `example` group (see snippet above).
+2. For HTTP backends, read URLs from `get_config()` in `aitbc_cli.core.config` rather than hard-coding fleet hosts.
+3. Expose `--format table|json` via `@OUTPUT_FORMAT_OPTION` where other commands in the group already do.
+4. Run locally:
 
-```python
-# /opt/aitbc/cli/unified_cli.py
-from handlers import mycommand as mycommand_handlers  # Add import
-
-# In the wrapper functions section
-def handle_mycommand_action(args):
-    mycommand_handlers.handle_mycommand_action(args, render_mapping)
-
-# In the handlers dictionary
-handlers = {
-    # ... existing handlers ...
-    "handle_mycommand_action": handle_mycommand_action,
-}
-```
-
-## Handler Execution Flow
-
-When a user runs a command:
-
-1. **Parser** (`unified_cli.py:run_cli`) - argparse processes command line arguments
-2. **Handler Lookup** - Get handler from parsed arguments
-3. **Wrapper Execution** - Call wrapper function with context
-4. **Handler Implementation** - Execute actual command logic
-5. **Backend Call** - Make HTTP request to service if needed
-6. **Output** - Render structured result to user
-
-### Example: AI Job Submission
-
-```python
-# Parser defines arguments
-ai_submit_parser.add_argument("wallet_name")
-ai_submit_parser.add_argument("job_type_arg")
-ai_submit_parser.add_argument("prompt_arg")
-ai_submit_parser.add_argument("payment_arg")
-ai_submit_parser.add_argument("--coordinator-url", default=ctx.default_coordinator_url)
-
-# Wrapper passes context
-def handle_ai_submit(args):
-    ai_handlers.handle_ai_submit(args, default_rpc_url, default_coordinator_url, first, read_password, render_mapping)
-
-# Handler makes backend call
-def handle_ai_submit(args, default_rpc_url, default_coordinator_url, first, read_password, render_mapping):
-    coordinator_url = getattr(args, 'coordinator_url', default_coordinator_url) or default_coordinator_url
-
-    job_data = {
-        "task_data": {
-            "model": model,
-            "prompt": prompt,
-            "parameters": {}
-        }
-    }
-
-    response = requests.post(f"{coordinator_url}/tasks/submit", json=job_data, timeout=30)
-```
-
-## Creating a New Command
-
-### Complete Example: Adding a "status" Command
-
-**1. Create Parser** (`/opt/aitbc/cli/parsers/status.py`):
-
-```python
-"""Status command registration for the unified CLI."""
-
-import argparse
-from parser_context import ParserContext
-
-def register(subparsers: argparse._SubParsersAction, ctx: ParserContext) -> None:
-    status_parser = subparsers.add_parser("status", help="System status information")
-    status_parser.set_defaults(handler=ctx.handle_status)
-```
-
-**2. Register Parser** (`/opt/aitbc/cli/parsers/__init__.py`):
-
-```python
-from . import status
-
-def register_all(subparsers, ctx):
-    # ...
-    status.register(subparsers, ctx)
-```
-
-**3. Create Handler** (`/opt/aitbc/cli/handlers/status.py`):
-
-```python
-"""Status command handlers."""
-
-def handle_status(args, render_mapping):
-    """Handle status command."""
-    status_data = {
-        "system": "healthy",
-        "version": "1.0.0",
-        "timestamp": __import__('datetime').datetime.now().isoformat()
-    }
-
-    render_mapping("System Status:", status_data)
-```
-
-**4. Register Handler** (`/opt/aitbc/cli/unified_cli.py`):
-
-```python
-from handlers import status as status_handlers
-
-def handle_status(args):
-    status_handlers.handle_status(args, render_mapping)
-
-handlers = {
-    "handle_status": handle_status,
-}
+```bash
+cd /opt/aitbc
+source .venv/bin/activate   # after `poetry install`, or use /opt/aitbc/venv on fleet nodes
+python -m aitbc_cli.core.main example hello --name dev
 ```
 
 ## Common Patterns
 
-### Pattern 1: Real Backend Integration
-
-Make HTTP calls to backend services:
+### HTTP service call
 
 ```python
-import requests
+from aitbc_cli.utils.http_client import AITBCHTTPClient, NetworkError
+from aitbc_cli.core.config import get_config
 
-def handle_command_with_backend(args, service_url, render_mapping):
-    response = requests.get(f"{service_url}/endpoint", timeout=30)
-    if response.status_code == 200:
-        result = response.json()
-        render_mapping("Result:", result)
-    else:
-        print(f"Error: {response.status_code}")
-        return  # Graceful degradation
+config = get_config()
+client = AITBCHTTPClient(base_url=config.coordinator_url, timeout=30)
+result = client.get("/v1/market/offers")
 ```
 
-### Pattern 2: Stub Handler for Unavailable Services
+### Wallet-backed request
 
-Return structured data when service is unavailable:
+Follow an existing command in the same domain (`market/offers.py`, `transactions.py`) for `--wallet` / signing conventions.
 
-```python
-def handle_command_stub(args, render_mapping):
-    stub_data = {
-        "status": "simulated",
-        "data": "stub response",
-        "timestamp": __import__('datetime').datetime.now().isoformat()
-    }
+### Error handling
 
-    render_mapping("Result:", stub_data)
-```
+Use `abort(ctx, "message", from_exception=exc)` for user-visible failures; reserve bare `except` for optional dependency boundaries (see `LazyGroup._load`).
 
-### Pattern 3: Agent Coordinator Integration
+### Naming
 
-Use coordinator URL and task_data format:
+- CLI group names use **hyphens** on the user-facing side (`agent-task`, `gpu-onchain`).
+- Python modules use **underscores** (`agent_task.py`).
 
-```python
-def handle_ai_task(args, default_coordinator_url, render_mapping):
-    coordinator_url = getattr(args, 'coordinator_url', default_coordinator_url)
+## Testing and Tooling
 
-    task_data = {
-        "task_data": {
-            "model": model,
-            "prompt": prompt,
-            "parameters": {}
-        }
-    }
-
-    response = requests.post(f"{coordinator_url}/tasks/submit", json=task_data)
-```
-
-### Pattern 4: Blockchain RPC Integration
-
-Use blockchain RPC endpoint:
-
-```python
-def handle_blockchain_command(args, default_rpc_url, render_mapping):
-    rpc_url = args.rpc_url or default_rpc_url
-
-    response = requests.get(f"{rpc_url}/rpc/blocks/latest", timeout=30)
-    if response.status_code == 200:
-        block_data = response.json()
-        render_mapping("Block:", block_data)
-```
-
-### Pattern 5: Market API Integration
-
-Use market exchange API:
-
-```python
-def handle_market_command(args, market_url, render_mapping):
-    market_url = args.market_url or "http://localhost:8102"
-
-    response = requests.get(f"{market_url}/listings", timeout=30)
-    if response.status_code == 200:
-        listings = response.json()
-        render_mapping("Listings:", listings)
-```
-
-## Best Practices
-
-### Command Naming
-
-- Use lowercase, hyphenated names: `my-command`
-- Use descriptive names: `gpu-status` not `stat`
-- Group related commands under category: `cluster status`, `cluster sync`
-
-### Argument Design
-
-- Use `--long-name` for options
-- Use positional arguments for required values
-- Provide sensible defaults
-- Use `choices` for enum-like values
-
-```python
-parser.add_argument("--format", choices=["json", "csv"], default="json")
-parser.add_argument("--verbose", action="store_true")
-parser.add_argument("required_arg")
-```
-
-### Handler Signatures
-
-Pass context parameters needed for backend calls:
-
-```python
-def handle_command(args, default_rpc_url, default_coordinator_url, render_mapping):
-    # Use provided context
-    rpc_url = args.rpc_url or default_rpc_url
-    coordinator_url = args.coordinator_url or default_coordinator_url
-```
-
-### Error Handling
-
-Use graceful degradation instead of sys.exit():
-
-```python
-def handle_command(args, render_mapping):
-    try:
-        # Try real backend call
-        result = backend_call()
-        render_mapping("Result:", result)
-    except Exception as e:
-        # Fall back to stub
-        print(f"Backend unavailable, using stub: {e}")
-        stub_result = {"status": "simulated"}
-        render_mapping("Result:", stub_result)
-```
-
-### Structured Output
-
-Use render_mapping for consistent output:
-
-```python
-def handle_command(args, render_mapping):
-    result = {
-        "key1": "value1",
-        "key2": "value2"
-    }
-
-    render_mapping("Command Result:", result)
-```
-
-### Documentation
-
-Add help text for commands and arguments:
-
-```python
-parser = subparsers.add_parser("mycommand", help="Description of what this command does")
-parser.add_argument("--option", help="Description of this option")
-```
-
-## Testing Commands
-
-Test your command implementation:
-
-```bash
-# Test help
-/opt/aitbc/venv/bin/python /opt/aitbc/cli/unified_cli.py mycommand --help
-
-# Test execution
-/opt/aitbc/venv/bin/python /opt/aitbc/cli/unified_cli.py mycommand action --option value
-
-# Verify exit code
-echo $?
-```
-
-## Troubleshooting
-
-### Command Not Found
-
-- Check parser is imported in `parsers/__init__.py`
-- Check parser is registered in `register_all()`
-- Check handler is registered in `unified_cli.py` handlers dictionary
-
-### Handler Not Called
-
-- Check parser `set_defaults(handler=ctx.handle_xxx)` matches handler name
-- Check handler wrapper function exists in `unified_cli.py`
-- Check handler is in handlers dictionary
-
-### Backend Call Failing
-
-- Check service URL is correct
-- Check service is running
-- Check request format matches API expectations
-- Add error logging to debug
+- **Unit tests:** `tests/cli/` — invoke commands with `click.testing.CliRunner` where possible.
+- **Pre-commit:** `ruff` and `mypy` cover `cli/aitbc_cli/`; run on touched files before commit.
+- **Generator / validator scripts** under `cli/tools/` may still reference older layouts — prefer copying an existing `aitbc_cli` command as the template.
 
 ## Resources
 
-- Parser templates: `/opt/aitbc/cli/templates/`
-- Handler templates: `/opt/aitbc/cli/templates/`
-- Command generator: `/opt/aitbc/cli/tools/generate_command.py`
-- Command validator: `/opt/aitbc/cli/tools/validate_command.py`
+- User-facing CLI index: [CLICK_CLI.md](./CLICK_CLI.md)
+- Contributing (venv): [../CONTRIBUTING.md](../CONTRIBUTING.md)
+- Per-command reference: `docs/cli/commands/`

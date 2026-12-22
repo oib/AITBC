@@ -1,30 +1,34 @@
 # Create Payment
 
-Create exchange payment
+> **Doc note:** This page is a **short operator summary**, not an auto-generated
+> route index. ETH on-ramp custody is documented in
+> [bridge custodian model](../security/bridge-custodian.md).
+
+Create an exchange or coordinator payment record (ETH→AIT on-ramp and related
+exchange flows).
 
 - **Status**: ✅
 - **Release**: —
 
-## Implementation Details
+## What it does
 
-- `apps/coordinator-api/src/coordinator_api/contexts/infrastructure/routers/exchange.py` — ETH Exchange Router for AITBC v0.5.1: Payment state migrated from module-global dict to RedisStateMa...
-- `apps/trading/src/trading_service/routers/exchange_compat.py` — Migrated exchange payment endpoints (compatibility layer).
-- `aitbc/crypto/payment_escrow.py` — Status of a payment escrow.
-- `Coordinator API` exposes `POST /v1/exchange/create-payment` (operation `create_payment_v1_exchange_create_payment_post`) — Create Payment
-- `Openapi` exposes `POST /v1/exchange/create-payment` (operation `create_payment_v1_exchange_create_payment_post`) — Create Payment
-- `Coordinator API` exposes `POST /v1/payments` (operation `create_payment_v1_payments_post`) — Create payment for a job
+Two closely related HTTP surfaces share the “create payment” name:
 
-## Examples
+| Surface | Route | Role |
+|---------|-------|------|
+| Trading / compat | `POST /v1/exchange/create-payment` | Exchange payment session (trading service compat router) |
+| Coordinator | `POST /exchange/create-payment`, `POST /v1/payments` | Legacy coordinator exchange router and job payment API |
 
-- `POST /v1/exchange/create-payment` (`create_exchange_payment` in `apps/trading/src/trading_service/routers/exchange_compat.py`)
-- `POST /exchange/create-payment` (`create_payment` in `apps/coordinator-api/src/coordinator_api/contexts/infrastructure/routers/exchange.py`)
-- `GET /v1/exchange/payment-status/{payment_id}` (`get_exchange_payment_status` in `apps/trading/src/trading_service/routers/exchange_compat.py`)
-- `POST /v1/exchange/confirm-payment/{payment_id}` (`confirm_exchange_payment` in `apps/trading/src/trading_service/routers/exchange_compat.py`)
-- `POST /payments` (`create_payment` in `apps/coordinator-api/src/coordinator_api/contexts/payments/routers/payments.py`)
-- `POST /v1/exchange/create-payment` (`create_payment_v1_exchange_create_payment_post`) on `Coordinator API`
-- `POST /v1/exchange/create-payment` (`create_payment_v1_exchange_create_payment_post`) on `Openapi`
-- `POST /v1/payments` (`create_payment_v1_payments_post`) on `Coordinator API`
+Job escrow payments for AI work usually flow through `aitbc ai submit` /
+market paths rather than calling `create-payment` directly.
 
-## Operational Notes
+Sepolia ETH deposits use the **trusted custodian** model (#3078): there is no
+`BRIDGE_MULTISIG_ENABLED` toggle on the exchange — see
+[bridge-custodian.md](../security/bridge-custodian.md) for payout wallet,
+`BRIDGE_MULTISIG_THRESHOLD`, and `BRIDGE_SIGNERS`.
 
-- **Status / Release:** `✅` / `—`
+## Related CLI
+
+- `aitbc market exchange deposit-eth`, `mint-ait`, `payment-status` — see
+  `docs/cli/commands/market-exchange-*.md`
+- On-chain transfers: [transactions-send](../cli/commands/transactions-send.md)

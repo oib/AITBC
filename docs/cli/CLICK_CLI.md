@@ -1,6 +1,6 @@
 # AITBC CLI Documentation
 
-**Last Updated:** 2026-05-28
+**Last Updated:** 2026-12-22
 
 ## Overview
 
@@ -10,9 +10,9 @@ The AITBC CLI has a single entry point (`aitbc`) built on the Click framework. A
 
 ### Location
 
-- Entry point: `/usr/local/bin/aitbc` — shell wrapper exec'ing `python -m aitbc_cli.core.main` inside `/opt/aitbc/venv`
-- Command groups: `/opt/aitbc/cli/aitbc_cli/commands/`
-- CLI entry point module: `/opt/aitbc/cli/aitbc_cli/core/main.py`
+- Entry point: `/usr/local/bin/aitbc` — shell wrapper exec'ing `python -m aitbc_cli.core.main` inside `/opt/aitbc/venv` (local dev: `poetry install` → `.venv`, then the same module path)
+- Command groups: `cli/aitbc_cli/commands/` (from repo root; fleet checkout: `/opt/aitbc/cli/aitbc_cli/commands/`)
+- CLI entry point module: `cli/aitbc_cli/core/main.py`
 
 ### Usage
 

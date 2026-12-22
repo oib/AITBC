@@ -1,6 +1,11 @@
 # Miner Registration
 
-Register your miner with the the network.
+Register GPU capacity on the **shop / marketplace path** (market offers +
+`aitbc-miner` job polling). This is separate from **PoA block mining**
+(`aitbc mining start`), which only block producers need.
+
+See [Miner quick start](../getting-started/mining/miner-quick-start.md) for the
+five-minute path.
 
 ## Requirements
 
@@ -20,43 +25,29 @@ Register your miner with the the network.
 - NVIDIA RTX 3090 (24GB)
 - NVIDIA RTX 4090 (24GB)
 
-## Registration
+## Registration flow (recommended)
 
-GPU provider registration uses the `aitbc gpu` group (GPU market /
-coordinator registration). The `aitbc-miner` systemd service then polls the
-coordinator for inference jobs automatically.
-
-### Discover Local GPUs
+### 1. Discover local GPUs
 
 ```bash
-# Inventory the GPUs visible on this host
 aitbc gpu discover
 aitbc gpu list-gpus
 ```
 
-### Basic Registration
+`aitbc gpu register` talks to the local **`aitbc-gpu`** service
+(`POST /v1/gpu/register`) when you need the host inventory registered before
+offers or on-chain steps.
 
 ```bash
 aitbc gpu register --gpu-id my-miner-gpu-0
+# optional JSON specs if auto-discovery is insufficient:
+aitbc gpu register --gpu-id my-miner-gpu-0 --specs '{"model": "A100", "memory_gb": 80}'
 ```
 
-### Advanced Registration
+### 2. On-chain provider record (marketplace earnings)
 
-```bash
-aitbc gpu register \
-  --gpu-id my-miner-gpu-0 \
-  --specs '{"model": "A100", "memory_gb": 80, "region": "us-east", "price_per_hour": "0.10", "max_concurrent": 4}'
-```
-
-### Flags Reference
-
-| Flag | Description |
-|------|-------------|
-| `--gpu-id` | GPU unique identifier (required) |
-| `--specs` | GPU specifications as a JSON string (auto-discovered if omitted) |
-
-For an on-chain resource record with full pricing metadata, use
-`aitbc gpu-onchain register`:
+Shop providers typically register an on-chain GPU resource (pricing metadata for
+matching and settlement):
 
 ```bash
 aitbc gpu-onchain register \
@@ -70,30 +61,31 @@ aitbc gpu-onchain register \
   --wallet my-miner-wallet
 ```
 
+### 3. Publish offers and run the miner service
+
+List inference on the market (`aitbc market offer`, …) and start
+`aitbc-miner` (systemd `aitbc-miner` on fleet shop nodes) so paid jobs are
+polled and executed. PoA `aitbc mining start` is **optional** and only for
+nodes that participate in the consensus mining loop.
+
 ## Verification
 
 ```bash
 aitbc gpu-onchain query --gpu-id my-miner-gpu-0
-aitbc mining status
+aitbc mining status          # shop miner / optional PoA mining status
 ```
 
-Shows:
-
-- On-chain GPU registration record
-- Mining loop status and current work
-
-## Update Registration
+## Update or remove
 
 ```bash
 aitbc gpu update --gpu-id my-miner-gpu-0 \
   --pricing '{"price_per_hour": "0.12", "max_concurrent": 8}'
-```
 
-## De-register
-
-```bash
 aitbc gpu unregister --gpu-id my-miner-gpu-0
 ```
+
+On-chain deregistration uses `aitbc gpu-onchain deregister` when you need to
+retire the chain record (see `aitbc gpu-onchain --help`).
 
 ## Next
 

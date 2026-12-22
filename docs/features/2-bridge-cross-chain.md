@@ -57,11 +57,20 @@ sudo systemctl restart aitbc-blockchain-rpc
 
 Verify the running value in `/proc/<rpc pid>/environ` — the pause flag is not exposed on any read endpoint; `/rpc/bridge/health` does report `bridge_max_lock_amount`. A paused node answers lock requests with a "bridge locks paused" error. Reopen by setting the value back to `false` with another rpc restart. A host with an empty `bridge_validators` set can still accept locks it cannot yet release — releases fail closed below the multisig threshold — so the pause is the fence, not the validator set.
 
-### Safety flag defaults vs the production fleet
+### Two bridge stacks (do not mix env files)
 
-Most bridge safety flags default off in code so isolated dev chains stay
-simple; the fleet sets them explicitly in `/etc/aitbc/blockchain.env`. The
-documented production intent for each flag:
+| Stack | Service | Doc |
+|-------|---------|-----|
+| **Island / RPC bridge** | `aitbc-blockchain-rpc` — lock, confirm, Merkle proofs, registered bridge validators | This page; env in `/etc/aitbc/blockchain.env` |
+| **Sepolia ETH custodian** | `aitbc-exchange` — deposit address, payout wallet, future AIT→ETH withdrawals | [bridge custodian model](../security/bridge-custodian.md) |
+
+After **#3078**, the exchange no longer reads `BRIDGE_CUSTODIAN_MODE` or `BRIDGE_MULTISIG_ENABLED` (they were status JSON only). Custodian behaviour is implicit; withdrawal multisig on the exchange uses `BRIDGE_MULTISIG_THRESHOLD` plus a non-empty `BRIDGE_SIGNERS` / `BRIDGE_MULTISIG_SIGNERS` list (`BRIDGE_MULTISIG_VALIDATORS` is a legacy signer fallback on hub `blockchain.env` names — see the custodian doc). Those keys are **not** the same as `BRIDGE_MULTISIG_ENABLED` on the RPC island bridge below.
+
+### Safety flag defaults vs the production fleet (RPC island bridge)
+
+Most RPC bridge safety flags default off in code so isolated dev chains stay
+simple; the fleet sets them explicitly in `/etc/aitbc/blockchain.env` on
+`aitbc-blockchain-rpc`. The documented production intent for each flag:
 
 | env key | code default | production fleet | notes |
 |---|---|---|---|

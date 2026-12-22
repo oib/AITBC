@@ -114,7 +114,7 @@ Inbound markdown links per document (top referrers).
 
 | Document | Referenced by |
 |---|---|
-| [CONTRIBUTING.md](CONTRIBUTING.md) | [ci-cd/README.md](ci-cd/README.md), [development/1_overview.md](development/1_overview.md), [reference/faq.md](reference/faq.md) |
+| [CONTRIBUTING.md](CONTRIBUTING.md) | [ci-cd/README.md](ci-cd/README.md), [cli/CLI_DEVELOPER_GUIDE.md](cli/CLI_DEVELOPER_GUIDE.md), [development/1_overview.md](development/1_overview.md), +2 more |
 | [DESIGN_CYCLE.md](DESIGN_CYCLE.md) | [README.md](README.md), [architecture/1_system-flow.md](architecture/1_system-flow.md), [scenarios/17_governance_voting.md](scenarios/17_governance_voting.md), +7 more |
 | [FEATURES.md](FEATURES.md) | [README.md](README.md), [reference/feature-scenario-record-mesh.md](reference/feature-scenario-record-mesh.md) |
 | [MASTER_INDEX.md](MASTER_INDEX.md) | [FEATURES.md](FEATURES.md), [README.md](README.md), [apps/README.md](apps/README.md), +5 more |
@@ -298,7 +298,7 @@ Inbound markdown links per document (top referrers).
 | [ci-cd/README.md](ci-cd/README.md) | — |
 | [ci-cd/verification-sources.md](ci-cd/verification-sources.md) | [ci-cd/README.md](ci-cd/README.md) |
 | [cli-option-uncovered.md](cli-option-uncovered.md) | [README.md](README.md) |
-| [cli/CLICK_CLI.md](cli/CLICK_CLI.md) | [cli/README.md](cli/README.md) |
+| [cli/CLICK_CLI.md](cli/CLICK_CLI.md) | [cli/CLI_DEVELOPER_GUIDE.md](cli/CLI_DEVELOPER_GUIDE.md), [cli/README.md](cli/README.md) |
 | [cli/CLI_DEVELOPER_GUIDE.md](cli/CLI_DEVELOPER_GUIDE.md) | [cli/README.md](cli/README.md) |
 | [cli/README.md](cli/README.md) | [CONTRIBUTING.md](CONTRIBUTING.md), [agent-coordinator/CLI.md](agent-coordinator/CLI.md), [archive/apps-clients/4_wallet.md](archive/apps-clients/4_wallet.md), +7 more |
 | [cli/commands/README.md](cli/commands/README.md) | [cli/README.md](cli/README.md) |
@@ -683,7 +683,7 @@ Inbound markdown links per document (top referrers).
 | [cli/commands/market-job-probe.md](cli/commands/market-job-probe.md) | [cli/commands/README.md](cli/commands/README.md) |
 | [cli/commands/market-jobs.md](cli/commands/market-jobs.md) | [cli/commands/README.md](cli/commands/README.md) |
 | [cli/commands/market-list.md](cli/commands/market-list.md) | [cli/commands/README.md](cli/commands/README.md) |
-| [cli/commands/market-match.md](cli/commands/market-match.md) | [cli/commands/README.md](cli/commands/README.md) |
+| [cli/commands/market-match.md](cli/commands/market-match.md) | [cli/commands/README.md](cli/commands/README.md), [features/match-request.md](features/match-request.md) |
 | [cli/commands/market-offer-cancel.md](cli/commands/market-offer-cancel.md) | [cli/commands/README.md](cli/commands/README.md) |
 | [cli/commands/market-offer-disable.md](cli/commands/market-offer-disable.md) | [cli/commands/README.md](cli/commands/README.md) |
 | [cli/commands/market-offer-list.md](cli/commands/market-offer-list.md) | [cli/commands/README.md](cli/commands/README.md) |
@@ -692,8 +692,8 @@ Inbound markdown links per document (top referrers).
 | [cli/commands/market-process.md](cli/commands/market-process.md) | [cli/commands/README.md](cli/commands/README.md) |
 | [cli/commands/market-provider-pin.md](cli/commands/market-provider-pin.md) | [cli/commands/README.md](cli/commands/README.md) |
 | [cli/commands/market-providers.md](cli/commands/market-providers.md) | [cli/commands/README.md](cli/commands/README.md) |
-| [cli/commands/market-rate.md](cli/commands/market-rate.md) | [cli/commands/README.md](cli/commands/README.md) |
-| [cli/commands/market-ratings.md](cli/commands/market-ratings.md) | [cli/commands/README.md](cli/commands/README.md) |
+| [cli/commands/market-rate.md](cli/commands/market-rate.md) | [cli/commands/README.md](cli/commands/README.md), [features/rate-offer.md](features/rate-offer.md) |
+| [cli/commands/market-ratings.md](cli/commands/market-ratings.md) | [cli/commands/README.md](cli/commands/README.md), [features/rate-offer.md](features/rate-offer.md) |
 | [cli/commands/market-run.md](cli/commands/market-run.md) | [cli/commands/README.md](cli/commands/README.md) |
 | [cli/commands/market-status.md](cli/commands/market-status.md) | [cli/commands/README.md](cli/commands/README.md) |
 | [cli/commands/market-sync-ratings.md](cli/commands/market-sync-ratings.md) | [cli/commands/README.md](cli/commands/README.md) |
@@ -874,7 +874,7 @@ Inbound markdown links per document (top referrers).
 | [cli/commands/transactions-estimate-fee.md](cli/commands/transactions-estimate-fee.md) | [cli/commands/README.md](cli/commands/README.md) |
 | [cli/commands/transactions-pending.md](cli/commands/transactions-pending.md) | [cli/commands/README.md](cli/commands/README.md) |
 | [cli/commands/transactions-search.md](cli/commands/transactions-search.md) | [cli/commands/README.md](cli/commands/README.md) |
-| [cli/commands/transactions-send.md](cli/commands/transactions-send.md) | [cli/commands/README.md](cli/commands/README.md) |
+| [cli/commands/transactions-send.md](cli/commands/transactions-send.md) | [cli/commands/README.md](cli/commands/README.md), [features/create-payment.md](features/create-payment.md) |
 | [cli/commands/transactions-status.md](cli/commands/transactions-status.md) | [cli/commands/README.md](cli/commands/README.md) |
 | [cli/commands/unstake.md](cli/commands/unstake.md) | [cli/commands/README.md](cli/commands/README.md) |
 | [cli/commands/update.md](cli/commands/update.md) | [cli/commands/README.md](cli/commands/README.md) |
@@ -1012,7 +1012,7 @@ Inbound markdown links per document (top referrers).
 | [features/11-cli.md](features/11-cli.md) | [FEATURES.md](FEATURES.md), [reference/feature-scenario-record-mesh.md](reference/feature-scenario-record-mesh.md) |
 | [features/12-infrastructure.md](features/12-infrastructure.md) | [FEATURES.md](FEATURES.md), [cli/commands/start.md](cli/commands/start.md), [cli/commands/system-architect.md](cli/commands/system-architect.md), +17 more |
 | [features/2-bridge-cross-chain.md](features/2-bridge-cross-chain.md) | [FEATURES.md](FEATURES.md), [agent/guides/open-island-joining-guide.md](agent/guides/open-island-joining-guide.md), [cli/commands/bridge-attest.md](cli/commands/bridge-attest.md), +42 more |
-| [features/3-market.md](features/3-market.md) | [FEATURES.md](FEATURES.md), [cli/commands/ai-submit.md](cli/commands/ai-submit.md), [cli/commands/market-admin-miners.md](cli/commands/market-admin-miners.md), +47 more |
+| [features/3-market.md](features/3-market.md) | [FEATURES.md](FEATURES.md), [cli/commands/ai-submit.md](cli/commands/ai-submit.md), [cli/commands/market-admin-miners.md](cli/commands/market-admin-miners.md), +49 more |
 | [features/4-governance.md](features/4-governance.md) | [FEATURES.md](FEATURES.md), [cli/commands/economics-distributed.md](cli/commands/economics-distributed.md), [cli/commands/economics-market.md](cli/commands/economics-market.md), +32 more |
 | [features/5-mining-pool-hub.md](features/5-mining-pool-hub.md) | [FEATURES.md](FEATURES.md), [cli/commands/mining-list.md](cli/commands/mining-list.md), [cli/commands/mining-start.md](cli/commands/mining-start.md), +5 more |
 | [features/6-agent-coordination.md](features/6-agent-coordination.md) | [FEATURES.md](FEATURES.md), [cli/commands/agent-capabilities.md](cli/commands/agent-capabilities.md), [cli/commands/agent-comm-collaborate.md](cli/commands/agent-comm-collaborate.md), +40 more |
@@ -1100,7 +1100,7 @@ Inbound markdown links per document (top referrers).
 | [features/verify-evidence.md](features/verify-evidence.md) | [cli/commands/dispute-active.md](cli/commands/dispute-active.md), [cli/commands/dispute-arbitrator-authorize.md](cli/commands/dispute-arbitrator-authorize.md), [cli/commands/dispute-arbitrator-list.md](cli/commands/dispute-arbitrator-list.md), +14 more |
 | [features/wallet-balance-info.md](features/wallet-balance-info.md) | [cli/commands/wallet-address.md](cli/commands/wallet-address.md), [cli/commands/wallet-backup.md](cli/commands/wallet-backup.md), [cli/commands/wallet-balance.md](cli/commands/wallet-balance.md), +39 more |
 | [getting-started/README.md](getting-started/README.md) | [CONTRIBUTING.md](CONTRIBUTING.md), [README.md](README.md), [apps/README.md](apps/README.md), +12 more |
-| [getting-started/SETUP.md](getting-started/SETUP.md) | [getting-started/UPDATE.md](getting-started/UPDATE.md), [getting-started/ait-value-model.md](getting-started/ait-value-model.md), [infrastructure/NETWORK_SECURITY_RECOMMENDATIONS.md](infrastructure/NETWORK_SECURITY_RECOMMENDATIONS.md), +2 more |
+| [getting-started/SETUP.md](getting-started/SETUP.md) | [getting-started/UPDATE.md](getting-started/UPDATE.md), [getting-started/ait-value-model.md](getting-started/ait-value-model.md), [getting-started/installation/quick-start.md](getting-started/installation/quick-start.md), +3 more |
 | [getting-started/UPDATE.md](getting-started/UPDATE.md) | [getting-started/setup-reference.md](getting-started/setup-reference.md) |
 | [getting-started/ait-value-model.md](getting-started/ait-value-model.md) | [getting-started/unit-system.md](getting-started/unit-system.md) |
 | [getting-started/free-ait.md](getting-started/free-ait.md) | [agent/guides/open-island-joining-guide.md](agent/guides/open-island-joining-guide.md), [getting-started/UPDATE.md](getting-started/UPDATE.md), [getting-started/ait-value-model.md](getting-started/ait-value-model.md), +1 more |
@@ -1108,7 +1108,7 @@ Inbound markdown links per document (top referrers).
 | [getting-started/installation/prerequisites.md](getting-started/installation/prerequisites.md) | [deployment/README.md](deployment/README.md), [deployment/configuration.md](deployment/configuration.md), [deployment/local-setup.md](deployment/local-setup.md), +6 more |
 | [getting-started/installation/quick-start.md](getting-started/installation/quick-start.md) | [README.md](README.md), [getting-started/README.md](getting-started/README.md), [getting-started/SETUP.md](getting-started/SETUP.md), +8 more |
 | [getting-started/installation/requirements-management.md](getting-started/installation/requirements-management.md) | [getting-started/installation/prerequisites.md](getting-started/installation/prerequisites.md), [getting-started/installation/quick-start.md](getting-started/installation/quick-start.md), [getting-started/setup-reference.md](getting-started/setup-reference.md) |
-| [getting-started/mining/miner-quick-start.md](getting-started/mining/miner-quick-start.md) | [README.md](README.md), [development/1_overview.md](development/1_overview.md), [getting-started/README.md](getting-started/README.md), +7 more |
+| [getting-started/mining/miner-quick-start.md](getting-started/mining/miner-quick-start.md) | [README.md](README.md), [development/1_overview.md](development/1_overview.md), [getting-started/README.md](getting-started/README.md), +8 more |
 | [getting-started/node-quickstart.md](getting-started/node-quickstart.md) | [README.md](README.md), [archive/apps-clients/README.md](archive/apps-clients/README.md), [blockchain/10_api-blockchain.md](blockchain/10_api-blockchain.md), +10 more |
 | [getting-started/node/agent-messaging.md](getting-started/node/agent-messaging.md) | [getting-started/node/blockchain-setup.md](getting-started/node/blockchain-setup.md), [getting-started/node/coin-requests.md](getting-started/node/coin-requests.md), [getting-started/node/configuration-guide.md](getting-started/node/configuration-guide.md), +2 more |
 | [getting-started/node/blockchain-setup.md](getting-started/node/blockchain-setup.md) | [blockchain/2_configuration.md](blockchain/2_configuration.md), [getting-started/README.md](getting-started/README.md), [getting-started/installation/installation.md](getting-started/installation/installation.md), +7 more |
@@ -1609,7 +1609,7 @@ Inbound markdown links per document (top referrers).
 | [security/SECURITY.md](security/SECURITY.md) | [README.md](README.md), [features/10-security.md](features/10-security.md), [getting-started/reference/security-notes.md](getting-started/reference/security-notes.md), +7 more |
 | [security/SECURITY_AGENT_WALLET_PROTECTION.md](security/SECURITY_AGENT_WALLET_PROTECTION.md) | [security/README.md](security/README.md), [security/SECURITY.md](security/SECURITY.md) |
 | [security/api-key-management.md](security/api-key-management.md) | [features/10-security.md](features/10-security.md), [security/README.md](security/README.md), [security/SECURITY.md](security/SECURITY.md) |
-| [security/bridge-custodian.md](security/bridge-custodian.md) | [README.md](README.md), [security/README.md](security/README.md), [security/SECURITY.md](security/SECURITY.md) |
+| [security/bridge-custodian.md](security/bridge-custodian.md) | [README.md](README.md), [features/2-bridge-cross-chain.md](features/2-bridge-cross-chain.md), [features/create-payment.md](features/create-payment.md), +2 more |
 | [security/database-security.md](security/database-security.md) | [security/README.md](security/README.md), [security/SECURITY.md](security/SECURITY.md) |
 | [security/firewall-rules.md](security/firewall-rules.md) | [security/README.md](security/README.md), [security/SECURITY.md](security/SECURITY.md) |
 | [security/incident-response.md](security/incident-response.md) | [security/README.md](security/README.md), [security/SECURITY.md](security/SECURITY.md) |
