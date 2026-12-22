@@ -98,9 +98,14 @@ class TestGrantLifecycle:
         )
         assert resp.status_code == 400
         assert "no voting power" in resp.json()["detail"]
-        # and the voter was NOT burned into proposal_metadata
+        # and the voter was NOT burned — #5056: the one-vote record lives in
+        # grant_vote rows now, so the assertion checks both homes
         detail = client.get(f"{BASE}/{gid}", headers=_headers()).json()
         assert "voter-broke" not in (detail.get("proposal_metadata") or {}).get("voters", [])
+        from coordinator_api.contexts.governance.domain.grant import GrantVote
+        from sqlmodel import select as _select
+
+        assert db_session.exec(_select(GrantVote).where(GrantVote.grant_id == gid, GrantVote.voter_id == "voter-broke")).first() is None
 
     def test_vote_tallies_profile_power(self, client: TestClient, db_session) -> None:
         """#2356: votes_for must actually increment by the profile's power."""

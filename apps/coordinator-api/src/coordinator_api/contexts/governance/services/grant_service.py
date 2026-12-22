@@ -8,9 +8,10 @@ from decimal import Decimal
 
 
 from sqlalchemy import case, select, update
+from sqlalchemy.exc import IntegrityError
 from sqlmodel import Session, col
 
-from ..domain.grant import GrantMilestone, GrantProposal, GrantStatus, MilestoneStatus
+from ..domain.grant import GrantMilestone, GrantProposal, GrantStatus, GrantVote, MilestoneStatus
 from coordinator_api.config import settings
 
 logger = logging.getLogger(__name__)
@@ -195,18 +196,6 @@ class GrantService:
         )
         return list(self.session.execute(stmt).scalars().all())
 
-    @staticmethod
-    def _record_grant_voter(grant: GrantProposal, voter_id: str) -> None:
-        """One vote per voter (#1071): voter ids ride in proposal_metadata so
-        the uniqueness survives without a schema change."""
-        voters = set((grant.proposal_metadata or {}).get("voters") or [])
-        if voter_id in voters:
-            raise ValueError("voter has already voted on this grant")
-        voters.add(voter_id)
-        metadata = dict(grant.proposal_metadata or {})
-        metadata["voters"] = sorted(voters)
-        grant.proposal_metadata = metadata
-
     def vote(self, grant_id: str, vote: str, voting_power: float, voter_id: str | None = None) -> GrantProposal:
         """Cast a vote on a grant and resolve if voting has ended."""
         grant = self.get_grant(grant_id)
@@ -219,7 +208,16 @@ class GrantService:
             # combined with a zero quorum pre-fix, one self-vote decided grants.
             raise PermissionError("The grant applicant may not vote on their own proposal")
         if voter_id is not None:
-            self._record_grant_voter(grant, voter_id)
+            # #5056: one-vote-per-voter is now database-enforced. The metadata
+            # list is only read, never written: it remains the record of votes
+            # cast before the constraint existed, so a voter in it must still be
+            # refused, but new votes live in grant_vote rows whose unique
+            # (grant, voter) constraint is checked by the database inside this
+            # transaction — parallel votes cannot both pass the way both copies
+            # of the in-memory metadata check once did.
+            legacy_voters = set((grant.proposal_metadata or {}).get("voters") or [])
+            if voter_id in legacy_voters:
+                raise ValueError("voter has already voted on this grant")
         now = _utc_now()
         voting_ends = _as_naive(grant.voting_ends)
         if voting_ends and now > voting_ends:
@@ -227,10 +225,22 @@ class GrantService:
         counter = {"for": "votes_for", "against": "votes_against", "abstain": "votes_abstain"}.get(vote)
         if counter is None:
             raise ValueError("Invalid vote type")
-        # #1798: the voter-id metadata must be durable before the counter
-        # UPDATE — a later refresh() would otherwise silently drop the
-        # unflushed JSON change.
-        self.session.flush()
+        if voter_id is not None:
+            # #5056: the vote row goes in before the counter increment, in the
+            # same transaction. A concurrent same-voter vote fails this insert
+            # with the unique constraint — and because nothing has committed,
+            # its counter increment rolls back with it: the loser neither
+            # counts nor half-records. IntegrityError becomes the same
+            # ValueError the metadata check used to raise, keeping the
+            # router's 400 contract.
+            self.session.add(GrantVote(grant_id=grant_id, voter_id=voter_id, vote=vote, voting_power=voting_power))
+            try:
+                self.session.flush()
+            except IntegrityError:
+                self.session.rollback()
+                raise ValueError("voter has already voted on this grant") from None
+        else:
+            self.session.flush()
         # #1798: atomic increment — votes_for/against/abstain are SQL-side
         # `col = col + power`, so concurrent votes cannot lose each other's
         # counts. The status predicate is the CAS: a grant that resolved

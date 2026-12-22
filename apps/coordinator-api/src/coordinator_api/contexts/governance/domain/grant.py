@@ -8,7 +8,7 @@ from enum import StrEnum
 from typing import Any
 from uuid import uuid4
 
-from sqlalchemy import JSON, Column, Numeric
+from sqlalchemy import JSON, Column, Numeric, UniqueConstraint
 from sqlmodel import Field, SQLModel
 
 
@@ -63,6 +63,30 @@ class GrantProposal(SQLModel, table=True):
     proposal_metadata: dict[str, Any] = Field(default_factory=dict, sa_column=Column(JSON))
     created_at: datetime = Field(default_factory=lambda: datetime.now(UTC))
     updated_at: datetime = Field(default_factory=lambda: datetime.now(UTC))
+
+
+class GrantVote(SQLModel, table=True):
+    """One voter's vote on one grant — the uniqueness is database-enforced (#5056).
+
+    One-vote-per-voter used to ride in ``proposal_metadata.voters`` — a JSON blob
+    checked and extended in memory. The counter increment was atomic SQL-side but
+    the uniqueness check was not: two parallel votes from one voter both read
+    pre-vote metadata, both passed, and both counted. This table makes the rule a
+    unique constraint the insert and the counter increment share one transaction
+    with, so the loser's whole vote rolls back. Rows are written going forward;
+    votes already recorded in pre-fix ``proposal_metadata`` stay enforced by a
+    read-compat check in the service.
+    """
+
+    __tablename__ = "grant_vote"
+    __table_args__ = (UniqueConstraint("grant_id", "voter_id", name="uq_grant_vote_grant_voter"),)
+
+    id: str = Field(default_factory=lambda: uuid4().hex, primary_key=True)
+    grant_id: str = Field(foreign_key="grant_proposal.id", index=True)
+    voter_id: str = Field(index=True)
+    vote: str = Field()
+    voting_power: float = Field(default=0.0)
+    created_at: datetime = Field(default_factory=lambda: datetime.now(UTC))
 
 
 class GrantMilestone(SQLModel, table=True):

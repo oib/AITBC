@@ -77,7 +77,13 @@ def test_grant_vote_ignores_body_power_uses_profile(db_session):
     # A zero-power profile contributes nothing — under the old body contract
     # the same call could have minted 1e9.
     assert updated.votes_for == 0.0
-    assert "powerless-voter" in (updated.proposal_metadata or {}).get("voters", [])
+    # #5056: the one-vote record moved from the metadata JSON blob to the
+    # constraint-backed grant_vote table — same burning semantics, new home.
+    from coordinator_api.contexts.governance.domain.grant import GrantVote
+    from sqlmodel import select as _select
+
+    row = db_session.exec(_select(GrantVote).where(GrantVote.grant_id == grant.id, GrantVote.voter_id == "powerless-voter")).first()
+    assert row is not None
 
 
 def test_grant_disburse_route_is_admin_only(client):
