@@ -315,6 +315,13 @@ _UNRECOVERABLE_DB_MESSAGE_NEEDLES: tuple[str, ...] = (
     "attempt to write a readonly database",  # SQLITE_READONLY
     "no space left on device",  # filesystem-level ENOSPC
 )
+_TRANSIENT_SQLITE_LOCK_PRIMARY_CODES = frozenset({5, 6})  # SQLITE_BUSY, SQLITE_LOCKED
+_TRANSIENT_DB_LOCK_MESSAGE_NEEDLES: tuple[str, ...] = (
+    "database is locked",
+    "database table is locked",
+    "database is busy",
+)
+_TRANSIENT_LOCK_CHECK_DETAIL = "integrity check could not run: transient database lock"
 
 
 def _iter_db_exception_chain(exc: BaseException) -> Generator[BaseException]:
@@ -367,6 +374,19 @@ def classify_unrecoverable_db_error(exc: BaseException | None) -> str | None:
         if detail is not None:
             return detail
     return None
+
+
+def _is_transient_db_lock_error(exc: BaseException | None) -> bool:
+    if exc is None:
+        return False
+    for cur in _iter_db_exception_chain(exc):
+        code = getattr(cur, "sqlite_errorcode", None)
+        if isinstance(code, int) and (code & 0xFF) in _TRANSIENT_SQLITE_LOCK_PRIMARY_CODES:
+            return True
+        message = str(cur).lower()
+        if any(needle in message for needle in _TRANSIENT_DB_LOCK_MESSAGE_NEEDLES):
+            return True
+    return False
 
 
 def quarantine_chain_db_for_error(
@@ -549,14 +569,23 @@ def verify_chain_db_integrity(
     SQLite reports page/B-tree corruption or raises ``SQLAlchemyError``. Failed
     stores are marked quarantined in ``_corrupted_chains`` and optionally raise
     :class:`ChainDbCorruptError` (used by ``init_db`` for startup fail-fast).
+    Transient locked/busy probe failures are unrunnable checks, not corruption
+    verdicts: they write no quarantine marker.
     """
     key = _safe_chain_key(chain_id)
     target_engine = engine if engine is not None else (_engines.get(key) if session is None else None)
     identity = _db_identity(key, engine=target_engine, session=session)
     try:
         rows = _run_quick_check_rows(target_engine, session)
-    # probe failure is recorded as a failed verdict
+    # probe failure is recorded as a failed verdict unless it is transient contention
     except Exception as exc:  # noqa: BLE001
+        if _is_transient_db_lock_error(exc):
+            from .metrics import metrics_registry
+
+            metrics_registry.increment("chain_db_integrity_check_unrunnable_total")
+            detail = f"{_TRANSIENT_LOCK_CHECK_DETAIL} ({exc})"
+            logger.warning("chain.db integrity check could not run for %s: transient database lock: %s", key, exc)
+            return (False, detail)
         return _record_integrity_verdict(
             key, identity, False, str(exc), raise_on_failure=raise_on_failure, engine=target_engine, session=session
         )
@@ -588,8 +617,10 @@ def ensure_chain_db_healthy(
     """Gate consensus/apply write paths on ``chain.db`` integrity (#1265).
 
     - Returns ``(False, reason)`` immediately if ``chain_id`` is already
-      quarantined on the same DB identity (bumping
-      ``chain_db_quarantined_rejections_total``).
+      quarantined on the same DB identity and the shared marker still exists
+      (bumping ``chain_db_quarantined_rejections_total``).
+    - A missing marker on a file-backed store makes a process-local quarantine
+      stale: re-verify quick_check and the writability probe before clearing it.
     - Otherwise runs a periodic ``PRAGMA quick_check`` when ``force=True`` or
       at least ``settings.db_integrity_check_interval_seconds`` have elapsed
       since the last check on this store.
@@ -625,23 +656,34 @@ def ensure_chain_db_healthy(
             return (False, f"integrity check could not run: {exc}")
     _absent_integrity_skip_noted.discard(key)
     identity = _db_identity(key, engine=target_engine, session=session)
-    if key in _corrupted_chains and _corrupted_identities.get(key) == identity and not force:
+    local_match = key in _corrupted_chains and _corrupted_identities.get(key) == identity
+    marker_exists = _quarantine_marker_exists(key)
+    probe_engine = _probe_engine_for(key, target_engine, session)
+    marker_backed = not _engine_is_memory(probe_engine)
+    if local_match and (marker_exists or not marker_backed) and not force:
         metrics_registry.increment("chain_db_quarantined_rejections_total")
         return (False, _corrupted_chains[key])
     interval = float(getattr(settings, "db_integrity_check_interval_seconds", 60.0))
     last = _last_integrity_check.get(key)
     same_identity = _last_checked_identity.get(key) == identity
-    due = force or not same_identity or last is None or (interval > 0 and (time.monotonic() - last) >= interval)
+    stale_process_local = local_match and marker_backed and not marker_exists
+    due = (
+        force
+        or stale_process_local
+        or not same_identity
+        or last is None
+        or (interval > 0 and (time.monotonic() - last) >= interval)
+    )
     if not due:
         return (True, "ok")
     # #1772: a marker left by a sibling process (node unit quarantined,
     # this rpc worker unaware) must route through the writability-probe
     # confirm too — quick_check alone cannot lift a write-error quarantine.
-    was_quarantined = key in _corrupted_chains or _quarantine_marker_exists(key)
+    was_quarantined = key in _corrupted_chains or marker_exists
     ok, detail = verify_chain_db_integrity(key, engine=target_engine, session=session, raise_on_failure=False)
     if ok and was_quarantined:
         return _confirm_quarantined_store_writable(key, identity, target_engine, session, detail)
-    if not ok:
+    if not ok and (was_quarantined or not detail.startswith(_TRANSIENT_LOCK_CHECK_DETAIL)):
         metrics_registry.increment("chain_db_quarantined_rejections_total")
     return (ok, detail)
 

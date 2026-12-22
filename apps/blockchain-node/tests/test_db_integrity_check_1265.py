@@ -15,6 +15,8 @@ tolerated — the node kept importing for minutes. Now:
 from __future__ import annotations
 
 import logging
+import sqlite3
+import time
 import uuid
 from pathlib import Path
 
@@ -30,6 +32,7 @@ from aitbc_chain.database import (
     ensure_chain_db_healthy,
     init_db,
     is_chain_db_quarantined,
+    quarantine_chain_db_for_error,
     shutdown_db,
     verify_chain_db_integrity,
 )
@@ -333,3 +336,101 @@ def test_ensure_resolves_uncached_engine_for_existing_file():
         assert detail == "ok"
     finally:
         shutdown_db(chain)
+
+
+def test_locked_quick_check_is_unrunnable_not_corruption(tmp_path, monkeypatch):
+    """#4992: a transient sqlite lock during quick_check is not corruption —
+    it counts as unrunnable and must write neither verdict nor marker."""
+    import aitbc_chain.database as db_mod
+    from aitbc_chain.metrics import metrics_registry
+
+    path = _file_engine(tmp_path)
+    locker = sqlite3.connect(path, isolation_level=None)
+    locker.execute("BEGIN EXCLUSIVE")
+    locker.execute("INSERT INTO dbcheck_probe VALUES ('lock-held')")
+    engine = create_engine(f"sqlite:///{path}", connect_args={"timeout": 0}, echo=False)
+    chain = _unique_chain()
+    increments: list[str] = []
+    original_increment = metrics_registry.increment
+
+    def _spy_increment(name, amount=1.0):
+        increments.append(name)
+        original_increment(name, amount)
+
+    monkeypatch.setattr(metrics_registry, "increment", _spy_increment)
+    try:
+        ok, detail = verify_chain_db_integrity(chain, engine=engine)
+        assert ok is False
+        assert "integrity check could not run" in detail
+        assert "transient database lock" in detail
+        assert increments.count("chain_db_integrity_check_unrunnable_total") == 1
+        assert "chain_db_integrity_failures_total" not in increments
+        assert chain not in db_mod._last_integrity_check
+        assert not is_chain_db_quarantined(chain)
+        assert not db_mod._quarantine_marker_path(chain).exists()
+
+        ok2, detail2 = ensure_chain_db_healthy(chain, engine=engine, force=True)
+        assert ok2 is False
+        assert "transient database lock" in detail2
+        assert increments.count("chain_db_integrity_check_unrunnable_total") == 2
+        assert "chain_db_quarantined_rejections_total" not in increments
+        assert not is_chain_db_quarantined(chain)
+        assert not db_mod._quarantine_marker_path(chain).exists()
+    finally:
+        engine.dispose()
+        locker.rollback()
+        locker.close()
+
+
+def test_stale_process_local_quarantine_clears_when_marker_gone_and_store_healthy(tmp_path):
+    """#4992: once the shared marker is gone, a healthy+writable store clears
+    this process's stale cached quarantine without waiting for force=True."""
+    import aitbc_chain.database as db_mod
+
+    path = _file_engine(tmp_path)
+    engine = create_engine(f"sqlite:///{path}", echo=False)
+    chain = _unique_chain()
+    try:
+        quarantine_chain_db_for_error(chain, reason="database or disk is full", engine=engine)
+        assert is_chain_db_quarantined(chain)
+        db_mod._last_integrity_check[chain] = time.monotonic()
+        db_mod._last_checked_identity[chain] = db_mod._db_identity(chain, engine=engine)
+        db_mod._remove_quarantine_marker(chain)
+        assert not db_mod._quarantine_marker_path(chain).exists()
+        assert is_chain_db_quarantined(chain)
+
+        ok, detail = ensure_chain_db_healthy(chain, engine=engine)
+
+        assert (ok, detail) == (True, "ok")
+        assert not is_chain_db_quarantined(chain)
+    finally:
+        engine.dispose()
+
+
+def test_missing_marker_does_not_clear_process_local_quarantine_before_write_probe(tmp_path, monkeypatch):
+    """#4992: the missing marker is a reconfirmation trigger, not proof of
+    health — a store that still fails the writability probe stays quarantined."""
+    import aitbc_chain.database as db_mod
+
+    path = _file_engine(tmp_path)
+    engine = create_engine(f"sqlite:///{path}", echo=False)
+    chain = _unique_chain()
+    try:
+        quarantine_chain_db_for_error(chain, reason="database or disk is full", engine=engine)
+        db_mod._last_integrity_check[chain] = time.monotonic()
+        db_mod._last_checked_identity[chain] = db_mod._db_identity(chain, engine=engine)
+        db_mod._remove_quarantine_marker(chain)
+        monkeypatch.setattr(
+            db_mod,
+            "_probe_chain_db_writable",
+            lambda _engine: (False, "database or disk is full"),
+        )
+
+        ok, detail = ensure_chain_db_healthy(chain, engine=engine)
+
+        assert ok is False
+        assert "write probe failed" in detail
+        assert is_chain_db_quarantined(chain)
+        assert db_mod._quarantine_marker_path(chain).exists()
+    finally:
+        engine.dispose()
