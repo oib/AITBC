@@ -86,6 +86,25 @@ def _escrow_mutation_blocked(service_name: str, upstream_path: str, method: str)
     return False
 
 
+def _bridge_mutation_blocked(service_name: str, upstream_path: str, method: str) -> bool:
+    """True when this proxied call would hit a mutating chain bridge route (#5060).
+
+    The edge nginx guards non-GET under ``/rpc/bridge/`` with a source-IP
+    allowlist (hub/monitor hosts only). The chain passthrough forwards the
+    call verbatim — around that allowlist — for any caller the gateway
+    admits, collapsing an independent perimeter control. Read-only bridge
+    state (GET) stays proxied, matching what nginx leaves open. No
+    legitimate bridge write uses the gateway: the bridge monitor and wallet
+    services call the chain RPC directly from allowlisted hosts.
+    """
+    if method.upper() in _SAFE_PROXY_METHODS:
+        return False
+    if service_name == "chain":
+        rel = upstream_path.lstrip("/")
+        return rel.startswith("rpc/bridge/") or rel.startswith("bridge/")
+    return False
+
+
 def _resolve_target(path: str) -> tuple[str, str] | JSONResponse:
     """Resolve an incoming path to ``(service name, upstream URL)``.
 
@@ -342,6 +361,19 @@ async def proxy_request(
     # breaker. check_circuit_breaker grants the half-open probe slot, and a
     # request refused here afterwards would leak that slot forever
     # (probe_in_flight stays True, no probe is ever admitted again).
+    if _bridge_mutation_blocked(service_name, _upstream_path(service_name, target_url), request.method):
+        # #5060: mutating chain bridge routes are an nginx source-IP
+        # allowlist; the passthrough must not forward writes around it.
+        return JSONResponse(
+            status_code=status.HTTP_403_FORBIDDEN,
+            content={
+                "error": {
+                    "type": "bridge_mutation_not_proxied",
+                    "message": "Mutating bridge routes are not served through the API gateway; "
+                    "use the chain RPC directly from an allowlisted host.",
+                }
+            },
+        )
     if _escrow_mutation_blocked(service_name, _upstream_path(service_name, target_url), request.method):
         # #3082: mutating chain escrow routes are an nginx source-IP
         # chokepoint; the gateway must not collapse that control to the
