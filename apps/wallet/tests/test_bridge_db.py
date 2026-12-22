@@ -268,7 +268,17 @@ class TestBridgeDepositDb:
         from wallet_app.bridge.bridge_db import _ETH_DEPOSIT_STATUSES
 
         assert _ETH_DEPOSIT_STATUSES == frozenset(
-            {"pending", "verified", "minting", "completed", "exchange_prepay", "rejected", "failed"}
+            {
+                "pending",
+                "verified",
+                "minting",
+                "completed",
+                "exchange_prepay",
+                "exchange_prepay_posting",  # #5020: the settlement scan's claim token
+                "exchange_credited",  # #5020: terminal — the credit landed exchange-side
+                "rejected",
+                "failed",
+            }
         )
         deposit_id = insert_deposit(
             tx_hash="0xmonvocab" + "1" * 55,

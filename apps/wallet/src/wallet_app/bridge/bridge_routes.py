@@ -136,7 +136,7 @@ def list_deposits(status: str | None = None, limit: int = 50, offset: int = 0) -
     List ETH deposits.
 
     Query parameters:
-    - status: Filter by status (pending, verified, minting, completed, exchange_prepay, rejected, failed)
+    - status: Filter by status (pending, verified, minting, completed, exchange_prepay, exchange_prepay_posting, exchange_credited, rejected, failed)
     - limit: Maximum number of results (default: 50)
     - offset: Pagination offset (default: 0)
     """

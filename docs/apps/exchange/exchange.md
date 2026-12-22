@@ -194,7 +194,15 @@ terminal, outside the payout vocabulary, never minted; tagged deposits bypass
 the dust floor since they owe no payout. The wallet-side deposit monitor
 carries the same intercept for hosts where it is the live watcher. The
 wallet's exchange-settlement monitor then polls `exchange_prepay` rows and
-posts `prepaid_credit` to the exchange (registered nodes only), scans escrow
+posts `prepaid_credit` to the exchange (registered nodes only). Posting is
+claim-gated (#5020): the scan CASs the row to `exchange_prepay_posting`
+before anything is sent, so `prepay-refund` — whose own CAS only lands on
+exactly `exchange_prepay` — can never approve an ETH refund while a credit
+is in flight or transport-ambiguous (a transport failure keeps the claim:
+the endpoint commits before responding, so the credit may exist; the row
+converges through the idempotent repost). Clean refusals release the claim
+back to `exchange_prepay` (the deposit stays refundable), a proven credit
+settles terminal `exchange_credited`, scans escrow
 for order locks (`order_funded`), and drives each trade's three legs: AIT to
 the buyer, ETH release to the seller's registered payout address, and the
 `EXCHANGE_FEE_PCT` treasury leg — skipped entirely when the fee floors to

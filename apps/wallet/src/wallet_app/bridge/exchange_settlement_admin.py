@@ -733,6 +733,16 @@ def _prepay_deposit_or_refuse(db: Any, tx_hash: str) -> dict[str, Any] | None:
     if dep is None:
         click.echo(f"no eth_deposits row matching {tx_hash}")
         return None
+    if dep["status"] == "exchange_prepay_posting":
+        click.echo(
+            "refusing: deposit status=exchange_prepay_posting — the settlement scan holds the claim: "
+            "a credit post is in flight or its transport outcome was ambiguous (the credit may exist). "
+            "The row converges on a later poll; never refund it manually in this state"
+        )
+        return None
+    if dep["status"] == "exchange_credited":
+        click.echo("refusing: deposit status=exchange_credited — the exchange already holds this credit; no refund")
+        return None
     if dep["status"] != "exchange_prepay":
         click.echo(f"refusing: deposit status={dep['status']} — only 'exchange_prepay' rows are prepay credits")
         return None

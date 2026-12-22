@@ -204,7 +204,7 @@ def get_exchange_prepay_eth_reserve() -> Decimal:
     """ETH held for exchange-prepay deposits not yet credited
     exchange-side (#3369).
 
-    ``eth_deposits`` rows at 'exchange_prepay' are user ETH sitting in
+    ``eth_deposits`` rows at 'exchange_prepay'/'exchange_prepay_posting' are user ETH sitting in
     the shared float from deposit until the settlement monitor's
     ``prepaid_credit`` lands — and forever for terminal-but-unresolved
     marks (unattributable/rejected/malformed_tag). Credited deposits drop
@@ -221,7 +221,7 @@ def get_exchange_prepay_eth_reserve() -> Decimal:
             SELECT d.amount_eth
             FROM eth_deposits d
             LEFT JOIN exchange_monitor_marks m ON m.mark = 'credit:' || d.tx_hash
-            WHERE d.status = 'exchange_prepay'
+            WHERE d.status IN ('exchange_prepay', 'exchange_prepay_posting')
               AND (m.mark IS NULL OR m.outcome != 'credited')
             """
         ).fetchall()
@@ -297,7 +297,19 @@ def get_pending_deposits(limit: int = 500, offset: int = 0) -> list[dict[str, An
 # deliberate (admin write-off / manual-payout / wallet-side completion),
 # never an automatic monitor payout — a 'verified' row's wallet-side
 # TRANSFER may already have landed.
-_ETH_DEPOSIT_STATUSES = frozenset({"pending", "verified", "minting", "completed", "exchange_prepay", "rejected", "failed"})
+_ETH_DEPOSIT_STATUSES = frozenset(
+    {
+        "pending",
+        "verified",
+        "minting",
+        "completed",
+        "exchange_prepay",
+        "exchange_prepay_posting",
+        "exchange_credited",
+        "rejected",
+        "failed",
+    }
+)
 
 
 def update_deposit_status(deposit_id: str, status: str, *, expected_statuses: Collection[str] | None = None) -> bool:

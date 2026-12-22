@@ -782,12 +782,26 @@ async def _scan_prepay_credits(cfg: ExchangeCfg, head: int | None) -> dict[str, 
     posts — the endpoint falls back to its own probe and 503s (unmarked,
     retried) only when BOTH sides are blind."""
     conn_rows = _bridge_db_prepay_rows()
-    stats = {"scanned": 0, "credited": 0, "unattributable": 0, "rejected": 0, "ineligible": 0}
-    for tx_hash, node_address, amount_eth in conn_rows:
+    stats = {"scanned": 0, "credited": 0, "unattributable": 0, "rejected": 0, "ineligible": 0, "unclaimed": 0}
+    for deposit_id, tx_hash, node_address, amount_eth in conn_rows:
         stats["scanned"] += 1
+        # #5020: claim the row BEFORE anything is posted. The claim is the
+        # single ordering token against prepay-refund — its CAS only lands
+        # on exactly 'exchange_prepay', so a row the scan holds can never
+        # be refund-marked while a credit is in flight or ambiguous. A
+        # failed claim means the refund (or a terminal write) already owns
+        # the row: never post it.
+        if not _claim_prepay_deposit(deposit_id):
+            stats["unclaimed"] += 1
+            logger.warning(
+                "Exchange deposit %s left the prepay vocabulary before the scan could claim it — not posting", tx_hash
+            )
+            continue
         if not node_address:
-            # Tag carried no address at all — nothing to credit ever.
+            # Tag carried no address at all — nothing to credit ever. Never
+            # posted, so the claim releases clean (refunding stays safe).
             insert_monitor_mark(f"credit:{tx_hash}", detail="", outcome="malformed_tag")
+            _release_prepay_claim(deposit_id)
             logger.error("Exchange deposit %s carries an empty EXCHANGE_DEPOSIT tag — operator handling required", tx_hash)
             continue
         event: dict[str, Any] = {
@@ -800,12 +814,16 @@ async def _scan_prepay_credits(cfg: ExchangeCfg, head: int | None) -> dict[str, 
             event["head"] = head
         try:
             status_code, body = await _post_event(cfg, event)
-        # post failure retried next poll
+        # Transport failure is AMBIGUOUS — the endpoint commits before it
+        # responds, so the credit may exist. The claim is NOT released: the
+        # row stays in the posting status, retried next poll (reposting is
+        # idempotent server-side) and never refundable (#5020).
         except Exception as e:  # noqa: BLE001
             logger.error("prepaid_credit post failed for %s: %s", tx_hash, e)
             continue
         if status_code == 200:
             insert_monitor_mark(f"credit:{tx_hash}", detail=node_address, outcome="credited")
+            _release_prepay_claim(deposit_id, credited=True)
             stats["credited"] += 1
         elif status_code == 409:
             # #3369: the endpoint 409s for EVERY non-'registered' node —
@@ -814,6 +832,10 @@ async def _scan_prepay_credits(cfg: ExchangeCfg, head: int | None) -> dict[str, 
             # anything else stays unmarked so the next poll retries (and
             # the admin prepay-refund verb remains the deliberate out).
             registry = _node_registry_status(cfg, node_address)
+            # #5020: any HTTP response is a clean refusal — the endpoint's
+            # transaction rolls back pre-commit, so no credit can exist and
+            # the claim releases (the row stays refundable / retryable).
+            _release_prepay_claim(deposit_id)
             if registry is None:
                 # Unregistered node — operator resolves the deposit deliberately.
                 insert_monitor_mark(f"credit:{tx_hash}", detail=node_address, outcome="unattributable")
@@ -838,6 +860,7 @@ async def _scan_prepay_credits(cfg: ExchangeCfg, head: int | None) -> dict[str, 
             # can never credit, so mark it and leave the money for an
             # operator refund instead of spamming the endpoint.
             insert_monitor_mark(f"credit:{tx_hash}", detail=node_address, outcome="rejected")
+            _release_prepay_claim(deposit_id)
             stats["rejected"] += 1
             logger.error(
                 "Exchange deposit %s (%s ETH) rejected by the endpoint — tag '%s' is not a valid address; operator handling required",
@@ -846,7 +869,10 @@ async def _scan_prepay_credits(cfg: ExchangeCfg, head: int | None) -> dict[str, 
                 node_address,
             )
         else:
-            # 401/403/5xx — retryable next poll, leave unmarked.
+            # 401/403/5xx — an HTTP response is a clean refusal (rolled
+            # back server-side): retryable next poll, left unmarked, claim
+            # released so the operator refund stays available (#5020).
+            _release_prepay_claim(deposit_id)
             logger.error("prepaid_credit for %s refused with %s: %s", tx_hash, status_code, body)
     return stats
 
@@ -869,11 +895,14 @@ def _node_registry_status(cfg: ExchangeCfg, node_address: str) -> str | None:
     return None if row is None else str(row["status"])
 
 
-def _bridge_db_prepay_rows() -> list[tuple[str, str, str]]:
-    """(tx_hash, tag_address, amount_eth) for exchange-prepay deposits —
-    'exchange_prepay' rows whose recipient carries the raw
-    ``EXCHANGE_DEPOSIT:<addr>`` tag the buyer typed. Synchronous sqlite on
-    our own ledger DB."""
+def _bridge_db_prepay_rows() -> list[tuple[str, str, str, str]]:
+    """(deposit_id, tx_hash, tag_address, amount_eth) for exchange-prepay
+    deposits — 'exchange_prepay' rows plus 'exchange_prepay_posting' rows
+    (#5020: a posting row at scan start is a STALE claim — the scan holding
+    it crashed or the post failed transport-ambiguous; reposting is
+    idempotent server-side, so the row is owed work) whose recipient
+    carries the raw ``EXCHANGE_DEPOSIT:<addr>`` tag the buyer typed.
+    Synchronous sqlite on our own ledger DB."""
     conn = _connect_bridge_db()
     try:
         # #3373: anti-join the monitor marks in SQL — a deposit whose
@@ -883,20 +912,49 @@ def _bridge_db_prepay_rows() -> list[tuple[str, str, str]]:
         # decision instead of re-reading all history every 30s. Unmarked
         # rows (401/5xx/post failure) still come back for retry.
         rows = conn.execute(
-            "SELECT d.tx_hash, d.recipient, d.amount_eth FROM eth_deposits d "
-            "WHERE d.status = 'exchange_prepay' "
+            "SELECT d.id, d.tx_hash, d.recipient, d.amount_eth FROM eth_deposits d "
+            "WHERE d.status IN ('exchange_prepay', 'exchange_prepay_posting') "
             "AND NOT EXISTS ("
             "  SELECT 1 FROM exchange_monitor_marks m WHERE m.mark = 'credit:' || d.tx_hash"
             ")"
         ).fetchall()
     finally:
         conn.close()
-    out: list[tuple[str, str, str]] = []
-    for tx_hash, tag, amount_eth in rows:
+    out: list[tuple[str, str, str, str]] = []
+    for deposit_id, tx_hash, tag, amount_eth in rows:
         tag_text = str(tag or "")
         addr = tag_text.split(":", 1)[1].strip() if ":" in tag_text else ""
-        out.append((str(tx_hash), addr, str(amount_eth)))
+        out.append((str(deposit_id), str(tx_hash), addr, str(amount_eth)))
     return out
+
+
+def _claim_prepay_deposit(deposit_id: str) -> bool:
+    """#5020: the scan's claim on a deposit — CAS into the posting status
+    BEFORE anything is posted. The claim is the single ordering token
+    against prepay-refund: the refund's own CAS only lands on exactly
+    'exchange_prepay', so a row the scan holds can never be refund-marked
+    out from under an in-flight (or ambiguous) credit."""
+    from . import bridge_db
+
+    return bridge_db.update_deposit_status(
+        deposit_id,
+        "exchange_prepay_posting",
+        expected_statuses={"exchange_prepay", "exchange_prepay_posting"},
+    )
+
+
+def _release_prepay_claim(deposit_id: str, *, credited: bool = False) -> None:
+    """Release the scan's claim after the outcome is decided. A PROVEN
+    credit goes terminal 'exchange_credited' — never back to
+    'exchange_prepay', so a refund can never squeeze through the release
+    window onto a deposit the exchange already holds. Clean outcomes
+    (deterministic refusals, retryable non-credits) release back to
+    'exchange_prepay': no credit can exist, so refunding stays safe."""
+    from . import bridge_db
+
+    target = "exchange_credited" if credited else "exchange_prepay"
+    if not bridge_db.update_deposit_status(deposit_id, target, expected_statuses={"exchange_prepay_posting"}):
+        logger.error("prepay claim release CAS failed for deposit %s — row no longer posting", deposit_id)
 
 
 def _connect_bridge_db() -> sqlite3.Connection:

@@ -2934,7 +2934,7 @@ class TestPerPollScanBounds:
         insert_monitor_mark("credit:0xold1", outcome="credited")
         insert_monitor_mark("credit:0xold2", outcome="unattributable")
         rows = esm._bridge_db_prepay_rows()
-        assert [r[0] for r in rows] == ["0xfresh"]
+        assert [r[1] for r in rows] == ["0xfresh"]  # (deposit_id, tx_hash, tag_address, amount_eth)
 
     @pytest.mark.asyncio
     async def test_straylock_mark_skips_resolved_orders(self, exchange_env):
