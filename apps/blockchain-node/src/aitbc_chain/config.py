@@ -427,6 +427,16 @@ class ChainSettings(ConsensusConfig, InfraConfig, BridgeConfig, SyncConfig, Node
     # only after every validator runs the code, since a mixed set would fork.
     # (v35 is #5032's liquidity rung, landing in the same batch.)
     state_transition_v36_height: int | None = None
+    # #5048 (AUDIT-BN-LOCK-RECIPIENT-UNCHECKED-1, v38 rung): at or above this
+    # height a STAKE_LOCK/BOUNTY_LOCK must pay its protocol escrow, and only
+    # escrow-paying locks count as locked principal (release lock loading and
+    # the v30 bounty outflow bound). Pre-rung replay is byte-identical —
+    # golden synthetic history contains non-escrow locks whose releases must
+    # keep applying (open islands may carry such history even though bc-2
+    # does not). ``None`` keeps the rung dormant until pinned fleet-wide.
+    # (v35 is #5032's, v36 #5031's, v37 #5033's — same batch, independent
+    # heights.)
+    state_transition_v38_height: int | None = None
     # #2257: node-local reconciler for stale ``pending`` bridge transfer rows.
     # Bookkeeping only (no tx, no consensus effect). Off by default; with
     # ``dry_run`` on (default) it only logs what it would change.

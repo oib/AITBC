@@ -336,7 +336,13 @@ class _ValidationMixin(_ValidationGpuMixin):
             return (False, f"{ctx.tx_type} missing bounty_id")
         from ..protocol_escrow import bounty_flow_state
 
-        locked, outflow, submissions = bounty_flow_state(ctx.session, ctx.chain_id, bounty_id, before_height=ctx.block_height)
+        locked, outflow, submissions = bounty_flow_state(
+            ctx.session,
+            ctx.chain_id,
+            bounty_id,
+            before_height=ctx.block_height,
+            only_escrow_locks=ctx.block_version >= 38,
+        )
         prior_outflow = outflow + self._block_bounty_out.get(bounty_id, 0)
         try:
             value = int(ctx.value or 0)
@@ -618,6 +624,27 @@ class _ValidationMixin(_ValidationGpuMixin):
             return None  # pre-auth legacy shape — absent-auth rules unchanged
         if ctx.fee != 0:
             return (False, f"{ctx.tx_type} unsigned protocol transfer must carry fee 0, got {ctx.fee}")
+        return None
+
+    def _vt_lock_recipient_escrow(self, ctx: _TxValidationCtx) -> tuple[bool, str] | None:
+        """#5048 (AUDIT-BN-LOCK-RECIPIENT-UNCHECKED-1): a lock must pay its escrow.
+
+        Nothing bound the recipient of a stake/bounty lock while the release
+        and outflow paths counted the lock's full value as locked principal —
+        a crafted lock paying the sender themselves (the value never leaves
+        their control) drained real escrow funds through a later release or
+        payout. Rung-gated at v38: golden synthetic history contains
+        non-escrow locks whose releases must keep replaying — open islands
+        may carry such history even though bc-2 does not (37/37 stake and
+        31/31 bounty locks there pay the correct escrow, recon 2026-12-22).
+        """
+        if ctx.tx_type not in ("STAKE_LOCK", "BOUNTY_LOCK") or ctx.block_version < 38:
+            return None
+        from ..protocol_escrow import bounty_escrow_address, stake_escrow_address
+
+        expected = stake_escrow_address() if ctx.tx_type == "STAKE_LOCK" else bounty_escrow_address()
+        if ctx.recipient_addr != expected:
+            return (False, f"{ctx.tx_type} must pay the protocol escrow {expected}, got {ctx.recipient_addr}")
         return None
 
     def _vt_sender_account(self, ctx: _TxValidationCtx) -> tuple[bool, str] | None:

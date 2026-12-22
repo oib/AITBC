@@ -310,6 +310,19 @@ def _load_claimed_locks(
             return f"STAKE_RELEASE {tx_hash} references unknown or unconfirmed lock {h}"
         if _to_ait_address(lock.sender or "") != recipient_addr:
             return f"STAKE_RELEASE {tx_hash} lock {h} belongs to {lock.sender}, not payee {recipient_addr}"
+        # #5048: the lock must have paid the stake escrow — anything else is a
+        # self-transfer whose value never left the payer's control, and
+        # counting it as principal drains the shared escrow. v38-gated:
+        # pre-rung history may contain non-escrow locks (golden synthetic
+        # history does) whose releases must keep replaying byte-identically.
+        from ..protocol_escrow import stake_escrow_address
+
+        if (
+            block_version is not None
+            and block_version >= 38
+            and _to_ait_address(lock.recipient or "") != stake_escrow_address()
+        ):
+            return f"STAKE_RELEASE {tx_hash} lock {h} paid {lock.recipient}, not the stake escrow"
         locks.append(lock)
 
     locked_total = sum(int(lock.value or 0) for lock in locks)

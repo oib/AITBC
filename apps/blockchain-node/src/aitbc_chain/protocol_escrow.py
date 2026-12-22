@@ -601,12 +601,29 @@ def protocol_transfer_pending(
 _BOUNTY_FLOW_TYPES = ("BOUNTY_LOCK", "BOUNTY_PAYOUT", "BOUNTY_REFUND")
 
 
+def _bounty_lock_counts(tx: Any, only_escrow_locks: bool) -> bool:
+    """#5048 (v38): whether a BOUNTY_LOCK row counts toward the outflow bound.
+
+    A lock paying anyone but the bounty escrow never put value under
+    protocol control and must not raise the bound. The caller passes the
+    rung flag; pre-rung replay sums every lock byte-identically.
+    """
+    if not only_escrow_locks:
+        return True
+    try:
+        recipient = _to_ait_address(str(tx.recipient or ""))
+    except (TypeError, ValueError):
+        return False
+    return recipient == bounty_escrow_address()
+
+
 def bounty_flow_state(
     session: Any,
     chain_id: str,
     bounty_id: str,
     *,
     before_height: int | None = None,
+    only_escrow_locks: bool = False,
 ) -> tuple[int, int, set[str]]:
     """Sealed bounty money-flow totals for the v30 apply invariants (#2484).
 
@@ -651,7 +668,8 @@ def bounty_flow_state(
         tx_type = str(tx.type or "")
         value = int(tx.value or 0)
         if tx_type == "BOUNTY_LOCK":
-            locked += value
+            if _bounty_lock_counts(tx, only_escrow_locks):
+                locked += value
         elif tx_type in ("BOUNTY_PAYOUT", "BOUNTY_REFUND"):
             outflow += value
             if tx_type == "BOUNTY_PAYOUT":
