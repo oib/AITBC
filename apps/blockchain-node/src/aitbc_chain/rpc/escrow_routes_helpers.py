@@ -884,11 +884,16 @@ async def _settlement_signing_nonce(sender: str) -> int | None:
 
 
 def _is_nonce_refusal(resp: _er.Any) -> bool:
-    """The node refused the tx on its nonce — 'nonce slot (addr, n) already
-    occupied' or 'Invalid nonce' in the response detail. Same refusal class as
-    the coordinator's #779 _is_nonce_refusal, matched on the HTTP body here."""
+    """The node refused the tx on its nonce, matched on the HTTP body. The
+    node's admission texts (``transactions.py``) are 'nonce slot (...) already
+    occupied', 'stale nonce for sender' and 'nonce too far ahead for sender' —
+    #5087: this matcher carried only the slot text and the legacy 'invalid
+    nonce' string, so the two live drift refusals never read as the
+    recoverable nonce conflict they are (the coordinator copies were fixed in
+    #5054; this one never got the same update). 'invalid nonce' stays as a
+    legacy match for mixed-fleet nodes."""
     s = resp.text.lower()
-    return "nonce slot" in s or "invalid nonce" in s
+    return "nonce slot" in s or "invalid nonce" in s or "stale nonce" in s or "nonce too far ahead" in s
 
 
 def _escrow_busy(job_id: str) -> _er.HTTPException:

@@ -147,15 +147,20 @@ async def test_nonce_floor_full_window_degrades_to_sealed(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_nonce_floor_partial_window_uses_max(monkeypatch):
+async def test_nonce_floor_partial_window_fills_the_hole(monkeypatch):
+    """#5084 migration: this pin used to encode the highest+1 semantics
+    (expected 10). That was the bug — with sealed=7 and only nonce 9
+    pending, slots 7 and 8 are unoccupied: nothing signed them or they
+    died, either way 7 is free and is the ONLY slot that can land next
+    (apply seals sequentially). The floor now fills the lowest hole."""
     txs = [
         {"type": "T", "from": SENDER, "nonce": 9},
         {"type": "T", "from": "0x" + "cd" * 20, "nonce": 99},
     ]
     _patch_get(monkeypatch, _mempool(txs))
-    # nonce 9 from our sender wins over the foreign 99 (sender-scoped view,
-    # but the filter is client-side here — only matching senders count).
-    assert await escrow_routes._mempool_nonce_floor(SENDER, 7) == 10
+    # the foreign 99 is irrelevant (sender-scoped); the sender's own 9 is
+    # occupied but 7 and 8 are not — the hole-fill answer is 7, not 10.
+    assert await escrow_routes._mempool_nonce_floor(SENDER, 7) == 7
 
 
 # ------------------------------------------------- lock-path truncation
