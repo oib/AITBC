@@ -31,6 +31,12 @@ from ..domain.market import Bid, MarketJob, MarketJobPayment, MarketOffer
 from ..domain.offer_status import spellings_of, to_offer_status
 from ..storage import get_session_context
 from .market_job_phantom import phantom_lock_check
+from .market_job_verdict_mirror import (
+    _ESCROW_HELD_PAYMENT,
+    META_SETTLE_DEFERRAL_FIRST_AT,
+    VerdictMirrorMixin,
+    _settleable_job_clause,
+)
 from .market_service.billing import PAYLOAD_BILLING_KEY
 from .escrow_lifecycle import (
     BID_ESCROW_EXPIRY_TERMINAL_STATES,
@@ -77,8 +83,6 @@ def _release_not_yet_outcome(result: dict[str, Any] | None) -> str:
     return f"rolled back by the node, retryable ({result.get('message')})"
 
 
-META_SETTLE_DEFERRAL_FIRST_AT = "settle_deferral_first_at"
-
 # HTTP statuses the escrow settle routes return for a *deterministic*
 # refusal — the node understood the request and said no on escrow state or
 # terms (already released/refunded, a non-settleable final state, a
@@ -88,12 +92,6 @@ META_SETTLE_DEFERRAL_FIRST_AT = "settle_deferral_first_at"
 # read immediately instead of burning the whole deferral bound retrying a
 # fixed answer (#3030). Other 4xx (auth, busy) stay on the transient path.
 _DETERMINISTIC_SETTLE_REFUSAL_STATUSES = frozenset({400, 409, 422})
-
-
-def _settleable_job_clause():
-    """#1783: jobs under an open dispute (disputed_at set, dispute_cleared_at
-    unset) are invisible to both the release and refund passes."""
-    return or_(col(MarketJob.disputed_at).is_(None), col(MarketJob.dispute_cleared_at).is_not(None))
 
 
 def _release_due_clause(release_cutoff: datetime):
@@ -124,8 +122,6 @@ def _default_session_factory() -> AbstractAsyncContextManager[AsyncSession]:
     return get_session_context()
 
 
-_ESCROW_HELD_PAYMENT = frozenset({"escrowed", "refund_pending"})
-
 # Job states where a still-pending payment has no live path left: the job
 # is done, so the only remaining hope is a late escrow lock — probed under
 # the same bounded deferral as settlement, then expired (#2442). QUEUED/
@@ -139,7 +135,7 @@ class _JobCasLost(Exception):
     cannot persist (#1825)."""
 
 
-class MarketJobSweeper:
+class MarketJobSweeper(VerdictMirrorMixin):
     """Release or refund escrow for market jobs based on state and age."""
 
     def __init__(
@@ -178,6 +174,11 @@ class MarketJobSweeper:
         # rows every sweep and a terminalizable phantom behind them is never
         # even observed. The cursor drains the scan set across sweeps.
         self._verdict_scan_cursor: str | None = None
+        # #5076: the pending/expired scan needs the same rotation — expired
+        # rows never leave the scan set on their own (a genuinely absent
+        # escrow probes forever), so an unordered head-limited batch would
+        # starve every row behind the first batch_size permanent ones.
+        self._unheld_scan_cursor: str | None = None
         self._task: asyncio.Task[Any] | None = None
         self._stop_event = asyncio.Event()
 
@@ -240,8 +241,10 @@ class MarketJobSweeper:
             await self._expire_stale_jobs(session, now_naive)
             await self._expire_stale_reservations(session, now_naive)
             counts["offers_expired"] = await self._expire_stale_offers(session, now_naive)
-            counts["adopted"] = await self._adopt_locked_pending_payments(session, now_naive)
-            counts["verdicts_adopted"] = await self._adopt_chain_verdicts(session, now_naive)
+            adopted, unheld_verdicts = await self._adopt_locked_pending_payments(session, now_naive)
+            counts["adopted"] = adopted
+            counts["verdicts_adopted"] += unheld_verdicts
+            counts["verdicts_adopted"] += await self._adopt_chain_verdicts(session, now_naive)
 
             # #1783: an open dispute freezes settlement — count them loudly
             # each sweep so a frozen escrow is never silent.
@@ -452,279 +455,7 @@ class MarketJobSweeper:
                 continue
             logger.info("Market job %s expired (expires_at=%s)", job.id, job.expires_at)
 
-    async def _adopt_chain_verdicts(self, session: AsyncSession, now_naive: datetime) -> int:
-        """#3969: mirror terminal chain verdicts the market never drove.
-
-        QUEUED/RUNNING jobs enter neither the release nor the refund pass,
-        so when the escrow backing their payment resolves outside the market
-        — the live case: the coordinator sweep refunds the alias-bound
-        ``atask_*`` escrow after the underlying job dies, repaying the buyer
-        on-chain — the payment row keeps claiming ``escrowed`` forever. The
-        mirror then lies in both directions: the operator sees locked funds
-        that no longer exist, and a later settle pass would attempt to move
-        money already moved. Each sweep reads the alias-aware chain escrow
-        of every escrowed payment and adopts a terminal verdict
-        (``released``/``refunded``) into the payment mirror. QUEUED/RUNNING
-        lifecycle state is untouched — the expiry and settlement paths own
-        it; the access-token gate already fails closed on the live verify.
-        COMPLETED rows are included because the normal release pass can be
-        deliberately far in the future (the job expiry plus grace period):
-        for them a proven terminal verdict also writes the terminal settlement
-        lifecycle state through the same ``_adopt_escrow_verdict`` helper the
-        settlement paths use. Absent or non-terminal rows are skipped:
-        absence is ambiguous (prune vs never-existed) and must never rewrite
-        the mirror.
-        """
-        release_cutoff = now_naive - timedelta(seconds=self.refund_grace_seconds)
-        stmt = (
-            select(MarketJob, MarketJobPayment)
-            .join(MarketJobPayment, col(MarketJob.payment_id) == MarketJobPayment.id)
-            .where(col(MarketJobPayment.status) == "escrowed")
-            .where(col(MarketJobPayment.escrowed_at).is_not(None))
-            # QUEUED/RUNNING rows are the original hole: they enter neither
-            # settle pass. COMPLETED joins them only while the release pass is
-            # still gated behind a future job expiry; once the row is due, the
-            # first settle attempt and deterministic-refusal machinery keep
-            # their existing ownership. This pass still never scans
-            # FAILED/CANCELED/EXPIRED rows here — their refund pass owns the
-            # first settle attempt and deterministic-refusal adoption.
-            .where(
-                or_(
-                    col(MarketJob.state).in_({"QUEUED", "RUNNING"}),
-                    and_(
-                        col(MarketJob.state) == "COMPLETED",
-                        col(MarketJob.expires_at).is_not(None),
-                        col(MarketJob.expires_at) >= release_cutoff,
-                    ),
-                )
-            )
-            .where(_settleable_job_clause())
-        )
-        # #4558 r3: batch-starvation-safe scan. The scan set permanently
-        # holds correct non-terminal rows (escrow present, state active —
-        # they are re-probed and stepped over every pass), so an unordered
-        # head-limited batch starves every row behind the first batch_size
-        # inhabitants: the validator's probe (50 permanent non-terminal
-        # rows ahead of one proven phantom) never even observed the phantom
-        # in 3 sweeps. Deterministic payment-id ordering plus a rotating
-        # keyset cursor — the same shape as the #4553 stale-bid scan —
-        # drains the scan set across sweeps: a permanent row is probed and
-        # stepped over instead of occupying the head of every later sweep.
-        # Correctness never depends on the cursor surviving a restart —
-        # a reset simply restarts the rotation, bounded by the scan size.
-        if self._verdict_scan_cursor is not None:
-            stmt = stmt.where(col(MarketJobPayment.id) > self._verdict_scan_cursor)
-        stmt = stmt.order_by(col(MarketJobPayment.id).asc()).limit(self.batch_size + 1)
-        rows = list((await session.execute(stmt)).all())
-        page = rows[: self.batch_size]
-        if len(rows) > self.batch_size and page:
-            self._verdict_scan_cursor = page[-1][1].id
-        else:
-            self._verdict_scan_cursor = None
-        adopted = 0
-        for job, payment in page:
-            if payment is not None and await self._adopt_one_chain_verdict(session, job, payment, now_naive):
-                adopted += 1
-        return adopted
-
-    async def _sealed_chain_verdict_row(
-        self,
-        job: MarketJob,
-        escrow: dict[str, Any],
-        state: str,
-    ) -> dict[str, Any] | None:
-        """Return the chain verdict row only when its settlement tx is sealed for money."""
-        tx_hash = escrow.get("release_tx_hash") if state == "released" else escrow.get("refund_tx_hash")
-        if not tx_hash:
-            return None
-        try:
-            tx = await self._rpc_client.get_transaction(tx_hash)
-        except Exception as e:  # noqa: BLE001
-            logger.debug("Verdict-adoption tx check failed for job %s tx %s: %s", job.id, tx_hash, e)
-            return None
-        if tx is None or not tx_sealed_for_money(tx):
-            return None
-        verdict_row = dict(escrow)
-        verdict_row["state"] = state
-        return verdict_row
-
-    @staticmethod
-    def _chain_verdict_payment_values(
-        state: str,
-        escrow: dict[str, Any],
-        meta: dict[str, Any],
-        now_naive: datetime,
-    ) -> dict[str, Any]:
-        """Payment mirror values for a terminal chain verdict."""
-        if state == "refunded":
-            values: dict[str, Any] = {
-                "status": "refunded",
-                "refunded_at": now_naive,
-                "updated_at": now_naive,
-                "meta_data": meta,
-            }
-            tx_hash = escrow.get("refund_tx_hash")
-            if tx_hash:
-                values["refund_transaction_hash"] = tx_hash
-            refunded_amount = escrow.get("refunded_amount")
-            if refunded_amount is not None:
-                values["refunded_amount"] = Decimal(str(refunded_amount))
-            return values
-        values = {
-            "status": "released",
-            "released_at": now_naive,
-            "updated_at": now_naive,
-            "meta_data": meta,
-        }
-        tx_hash = escrow.get("release_tx_hash")
-        if tx_hash:
-            values["transaction_hash"] = tx_hash
-        released_amount = escrow.get("released_amount")
-        if released_amount is not None:
-            values["released_amount"] = Decimal(str(released_amount))
-        return values
-
-    async def _adopt_one_chain_verdict(
-        self,
-        session: AsyncSession,
-        job: MarketJob,
-        payment: MarketJobPayment,
-        now_naive: datetime,
-    ) -> bool:
-        """Mirror a terminal chain verdict into one escrowed payment. False = nothing adopted."""
-        escrow_key = resolve_escrow_key(job)
-        try:
-            escrow = await self._rpc_client.verify_escrow(escrow_key)
-        # an unverifiable escrow must not rewrite the mirror
-        except Exception as e:  # noqa: BLE001
-            logger.debug("Verdict-adoption escrow check failed for job %s: %s", job.id, e)
-            return False
-        if not escrow:
-            return await self._expire_never_existent_escrowed_payment(session, job, payment, now_naive, escrow_key)
-        # A present escrow resolves the continuous-absence observation the
-        # never-existent bound below relies on — clear its stamp so a later
-        # absence window starts fresh.
-        if (payment.meta_data or {}).get(META_SETTLE_DEFERRAL_FIRST_AT):
-            meta = dict(payment.meta_data or {})
-            meta.pop(META_SETTLE_DEFERRAL_FIRST_AT, None)
-            payment.meta_data = meta
-            payment.updated_at = now_naive
-            session.add(payment)
-        state = str(escrow.get("state") or "").lower()
-        if state not in {"released", "refunded"}:
-            return False
-        meta = dict(payment.meta_data or {})
-        meta["verdict_adopted_from_chain"] = state
-        meta["verdict_adoption_escrow_key"] = escrow_key
-        if job.state == "COMPLETED":
-            # A COMPLETED job is already at the settlement boundary, so the
-            # mirror can adopt the full terminal lifecycle verdict — but only
-            # with the same sealed-for-money proof the settlement paths demand.
-            # The release pass may be gated behind a far-future expires_at;
-            # without this branch a direct chain release leaves payment_status
-            # escrowed for that whole window even though the money has moved.
-            verdict_row = await self._sealed_chain_verdict_row(job, escrow, state)
-            if verdict_row is None:
-                return False
-            if not await self._adopt_escrow_verdict(session, job, payment, meta, verdict_row, now_naive):
-                return False
-        else:
-            values = self._chain_verdict_payment_values(state, escrow, meta, now_naive)
-            async with session.begin_nested():
-                flipped = await self._cas_payment_status(session, payment.id, _ESCROW_HELD_PAYMENT, values)
-                if not flipped:
-                    return False
-                await session.execute(
-                    update(MarketJob).where(col(MarketJob.id) == job.id).values(payment_status=state, updated_at=now_naive)
-                )
-        logger.warning(
-            "Adopted chain verdict '%s' for payment %s (job %s, key %s) — the escrow resolved outside the market",
-            state,
-            payment.id,
-            job.id,
-            escrow_key,
-        )
-        return True
-
-    async def _expire_never_existent_escrowed_payment(
-        self,
-        session: AsyncSession,
-        job: MarketJob,
-        payment: MarketJobPayment,
-        now_naive: datetime,
-        escrow_key: str,
-    ) -> bool:
-        """#4558: expire an escrowed payment whose escrow stays confirmed-absent
-        past the settle bound — the verdict-adoption scan's dead-end trap.
-
-        QUEUED/RUNNING jobs enter neither settle pass, so an escrowed payment
-        backing a never-existent escrow (test residue, garbage writes — the
-        live case: the Dec-3 test batch on node2 polling 404s for 8 days) used
-        to scan forever: absence was skipped as ambiguous with no bound. The
-        shape mirrors #2442's ``_dead_end_pending_payment``: the first absent
-        answer stamps the shared deferral marker, and past
-        ``settle_max_seconds`` one chain-level lock lookup decides. Only a
-        proven phantom — no sealed ESCROW_LOCK anywhere — expires the payment
-        (no funds ever moved, so expiry rewrites no money). A sealed lock or
-        a failed lookup keeps it escrowed: the prune/never-existed ambiguity
-        resolves in favour of the funds.
-        """
-        now = datetime.now(UTC)
-        meta = dict(payment.meta_data or {})
-        first_at = self._deferral_first_at(meta)
-        if first_at is None:
-            meta[META_SETTLE_DEFERRAL_FIRST_AT] = now.isoformat()
-            payment.meta_data = meta
-            payment.updated_at = now_naive
-            session.add(payment)
-            logger.warning(
-                "Escrowed payment %s on job %s (%s) has no escrow row at key %s; will expire if still absent after %ss",
-                payment.id,
-                job.id,
-                job.state,
-                escrow_key,
-                self.settle_max_seconds,
-            )
-            return False
-        elapsed = (now - first_at).total_seconds()
-        if elapsed <= self.settle_max_seconds:
-            return False
-        phantom = await phantom_lock_check(self._rpc_client, job, escrow_key)
-        if phantom is not True:
-            logger.error(
-                "Escrowed payment %s on job %s deferred %.0fs past the %ss bound; "
-                "escrow row absent but lock lookup %s -- still escrowed",
-                payment.id,
-                job.id,
-                elapsed,
-                self.settle_max_seconds,
-                "found a sealed ESCROW_LOCK" if phantom is False else "failed (unknown, not absent)",
-            )
-            return False
-        meta.pop(META_SETTLE_DEFERRAL_FIRST_AT, None)
-        meta["expired_never_existent_escrow"] = escrow_key
-        async with session.begin_nested():
-            flipped = await self._cas_payment_status(
-                session,
-                payment.id,
-                "escrowed",
-                {"status": "expired", "updated_at": now_naive, "meta_data": meta},
-            )
-            if not flipped:
-                return False
-            await session.execute(
-                update(MarketJob).where(col(MarketJob.id) == job.id).values(payment_status="expired", updated_at=now_naive)
-            )
-        logger.warning(
-            "Escrowed payment %s on job %s expired after %.0fs: no escrow row and no sealed ESCROW_LOCK — "
-            "the escrow never existed, no funds moved",
-            payment.id,
-            job.id,
-            elapsed,
-        )
-        return True
-
-    async def _adopt_locked_pending_payments(self, session: AsyncSession, now_naive: datetime) -> int:
+    async def _adopt_locked_pending_payments(self, session: AsyncSession, now_naive: datetime) -> tuple[int, int]:
         """#2348: flip pending payments whose on-chain escrow is locked.
 
         ``create_market_job`` always writes ``status="pending"`` — only
@@ -737,21 +468,54 @@ class MarketJobSweeper:
         escrow keyed by ``job.id`` with the same locked-state/amount/party
         binding pin-confirm applies and CASes pending -> escrowed; the
         release/refund passes below then see it on this same sweep.
+
+        #5076: the scan also covers ``expired`` rows and adopts terminal
+        chain verdicts — a pending/expired payment whose escrow was settled
+        by another rail used to match neither this scan (not locked) nor
+        the verdict scan (not escrowed) and mirrored the money wrongly
+        forever. Returns ``(locked_adopted, verdicts_adopted)``.
         """
         stmt = (
             select(MarketJob, MarketJobPayment)
             .join(MarketJobPayment, col(MarketJob.payment_id) == MarketJobPayment.id)
-            .where(col(MarketJobPayment.status) == "pending")
-            .where(col(MarketJobPayment.escrowed_at).is_(None))
+            .where(
+                or_(
+                    and_(
+                        col(MarketJobPayment.status) == "pending",
+                        col(MarketJobPayment.escrowed_at).is_(None),
+                    ),
+                    col(MarketJobPayment.status) == "expired",
+                )
+            )
             .where(col(MarketJob.state).in_({"QUEUED", "RUNNING", "COMPLETED", "FAILED", "CANCELED", "EXPIRED"}))
             .where(_settleable_job_clause())
-            .limit(self.batch_size)
         )
+        # Batch-starvation-safe scan, same shape as the #4558 r3 verdict
+        # scan: expired rows whose escrow stays genuinely absent never leave
+        # the scan set, so a head-limited unordered batch would starve every
+        # row behind the first batch_size permanent inhabitants. Keyset
+        # rotation drains the scan set across sweeps; a cursor reset simply
+        # restarts the rotation.
+        if self._unheld_scan_cursor is not None:
+            stmt = stmt.where(col(MarketJobPayment.id) > self._unheld_scan_cursor)
+        stmt = stmt.order_by(col(MarketJobPayment.id).asc()).limit(self.batch_size + 1)
+        rows = list((await session.execute(stmt)).all())
+        page = rows[: self.batch_size]
+        if len(rows) > self.batch_size and page:
+            self._unheld_scan_cursor = page[-1][1].id
+        else:
+            self._unheld_scan_cursor = None
         adopted = 0
-        for job, payment in (await session.execute(stmt)).all():
-            if payment is not None and await self._adopt_one_pending_payment(session, job, payment, now_naive):
+        verdicts = 0
+        for job, payment in page:
+            if payment is None:
+                continue
+            outcome = await self._adopt_one_pending_payment(session, job, payment, now_naive)
+            if outcome == "locked":
                 adopted += 1
-        return adopted
+            elif outcome == "verdict":
+                verdicts += 1
+        return adopted, verdicts
 
     async def _adopt_one_pending_payment(
         self,
@@ -759,13 +523,15 @@ class MarketJobSweeper:
         job: MarketJob,
         payment: MarketJobPayment,
         now_naive: datetime,
-    ) -> bool:
-        """Prove + CAS one pending payment to escrowed. False = not adopted."""
+    ) -> str:
+        """Prove + CAS one unheld payment. Returns "locked" when the escrow
+        lock was adopted (pending -> escrowed), "verdict" when a terminal
+        chain verdict was mirrored, "" when neither happened."""
         # #3968: token_only rows (agent-task shop tokens) alias a foreign
         # escrow that settles on its own rail — adopting would arm the
         # expiry->refund path against an escrow this job does not own.
         if (job.payload or {}).get("token_only"):
-            return False
+            return ""
         # #2851: settle under the escrow's real key — an ``escrow_job_id``
         # alias (#2737) is invisible to a job.id probe, which used to read
         # 'no escrow' and dead-end payments whose funds were really locked.
@@ -775,7 +541,7 @@ class MarketJobSweeper:
         # an unverifiable escrow must not be adopted
         except Exception as e:  # noqa: BLE001
             logger.debug("Pending-payment escrow check failed for job %s: %s", job.id, e)
-            return False
+            return ""
         # #4458: the lock's provider must be the offer's SoftwareService
         # provider for offer-bound jobs — job.provider_address is
         # caller-writable and cannot name the escrow payee. #4465: an
@@ -783,7 +549,22 @@ class MarketJobSweeper:
         # the caller-writable column is the self-dealt escrow bypass.
         offer_provider, offer_status = await offer_provider_address(session, job.offer_id)
         if offer_status in ("ambiguous", "error"):
-            return False
+            return ""
+        if escrow and str(escrow.get("state") or "").lower() in {"released", "refunded"}:
+            # #5076: a TERMINAL escrow is not a locked-mismatch — it is the
+            # chain verdict this payment never saw. Adopt it behind the
+            # strict first-binding proof a never-escrowed row needs.
+            verdict = await self._adopt_terminal_verdict_for_unheld_payment(
+                session,
+                job,
+                payment,
+                now_naive,
+                escrow_key,
+                escrow,
+                str(escrow.get("state") or "").lower(),
+                offer_provider,
+            )
+            return "verdict" if verdict else ""
         if not escrow or not locked_escrow_matches(
             escrow,
             amount=payment.amount,
@@ -796,9 +577,9 @@ class MarketJobSweeper:
             # and must keep probing for an operator, never expire.
             if not escrow and job.state in _TERMINAL_JOB_STATES:
                 await self._dead_end_pending_payment(session, job, payment, now_naive, escrow_key)
-            return False
+            return ""
         if escrow_key != job.id and not await self._alias_adoption_proven(session, job, escrow_key, escrow):
-            return False
+            return ""
         async with session.begin_nested():
             flipped = await self._cas_payment_status(
                 session,
@@ -807,12 +588,12 @@ class MarketJobSweeper:
                 {"status": "escrowed", "escrowed_at": now_naive, "updated_at": now_naive},
             )
             if not flipped:
-                return False
+                return ""
             await session.execute(
                 update(MarketJob).where(col(MarketJob.id) == job.id).values(payment_status="escrowed", updated_at=now_naive)
             )
         logger.info("Adopted locked escrow for pending payment %s (job %s)", payment.id, job.id)
-        return True
+        return "locked"
 
     async def _alias_adoption_proven(
         self,
@@ -1862,8 +1643,13 @@ class MarketJobSweeper:
         meta: dict[str, Any],
         escrow: dict[str, Any],
         now: datetime,
+        from_statuses: frozenset[str] = _ESCROW_HELD_PAYMENT,
     ) -> bool:
-        """Write the escrow row's own verdict onto job and payment."""
+        """Write the escrow row's own verdict onto job and payment.
+
+        ``from_statuses`` is the payment-status CAS set — #5076's unheld
+        verdict adoption passes ``{"pending", "expired"}``; every
+        settlement-path caller keeps the escrow-held default."""
         meta.pop(META_SETTLE_DEFERRAL_FIRST_AT, None)
         async with session.begin_nested():
             if escrow["state"] == "released":
@@ -1884,7 +1670,7 @@ class MarketJobSweeper:
                 payment_ok = await self._cas_payment_status(
                     session,
                     payment.id,
-                    _ESCROW_HELD_PAYMENT,
+                    from_statuses,
                     payment_values,
                 )
                 if not payment_ok:
@@ -1920,7 +1706,7 @@ class MarketJobSweeper:
                 payment_ok = await self._cas_payment_status(
                     session,
                     payment.id,
-                    _ESCROW_HELD_PAYMENT,
+                    from_statuses,
                     payment_values,
                 )
                 if not payment_ok:

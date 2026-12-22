@@ -773,6 +773,32 @@ def locked_escrow_matches(
     state = str(escrow.get("state") or "").lower()
     if state not in ESCROW_LOCKED_STATES:
         return False
+    return escrow_binding_matches(
+        escrow,
+        amount=amount,
+        buyer_address=buyer_address,
+        provider_address=provider_address,
+        provider_required=provider_required,
+    )
+
+
+def escrow_binding_matches(
+    escrow: dict[str, Any],
+    *,
+    amount: Any,
+    buyer_address: Any,
+    provider_address: Any,
+    provider_required: bool = False,
+) -> bool:
+    """The state-independent half of the market escrow proof: locked amount
+    equal to the payment amount (skipped when the row carries no amount),
+    and buyer/provider party binding where both sides name them.
+
+    #5076: the verdict-adoption path needs exactly this binding for escrow
+    rows in a TERMINAL state — a pending/expired payment carries no prior
+    proof at all, so the first binding must happen here, but the locked-state
+    whitelist in ``locked_escrow_matches`` can never match a settled row.
+    """
     raw_amount = escrow.get("amount")
     if raw_amount is not None:
         try:

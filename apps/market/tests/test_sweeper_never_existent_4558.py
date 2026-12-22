@@ -149,9 +149,15 @@ async def test_present_escrow_clears_the_absence_stamp(sweeper) -> None:
 
 
 @pytest.mark.asyncio
-async def test_expired_payment_leaves_the_scan_set(sweeper) -> None:
-    """The trap itself: an expired row must not be scanned (or 404-polled)
-    ever again — the sweep adopts nothing and the rpc sees no escrow probe."""
+async def test_expired_payment_probes_but_never_readopts(sweeper) -> None:
+    """#5076 supersedes the #4558 'leaves the scan set' rule: an expired row
+    IS probed once per rotation — the live reconciliation of 22 Dec found
+    expired rows whose chain escrows had really released (the phantom proof
+    behind the expiry had been taken under the pre-#2851 wrong key), so
+    never probing again recreates exactly that stale mirror. What stays
+    true from the original trap: an absent escrow adopts nothing and the
+    row keeps its expired status — the probe is cheap rotation-amortized
+    churn, never a rewrite."""
     service, sw, rpc = sweeper
     job_id, alias = await _make_alias_job(service)
     await sw.sweep_once()
@@ -169,7 +175,9 @@ async def test_expired_payment_leaves_the_scan_set(sweeper) -> None:
 
     rpc.verify_escrow = counting_verify
     await sw.sweep_once()
-    assert alias not in probed
+    assert alias in probed
+    _, payment = await _readback(job_id)
+    assert payment.status == "expired"
 
 
 @pytest.mark.asyncio
