@@ -47,7 +47,7 @@ ALLOWED_PREFIXES = (
 # dependencies and build/tooling trees are walked by rglob even when
 # gitignored, so prune them at collection time (a prefix allowlist cannot
 # catch ``packages/node_modules/`` or a ``venv.brokencopy-*/`` backup dir).
-_PRUNED_PARTS = {"node_modules", "site-packages", ".git", "dist", "build", ".tox", "__pycache__"}
+_PRUNED_PARTS = {"node_modules", "site-packages", ".git", "dist", "build", ".tox", "__pycache__", ".claude"}
 
 
 def _is_vendored(rel: Path) -> bool:
