@@ -18,7 +18,7 @@ breadcrumb: Home > Scenarios > Blockchain Monitoring
 
 ## See Also
 
-- **Previous Scenario**: [Mining Setup](./13_mining_setup.md) (retired scenario 14 between 13 and 15: [archive](../archive/README.md))
+- **Previous Scenario**: [Mining Setup](./13_mining_setup.md) (retired scenario 14 between 13 and 15 was archived)
 - **Next Scenario**: [Agent Registration](./16_agent_registration.md)
 - **Agent SDK**: [Agent SDK Documentation](../agent-sdk/README.md)
 - **Feature Documentation**: [Monitor CLI source](../../cli/aitbc_cli/commands/monitor.py), [Explorer CLI source](../../cli/aitbc_cli/commands/explorer.py)

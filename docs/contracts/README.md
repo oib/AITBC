@@ -81,8 +81,9 @@ test with `forge test`) contains:
 - [EVM rental lane activation requirements](evm-rental-activation.md) — #3070: what must be true before the dormant AIPowerRental EVM funding lane is enabled
 - [Bridge Sepolia rehearsal runbook](bridge-sepolia-rehearsal.md) — BR-9: scripted 2-of-3 Safe rehearsal with throwaway signers (Sepolia only)
 - [ZK Verification Guide](ZK-VERIFICATION.md) — off-chain proof generation and on-chain verification
-- Archived contract tooling notes ([archive/contracts/](../archive/README.md)) — **superseded**: `contracts/` uses npm (`npm ci`, `npx hardhat`); kept for historical reference
-- Hardhat toolchain investigation (historical, same archive index as above)
+- > **Historical:** Pre-npm contract tooling notes were archived. **Superseded:** `contracts/`
+  uses npm (`npm ci`, `npx hardhat`) — see [ZK Verification Guide](ZK-VERIFICATION.md) and
+  [CrossChainBridge deployment runbook](cross-chain-bridge-deployment.md) for live tooling.
 
 ## See Also
 

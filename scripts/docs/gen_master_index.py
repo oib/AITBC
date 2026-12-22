@@ -176,7 +176,11 @@ def render(docs: Path) -> str:
     for d in dirs:
         count = sum(1 for _ in d.rglob("*.md"))
         desc = DESCRIPTIONS.get(d.name, "")
-        rows.append(f"| [{d.name}]({d.name}/) | {count} | {desc} |")
+        if d.name == _ARCHIVE_DIR:
+            desc = f"{desc.rstrip('.')}; ignore for navigation (pre-delete)."
+            rows.append(f"| `{d.name}/` | {count} | {desc} |")
+        else:
+            rows.append(f"| [{d.name}]({d.name}/) | {count} | {desc} |")
 
     lines = [
         "# AITBC Documentation Master Index",

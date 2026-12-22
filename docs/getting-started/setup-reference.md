@@ -27,7 +27,8 @@
 
 - [Introduction](overview/introduction.md) - What is AITBC
 - [CLI Guide](overview/cli-guide.md) - CLI setup and usage
-- Enhanced services overview (historical): [archive/getting-started/](../archive/README.md) - Historical enhanced services guide
+- Enhanced services overview (historical getting-started drafts were archived) — use
+  [Introduction](overview/introduction.md) and [CLI Guide](overview/cli-guide.md)
 
 ### Reference
 

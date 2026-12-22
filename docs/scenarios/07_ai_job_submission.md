@@ -19,7 +19,7 @@ breadcrumb: Home > Scenarios > AI Job Submission
 ## See Also
 
 - **Previous Scenario**: [Basic Trading](./06_basic_trading.md)
-- **Next Scenario**: [GPU Listing](./09_gpu_listing.md) (retired scenario 08: [archive](../archive/README.md))
+- **Next Scenario**: [GPU Listing](./09_gpu_listing.md) (retired scenario 08 — see [scenario 34](./34_hub_customer_node_e2e.md) for live shop offers)
 - **Agent SDK**: [Agent SDK Documentation](../agent-sdk/README.md)
 - **Feature Documentation**: [AI CLI Commands](../../cli/aitbc_cli/commands/ai/__init__.py), [ComputeConsumer](../../packages/py/aitbc-agent-sdk/src/aitbc_agent/compute_consumer.py)
 

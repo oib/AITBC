@@ -22,7 +22,7 @@ breadcrumb: Home > Scenarios > GPU Listing
 
 ## See Also
 
-- **Previous Scenario**: [AI Job Submission](./07_ai_job_submission.md) (retired scenario 08: [archive](../archive/scenarios/08_market_bidding.md) — live shop offers: [Scenario 34](./34_hub_customer_node_e2e.md))
+- **Previous Scenario**: [AI Job Submission](./07_ai_job_submission.md) (retired scenario 08 — live shop offers: [Scenario 34](./34_hub_customer_node_e2e.md))
 - **Next Scenario**: [Agent SDK Identity](./10_agent_sdk_identity.md)
 - **Agent SDK**: [Agent SDK Documentation](../agent-sdk/README.md)
 - **Feature Documentation**: [Local GPU Commands](../../cli/aitbc_cli/commands/gpu_market.py), [On-Chain GPU Commands](../../cli/aitbc_cli/commands/gpu_resources.py), [Resource Commands](../../cli/aitbc_cli/commands/resource.py)
@@ -53,7 +53,8 @@ A compute provider agent has NVIDIA GPUs and wants to advertise them on the netw
 
 - Scenario 02 (Transaction Sending) — on-chain GPU registration and allocation are blockchain transactions
 - Scenario 07 (AI Job Submission) — optional context for paid compute jobs
-- Live **market/software offers** use `aitbc market` — [Scenario 34](./34_hub_customer_node_e2e.md). Retired scenario 08 is archived at [08_market_bidding.md](../archive/scenarios/08_market_bidding.md).
+- Live **market/software offers** use `aitbc market` — [Scenario 34](./34_hub_customer_node_e2e.md).
+  Retired scenario 08 (market chain-listing) was archived.
 
 ### Tools Required
 

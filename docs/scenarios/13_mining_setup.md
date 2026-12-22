@@ -19,7 +19,7 @@ breadcrumb: Home > Scenarios > Mining Setup
 ## See Also
 
 - **Previous Scenario**: [Reputation Management](./12_reputation_management.md)
-- **Next Scenario**: [Blockchain Monitoring](./15_blockchain_monitoring.md) (retired scenario 14: [archive](../archive/README.md))
+- **Next Scenario**: [Blockchain Monitoring](./15_blockchain_monitoring.md) (retired scenario 14 — see [v9 unsigned transfers](../design/v9-unsigned-protocol-transfers.md))
 - **Agent SDK**: [Agent SDK Documentation](../agent-sdk/README.md)
 - **Feature Documentation**: [Mining CLI source](../../cli/aitbc_cli/commands/mining.py)
 

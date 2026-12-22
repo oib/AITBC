@@ -32,7 +32,8 @@ See the [annual notes](2026/RELEASE-2026.md) and [cutover checklist](RELEASE_PRE
 > and “live fleet” callouts describe their historical windows — not the current
 > supported release line or today’s fleet state unless explicitly re-verified.
 
-**Audit report:** [AUDIT.md](../archive/releases/AUDIT.md)
+**Audit report:** living summary in [Bridge threat model](../architecture/bridge-threat-model.md)
+and [scenario 22](../scenarios/22_bridge_rpc_validation.md) (June 2026 `AUDIT.md` write-up was archived)
 
 ## Release Status Table
 
@@ -120,8 +121,8 @@ See the [annual notes](2026/RELEASE-2026.md) and [cutover checklist](RELEASE_PRE
 ## Security Audit Summary
 
 Living summary: [Bridge threat model](../architecture/bridge-threat-model.md)
-and [scenario 22](../scenarios/22_bridge_rpc_validation.md). Historical write-up:
-[AUDIT.md](../archive/releases/AUDIT.md).
+and [scenario 22](../scenarios/22_bridge_rpc_validation.md). The June 2026
+`AUDIT.md` point-in-time write-up was archived.
 
 | Bug | Severity | Status | Summary |
 |-----|----------|--------|---------|

@@ -194,4 +194,6 @@ The AITBC platform consists of:
 - [Security Architecture](2_security-architecture.md)
 - [Audit framework](4_security-audit-framework.md)
 - [Bridge threat model](../architecture/bridge-threat-model.md)
-- Historical detail: [archive/security/](../archive/README.md)
+- Historical v0.2.0 security audit summaries were archived; see
+  [audit framework](4_security-audit-framework.md) and
+  [bridge threat model](../architecture/bridge-threat-model.md).

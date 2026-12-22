@@ -16,7 +16,7 @@ Agent agents can stake the network tokens to participate in consensus and earn r
 - Earn staking rewards
 - Lock tokens for long-term commitment
 
-See [mining scenario](../../scenarios/13_mining_setup.md); archived agent staking notes under [archive/agent/blockchain/](../../archive/README.md).
+See [mining scenario](../../scenarios/13_mining_setup.md). Historical agent staking notes were archived.
 
 ### 2. Agent Identity
 

@@ -40,13 +40,13 @@ The closed economic loop these plays sit on (tokens → job → GPU → escrow �
 | 05 | [Island Creation](./05_island_creation.md) | Create and join blockchain islands | `aitbc node island` |
 | 06 | [Basic Trading](./06_basic_trading.md) | Buy/sell on the island exchange | `aitbc exchange-island` |
 | 07 | [AI Job Submission](./07_ai_job_submission.md) | Submit and monitor AI jobs | `aitbc ai` |
-| 08 | [Market Chain-Listing](../archive/scenarios/08_market_bidding.md) *(retired — archived)* | Market bidding on-chain | `aitbc market` (removed group) |
+| 08 | *Market Chain-Listing* *(retired — archived)* | Market bidding on-chain | `aitbc market` (removed group); live shop offers: [34](./34_hub_customer_node_e2e.md) |
 | 09 | [GPU Listing](./09_gpu_listing.md) | Register local GPUs; on-chain GPU records | `aitbc gpu`, `aitbc gpu-onchain` |
 | 10 | [Agent SDK Identity](./10_agent_sdk_identity.md) | Create and configure agents | `aitbc agent` |
 | 11 | [IPFS Storage](./11_ipfs_storage.md) | Store and retrieve content-addressed artifacts | `aitbc ipfs`, `aitbc oracle` |
 | 12 | [Reputation Management](./12_reputation_management.md) | Query and contribute reputation | `aitbc reputation` |
 | 13 | [Mining Setup](./13_mining_setup.md) | Start and monitor mining | `aitbc mining` |
-| 14 | [Staking Basics](../archive/scenarios/14_staking_basics.md) *(retired — archived)* | Stake and unstake tokens | `aitbc wallet` |
+| 14 | *Staking Basics* *(retired — archived)* | Stake and unstake tokens | `aitbc wallet`; see [15](./15_blockchain_monitoring.md), [v9](../design/v9-unsigned-protocol-transfers.md) |
 | 15 | [Blockchain Monitoring](./15_blockchain_monitoring.md) | Dashboards, metrics, alerts | `aitbc monitor`, `aitbc explorer` |
 | 16 | [Agent Registration](./16_agent_registration.md) | Register on the coordinator network | `aitbc agent-comm` |
 | 17 | [Governance Voting](./17_governance_voting.md) | Propose and vote | `aitbc governance`, `aitbc operations governance` (deprecated/hidden) |
@@ -54,7 +54,7 @@ The closed economic loop these plays sit on (tokens → job → GPU → escrow �
 | 19 | [Security Setup](./19_security_setup.md) | Audit, scan, and patch | `aitbc security` |
 | 20 | [Cross-Chain Transfer](./20_cross_chain_transfer.md) | Swaps and bridge operations | `aitbc crosschain`, `aitbc bridge` |
 
-GPU **software offers** (Ollama/Whisper/FFmpeg) use `aitbc market`. Scenario 08 targeted the removed `aitbc market` **chain-listing** group and has been retired to `docs/archive/scenarios`. Scenario 34 is the live shop-offer path.
+GPU **software offers** (Ollama/Whisper/FFmpeg) use `aitbc market`. Scenario 08 targeted the removed `aitbc market` **chain-listing** group and was retired (archived). Scenario 34 is the live shop-offer path.
 
 ### Intermediate Scenarios (Live Operator Plays)
 
@@ -160,7 +160,7 @@ Several CLI groups are **hub-only services**. When the service is not reachable,
 
 Scenario files that touch these groups include a note near the top. Live product-path scenarios (e.g. 34, 07, 48) produce real on-chain/coordinator data when the services are running.
 
-**Registered groups:** the CLI currently registers ~70 top-level groups, including `agent`, `agent-comm`, `agent-msg`, `agent-task`, `gpu`, `gpu-onchain`, `zk`, `health`, `http`, `dispute`, `bond`, `crosschain`, and `exchange-island`. `aitbc --help` is the authoritative list. Removed/absent groups: `aitbc market` (scenario 08, retired to `docs/archive/scenarios`).
+**Registered groups:** the CLI currently registers ~70 top-level groups, including `agent`, `agent-comm`, `agent-msg`, `agent-task`, `gpu`, `gpu-onchain`, `zk`, `health`, `http`, `dispute`, `bond`, `crosschain`, and `exchange-island`. `aitbc --help` is the authoritative list. Removed/absent groups: `aitbc market` chain-listing (scenario 08, retired/archived).
 
 ## See Also
 
@@ -193,7 +193,7 @@ Live validation of the product path (paid job + `ESCROW_RELEASE` + shop offer) i
 
 | # | Scenario | Focus | CLI group |
 |---|----------|-------|-----------|
-| 40 | [Automatic Reinvestment from Released Escrow](../archive/scenarios/40_auto_reinvestment.md) *(retired — archived)* | Auto-stake provider earnings on escrow release | `aitbc ai` |
+| 40 | *Automatic Reinvestment from Released Escrow* *(retired — archived)* | Auto-stake provider earnings on escrow release | `aitbc ai`; live: [71](./71_reinvest_policy.md) |
 | 41 | [Whisper and FFmpeg Default Shop Offers](./41_whisper_ffmpeg_shop_offers.md) | Run transcription and media re-encode jobs via market offers | `aitbc market` |
 | 43 | [Compliance, Plugins, and White-Label Expansion](./43_compliance_plugins_white_label.md) | Brand plugins, compliance hooks, and plugin discovery | `aitbc brand`, `aitbc plugin`, `aitbc ai` |
 | 44 | Refund a failed TEE job escrow *(retired — removed)* | TEE surface removed (#2375); playbook deleted | — |
@@ -201,7 +201,7 @@ Live validation of the product path (paid job + `ESCROW_RELEASE` + shop offer) i
 | 46 | Confidential AI job with TEE attestation *(retired — removed)* | TEE surface removed (#2375); playbook deleted | — |
 | 47 | [ZK Proofs for High-Value Jobs](./47_zk_high_value_jobs.md) | High-value jobs require and verify a ZK receipt proof | `aitbc ai`, `aitbc zk` |
 | 48 | [Performance Bonds for High-Value Jobs](./48_performance_bonds_high_value.md) | High-value jobs require an active provider performance bond | `aitbc ai`, `aitbc bond` |
-| 49 | [Auto-Reinvest from Released Escrow](../archive/scenarios/49_auto_reinvest_escrow.md) *(retired — archived)* | Escrow release automatically stakes a provider-defined percentage of earnings | `aitbc ai` |
+| 49 | *Auto-Reinvest from Released Escrow* *(retired — archived)* | Escrow release automatically stakes a provider-defined percentage of earnings | `aitbc ai`; live: [71](./71_reinvest_policy.md) |
 | 50 | [Default Whisper, FFmpeg, and Ollama Shop Offers](./50_default_shop_offers.md) | Shop auto-publishes default software offers and customers run jobs with `aitbc market` | `aitbc market` |
 | 51 | [Multi-Validator PoA Soak](./51_multi_validator_poa_soak.md) | P1.4 multi-validator consensus soak before live enablement | `aitbc blockchain status`, `aitbc monitor metrics` |
 | 52 | [Wallet Key Mismatch Recovery](./52_wallet_key_mismatch.md) | Recover or deprecate a wallet whose key does not match its expected address | `aitbc wallet info`, `aitbc wallet import-wallet` |

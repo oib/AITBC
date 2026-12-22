@@ -31,9 +31,10 @@ and security expectations
 
 ## 📦 **Contents**
 
-- **[BRANCH_PROTECTION.md](../../archive/security/BRANCH_PROTECTION.md)** - Branch protection policy
-- **[DOTENV_DISCIPLINE.md](../../archive/security/DOTENV_DISCIPLINE.md)**
-  Environment file handling discipline
+> **Historical:** Branch-protection and dotenv-linter proposals (`BRANCH_PROTECTION.md`,
+> `DOTENV_DISCIPLINE.md`) were archived. Repository safeguards and env discipline live in
+> [CONTRIBUTING.md](../../CONTRIBUTING.md) (validation, security, docs checks) and the CI
+> workflows under `.github/workflows/` on the canonical repo.
 
 ---
 
@@ -49,8 +50,8 @@ This directory defines normative policy guidance for:
 
 ## 🚀 **Next Steps**
 
-- Review `BRANCH_PROTECTION.md` before changing repository safeguards.
-- Use `DOTENV_DISCIPLINE.md` for environment-related changes.
+- Review [CONTRIBUTING.md](../../CONTRIBUTING.md) before changing repository safeguards.
+- Follow the security notes in [CONTRIBUTING.md](../../CONTRIBUTING.md) for environment files.
 
 ---
 

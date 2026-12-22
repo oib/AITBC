@@ -48,6 +48,6 @@ generator or its inputs and regenerate (see
 
 The `N_*` series (payment architecture, wallet↔coordinator integration,
 ZK proofs, deployment summaries, security audit records) is historical:
-current copies live under [archive/reference/](../archive/reference/) and
-per-version records under [releases/](../releases/). Treat them as
+historical copies were archived under `docs/archive/reference/`; per-version
+records live under [releases/](../releases/). Treat the numbered series as
 records, not current guidance.

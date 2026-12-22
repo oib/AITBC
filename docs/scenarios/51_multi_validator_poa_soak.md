@@ -18,7 +18,7 @@ breadcrumb: Home > Scenarios > Multi-Validator PoA Soak
 
 ## See Also
 
-- **Previous Scenario**: [Scenario 50](./50_default_shop_offers.md) (retired scenario 49: [archive](../archive/README.md))
+- **Previous Scenario**: [Scenario 50](./50_default_shop_offers.md) (retired scenario 49 auto-reinvest was archived; live reinvest: [scenario 71](./71_reinvest_policy.md))
 - **Feature Documentation**: [Multi-Validator PoA source](../../apps/blockchain-node/src/aitbc_chain/consensus/multi_validator_poa.py)
 - **Closed cycle**: [DESIGN_CYCLE.md](../DESIGN_CYCLE.md) P1.4
 

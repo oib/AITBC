@@ -28,8 +28,9 @@ what remains is AITBC-specific.
 - [Audit framework](4_security-audit-framework.md) — how audits are run today
 - [Threat model](threat-model.md) and [bridge threat model](../architecture/bridge-threat-model.md)
 - [Incident response](incident-response.md) and [vulnerability scanning](vulnerability-scanning.md)
-- Historical audit write-ups (v0.2.0 summaries, remediation plans, chaos notes):
-  [archive/security/](../archive/README.md) — see the live-replacement table there
+- Historical v0.2.0 audit summaries and remediation plans were archived; use
+  [audit framework](4_security-audit-framework.md), [threat model](threat-model.md),
+  and [bridge threat model](../architecture/bridge-threat-model.md) instead.
 
 ## Wallets and economics
 

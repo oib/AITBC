@@ -176,7 +176,8 @@ Get paid to contribute to AITBC! Check open bounties on GitHub.
 - [Getting Started](../getting-started/README.md)
 - [Scenarios](../scenarios/README.md)
 - Blog Posts
-- ZK notes (historical): [archive/reference/](../archive/README.md)
+- ZK notes: [ZK Verification Guide](../contracts/ZK-VERIFICATION.md),
+  [scenario 47](../scenarios/47_zk_high_value_jobs.md)
 
 ## Example: Adding a New API Endpoint
 

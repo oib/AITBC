@@ -125,8 +125,8 @@ Operator procedures for the live fleet:
   [pricing / energy / exchange](ops/pricing-energy-exchange.md),
   [exchange public endpoints](ops/exchange-public-endpoints.md) — the two
   GET-only nginx aliases for the read-only order book page;
-  website version.json proposal (docs-only, archived under
-  [archive/ops/](archive/README.md)) — not implemented.
+  website version.json proposal (docs-only, historical ops draft) — not
+  implemented.
 - [Messaging operability](ops/messaging-operability.md) — the
   `aitbc_messaging_*` metrics, the checkpoint index digest, what each
   alert means and the first read-only commands for it (MSG-6).
@@ -160,8 +160,8 @@ Operator procedures for the live fleet:
   fee, and ranked non-consensus mitigations (report only).
 - Audits: [audit framework](security/4_security-audit-framework.md),
   [bridge threat model](architecture/bridge-threat-model.md),
-  [incident response](security/incident-response.md). Historical audit reports:
-  [archive/security/](archive/README.md).
+  [incident response](security/incident-response.md). Point-in-time v0.2.0
+  audit summaries were archived; use the live audit docs above.
 
 ## Reference
 
@@ -174,8 +174,8 @@ Operator procedures for the live fleet:
 [backend](reference/backend.md).
 Also: [glossary](reference/GLOSSARY.md), [quick reference](reference/QUICK_REFERENCE.md),
 [fleet roles](deployment/fleet-roles.md), [features](FEATURES.md),
-[releases/](releases/) change logs (retired docs-only
-[archive/CHANGELOG.md](archive/README.md) indexed from the archive), [type checking](development/TYPE_CHECKING.md),
+[releases/](releases/) change logs (retired docs-only changelog was archived),
+[type checking](development/TYPE_CHECKING.md),
 [support](support.md).
 
 ## Development
@@ -190,7 +190,8 @@ Also: [glossary](reference/GLOSSARY.md), [quick reference](reference/QUICK_REFER
 Testing: [infrastructure](testing/test-infrastructure.md),
 [coverage requirements](testing/TEST_COVERAGE_REQUIREMENTS.md),
 [usage guide](testing/USAGE_GUIDE.md).
-Stale dev notes: [archive/development/](archive/README.md).
+Stale dev notes from pre-archive sprints were retired; see
+[development/README.md](development/README.md) and [CONTRIBUTING.md](CONTRIBUTING.md).
 Docs standards live under [meta](meta/README.md) — start with
 [writing-docs](meta/writing-docs.md); UI notes in
 [theming](ui/theming.md).
@@ -272,8 +273,8 @@ market, and CLI services are implemented and run on the public island at
   `aitbc-ops` vs IDE workspace), lifecycle classes, and where new docs go
 - [Markdown inventory](audit/markdown-inventory.jsonl) — census of every
   Markdown-like file with lifecycle class and placement-review flags
-  (schema: [audit/markdown-inventory-schema.md](audit/markdown-inventory-schema.md))
-- [Markdown inventory](audit/markdown-inventory.jsonl) — live doc census (August 2026 refresh record: [archive/audit/](archive/README.md))
+  (schema: [audit/markdown-inventory-schema.md](audit/markdown-inventory-schema.md);
+  August 2026 refresh audit record was archived)
 - [Service Ports](reference/SERVICE_PORTS.md) — authoritative port reference
 
 ---

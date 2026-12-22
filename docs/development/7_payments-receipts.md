@@ -139,7 +139,8 @@ print(f"Receipt valid: {result.verified}")
 Receipts can be anchored on-chain for permanent proof:
 
 - ZK proofs enable privacy-preserving verification
-- See [development guide](5_developer-guide.md) ZK section and [archive/reference/](../archive/README.md)
+- See [development guide](5_developer-guide.md) ZK section and
+  [ZK Verification Guide](../contracts/ZK-VERIFICATION.md)
 
 ## Payment Disputes
 

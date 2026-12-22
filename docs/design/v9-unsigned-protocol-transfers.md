@@ -177,6 +177,7 @@ venv/bin/python -m pytest apps/blockchain-node/tests/test_v9_signature_rules.py
 
 ## Related
 
-- SD-6 escrow anomaly options (historical): [archive/design/](../archive/README.md)
+- SD-6 escrow anomaly options (historical design notes were archived; see SD-1 in
+  [decisions](../decisions/README.md) and this document for live unsigned-transfer rules)
   paper for the two concrete anomalies this audit surfaced (the
   …46025c0e double release and the stranded auto-stake principal).

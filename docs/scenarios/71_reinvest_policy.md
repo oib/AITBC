@@ -20,9 +20,7 @@ breadcrumb: Home > Scenarios > Reinvest Policy
 
 - **Previous Scenario**: [Script Runner](./70_script_runner.md)
 - **Next Scenario**: [Developer Registry](./72_developer_registry.md)
-- **Feature Documentation**: `cli/aitbc_cli/commands/reinvest.py`; retired
-  plays `docs/archive/scenarios/40_auto_reinvestment.md`,
-  `49_auto_reinvest_escrow.md`
+- **Feature Documentation**: `cli/aitbc_cli/commands/reinvest.py` (retired scenarios 40 and 49 auto-reinvest plays were archived)
 
 ---
 

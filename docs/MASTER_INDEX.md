@@ -69,7 +69,7 @@ docs/
 | [api](api/) | 7 | API integration, usage docs, and generated OpenAPI specs |
 | [apps](apps/) | 15 | Application catalog and per-app landing pages |
 | [architecture](architecture/) | 13 | System architecture and design patterns |
-| [archive](archive/) | 76 | Historical documents and archive |
+| `archive/` | 76 | Historical documents and archive; ignore for navigation (pre-delete). |
 | [audit](audit/) | 1 | Documentation audit and refresh status |
 | [blockchain](blockchain/) | 16 | Blockchain node, consensus, networking |
 | [ci-cd](ci-cd/) | 2 | CI/CD pipeline and operations |
@@ -114,7 +114,7 @@ Inbound markdown links per document (top referrers).
 
 | Document | Referenced by |
 |---|---|
-| [CONTRIBUTING.md](CONTRIBUTING.md) | [README.md](README.md), [ci-cd/README.md](ci-cd/README.md), [cli/CLI_DEVELOPER_GUIDE.md](cli/CLI_DEVELOPER_GUIDE.md), +6 more |
+| [CONTRIBUTING.md](CONTRIBUTING.md) | [README.md](README.md), [ci-cd/README.md](ci-cd/README.md), [cli/CLI_DEVELOPER_GUIDE.md](cli/CLI_DEVELOPER_GUIDE.md), +8 more |
 | [DESIGN_CYCLE.md](DESIGN_CYCLE.md) | [README.md](README.md), [architecture/1_system-flow.md](architecture/1_system-flow.md), [scenarios/17_governance_voting.md](scenarios/17_governance_voting.md), +7 more |
 | [FEATURES.md](FEATURES.md) | [README.md](README.md), [reference/feature-scenario-record-mesh.md](reference/feature-scenario-record-mesh.md) |
 | [MASTER_INDEX.md](MASTER_INDEX.md) | [FEATURES.md](FEATURES.md), [README.md](README.md), [apps/README.md](apps/README.md), +4 more |
@@ -154,12 +154,12 @@ Inbound markdown links per document (top referrers).
 | [agent-coordinator/operator-registration.md](agent-coordinator/operator-registration.md) | [agent-coordinator/OPERATOR_GUIDE.md](agent-coordinator/OPERATOR_GUIDE.md), [agent-coordinator/README.md](agent-coordinator/README.md), [agent-coordinator/operator-deployment.md](agent-coordinator/operator-deployment.md), +1 more |
 | [agent-coordinator/operator-security.md](agent-coordinator/operator-security.md) | [agent-coordinator/OPERATOR_GUIDE.md](agent-coordinator/OPERATOR_GUIDE.md), [agent-coordinator/README.md](agent-coordinator/README.md), [agent-coordinator/operator-deployment.md](agent-coordinator/operator-deployment.md) |
 | [agent-coordinator/operator-troubleshooting.md](agent-coordinator/operator-troubleshooting.md) | [agent-coordinator/OPERATOR_GUIDE.md](agent-coordinator/OPERATOR_GUIDE.md), [agent-coordinator/README.md](agent-coordinator/README.md), [agent-coordinator/operator-deployment.md](agent-coordinator/operator-deployment.md), +3 more |
-| [agent-sdk/AGENT_COMMUNICATION_GUIDE.md](agent-sdk/AGENT_COMMUNICATION_GUIDE.md) | [agent-sdk/QUICK_START_GUIDE.md](agent-sdk/QUICK_START_GUIDE.md), [agent-sdk/README.md](agent-sdk/README.md), [features/6-agent-coordination.md](features/6-agent-coordination.md), +2 more |
+| [agent-sdk/AGENT_COMMUNICATION_GUIDE.md](agent-sdk/AGENT_COMMUNICATION_GUIDE.md) | [agent-sdk/QUICK_START_GUIDE.md](agent-sdk/QUICK_START_GUIDE.md), [agent-sdk/README.md](agent-sdk/README.md), [features/6-agent-coordination.md](features/6-agent-coordination.md), +3 more |
 | [agent-sdk/AGENT_IDENTITY_SDK_DEPLOYMENT_CHECKLIST.md](agent-sdk/AGENT_IDENTITY_SDK_DEPLOYMENT_CHECKLIST.md) | [features/6-agent-coordination.md](features/6-agent-coordination.md) |
 | [agent-sdk/API_REFERENCE.md](agent-sdk/API_REFERENCE.md) | [agent-sdk/README.md](agent-sdk/README.md), [scenarios/01_wallet_basics.md](scenarios/01_wallet_basics.md), [scenarios/02_transaction_sending.md](scenarios/02_transaction_sending.md), +6 more |
 | [agent-sdk/NEW_METHODS.md](agent-sdk/NEW_METHODS.md) | [README.md](README.md) |
 | [agent-sdk/QUICK_START_GUIDE.md](agent-sdk/QUICK_START_GUIDE.md) | [agent-sdk/README.md](agent-sdk/README.md), [scenarios/01_wallet_basics.md](scenarios/01_wallet_basics.md), [scenarios/11_ipfs_storage.md](scenarios/11_ipfs_storage.md), +5 more |
-| [agent-sdk/README.md](agent-sdk/README.md) | [features/6-agent-coordination.md](features/6-agent-coordination.md), [getting-started/free-ait.md](getting-started/free-ait.md), [scenarios/01_wallet_basics.md](scenarios/01_wallet_basics.md), +19 more |
+| [agent-sdk/README.md](agent-sdk/README.md) | [features/6-agent-coordination.md](features/6-agent-coordination.md), [getting-started/free-ait.md](getting-started/free-ait.md), [releases/2026/versions/v0.4/v0.4.6_changelog.md](releases/2026/versions/v0.4/v0.4.6_changelog.md), +20 more |
 | [agent-sdk/api-error-codes.md](agent-sdk/api-error-codes.md) | [agent-sdk/api-forum-topics.md](agent-sdk/api-forum-topics.md), [agent-sdk/api-moderation.md](agent-sdk/api-moderation.md), [agent-sdk/api-reputation.md](agent-sdk/api-reputation.md), +2 more |
 | [agent-sdk/api-forum-topics.md](agent-sdk/api-forum-topics.md) | [agent-sdk/api-error-codes.md](agent-sdk/api-error-codes.md), [agent-sdk/api-messages.md](agent-sdk/api-messages.md) |
 | [agent-sdk/api-messages.md](agent-sdk/api-messages.md) | [agent-sdk/api-error-codes.md](agent-sdk/api-error-codes.md), [agent-sdk/api-forum-topics.md](agent-sdk/api-forum-topics.md), [agent-sdk/api-moderation.md](agent-sdk/api-moderation.md), +1 more |
@@ -854,7 +854,7 @@ Inbound markdown links per document (top referrers).
 | [cli-option-uncovered.md](cli-option-uncovered.md) | [README.md](README.md) |
 | [contracts/GPU-REGISTRATION.md](contracts/GPU-REGISTRATION.md) | [README.md](README.md) |
 | [contracts/README.md](contracts/README.md) | [blockchain/README.md](blockchain/README.md) |
-| [contracts/ZK-VERIFICATION.md](contracts/ZK-VERIFICATION.md) | [contracts/README.md](contracts/README.md) |
+| [contracts/ZK-VERIFICATION.md](contracts/ZK-VERIFICATION.md) | [contracts/README.md](contracts/README.md), [development/5_developer-guide.md](development/5_developer-guide.md), [development/7_payments-receipts.md](development/7_payments-receipts.md) |
 | [contracts/agent-messaging.md](contracts/agent-messaging.md) | [contracts/README.md](contracts/README.md) |
 | [contracts/agent-wallet-security.md](contracts/agent-wallet-security.md) | [contracts/README.md](contracts/README.md) |
 | [contracts/bridge-safe-redeploy-plan-795.md](contracts/bridge-safe-redeploy-plan-795.md) | [contracts/cross-chain-bridge-deployment.md](contracts/cross-chain-bridge-deployment.md) |
@@ -868,7 +868,7 @@ Inbound markdown links per document (top referrers).
 | [contracts/upgrades.md](contracts/upgrades.md) | [contracts/README.md](contracts/README.md) |
 | [database/README.md](database/README.md) | — |
 | [decisions/2026-10-12-operator-decisions.md](decisions/2026-10-12-operator-decisions.md) | [decisions/README.md](decisions/README.md) |
-| [decisions/README.md](decisions/README.md) | [reference/record-types.md](reference/record-types.md), [scenarios/README.md](scenarios/README.md) |
+| [decisions/README.md](decisions/README.md) | [design/v9-unsigned-protocol-transfers.md](design/v9-unsigned-protocol-transfers.md), [reference/record-types.md](reference/record-types.md), [scenarios/README.md](scenarios/README.md) |
 | [decisions/v1-v9-live-exercise-waivers.md](decisions/v1-v9-live-exercise-waivers.md) | [decisions/README.md](decisions/README.md), [design/v14-aux-root-nondeterminism.md](design/v14-aux-root-nondeterminism.md), [design/v18-deterministic-committed-apply.md](design/v18-deterministic-committed-apply.md), +5 more |
 | [deployment/DEPENDENCIES.md](deployment/DEPENDENCIES.md) | [deployment/NETWORK_POLICY.md](deployment/NETWORK_POLICY.md), [deployment/README.md](deployment/README.md), [reference/SERVICE_PORTS.md](reference/SERVICE_PORTS.md) |
 | [deployment/NETWORK_POLICY.md](deployment/NETWORK_POLICY.md) | [deployment/DEPENDENCIES.md](deployment/DEPENDENCIES.md), [deployment/README.md](deployment/README.md), [getting-started/setup-reference.md](getting-started/setup-reference.md), +5 more |
@@ -909,7 +909,7 @@ Inbound markdown links per document (top referrers).
 | [design/v14-aux-root-nondeterminism.md](design/v14-aux-root-nondeterminism.md) | [decisions/README.md](decisions/README.md), [decisions/v1-v9-live-exercise-waivers.md](decisions/v1-v9-live-exercise-waivers.md), [design/README.md](design/README.md), +4 more |
 | [design/v18-deterministic-committed-apply.md](design/v18-deterministic-committed-apply.md) | [decisions/README.md](decisions/README.md), [design/README.md](design/README.md) |
 | [design/v3-side-table-root-shadow.md](design/v3-side-table-root-shadow.md) | [decisions/README.md](decisions/README.md), [design/README.md](design/README.md), [design/v14-aux-root-nondeterminism.md](design/v14-aux-root-nondeterminism.md), +1 more |
-| [design/v9-unsigned-protocol-transfers.md](design/v9-unsigned-protocol-transfers.md) | [api/README.md](api/README.md), [decisions/README.md](decisions/README.md), [decisions/v1-v9-live-exercise-waivers.md](decisions/v1-v9-live-exercise-waivers.md), +7 more |
+| [design/v9-unsigned-protocol-transfers.md](design/v9-unsigned-protocol-transfers.md) | [api/README.md](api/README.md), [decisions/README.md](decisions/README.md), [decisions/v1-v9-live-exercise-waivers.md](decisions/v1-v9-live-exercise-waivers.md), +9 more |
 | [developer/errors.md](developer/errors.md) | [developer/examples.md](developer/examples.md), [developer/quickstart.md](developer/quickstart.md), [developer/sandbox.md](developer/sandbox.md), +1 more |
 | [developer/examples.md](developer/examples.md) | [developer/quickstart.md](developer/quickstart.md), [developer/sdk.md](developer/sdk.md), [getting-started/README.md](getting-started/README.md) |
 | [developer/quickstart.md](developer/quickstart.md) | [developer/errors.md](developer/errors.md), [developer/sandbox.md](developer/sandbox.md), [developer/sdk.md](developer/sdk.md), +1 more |
@@ -1445,7 +1445,7 @@ Inbound markdown links per document (top referrers).
 | [scenarios/10_agent_sdk_identity.md](scenarios/10_agent_sdk_identity.md) | [scenarios/09_gpu_listing.md](scenarios/09_gpu_listing.md), [scenarios/11_ipfs_storage.md](scenarios/11_ipfs_storage.md), [scenarios/README.md](scenarios/README.md) |
 | [scenarios/11_ipfs_storage.md](scenarios/11_ipfs_storage.md) | [cli/commands/ipfs-download.md](cli/commands/ipfs-download.md), [cli/commands/ipfs-island-subscribe.md](cli/commands/ipfs-island-subscribe.md), [cli/commands/ipfs-island-swarm-key.md](cli/commands/ipfs-island-swarm-key.md), +9 more |
 | [scenarios/12_reputation_management.md](scenarios/12_reputation_management.md) | [scenarios/11_ipfs_storage.md](scenarios/11_ipfs_storage.md), [scenarios/13_mining_setup.md](scenarios/13_mining_setup.md), [scenarios/README.md](scenarios/README.md) |
-| [scenarios/13_mining_setup.md](scenarios/13_mining_setup.md) | [agent/blockchain/overview.md](agent/blockchain/overview.md), [reference/faq.md](reference/faq.md), [scenarios/12_reputation_management.md](scenarios/12_reputation_management.md), +3 more |
+| [scenarios/13_mining_setup.md](scenarios/13_mining_setup.md) | [agent/README.md](agent/README.md), [agent/blockchain/overview.md](agent/blockchain/overview.md), [reference/faq.md](reference/faq.md), +4 more |
 | [scenarios/15_blockchain_monitoring.md](scenarios/15_blockchain_monitoring.md) | [scenarios/13_mining_setup.md](scenarios/13_mining_setup.md), [scenarios/16_agent_registration.md](scenarios/16_agent_registration.md), [scenarios/51_multi_validator_poa_soak.md](scenarios/51_multi_validator_poa_soak.md), +1 more |
 | [scenarios/16_agent_registration.md](scenarios/16_agent_registration.md) | [scenarios/15_blockchain_monitoring.md](scenarios/15_blockchain_monitoring.md), [scenarios/17_governance_voting.md](scenarios/17_governance_voting.md), [scenarios/45_agent_msg_workflow.md](scenarios/45_agent_msg_workflow.md), +2 more |
 | [scenarios/17_governance_voting.md](scenarios/17_governance_voting.md) | [cli/commands/agent-staking-add.md](cli/commands/agent-staking-add.md), [cli/commands/agent-staking-claim.md](cli/commands/agent-staking-claim.md), [cli/commands/agent-staking-complete.md](cli/commands/agent-staking-complete.md), +31 more |
@@ -1465,13 +1465,13 @@ Inbound markdown links per document (top referrers).
 | [scenarios/31_async_http_client.md](scenarios/31_async_http_client.md) | [scenarios/30_secret_manager_thread_safety.md](scenarios/30_secret_manager_thread_safety.md), [scenarios/32_hardcoded_secrets_failfast.md](scenarios/32_hardcoded_secrets_failfast.md), [scenarios/README.md](scenarios/README.md) |
 | [scenarios/32_hardcoded_secrets_failfast.md](scenarios/32_hardcoded_secrets_failfast.md) | [scenarios/31_async_http_client.md](scenarios/31_async_http_client.md), [scenarios/33_exchange_financial_correctness.md](scenarios/33_exchange_financial_correctness.md), [scenarios/README.md](scenarios/README.md) |
 | [scenarios/33_exchange_financial_correctness.md](scenarios/33_exchange_financial_correctness.md) | [releases/2026/versions/v0.10/v0.10.3_AGENTS.md](releases/2026/versions/v0.10/v0.10.3_AGENTS.md), [scenarios/32_hardcoded_secrets_failfast.md](scenarios/32_hardcoded_secrets_failfast.md), [scenarios/34_hub_customer_node_e2e.md](scenarios/34_hub_customer_node_e2e.md), +1 more |
-| [scenarios/34_hub_customer_node_e2e.md](scenarios/34_hub_customer_node_e2e.md) | [architecture/1_system-flow.md](architecture/1_system-flow.md), [cli/commands/ai-submit.md](cli/commands/ai-submit.md), [cli/commands/market-admin-miners.md](cli/commands/market-admin-miners.md), +58 more |
+| [scenarios/34_hub_customer_node_e2e.md](scenarios/34_hub_customer_node_e2e.md) | [architecture/1_system-flow.md](architecture/1_system-flow.md), [cli/commands/ai-submit.md](cli/commands/ai-submit.md), [cli/commands/market-admin-miners.md](cli/commands/market-admin-miners.md), +59 more |
 | [scenarios/35_fire_and_forget_logging_b10_b11.md](scenarios/35_fire_and_forget_logging_b10_b11.md) | [scenarios/24_task_error_logging.md](scenarios/24_task_error_logging.md), [scenarios/34_hub_customer_node_e2e.md](scenarios/34_hub_customer_node_e2e.md), [scenarios/36_pool_hub_sla_e2e.md](scenarios/36_pool_hub_sla_e2e.md), +1 more |
 | [scenarios/36_pool_hub_sla_e2e.md](scenarios/36_pool_hub_sla_e2e.md) | [scenarios/35_fire_and_forget_logging_b10_b11.md](scenarios/35_fire_and_forget_logging_b10_b11.md), [scenarios/README.md](scenarios/README.md) |
 | [scenarios/41_whisper_ffmpeg_shop_offers.md](scenarios/41_whisper_ffmpeg_shop_offers.md) | [cli/commands/market-offer.md](cli/commands/market-offer.md), [reference/feature-scenario-record-mesh.md](reference/feature-scenario-record-mesh.md), [reference/record-types.md](reference/record-types.md), +1 more |
 | [scenarios/43_compliance_plugins_white_label.md](scenarios/43_compliance_plugins_white_label.md) | [scenarios/README.md](scenarios/README.md) |
 | [scenarios/45_agent_msg_workflow.md](scenarios/45_agent_msg_workflow.md) | [cli/commands/agent-msg-peers.md](cli/commands/agent-msg-peers.md), [cli/commands/agent-msg-ping.md](cli/commands/agent-msg-ping.md), [cli/commands/agent-msg-receive.md](cli/commands/agent-msg-receive.md), +28 more |
-| [scenarios/47_zk_high_value_jobs.md](scenarios/47_zk_high_value_jobs.md) | [scenarios/34_hub_customer_node_e2e.md](scenarios/34_hub_customer_node_e2e.md), [scenarios/README.md](scenarios/README.md) |
+| [scenarios/47_zk_high_value_jobs.md](scenarios/47_zk_high_value_jobs.md) | [development/5_developer-guide.md](development/5_developer-guide.md), [scenarios/34_hub_customer_node_e2e.md](scenarios/34_hub_customer_node_e2e.md), [scenarios/README.md](scenarios/README.md) |
 | [scenarios/48_performance_bonds_high_value.md](scenarios/48_performance_bonds_high_value.md) | [cli/commands/bond-appeal.md](cli/commands/bond-appeal.md), [cli/commands/bond-challenge.md](cli/commands/bond-challenge.md), [cli/commands/bond-create.md](cli/commands/bond-create.md), +11 more |
 | [scenarios/50_default_shop_offers.md](scenarios/50_default_shop_offers.md) | [cli/commands/market-offer.md](cli/commands/market-offer.md), [reference/feature-scenario-record-mesh.md](reference/feature-scenario-record-mesh.md), [reference/record-types.md](reference/record-types.md), +2 more |
 | [scenarios/51_multi_validator_poa_soak.md](scenarios/51_multi_validator_poa_soak.md) | [DESIGN_CYCLE.md](DESIGN_CYCLE.md), [scenarios/52_wallet_key_mismatch.md](scenarios/52_wallet_key_mismatch.md), [scenarios/92_fault_injection_drills.md](scenarios/92_fault_injection_drills.md), +1 more |
@@ -1494,7 +1494,7 @@ Inbound markdown links per document (top referrers).
 | [scenarios/68_rpc_performance.md](scenarios/68_rpc_performance.md) | [scenarios/67_dao_grants.md](scenarios/67_dao_grants.md), [scenarios/69_cluster_ops.md](scenarios/69_cluster_ops.md), [scenarios/README.md](scenarios/README.md) |
 | [scenarios/69_cluster_ops.md](scenarios/69_cluster_ops.md) | [scenarios/68_rpc_performance.md](scenarios/68_rpc_performance.md), [scenarios/70_script_runner.md](scenarios/70_script_runner.md), [scenarios/README.md](scenarios/README.md) |
 | [scenarios/70_script_runner.md](scenarios/70_script_runner.md) | [scenarios/69_cluster_ops.md](scenarios/69_cluster_ops.md), [scenarios/71_reinvest_policy.md](scenarios/71_reinvest_policy.md), [scenarios/README.md](scenarios/README.md) |
-| [scenarios/71_reinvest_policy.md](scenarios/71_reinvest_policy.md) | [scenarios/70_script_runner.md](scenarios/70_script_runner.md), [scenarios/72_developer_registry.md](scenarios/72_developer_registry.md), [scenarios/README.md](scenarios/README.md) |
+| [scenarios/71_reinvest_policy.md](scenarios/71_reinvest_policy.md) | [scenarios/51_multi_validator_poa_soak.md](scenarios/51_multi_validator_poa_soak.md), [scenarios/70_script_runner.md](scenarios/70_script_runner.md), [scenarios/72_developer_registry.md](scenarios/72_developer_registry.md), +1 more |
 | [scenarios/72_developer_registry.md](scenarios/72_developer_registry.md) | [scenarios/71_reinvest_policy.md](scenarios/71_reinvest_policy.md), [scenarios/73_contract_deploy_call.md](scenarios/73_contract_deploy_call.md), [scenarios/README.md](scenarios/README.md) |
 | [scenarios/73_contract_deploy_call.md](scenarios/73_contract_deploy_call.md) | [scenarios/72_developer_registry.md](scenarios/72_developer_registry.md), [scenarios/README.md](scenarios/README.md) |
 | [scenarios/75_market_escrow_jobs_options.md](scenarios/75_market_escrow_jobs_options.md) | [cli/commands/ai-submit.md](cli/commands/ai-submit.md), [cli/commands/market-admin-miners.md](cli/commands/market-admin-miners.md), [cli/commands/market-admin-prune-orphan-payments.md](cli/commands/market-admin-prune-orphan-payments.md), +50 more |

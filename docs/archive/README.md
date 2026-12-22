@@ -1,8 +1,7 @@
 # Archive
 
-> **Superseded.** Frozen historical material — kept for reference, not
-> maintained. Use the live paths in the table below instead of linking here
-> from current docs.
+> **Ignore for navigation / pre-delete.** Frozen historical material — not
+> maintained. Live docs must not link here; use the successors in the table below.
 
 Release history lives in [../releases/](../releases/) (frozen catalog — see
 its README). The live documentation hub is [../README.md](../README.md) and

@@ -15,9 +15,8 @@ and technical implementation details.
 | 8 | [8_codebase-structure.md](8_codebase-structure.md) | Codebase organization and module structure |
 
 Wallet architecture: [Wallet daemon](../apps/wallet/wallet.md). Numbered slots
-5 and 9 are archived under [../archive/architecture/](../archive/README.md)
-(`5_market-web.md`, `9_full-technical-reference.md`; retired `7_wallet.md`
-superseded by the wallet daemon doc above).
+5 (`5_market-web.md`) and 9 (`9_full-technical-reference.md`) were archived; retired
+`7_wallet.md` is superseded by the wallet daemon doc above.
 
 ## Topic Documents
 

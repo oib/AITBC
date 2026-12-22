@@ -47,7 +47,8 @@ Safety, Bandit, CodeQL) and the local scan commands.
 - Audits and findings: [audit framework](4_security-audit-framework.md),
   [incident response](incident-response.md),
   [vulnerability scanning](vulnerability-scanning.md).
-  Point-in-time audit reports live under [archive/security/](../archive/README.md).
+  Point-in-time v0.2.0 audit write-ups were archived; living assurance is in the
+  links above (framework, threat model, bridge threat model).
 
 ## Operational hardening
 

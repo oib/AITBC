@@ -349,7 +349,8 @@ Remaining:
 
 ## 9. References
 
-- [Historical bridge audit report (June 2026)](../archive/releases/AUDIT.md) — Bug #3, #4 findings and fixes (archived write-up)
+- [Release Status](../releases/STATUS.md) (Security Audit Summary) — Bug #3/#4 fixes.
+  > **Historical:** June 2026 `releases/AUDIT.md` write-up was archived.
 - [Release Status](../releases/STATUS.md) — All releases, config defaults, audit summary
 - [v0.9.0 Change Log](../releases/2026/README.md#v090) — Atomic settlement release
 - [v0.7.2 Change Log](../releases/2026/README.md#v072) — Bridge verification (Merkle proofs)
