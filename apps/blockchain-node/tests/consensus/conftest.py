@@ -36,6 +36,25 @@ def disable_pbft_signature_requirement():
 
 
 @pytest.fixture(autouse=True)
+def _isolate_processed_tx_hashes():
+    """#5088: ``aitbc_chain.state.state_transition._state_transition`` is a
+    module-level singleton whose in-memory ``_processed_tx_hashes`` replay
+    registry is process-wide. A tx hash one test applies (the nonce-gap pin
+    families share hardcoded hashes like ``0x`` + ``"f1" * 32``) reads as a
+    replay attack to the next test running against a fresh chain db — the
+    memory set fires before the empty persistent lookup can clear it.
+    Snapshot and restore the set around each test, the same isolation this
+    conftest already gives the vote/attestation journals."""
+    from aitbc_chain.state import state_transition as _st
+
+    registry = _st._state_transition._processed_tx_hashes
+    saved = set(registry)
+    yield
+    registry.clear()
+    registry.update(saved)
+
+
+@pytest.fixture(autouse=True)
 def _isolate_persisted_vote_state():
     """#1268: ``attestation_signed.json`` and ``vote_journal.json`` persist by
     design and the journal is a process-wide registry; without cleanup a vote
