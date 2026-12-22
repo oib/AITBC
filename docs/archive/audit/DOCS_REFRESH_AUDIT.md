@@ -7,8 +7,8 @@
 > This is a historical record of the August 2026 docs refresh, not current state.
 > Every finding below describes the tree as it was on 2026-08-14; file paths,
 > counts, and the link-checker baseline in it are all superseded. For the current
-> catalog see [MASTER_INDEX.md](../MASTER_INDEX.md), and for live component status
-> see [releases/STATUS.md](../releases/STATUS.md).
+> catalog see [MASTER_INDEX.md](../../MASTER_INDEX.md), and for live component status
+> see [releases/STATUS.md](../../releases/STATUS.md).
 >
 > **Outcome:** the main finding — 17 apps with no docs — is resolved; `docs/apps/`
 > now covers them. The port drift it identified was closed out on 2026-09-11 across

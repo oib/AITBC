@@ -1,5 +1,9 @@
 # Economic Security Analysis
 
+> **Historical record.** Point-in-time economic review (May 2026). For current
+> security posture see [Security overview](../../security/SECURITY.md) and
+> [threat model](../../security/threat-model.md).
+
 This document analyzes the token economics and potential economic attack vectors in the AITBC platform.
 
 ## Token Overview
@@ -298,7 +302,7 @@ This document analyzes the token economics and potential economic attack vectors
 
 ## Related Documents
 
-- [Security Architecture](2_security-architecture.md)
-- [Threat Model](threat-model.md)
+- [Security Architecture](../../security/2_security-architecture.md) (live)
+- [Threat Model](../../security/threat-model.md) (live)
 - [Audit Findings](../archive/security/audit-findings.md)
 - [Smart Contract Documentation](../contracts/README.md)

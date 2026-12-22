@@ -931,6 +931,6 @@ commit that applied the in-package `receipt_simple.circom` cleanup):
 
 ## Related Documents
 
-- [Security Architecture](2_security-architecture.md)
-- [Threat Model](threat-model.md)
-- [Economic Analysis](economic-analysis.md)
+- [Security Architecture](../../security/2_security-architecture.md) (live)
+- [Threat Model](../../security/threat-model.md) (live)
+- [Economic Analysis](economic-analysis.md) (archived, this tree)

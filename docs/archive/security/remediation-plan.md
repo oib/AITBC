@@ -377,10 +377,10 @@ The findings span:
 
 ## Related Documents
 
-- [Security Audit Findings](audit-findings.md)
-- [Threat Model](threat-model.md)
-- [Economic Analysis](economic-analysis.md)
-- [Security Architecture](2_security-architecture.md)
+- [Security Audit Findings](audit-findings.md) (archived, this tree)
+- [Threat Model](../../security/threat-model.md) (live)
+- [Economic Analysis](economic-analysis.md) (archived, this tree)
+- [Security Architecture](../../security/2_security-architecture.md) (live)
 
 ## Appendix: Finding Summary
 

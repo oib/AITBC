@@ -1,19 +1,24 @@
 # AITBC Project Guidelines
 
-> **Partially stale.** The "12/12 strict MyPy" claim is wrong —
-> `pyproject.toml [tool.mypy]` enables 6 flags (`check_untyped_defs`,
-> `warn_return_any`, `warn_unused_ignores`, `warn_redundant_casts`,
-> `warn_unreachable`, `strict_optional`), an incremental migration. The doc
-> also lists `apps/agent` and `apps/agent-management` (never existed —
-> agent code lives in `apps/agent-coordinator` and `packages/py/`), and
-> `AGENT_BIND_HOST`/`AGENT_BIND_PORT`/`TRANSCODER_*` env vars that no code
-> reads.
+> **Historical record.** Point-in-time notes for AI agents (June 2026). Not maintained.
+> **Live workflow:** [CONTRIBUTING.md](../../CONTRIBUTING.md),
+> [development/README.md](../../development/README.md),
+> [TYPE_CHECKING.md](../../development/TYPE_CHECKING.md).
+> **MyPy today:** `pyproject.toml [tool.mypy]` uses incremental flags
+> (`check_untyped_defs`, `warn_return_any`, `warn_unused_ignores`,
+> `warn_redundant_casts`, `warn_unreachable`, `strict_optional`) — not the
+> "12/12 strict" set claimed below. Agent apps are under `apps/agent-coordinator`
+> and `packages/py/` (not `apps/agent` / `apps/agent-management`). Several bind
+> env vars in the table below (`AGENT_*`, `TRANSCODER_*`) are not read by current
+> code — verify with `grep` before relying on them.
 
-This file contains important information for AI agents working on the AITBC codebase.
+This file preserves June 2026 agent guidance. Treat status checkmarks, app lists,
+MyPy counts, and pre-commit scope below as **claims from that revision**, not
+current policy.
 
-## Type Safety Achievement
+## Type Safety Achievement *(June 2026 claims)*
 
-**Status: ✅ FULL STRICT MODE ENABLED** - 12/12 strict MyPy options enabled
+**Status *(historical claim)*:** reported as full strict mode — 12/12 strict MyPy options
 
 ### MyPy Strict Enforcement Achievement
 
@@ -140,9 +145,9 @@ done
 4. **Return Types**: Always specify return types, use `-> None` for void functions
 5. **Error Handling**: Use proper exception types, avoid bare `except:`
 
-## MyPy Configuration
+## MyPy Configuration *(illustrative — not current `pyproject.toml`)*
 
-The project uses **full strict MyPy mode** with all 12 strict options enabled:
+This block reflected **intended** full strict MyPy mode (12 options) as of June 2026:
 
 ```toml
 [tool.mypy]
@@ -334,20 +339,20 @@ This defaults to `False` in production while allowing `UVICORN_RELOAD=true` for 
 grep -r "reload\s*=\s*True" /opt/aitbc/apps --include="*.py"
 ```
 
-## Code Quality Status
+## Code Quality Status *(June 2026 claims)*
 
 ### Ruff Linting
 
-- **Status**: ✅ 0 errors
+- **Status *(historical claim)*:** reported as 0 errors
 - **Total issues resolved**: 1,689
 - **Categories fixed**: W293, UP035, F601, C401, F811, F402, F841, B007, F405, E402, B904, UP031, F821, B023, F403, UP007/UP045, B017, B905, C417/C416, B011, E741/E712
 
 ### MyPy Type Checking
 
-- **Status**: ✅ 0 errors on 12 clean apps
-- **Strict mode**: ✅ 12/12 strict options enabled
+- **Status *(historical claim)*:** reported as 0 errors on listed apps
+- **Strict mode *(historical claim)*:** reported as 12/12 strict options enabled
 - **Applications clean**: coordinator-api, blockchain-node, pool-hub, edge, wallet, agent-coordinator, agent-management, agent, market, api-gateway, blockchain-event-bridge, blockchain-explorer
 
 ---
 
-*Last updated: 2026-06-19 - Uvicorn `reload=True` production anti-pattern fixed in agent-coordinator and edge, added `UVICORN_RELOAD` env var support, full strict MyPy mode enabled (12/12 strict options), all primary applications pass strict mode, pre-commit hooks implemented, multi-node deployment bind fixes completed, Ruff linting 0 errors*
+*Last updated: 2026-06-19 (archived unchanged). See banner for what still applies vs historical claims.*
