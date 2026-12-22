@@ -164,6 +164,14 @@ def _is_local_stamp(col: str) -> bool:
 # Live fact: gpu_allocation.allocation_id differs on every host.
 CANONICAL_EXCLUDED_COLUMNS: dict[str, frozenset[str]] = {
     "gpu_allocation": frozenset({"allocation_id"}),
+    # #5032 (v35): ``fixed_rewards_realized`` is derived state — a pure
+    # function of the sealed LIQUIDITY tx history post-rung, never written
+    # pre-rung. Committing it unversioned would fork the fingerprint the
+    # moment the schema migration adds the column (the digest hashes the
+    # column *names*), splitting mixed-binary fleets on deploy regardless of
+    # any rung. Real divergence in it still surfaces one step later through
+    # the committed ``account`` balances the payouts land in.
+    "liquidity_stake": frozenset({"fixed_rewards_realized"}),
 }
 
 # Canonical rules 2/3: 0x-prefixed identifiers are EVM-style addresses whose
