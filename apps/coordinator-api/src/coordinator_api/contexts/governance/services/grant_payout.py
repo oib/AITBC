@@ -25,6 +25,7 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import time
 from decimal import Decimal
 from typing import Any
 
@@ -52,9 +53,20 @@ DEFAULT_SEAL_POLL_SECONDS = 2.0
 
 # Process-wide nonce cache, same scheme as bond_slashing: the chain nonce is
 # the floor, the cached counter only ever moves forward, and a nonce refusal
-# resets it so the retry re-reads chain + mempool.
+# resets it so the retry re-reads chain + mempool. #5086: the cache carries
+# the time its batch started — while fresh it protects the in-flight
+# admitted-but-unlisted window of concurrent in-process signers, but once
+# stale a downward-disagreeing read resyncs it. Without the resync a nonce
+# whose tx silently died (evicted, dropped, node restart — no refusal, so
+# #5054's drop never fires) keeps the cache marching above the hole forever,
+# and no later payout can ever seal.
 _payout_nonce: int | None = None
+_payout_nonce_ts: float = 0.0
 _payout_nonce_lock = asyncio.Lock()
+# Generous bound on the in-flight window: the seal wait is 45s and the
+# unlisted window is realistically milliseconds — 120s is far beyond either
+# yet bounds a dead-cache stall to about one sweeper cycle.
+_NONCE_CACHE_TTL_SECONDS = float(os.getenv("GRANT_PAYOUT_NONCE_CACHE_TTL_SECONDS", "120"))
 
 
 class GrantPayoutError(RuntimeError):
@@ -109,9 +121,10 @@ async def _drop_cached_payout_nonce() -> None:
     later payouts queue behind a nonce that never exists and never apply.
     Dropping is safe in every case: the next ``_get_nonce`` re-reads
     chain+mempool, and the mempool probe sees the tx when it WAS admitted."""
-    global _payout_nonce
+    global _payout_nonce, _payout_nonce_ts
     async with _payout_nonce_lock:
         _payout_nonce = None
+        _payout_nonce_ts = 0.0
 
 
 class GrantPayoutService:
@@ -445,7 +458,7 @@ class GrantPayoutService:
         return str(tx_hash)
 
     async def _get_nonce(self, address: str) -> int:
-        global _payout_nonce
+        global _payout_nonce, _payout_nonce_ts
         chain_nonce: int | None = None
         try:
             client = AITBCHTTPClient(timeout=5.0)
@@ -465,10 +478,21 @@ class GrantPayoutService:
             )
 
         async with _payout_nonce_lock:
+            now = time.monotonic()
             if _payout_nonce is None or chain_nonce > _payout_nonce:
                 _payout_nonce = chain_nonce
-            else:
+                _payout_nonce_ts = now
+            elif now - _payout_nonce_ts < _NONCE_CACHE_TTL_SECONDS:
+                # In-flight window: the read cannot see the just-signed batch
+                # yet — march forward or concurrent signers collide on a slot.
                 _payout_nonce += 1
+            else:
+                # #5086: stale cache — the entries accounting for its lead are
+                # neither sealed (the read would have advanced) nor visible.
+                # They are dead; the hole the read reports is the only slot
+                # that can land. Resync downward and start a fresh window.
+                _payout_nonce = chain_nonce
+                _payout_nonce_ts = now
             return _payout_nonce
 
     def _pending_mempool_nonce(self, sender: str) -> int | None:

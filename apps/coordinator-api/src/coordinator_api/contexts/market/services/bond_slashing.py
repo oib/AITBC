@@ -12,6 +12,7 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import time
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal, InvalidOperation, ROUND_UP
@@ -78,7 +79,16 @@ _OPS_ERRORS: tuple[type[BaseException], ...] = (
 # of truth, so _get_nonce also reads the signer's pending mempool entries and
 # _submit_slash_tx retries once on a nonce refusal.
 _slash_nonce: int | None = None
+_slash_nonce_ts: float = 0.0
 _slash_nonce_lock = asyncio.Lock()
+# #5086: the cache carries the time its batch started — while fresh it
+# protects the in-flight admitted-but-unlisted window, but once stale a
+# downward-disagreeing read resyncs it. Without the resync a nonce whose tx
+# silently died (no refusal, so the #5054-family drop never fires) keeps the
+# cache marching above the hole forever and no later slash can ever seal.
+# 120s is far beyond the seal wait and the milliseconds-scale unlisted
+# window, yet bounds a dead-cache stall to about one sweeper cycle.
+_NONCE_CACHE_TTL_SECONDS = float(os.getenv("SLASH_NONCE_CACHE_TTL_SECONDS", "120"))
 _MEMPOOL_PROBE_LIMIT = 100
 # #4447: the reclaim's sealed-tx scan is sender+type scoped, so a small
 # window suffices — slash txs are rare and newest-first ordering keeps the
@@ -156,9 +166,10 @@ async def _drop_cached_slash_nonce() -> None:
     on mempool acceptance and never apply. Dropping is safe in every case:
     the next ``_get_nonce`` re-reads chain+mempool, and the mempool probe
     sees the tx when it WAS admitted."""
-    global _slash_nonce
+    global _slash_nonce, _slash_nonce_ts
     async with _slash_nonce_lock:
         _slash_nonce = None
+        _slash_nonce_ts = 0.0
 
 
 class SlashNonceUnavailableError(RuntimeError):
@@ -746,7 +757,7 @@ class BondSlashingService:
         }
 
     async def _get_nonce(self, address: str) -> int:
-        global _slash_nonce
+        global _slash_nonce, _slash_nonce_ts
         chain_nonce: int | None = None
         try:
             client = AITBCHTTPClient(timeout=5.0)
@@ -778,10 +789,20 @@ class BondSlashingService:
             )
 
         async with _slash_nonce_lock:
+            now = time.monotonic()
             if _slash_nonce is None or chain_nonce > _slash_nonce:
                 _slash_nonce = chain_nonce
-            else:
+                _slash_nonce_ts = now
+            elif now - _slash_nonce_ts < _NONCE_CACHE_TTL_SECONDS:
+                # In-flight window: the read cannot see the just-signed batch
+                # yet — march forward or concurrent signers collide on a slot.
                 _slash_nonce += 1
+            else:
+                # #5086: stale cache — the entries accounting for its lead are
+                # neither sealed nor visible; they are dead, and the hole the
+                # read reports is the only slot that can land. Resync downward.
+                _slash_nonce = chain_nonce
+                _slash_nonce_ts = now
             return _slash_nonce
 
     def _pending_mempool_nonce(self, sender: str) -> int | None:
