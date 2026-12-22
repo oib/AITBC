@@ -1,14 +1,22 @@
 # Unexercised CLI options — canonical list
 
-**Header refreshed**: 2026-12-22 (body unchanged — rerun `scripts/dev/option-coverage.py` to regenerate counts).
+**Last Updated**: 2026-12-22
 
-Snapshot from the OPTION-DOCS-1 census — a dated record kept as the
-row-citation source for scenario coverage rows. The live coverage tooling
-is `scripts/dev/option-coverage.py` (writes the staging progress report);
-this file is not auto-regenerated.
+Dated **snapshot** from the OPTION-DOCS-1 census — kept as the row-citation
+source for scenario coverage issues. This file is **not** auto-regenerated when
+the CLI changes; counts below reflect the census that produced this copy unless
+someone reruns the tooling and commits a refresh.
+
+**Regenerate:** `scripts/dev/option-coverage.py` on `node2` or `hub.aitbc`
+(writes the staging progress report). Use fresh output before citing counts in
+new scenario or audit work.
+
+**Unexercised** means no scenario playbook step is recorded as exercising that
+flag. Secret-value flags (🔒) are listed separately and are intentionally
+left out of scenario drills.
 
 Legend: 🔒 = secret-value flag, intentionally unexercised.
-**1 non-secret unexercised, 120 secret-excluded.**
+**1 non-secret unexercised, 120 secret-excluded.** *(census snapshot — verify before reuse.)*
 
 
 ## `agent` — 0 unexercised (+3 🔒)

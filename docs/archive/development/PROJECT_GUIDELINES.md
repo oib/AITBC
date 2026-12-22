@@ -1,20 +1,14 @@
 # AITBC Project Guidelines
 
-> **Historical record.** Point-in-time notes for AI agents (June 2026). Not maintained.
-> **Live workflow:** [CONTRIBUTING.md](../../CONTRIBUTING.md),
+> **Historical record — ignore for navigation.** Point-in-time notes for AI agents
+> (June 2026). Not maintained. Live workflow:
+> [CONTRIBUTING.md](../../CONTRIBUTING.md),
 > [development/README.md](../../development/README.md),
-> [TYPE_CHECKING.md](../../development/TYPE_CHECKING.md).
-> **MyPy today:** `pyproject.toml [tool.mypy]` uses incremental flags
-> (`check_untyped_defs`, `warn_return_any`, `warn_unused_ignores`,
-> `warn_redundant_casts`, `warn_unreachable`, `strict_optional`) — not the
-> "12/12 strict" set claimed below. Agent apps are under `apps/agent-coordinator`
-> and `packages/py/` (not `apps/agent` / `apps/agent-management`). Several bind
-> env vars in the table below (`AGENT_*`, `TRANSCODER_*`) are not read by current
-> code — verify with `grep` before relying on them.
+> [TYPE_CHECKING.md](../../development/TYPE_CHECKING.md). The body below is a
+> frozen snapshot; do not treat status checkmarks, app lists, env tables, or MyPy
+> counts as current fleet policy.
 
-This file preserves June 2026 agent guidance. Treat status checkmarks, app lists,
-MyPy counts, and pre-commit scope below as **claims from that revision**, not
-current policy.
+This file preserves June 2026 agent guidance only.
 
 ## Type Safety Achievement *(June 2026 claims)*
 
@@ -355,4 +349,4 @@ grep -r "reload\s*=\s*True" /opt/aitbc/apps --include="*.py"
 
 ---
 
-*Last updated: 2026-06-19 (archived unchanged). See banner for what still applies vs historical claims.*
+*Last updated: 2026-12-22 (archive tombstone only — body frozen June 2026).*

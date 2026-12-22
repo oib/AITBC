@@ -1,11 +1,12 @@
 # shared-domain
 
-Poetry library of shared SQLModel domain types imported by microservices (for example
-`agent-management`), not a deployed unit. See the
-[documentation index](../../docs/README.md) for how apps map to fleet services; this
-package's `src/` tree is authoritative for model definitions.
+Poetry library that re-exports shared domain types from the root `aitbc` package
+(`agent_economics` primitives such as `Budget` and `OnChainAction`), not a
+deployed unit. See the
+[documentation index](../../docs/README.md) for how apps map to fleet services;
+this package's `src/shared_domain/` tree is authoritative for what is re-exported.
 
-> **Orientation stub** — expand when shared models change; avoid duplicating field lists here.
+> **Orientation stub** — expand when shared models change; avoid duplicating type lists here.
 
 ## Status
 
@@ -13,9 +14,11 @@ package's `src/` tree is authoritative for model definitions.
 
 ## Description
 
-Poetry package providing shared domain models (SQLModel-based) for AITBC microservices. Used as a dependency by apps (e.g., `agent-management`). Installed via `poetry add ../../shared-domain`, not deployed as a standalone service.
+Poetry package providing shared domain re-exports for AITBC microservices.
+Installed via `poetry add ../../shared-domain` from a service app, not deployed as
+a standalone service.
 
-Depends on the root `aitbc` package (`{path = "../../../"}`) and `sqlmodel`.
+Depends on the root `aitbc` package (`{path = "../../../"}`).
 
 ## Node Type
 
@@ -38,4 +41,4 @@ no
 `src/` directory with 1 Python file(s)
 
 ---
-*Last updated: 2026-06-17*
+*Last updated: 2026-12-22*

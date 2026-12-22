@@ -1,28 +1,25 @@
 # Faucet runbook — the 3 AIT welcome grant
 
-> The hub faucet pays a one-time **3 AIT** grant to a new node from a
-> dedicated capped wallet. Requests are paid once *approved* under the
-> coin-request policy — a fresh pair is auto-approved, then executed by a
-> second call.
->
-> The split exists because of 27 Oct: the faucet had been paused since
-> 2026-09-09 with `GENESIS_PRIVATE_KEY` absent on hub (every execute
-> answered 503); on 27 Oct the treasury key was placed as
-> `GENESIS_PRIVATE_KEY` in hub's agent-coordinator env, turning the pause
-> into a live faucet backed by the treasury, until the cap was restored
-> at 07:56 CET by pointing the env at a 1000 AIT wallet — no payout
-> happened while it was treasury-backed. Since #609 the service reads
-> `FAUCET_*` first, so the treasury key stays only under `GENESIS_*`.
-> Since #3406 the coordinator faucet reads **`FAUCET_*` only** — the
-> `GENESIS_*` fallback is gone from its signing paths, so a missing,
-> empty or misspelled `FAUCET_*` line fails closed (503) instead of
-> silently turning the capped grant into a treasury-funded one. The
-> treasury key must not be provisioned in the coordinator env at all.
-> (FAUCET-KEY-NAMING-1, #609; website wording #607; fail-closed #3406.)
->
-> **Env edits and executes need the operator's typed line.** Everything
-> below is read-only unless marked otherwise; never run a coin request
-> from this runbook without that line.
+**Last Updated**: 2026-12-22
+
+The hub pays a one-time **3 AIT** welcome grant from a **capped faucet wallet**
+(`FAUCET_PRIVATE_KEY` / `FAUCET_ADDRESS`). A never-seen sender **and** wallet
+pair auto-approves under coin-request policy; payout needs a second **execute**
+step (or `aitbc coin-requests request`, which runs both).
+
+| Item | Value |
+|------|--------|
+| Grant amount | **3 AIT** (`COIN_REQUEST_AUTO_APPROVE_MAX`, default 3) |
+| Paying key | `FAUCET_*` only — coordinator faucet does not read `GENESIS_*` (#3406) |
+| Hub unit | `aitbc-agent-coordinator` |
+| Ledger (hub) | `/var/lib/aitbc/data/hermes_coin_requests.db` (`AGENT_DB_PATH`) |
+
+> **Env edits and live executes need the operator's typed line.** Everything
+> below is read-only unless marked otherwise; never run a coin request from this
+> runbook without that line.
+
+See also [Follower API key](follower-api-key.md) for `FOLLOWER_API_KEY` on
+register/execute from followers.
 
 ## Request flow
 
@@ -153,6 +150,22 @@ double-pay. The failover procedure must carry the ledger file (see the
 hub1 failover runbook in aitbc-ops) before the coordinator serves traffic;
 until a chain-backed prior-grant check exists (#4412 residual), an empty
 ledger is a money bug, not a cosmetic one.
+
+## Background (incident history)
+
+The faucet was paused from 2026-09-09 with `GENESIS_PRIVATE_KEY` absent on
+hub (every execute answered 503). On 27 Oct the treasury key was placed as
+`GENESIS_PRIVATE_KEY` in hub's agent-coordinator env, turning the pause
+into a live faucet backed by the treasury, until the cap was restored
+at 07:56 CET by pointing the env at a 1000 AIT wallet — no payout
+happened while it was treasury-backed. Since #609 the service reads
+`FAUCET_*` first, so the treasury key stays only under `GENESIS_*`.
+Since #3406 the coordinator faucet reads **`FAUCET_*` only** — the
+`GENESIS_*` fallback is gone from its signing paths, so a missing,
+empty or misspelled `FAUCET_*` line fails closed (503) instead of
+silently turning the capped grant into a treasury-funded one. The
+treasury key must not be provisioned in the coordinator env at all.
+(FAUCET-KEY-NAMING-1, #609; website wording #607; fail-closed #3406.)
 
 ## Not covered here
 

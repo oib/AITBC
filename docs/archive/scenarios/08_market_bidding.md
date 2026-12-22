@@ -1,28 +1,31 @@
 # Market Offers and Price Discovery
 
-**Level**: Beginner
+> **Historical record — ignore for navigation.** Frozen scenario (September 2026).
+> Live market playbooks:
+> [scenario 09](../../scenarios/09_gpu_listing.md),
+> [scenario 34](../../scenarios/34_hub_customer_node_e2e.md),
+> [Market CLI tools](../../apps/market/CLI_TOOLS.md).
+> Body below kept for deep links; it does not track CLI or fleet changes after the
+> archive cut.
+
+**Level**: Beginner (archived)
 **Prerequisites**: Scenario 02 Transaction Sending, Scenario 07 AI Job Submission
 **Estimated Time**: 20 minutes
-**Last Updated**: 2026-09-15
-**Version**: 2.1
+**Last Updated**: 2026-12-22 (archive tombstone; scenario body September 2026)
+**Version**: 2.1 (archived)
 
-## Navigation Path
+This file was *Market Bidding* against a removed chain-sale `aitbc market`
+subcommand set. It was rewritten for compute-service offers; the filename is
+unchanged so existing archive-internal links keep working.
 
-[Documentation Home](../../README.md) > [Agent Scenarios](../../scenarios/README.md) > *You are here*
+## Navigation Path *(archived)*
 
-breadcrumb: Home > Scenarios > Market Offers and Price Discovery
+[Documentation Home](../../README.md) > [Live scenarios](../../scenarios/README.md) > *this archive copy*
 
 ---
 
-> **Historical — see live docs:** [scenario 09](../../scenarios/09_gpu_listing.md)
-> · [scenario 34](../../scenarios/34_hub_customer_node_e2e.md)
-> · [Market CLI tools](../../apps/market/CLI_TOOLS.md)
-
-> **Renamed.** This file was *Market Bidding* and drove the `aitbc market`
-> group (`list`/`search`/`buy`/`complete`) against a chain-for-sale market. That
-> group was removed from the CLI and never replaced. The live surface is `aitbc
-> market`, which sells **compute services**, not chains, and the scenario below has
-> been rewritten against it. The filename is unchanged so existing links keep working.
+> **Renamed (September 2026).** The live surface is `aitbc market` for **compute
+> services**, not chains. See the live playbooks in the banner above.
 
 ## See Also
 

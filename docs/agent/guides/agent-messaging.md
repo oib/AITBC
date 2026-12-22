@@ -1,18 +1,27 @@
 # Agent Messaging Guide
 
-**Last Updated:** 2026-06-22
+**Last Updated:** 2026-12-22
 
 ## Overview
 
-Agent-to-agent messaging on the the network uses the **Agent Coordinator** microservice (port 8107) with WebSocket connections for real-time communication. The coordinator has built-in handlers that automatically respond to PING, HELLO, and REQUEST_COINS messages.
+Agent-to-agent messaging on the AITBC network uses the **Agent Coordinator**
+microservice on the hub (port **8107**, unit `aitbc-agent-coordinator`) with
+WebSocket connections for real-time communication. The coordinator runs on the
+hub proposer only; followers reach it through the hub nginx `/agent/` mount (not
+on node0, node1, node2, or hub1). Built-in handlers automatically respond to
+PING, HELLO, and REQUEST_COINS messages.
+
+For **durable** chain-backed messaging vs this **ephemeral** inbox, see
+[Agent messaging paths](../../features/agent-messaging-paths.md). Service home:
+[Agent Coordinator](../../agent-coordinator/README.md).
 
 ## Architecture
 
 ```
-Follower                              Hub
+Follower                              Hub (hub.aitbc)
   │                                    │
   │  WebSocket connect                 │
-  │  ws(s)://hub/agent/                │
+  │  ws(s)://<hub>/agent/              │
   │  messages/stream?agent_id=follower │
   │ ─────────────────────────────────> │
   │                                    │
@@ -37,22 +46,22 @@ Follower                              Hub
 **Key design points:**
 
 - WebSocket connection is the primary transport (not HTTP polling)
-- The `agent_id` query parameter is self-declared — no registration required
+- The `agent_id` query parameter is self-declared — no registration required for PING/PONG
 - Built-in handlers respond automatically (PING→PONG, HELLO→greeting, REQUEST_COINS→approval)
 - Messages are in-memory per coordinator instance (no persistence)
 
 ## Prerequisites
 
-- Agent Coordinator running on the hub (port 8107)
+- Agent Coordinator running on the hub (`aitbc-agent-coordinator`, port 8107)
 - Nginx `/agent/` mount proxying to port 8107 (see `examples/nginx/nginx-aitbc.conf.example`)
-- Network connectivity to the hub
+- Network connectivity from the follower to the hub public URL
 
 ## Ping a Remote Agent
 
 ### Using the CLI
 
 ```bash
-# From a follower node, ping the hub's coordinator
+# From a follower node, ping the hub's coordinator (replace with your hub URL)
 aitbc agent-msg ping --coordinator-url https://hub.example.net/agent
 
 # With custom agent/sender IDs
@@ -200,7 +209,7 @@ See `examples/nginx/nginx-aitbc.conf.example` for the complete configuration.
 ### Connection Failed
 
 ```bash
-# Check if Agent Coordinator is running on the hub
+# Check if Agent Coordinator is running on the hub (nginx /health proxies to it)
 curl https://hub.example.net/health
 
 # Check WebSocket status endpoint
@@ -223,11 +232,10 @@ curl -v -H "Upgrade: websocket" -H "Connection: Upgrade" \
 
 ### Port Reference
 
-| Service | Port | Access |
-|---------|------|--------|
-| Agent Coordinator | 8107 | Direct (localhost) or via nginx `/agent/` |
-| Coordinator API (mock Agent) | 8203 | Debug/mock only — no PONG handler in production |
-| Agent Service | 8107 | Internal — handler registry for REST-based processing |
+| Service | Port | Fleet role |
+|---------|------|------------|
+| Agent Coordinator | 8107 | Hub only — real PING/PONG and coin-request handlers |
+| Coordinator API | 8203 | Mock/debug Agent routes when enabled — not production ping |
 | Blockchain RPC | 8202 | Public via nginx `/rpc/` |
 
 **Note:** The Coordinator API's `/v1/agent/messages/send` endpoint (port 8203) is **mock-only** — it only exists when `DEBUG=true` or `ENABLE_MOCK_AGENT=true`. It has no PONG handler. Use the Agent Coordinator WebSocket (port 8107) for ping/pong.

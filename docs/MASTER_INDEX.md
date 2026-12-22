@@ -139,7 +139,7 @@ Inbound markdown links per document (top referrers).
 | [agent-coordinator/ARCHITECTURE.md](agent-coordinator/ARCHITECTURE.md) | [agent-coordinator/README.md](agent-coordinator/README.md), [features/6-agent-coordination.md](features/6-agent-coordination.md) |
 | [agent-coordinator/CLI.md](agent-coordinator/CLI.md) | [README.md](README.md) |
 | [agent-coordinator/OPERATOR_GUIDE.md](agent-coordinator/OPERATOR_GUIDE.md) | [README.md](README.md), [agent-coordinator/README.md](agent-coordinator/README.md) |
-| [agent-coordinator/README.md](agent-coordinator/README.md) | [README.md](README.md) |
+| [agent-coordinator/README.md](agent-coordinator/README.md) | [README.md](README.md), [agent/guides/agent-messaging.md](agent/guides/agent-messaging.md) |
 | [agent-coordinator/ROUTER_ARCHITECTURE.md](agent-coordinator/ROUTER_ARCHITECTURE.md) | [README.md](README.md), [agent-coordinator/README.md](agent-coordinator/README.md) |
 | [agent-coordinator/agent-signed-envelopes.md](agent-coordinator/agent-signed-envelopes.md) | [README.md](README.md), [agent-coordinator/README.md](agent-coordinator/README.md), [scenarios/45_agent_msg_workflow.md](scenarios/45_agent_msg_workflow.md) |
 | [agent-coordinator/api-agent-management.md](agent-coordinator/api-agent-management.md) | [agent-coordinator/API.md](agent-coordinator/API.md), [agent-coordinator/README.md](agent-coordinator/README.md), [agent-coordinator/api-message-management.md](agent-coordinator/api-message-management.md), +3 more |
@@ -945,7 +945,7 @@ Inbound markdown links per document (top referrers).
 | [features/9-wallet.md](features/9-wallet.md) | [FEATURES.md](FEATURES.md), [cli/commands/agent-staking-add.md](cli/commands/agent-staking-add.md), [cli/commands/agent-staking-claim.md](cli/commands/agent-staking-claim.md), +53 more |
 | [features/add-nodes-edges.md](features/add-nodes-edges.md) | [features/3-market.md](features/3-market.md), [reference/feature-scenario-record-mesh.md](reference/feature-scenario-record-mesh.md) |
 | [features/advertise-to-market.md](features/advertise-to-market.md) | [cli/commands/market-offer.md](cli/commands/market-offer.md), [features/8-edge-gpu.md](features/8-edge-gpu.md), [reference/feature-scenario-record-mesh.md](reference/feature-scenario-record-mesh.md), +1 more |
-| [features/agent-messaging-paths.md](features/agent-messaging-paths.md) | [cli/commands/agent-msg-peers.md](cli/commands/agent-msg-peers.md), [cli/commands/agent-msg-ping.md](cli/commands/agent-msg-ping.md), [cli/commands/agent-msg-receive.md](cli/commands/agent-msg-receive.md), +28 more |
+| [features/agent-messaging-paths.md](features/agent-messaging-paths.md) | [agent/guides/agent-messaging.md](agent/guides/agent-messaging.md), [cli/commands/agent-msg-peers.md](cli/commands/agent-msg-peers.md), [cli/commands/agent-msg-ping.md](cli/commands/agent-msg-ping.md), +29 more |
 | [features/agent-reputation.md](features/agent-reputation.md) | [cli/commands/reputation-create-profile.md](cli/commands/reputation-create-profile.md), [cli/commands/reputation-feedback.md](cli/commands/reputation-feedback.md), [cli/commands/reputation-leaderboard.md](cli/commands/reputation-leaderboard.md), +5 more |
 | [features/apply-parameters.md](features/apply-parameters.md) | [cli/commands/economics-distributed.md](cli/commands/economics-distributed.md), [cli/commands/economics-market.md](cli/commands/economics-market.md), [cli/commands/economics-model.md](cli/commands/economics-model.md), +25 more |
 | [features/arbitration-voting.md](features/arbitration-voting.md) | [cli/commands/dispute-active.md](cli/commands/dispute-active.md), [cli/commands/dispute-arbitrator-authorize.md](cli/commands/dispute-arbitrator-authorize.md), [cli/commands/dispute-arbitrator-list.md](cli/commands/dispute-arbitrator-list.md), +34 more |
@@ -1110,7 +1110,7 @@ Inbound markdown links per document (top referrers).
 | [ops/exchange-public-endpoints.md](ops/exchange-public-endpoints.md) | [README.md](README.md) |
 | [ops/explorer-api-nginx-limits.md](ops/explorer-api-nginx-limits.md) | [README.md](README.md) |
 | [ops/faucet-runbook.md](ops/faucet-runbook.md) | [README.md](README.md) |
-| [ops/follower-api-key.md](ops/follower-api-key.md) | [README.md](README.md) |
+| [ops/follower-api-key.md](ops/follower-api-key.md) | [README.md](README.md), [ops/faucet-runbook.md](ops/faucet-runbook.md) |
 | [ops/local-testnet-ops-patterns.md](ops/local-testnet-ops-patterns.md) | — |
 | [ops/manual-refund-runbook.md](ops/manual-refund-runbook.md) | [README.md](README.md) |
 | [ops/mcp-agent-economics-tools.md](ops/mcp-agent-economics-tools.md) | [README.md](README.md), [decisions/README.md](decisions/README.md) |
