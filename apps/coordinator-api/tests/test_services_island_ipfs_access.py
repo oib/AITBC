@@ -144,6 +144,9 @@ class TestSubscriptionActive:
         key when the height read fails, even with valid sig+nonce+subscription."""
         monkeypatch.setattr(svc, "verify_signature", lambda *a: True)
         monkeypatch.setattr(svc, "get_current_block_height", lambda _chain_id: None)
+        # #5041: the binding check fires before the subscription path this
+        # test drives — bind the island so the #4394 depth is reached.
+        monkeypatch.setenv("ISLAND_IPFS_CHAIN_BINDINGS", f"{ISLAND}:{CHAIN_ID}")
         nonce = svc.issue_swarm_key_nonce(CHAIN_ID, ISLAND, MEMBER)["nonce"]
         with pytest.raises(PermissionError, match="No active IPFS subscription"):
             svc.get_member_swarm_key(CHAIN_ID, ISLAND, MEMBER, nonce, "sig")
@@ -274,6 +277,12 @@ class TestGetMemberSwarmKey:
     @pytest.fixture(autouse=True)
     def _good_sig(self, monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.setattr(svc, "verify_signature", lambda *a: True)
+        # #5041: swarm-key serving is fail-closed without an operator binding;
+        # the honest-flow tests bind every island they exercise to CHAIN_ID.
+        monkeypatch.setenv(
+            "ISLAND_IPFS_CHAIN_BINDINGS",
+            f"{ISLAND}:{CHAIN_ID},island-b:{CHAIN_ID},island-c:{CHAIN_ID}",
+        )
 
     def _nonce(self) -> str:
         return svc.issue_swarm_key_nonce(CHAIN_ID, ISLAND, MEMBER)["nonce"]

@@ -339,6 +339,30 @@ def verify_member_signature(
         return False
 
 
+def _island_chain_bindings() -> dict[str, str]:
+    """Operator-declared island -> chain bindings for swarm-key serving (#5041).
+
+    ``ISLAND_IPFS_CHAIN_BINDINGS`` is a comma-separated list of
+    ``island_id:chain_id`` pairs. The swarm-key endpoint reads payment proof
+    from whichever chain database the request's ``chain_id`` names — without
+    a binding the *caller* chooses which chain proves payment, so a cheap
+    chain's subscription could collect another island's key. Malformed
+    entries are skipped loudly; an island with no binding is never served.
+    """
+    raw = os.environ.get("ISLAND_IPFS_CHAIN_BINDINGS", "")
+    bindings: dict[str, str] = {}
+    for part in raw.split(","):
+        part = part.strip()
+        if not part:
+            continue
+        island, sep, chain = part.partition(":")
+        if not sep or not island or not chain:
+            logger.warning("ignoring malformed ISLAND_IPFS_CHAIN_BINDINGS entry %r", part)
+            continue
+        bindings[island] = chain
+    return bindings
+
+
 def get_member_swarm_key(
     chain_id: str,
     island_id: str,
@@ -347,6 +371,19 @@ def get_member_swarm_key(
     signature: str,
 ) -> dict[str, Any]:
     """Return the swarm key and hub multiaddr for a paid, verified member."""
+    bindings = _island_chain_bindings()
+    bound_chain = bindings.get(island_id)
+    if bound_chain is None:
+        logger.warning("Swarm-key request for unbound island %s refused", island_id)
+        raise PermissionError("Island is not configured for swarm-key serving")
+    if bound_chain != chain_id:
+        logger.warning(
+            "Swarm-key request chain mismatch for island %s: got %s, bound %s",
+            island_id,
+            chain_id,
+            bound_chain,
+        )
+        raise PermissionError("chain_id does not match the island's configured chain")
     if not verify_member_signature(chain_id, island_id, member_address, nonce, signature):
         raise PermissionError("Invalid signature")
     if not _consume_swarm_nonce(chain_id, island_id, member_address, nonce):
