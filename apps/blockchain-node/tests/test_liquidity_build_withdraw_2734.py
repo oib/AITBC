@@ -67,3 +67,30 @@ def test_build_withdraw_unknown_stake_still_404(session, monkeypatch):
         assert "404" in str(e) or getattr(e, "status_code", None) == 404
     else:  # pragma: no cover
         raise AssertionError("expected 404 for unknown stake")
+
+
+def test_build_withdraw_omits_forfeit_flag_by_default(session, monkeypatch):
+    """#5068: a plain withdraw's signed payload must stay byte-identical to
+    pre-#5068 envelopes — ``forfeit_fixed_apy`` only appears when the caller
+    deliberately sets it, since the payload is what consensus hashes."""
+    _seed(session)
+    stored_address = session.get(LiquidityStake, ("liq_test1", "test-chain")).address
+    monkeypatch.setattr(liquidity_router, "session_scope", lambda cid: contextlib.nullcontext(session))
+
+    body = liquidity_router.BuildWithdrawRequest(address=stored_address, stake_id="liq_test1")
+    result = liquidity_router.build_withdraw(MagicMock(), body, chain_id="test-chain")
+
+    assert "forfeit_fixed_apy" not in result["transaction"]["payload"]
+
+
+def test_build_withdraw_carries_forfeit_flag_when_set(session, monkeypatch):
+    """#5068: the deliberate-exit escape must actually reach the signed
+    payload — the only thing consensus honors."""
+    _seed(session)
+    stored_address = session.get(LiquidityStake, ("liq_test1", "test-chain")).address
+    monkeypatch.setattr(liquidity_router, "session_scope", lambda cid: contextlib.nullcontext(session))
+
+    body = liquidity_router.BuildWithdrawRequest(address=stored_address, stake_id="liq_test1", forfeit_fixed_apy=True)
+    result = liquidity_router.build_withdraw(MagicMock(), body, chain_id="test-chain")
+
+    assert result["transaction"]["payload"]["forfeit_fixed_apy"] is True

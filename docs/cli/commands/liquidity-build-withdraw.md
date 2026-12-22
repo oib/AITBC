@@ -15,6 +15,7 @@ aitbc liquidity build-withdraw [OPTIONS]
 | Option | Type | Default | Required | Description |
 |---|---|---|---|---|
 | `--stake-id` | text | — | yes | Liquidity stake identifier to withdraw |
+| `--forfeit-fixed-apy` | flag | `false` | no | Deliberately abandon the fixed APY the emission account cannot cover (#5068: at the v35 rung consensus refuses a shortfall withdraw without this flag) |
 | `--address` | text | — | no | Sender address (overrides --wallet-name) |
 | `--wallet-name` | text | — | no | Wallet whose address is the sender |
 | `--pool-id` | text | `main` | no | Liquidity pool identifier (default: main) |

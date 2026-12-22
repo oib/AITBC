@@ -134,9 +134,19 @@ def build_claim(ctx, stake_id, address, wallet_name, pool_id, fee, allow_high_fe
   aitbc liquidity build-withdraw --address 0xAbc... --stake-id lstake-1234""",
 )
 @click.option("--stake-id", "stake_id", required=True, help="Liquidity stake identifier to withdraw")
+@click.option(
+    "--forfeit-fixed-apy",
+    "forfeit_fixed_apy",
+    is_flag=True,
+    default=False,
+    help="Deliberately abandon the fixed APY the emission account cannot cover (#5068: "
+    "at the v35 rung consensus refuses a shortfall withdraw without this flag)",
+)
 @_build_options
 @click.pass_context
-def build_withdraw(ctx, stake_id, address, wallet_name, pool_id, fee, allow_high_fee, rpc_url, chain_id, as_json):
+def build_withdraw(
+    ctx, stake_id, forfeit_fixed_apy, address, wallet_name, pool_id, fee, allow_high_fee, rpc_url, chain_id, as_json
+):
     """Build an unsigned LIQUIDITY_WITHDRAW transaction (stake must be unlocked)."""
     validate_tx_fee(ctx, fee, allow_high_fee=allow_high_fee)
     body = {
@@ -144,6 +154,7 @@ def build_withdraw(ctx, stake_id, address, wallet_name, pool_id, fee, allow_high
         "stake_id": stake_id,
         "pool_id": pool_id,
         "fee": int(ait_to_units(fee)),
+        "forfeit_fixed_apy": forfeit_fixed_apy,
     }
     _build(ctx, "/rpc/liquidity/build-withdraw", body, rpc_url, chain_id, as_json, "Unsigned LIQUIDITY_WITHDRAW")
 

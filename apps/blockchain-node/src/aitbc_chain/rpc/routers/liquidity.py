@@ -56,6 +56,10 @@ class BuildWithdrawRequest(BaseModel):
     stake_id: str
     pool_id: str = "main"
     fee: int = Field(default=LIQUIDITY_FEE_UNITS, ge=0)  # 1 AIT default
+    # #5068: the deliberate-exit escape — at the v35 rung consensus refuses a
+    # withdraw the emission account cannot fully cover unless this flag rides
+    # the signed payload. Default absent/false: the refusal protects the APY.
+    forfeit_fixed_apy: bool = False
 
 
 def _resolve_chain_id(chain_id_arg: str | None) -> str:
@@ -265,6 +269,9 @@ def build_withdraw(request: Request, body: BuildWithdrawRequest, chain_id: str |
                 # pool-state, not a sender transfer; without this the sealed
                 # record reads as a zero-value withdraw of a real position.
                 "amount": stake.amount,
+                # #5068: only carried when set — the sealed record of a plain
+                # withdraw stays byte-identical to pre-#5068 envelopes.
+                **({"forfeit_fixed_apy": True} if body.forfeit_fixed_apy else {}),
             },
         }
         return {"success": True, "chain_id": resolved, "transaction": tx}

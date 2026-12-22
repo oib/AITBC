@@ -21,11 +21,14 @@ from ..models import Account
 from ..v24_rules import v24_rules_is_active
 from .authoritative_reads import read_current_account
 from .liquidity import (
+    LIQUIDITY_APY_DELTA_RUNG,
     _ensure_pool_accounts,
+    _fixed_apy_lifetime_units,
     _generate_stake_id,
     _get_or_create_pool,
     _pending_rewards,
     _realize_fixed_apy,
+    pool_emission_address,
     pool_main_address,
     pool_treasury_address,
 )
@@ -467,6 +470,30 @@ def apply_liquidity_withdraw(
         return False, "Liquidity withdraw validation failed"
 
     pool = _get_or_create_pool(session, chain_id, pool_id)
+
+    # #5068 (AUDIT-BN-LIQUIDITY-WITHDRAW-SHORTFALL-FORFEIT-1): at the v35
+    # delta-semantics rung a withdraw while the emission account cannot cover
+    # the full APY delta owed would pay only what emission holds — the
+    # watermark rising by just that much — and then close the stake, so the
+    # unpaid remainder could never be realized: a silent forfeit. Refuse the
+    # withdraw instead; the stake stays active, the delta keeps accruing,
+    # and the retry after emission refills pays in full. The deliberate exit
+    # the audit requires alongside is the user-signed
+    # ``payload.forfeit_fixed_apy: true`` — principal plus whatever emission
+    # covers, remainder abandoned on purpose. Nothing changes below the
+    # rung: legacy semantics never move the watermark on a shortfall, so
+    # nothing there is permanently forfeited and replay is byte-identical.
+    if (block_version is None or block_version >= LIQUIDITY_APY_DELTA_RUNG) and not payload.get("forfeit_fixed_apy"):
+        delta_owed = _fixed_apy_lifetime_units(stake, now) - stake.fixed_rewards_realized
+        if delta_owed > 0:
+            emission_balance = _ensure_pool_accounts(session, chain_id)[pool_emission_address()].balance
+            if emission_balance < delta_owed:
+                return (
+                    False,
+                    f"Emission shortfall: withdraw would forfeit {delta_owed - emission_balance} compute-units of fixed APY "
+                    f"({emission_balance} of {delta_owed} coverable) — retry after emission refills or pass "
+                    "payload.forfeit_fixed_apy to exit deliberately",
+                )
 
     # Realize fixed APY and compute total rewards
     _realize_fixed_apy(session, chain_id, pool, stake, now=now, block_version=block_version)

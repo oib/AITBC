@@ -60,7 +60,6 @@ LIQUIDITY_APY_DELTA_RUNG = 35
 LIQUIDITY_APY_PER_STAKE_RUNG = 39
 
 
-
 def _tier_apy(lock_days: int) -> Decimal:
     """Base APY based on lock tier."""
     if lock_days >= 90:
@@ -192,6 +191,21 @@ def _distribute_to_pool(
     return True
 
 
+def _fixed_apy_lifetime_units(stake: LiquidityStake, now: datetime | None = None) -> int:
+    """The lifetime fixed-APY units owed to ``stake`` at ``now`` — the pure
+    accrual arithmetic ``_realize_fixed_apy`` realizes deltas against and the
+    #5068 withdraw-refusal measures the emission shortfall against. ``now``
+    is the sealed block-header timestamp on the consensus path, wall clock
+    only for pre-v18 replay and queue-time estimators.
+    """
+    created = stake.created_at
+    if created.tzinfo is None:
+        created = created.replace(tzinfo=UTC)
+    elapsed = ((now or datetime.now(UTC)) - created).total_seconds()
+    apy = _tier_apy(stake.lock_days)
+    return _apy_reward_units(stake.amount, apy, elapsed)
+
+
 def _realize_fixed_apy(
     session: Session,
     chain_id: str,
@@ -222,12 +236,7 @@ def _realize_fixed_apy(
     """
     if stake.status != "active" or stake.amount <= 0:
         return 0
-    created = stake.created_at
-    if created.tzinfo is None:
-        created = created.replace(tzinfo=UTC)
-    elapsed = ((now or datetime.now(UTC)) - created).total_seconds()
-    apy = _tier_apy(stake.lock_days)
-    lifetime = _apy_reward_units(stake.amount, apy, elapsed)
+    lifetime = _fixed_apy_lifetime_units(stake, now)
     delta_semantics = block_version is None or block_version >= LIQUIDITY_APY_DELTA_RUNG
     if delta_semantics:
         fixed = lifetime - stake.fixed_rewards_realized

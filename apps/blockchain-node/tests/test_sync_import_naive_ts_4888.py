@@ -29,7 +29,7 @@ from aitbc_chain.config import settings as chain_settings
 from aitbc_chain.consensus.block_hash import compute_block_hash
 from aitbc_chain.database import prod_parity_sessionmaker
 from aitbc_chain.metadata import chain_metadata
-from aitbc_chain.state.liquidity import pool_main_address
+from aitbc_chain.state.liquidity import pool_emission_address, pool_main_address
 from aitbc_chain.state.liquidity_transition import apply_liquidity_claim, apply_liquidity_withdraw
 from aitbc_chain.sync import ChainSync
 from sqlmodel import Session, create_engine, select
@@ -61,6 +61,12 @@ def _make_db(tmp_path, name: str):
     with Session(engine) as session:
         session.add(Account(chain_id=CHAIN, address=ADDR_A, balance=10**9, nonce=0))
         session.add(Account(chain_id=CHAIN, address=_to_ait_address(pool_main_address()), balance=STAKED * 2, nonce=0))
+        # #5068: a withdraw during an emission shortfall now refuses at v35+ —
+        # the shortfall shape these tests carried incidentally. Their subject
+        # is naive-timestamp normalization, so emission is funded: the
+        # realize body still runs end-to-end (the APY accrues positive), the
+        # withdraw succeeds, and the timestamp path is what stays pinned.
+        session.add(Account(chain_id=CHAIN, address=_to_ait_address(pool_emission_address()), balance=10**9, nonce=0))
         session.add(
             Block(
                 chain_id=CHAIN,

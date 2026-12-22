@@ -283,7 +283,11 @@ def test_liquidity_withdraw_with_absent_pool_accounts(session, funded_account):
         "from": sender,
         "to": sender,
         "fee": 100,
-        "payload": {"pool_id": "main", "stake_id": stake.stake_id},
+        # #5068: emission absent means balance 0 — a shortfall against the
+        # owed APY the v35+ withdraw now refuses by default. This test's
+        # intent is the account-creation success path, so it exits through
+        # the deliberate-forfeit escape.
+        "payload": {"pool_id": "main", "stake_id": stake.stake_id, "forfeit_fixed_apy": True},
     }
     ok, msg = apply_liquidity_withdraw(session, "test-chain", tx_data, "0x" + "ef" * 32, None)
     assert ok, msg
