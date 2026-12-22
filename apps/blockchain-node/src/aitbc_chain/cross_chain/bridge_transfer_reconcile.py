@@ -222,6 +222,7 @@ class BridgeTransferReconcileMixin(BridgeBase):
             if changed:
                 session.commit()
                 self._mirror_reconciled(stale)
+                self._writeback_reconciled(stale)
         return changed
 
     def _backfill_release_evidence(
@@ -453,6 +454,37 @@ class BridgeTransferReconcileMixin(BridgeBase):
                         if record.target_tx_hash:
                             transfer.target_tx_hash = record.target_tx_hash
         return changed
+
+    def _writeback_reconciled(self, stale: list[CrossChainTransfer]) -> None:
+        """#5006: mirror chain-truthful terminal states into the shared ledger.
+
+        The refund lane never wrote ``refunded`` to the ledger at all, so a
+        target-side confirm consulting it saw nothing — the hole the claim
+        mutex now closes. Only reconciled (sealed-evidence) states are
+        written here: the terminal write is chain truth, never intent —
+        emission-time writes are the lie this audit wave has been removing.
+        Same-status writebacks are idempotent on the ledger, so every node
+        running the same pass is harmless. Best-effort: the outbox parks
+        failures for retry (#4881).
+        """
+        try:
+            from .bridge_ledger import ledger_enabled, write_status
+        except Exception:  # noqa: BLE001
+            return
+        for record in stale:
+            if record.status not in ("completed", "failed", "refunded"):
+                continue
+            try:
+                if ledger_enabled():
+                    write_status(
+                        record.transfer_id,
+                        record.status,
+                        target_tx_hash=record.target_tx_hash,
+                        proof_hash=record.proof_hash,
+                        confirm_time=record.confirm_time,
+                    )
+            except Exception:  # noqa: BLE001
+                logger.exception("Bridge reconcile ledger writeback failed for %s", record.transfer_id)
 
     def _mirror_reconciled(self, stale: list[CrossChainTransfer]) -> None:
         """#2458: keep the in-memory cache consistent with reconciled rows —

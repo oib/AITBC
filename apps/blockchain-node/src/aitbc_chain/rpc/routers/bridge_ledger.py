@@ -59,6 +59,79 @@ _STATUS_RANK = {
     "refunded": 2,
 }
 
+_TERMINAL_STATUSES = frozenset({"completed", "failed", "refunded"})
+_CLAIM_KINDS = frozenset({"refund", "release"})
+
+# #5006 lease clamps (seconds): long enough that slow is never confused with
+# dead across an emission->seal window, short enough that a dead claimant
+# cannot brick the transfer for long. The client may ask; the server clamps.
+_CLAIM_LEASE_MIN = 60
+_CLAIM_LEASE_MAX = 3600
+_CLAIM_LEASE_DEFAULT = 600
+
+
+def _utcnow_naive() -> datetime:
+    """Naive UTC — sqlite DATETIME round-trips naive, so lease arithmetic and
+    SQL comparisons must not mix in tz-aware values."""
+    return datetime.now(UTC).replace(tzinfo=None)
+
+
+def _claim_live(record: Any, now: datetime) -> bool:
+    """A claim mutex currently held on the row (#5006).
+
+    The claim is orthogonal to the lifecycle status on purpose: the
+    'confirmed' writeback lands *after* confirm_transfer emits, so a claim
+    expressed as a status value would regress the monotonic ladder. Once
+    ``claim_expires_at`` passes the claim has lapsed — a dead claimant is
+    not allowed to brick the transfer, and the row becomes claimable again.
+    """
+    if not getattr(record, "claim_kind", None):
+        return False
+    expires = getattr(record, "claim_expires_at", None)
+    if expires is None:
+        return False
+    if expires.tzinfo is not None:
+        expires = expires.replace(tzinfo=None)
+    return bool(expires > now)
+
+
+def _lapse_expired_claims(session: Any, now: datetime) -> None:
+    """Clear every expired claim in the store (lazy reversal, #5006).
+
+    Runs inside the caller's transaction at every ledger touch point, so an
+    expired claim never needs a sweeper: the first reader after the lease
+    reverts it. Reversal-by-expiry is the v1 death path; proof-of-death
+    reversal (the envelope/leg cannot still land) is #5008 territory.
+    """
+    from sqlmodel import col, update
+
+    from ...base_models import CrossChainTransfer
+
+    stmt = (
+        update(CrossChainTransfer)
+        .where(
+            col(CrossChainTransfer.claim_kind).isnot(None),
+            col(CrossChainTransfer.claim_expires_at).isnot(None),
+            col(CrossChainTransfer.claim_expires_at) <= now,
+        )
+        .values(claim_kind=None, claim_expires_at=None, claim_tx_hash=None)
+    )
+    session.execute(stmt)
+
+
+class LedgerClaimRequest(BaseModel):
+    """First-claim-wins mutex acquisition (#5006).
+
+    ``tx_hash`` is the leg the claim covers — precomputable on both lanes
+    (release hashes are deterministic per transfer, #4430; refund hashes are
+    minted before emission) — and the death-proof input for the reversal
+    path. ``lease_seconds`` is clamped server-side.
+    """
+
+    kind: str = Field(..., min_length=1)
+    tx_hash: str | None = None
+    lease_seconds: int = Field(default=_CLAIM_LEASE_DEFAULT)
+
 
 class LedgerRegisterRequest(BaseModel):
     """Intake upsert — the CrossChainTransfer record fields."""
@@ -131,6 +204,9 @@ def _row(record: Any) -> dict[str, Any]:
         "proof_hash": record.proof_hash,
         "lock_time": record.lock_time.isoformat() if record.lock_time else None,
         "confirm_time": record.confirm_time.isoformat() if record.confirm_time else None,
+        "claim_kind": getattr(record, "claim_kind", None),
+        "claim_expires_at": (record.claim_expires_at.isoformat() if getattr(record, "claim_expires_at", None) else None),
+        "claim_tx_hash": getattr(record, "claim_tx_hash", None),
     }
 
 
@@ -219,11 +295,17 @@ def ledger_pending_route(request: Request, target_chain: str, limit: int = _LEDG
         from ...database import session_scope
 
         with session_scope() as session:
+            now = _utcnow_naive()
+            _lapse_expired_claims(session, now)
+            session.flush()
             stmt = (
                 select(CrossChainTransfer)
                 .where(
                     CrossChainTransfer.target_chain == target_chain,
                     CrossChainTransfer.status == "pending",
+                    # #5006: a live claim means a lane is already spending
+                    # this transfer — relaying it would race the claimant.
+                    col(CrossChainTransfer.claim_kind).is_(None),
                 )
                 .order_by(col(CrossChainTransfer.lock_time).asc(), CrossChainTransfer.transfer_id)
                 # Fetch one extra row to detect a truncated backlog without a
@@ -240,6 +322,101 @@ def ledger_pending_route(request: Request, target_chain: str, limit: int = _LEDG
     except Exception as e:
         _logger.exception("Ledger pending poll failed for target %s: %s", target_chain, e)
         raise HTTPException(status_code=503, detail="Ledger store unavailable") from e
+
+
+@router.post("/{transfer_id}/claim", summary="First-claim-wins mutex for a transfer lane (#5006)")
+@rate_limit(rate=60, per=60)
+def ledger_claim_route(request: Request, transfer_id: str, body: LedgerClaimRequest) -> dict[str, Any]:
+    """Atomically claim a transfer for one lane (``refund`` or ``release``).
+
+    The mutex that makes a double-pay impossible rather than detectable: the
+    lane emitting the transfer's only spend must hold the claim first. A
+    single conditional ``UPDATE … WHERE`` decides — never client
+    read-then-write, which would just move the race inside the ledger
+    client. Claimable means: not terminal, and either unclaimed or already
+    claimed by the *same* lane (renewal extends the lease — a slow claimant
+    is not a dead one). Everything else is a 409 carrying the row so the
+    caller can see who holds it. Expired claims lapse lazily at the start of
+    the same transaction, so a dead claimant bricks nothing.
+    """
+    if body.kind not in _CLAIM_KINDS:
+        raise HTTPException(status_code=400, detail=f"Invalid claim kind '{body.kind}' (allowed: {sorted(_CLAIM_KINDS)})")
+    lease = max(_CLAIM_LEASE_MIN, min(body.lease_seconds, _CLAIM_LEASE_MAX))
+    try:
+        from datetime import timedelta
+
+        from sqlalchemy import update
+        from sqlalchemy.engine import CursorResult
+        from sqlmodel import col
+
+        from ...base_models import CrossChainTransfer
+        from ...database import session_scope
+
+        now = _utcnow_naive()
+        expires_at = now + timedelta(seconds=lease)
+        with session_scope() as session:
+            _lapse_expired_claims(session, now)
+            stmt = (
+                update(CrossChainTransfer)
+                .where(
+                    col(CrossChainTransfer.transfer_id) == transfer_id,
+                    col(CrossChainTransfer.status).notin_(_TERMINAL_STATUSES),
+                    col(CrossChainTransfer.claim_kind).is_(None) | (col(CrossChainTransfer.claim_kind) == body.kind),
+                )
+                .values(claim_kind=body.kind, claim_expires_at=expires_at, claim_tx_hash=body.tx_hash)
+            )
+            result = session.execute(stmt)
+            claimed = cast(CursorResult[Any], result).rowcount == 1
+            session.commit()
+            record = session.get(CrossChainTransfer, transfer_id)
+            if record is None:
+                raise HTTPException(status_code=404, detail=f"Transfer not found: {transfer_id}")
+            if not claimed:
+                raise HTTPException(
+                    status_code=409,
+                    detail={
+                        "error": "claim_conflict",
+                        "message": (
+                            f"Transfer {transfer_id} cannot be claimed for {body.kind}: "
+                            f"status={record.status} claim_kind={record.claim_kind} — the other lane holds it or it is terminal"
+                        ),
+                        "transfer": _row(record),
+                    },
+                )
+            return {"transfer": _row(record), "claimed": True}
+    except HTTPException:
+        raise
+    except Exception as e:
+        _logger.exception("Ledger claim failed for %s: %s", transfer_id, e)
+        raise HTTPException(status_code=503, detail="Ledger store unavailable") from e
+
+
+def _enforce_claim_lane_consistency(record: Any, new_status: str, transfer_id: str, now: datetime) -> None:
+    """Refuse a terminal write that belongs to the other lane's live claim (#5006).
+
+    A live claim makes the ledger enforce the mutex even for legacy clients
+    that never claimed — the terminal write must match the lane that holds
+    it. 'failed' is the release lane's outcome (it pays nobody); a
+    refund-claimed row must never be terminally failed out from under the
+    refund. Unclaimed rows stay unrestricted for mixed-mesh upgrades. A
+    terminal write by the claim's own lane fulfils and clears the claim.
+    """
+    if new_status not in _TERMINAL_STATUSES:
+        return
+    if _claim_live(record, now):
+        required = {"refunded": "refund", "completed": "release", "failed": "release"}[new_status]
+        if record.claim_kind != required:
+            raise HTTPException(
+                status_code=409,
+                detail=(
+                    f"Transfer {transfer_id} is claimed for {record.claim_kind} — "
+                    f"refusing terminal write '{new_status}' that belongs to the other lane"
+                ),
+            )
+    if record.claim_kind:
+        record.claim_kind = None
+        record.claim_expires_at = None
+        record.claim_tx_hash = None
 
 
 @router.post("/{transfer_id}/status", summary="Monotonic status writeback")
@@ -261,6 +438,9 @@ def ledger_status_route(request: Request, transfer_id: str, body: LedgerStatusRe
         from ...database import session_scope
 
         with session_scope() as session:
+            now = _utcnow_naive()
+            _lapse_expired_claims(session, now)
+            session.flush()
             record = session.get(CrossChainTransfer, transfer_id)
             if record is None:
                 raise HTTPException(status_code=404, detail=f"Transfer not found: {transfer_id}")
@@ -269,6 +449,7 @@ def ledger_status_route(request: Request, transfer_id: str, body: LedgerStatusRe
                     status_code=400,
                     detail=(f"Out-of-order status transition: {record.status} -> {new_status} (writeback is monotonic only)"),
                 )
+            _enforce_claim_lane_consistency(record, new_status, transfer_id, now)
             record.status = new_status
             if body.target_tx_hash is not None:
                 record.target_tx_hash = body.target_tx_hash
@@ -321,6 +502,13 @@ def ledger_read_route(request: Request, transfer_id: str) -> dict[str, Any]:
         from ...database import session_scope
 
         with session_scope() as session:
+            # #5006: consumers (the refund evidence path among them) treat a
+            # live claim as in-flight money movement — an expired one must
+            # not impersonate it, so lapse before reading like every other
+            # touch point.
+            now = _utcnow_naive()
+            _lapse_expired_claims(session, now)
+            session.flush()
             record = session.get(CrossChainTransfer, transfer_id)
         if record is None:
             raise HTTPException(status_code=404, detail=f"Transfer not found: {transfer_id}")

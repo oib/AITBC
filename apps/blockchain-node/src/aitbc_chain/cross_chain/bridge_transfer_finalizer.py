@@ -228,30 +228,13 @@ class BridgeTransferFinalizerMixin(BridgeBase):
         attempts = int(record.release_attempts or 0)
         max_attempts = int(getattr(settings, "bridge_release_redrive_max_attempts", 5))
         if attempts >= max_attempts:
-            record.status = "failed"
-            session.add(record)
-            session.commit()
-            metrics_registry.increment("bridge_finalizer_release_redrive_exhausted_total")
-            logger.error(
-                "Bridge release for %s on %s rejected %d times — marking failed; source funds remain locked for refund",
-                record.transfer_id[:16],
-                chain_id,
-                attempts,
-            )
-            self._ledger_writeback(
-                record.transfer_id,
-                "failed",
-                target_tx_hash=target_tx_hash,
-                proof_hash=record.proof_hash,
-            )
+            self._exhaust_redrive(session, record, chain_id, target_tx_hash, attempts)
             return
         interval = float(getattr(settings, "bridge_release_redrive_interval_seconds", 300))
-        last = record.release_last_attempt_at
-        if last is not None:
-            if last.tzinfo is None:
-                last = last.replace(tzinfo=UTC)
-            if (datetime.now(UTC) - last).total_seconds() < interval:
-                return
+        if not self._redrive_interval_elapsed(record, interval):
+            return
+        if not self._renew_release_claim(record, chain_id, target_tx_hash):
+            return
         record.release_attempts = attempts + 1
         record.release_last_attempt_at = datetime.now(UTC)
         session.add(record)
@@ -277,6 +260,73 @@ class BridgeTransferFinalizerMixin(BridgeBase):
             attempts + 1,
             max_attempts,
         )
+
+    @staticmethod
+    def _redrive_interval_elapsed(record: CrossChainTransfer, interval: float) -> bool:
+        """True when the re-drive spacing has passed since the last attempt (#4443 split for c901)."""
+        last = record.release_last_attempt_at
+        if last is None:
+            return True
+        if last.tzinfo is None:
+            last = last.replace(tzinfo=UTC)
+        return (datetime.now(UTC) - last).total_seconds() >= interval
+
+    def _exhaust_redrive(
+        self, session: Any, record: CrossChainTransfer, chain_id: str, target_tx_hash: str, attempts: int
+    ) -> None:
+        """Mark a re-driven-out release ``failed`` — terminal, source stays refundable (#4443 split for c901)."""
+        record.status = "failed"
+        session.add(record)
+        session.commit()
+        metrics_registry.increment("bridge_finalizer_release_redrive_exhausted_total")
+        logger.error(
+            "Bridge release for %s on %s rejected %d times — marking failed; source funds remain locked for refund",
+            record.transfer_id[:16],
+            chain_id,
+            attempts,
+        )
+        self._ledger_writeback(
+            record.transfer_id,
+            "failed",
+            target_tx_hash=target_tx_hash,
+            proof_hash=record.proof_hash,
+        )
+
+    def _renew_release_claim(self, record: CrossChainTransfer, chain_id: str, target_tx_hash: str) -> bool:
+        """Renew the release claim before re-emitting; False means skip this pass (#5006).
+
+        The lease only lapses when the lane went quiet, so a live re-drive
+        loop renewing keeps the mutex held for the whole retry window — and
+        a conflict here means the refund lane fairly claimed after a lapse,
+        in which case re-emitting the credit is exactly the double-pay the
+        mutex exists to prevent. Unreachable skips the pass fail-closed; the
+        next one retries. Unconfigured keeps pre-ledger behaviour.
+        """
+        try:
+            from .bridge_ledger import claim_transfer, ledger_enabled
+
+            if not ledger_enabled():
+                return True
+            verdict, _row = claim_transfer(record.transfer_id, "release", tx_hash=target_tx_hash)
+            if verdict == "conflict":
+                logger.error(
+                    "Bridge release re-drive for %s on %s stopped: the shared ledger shows the transfer "
+                    "claimed for the refund lane — re-emitting could double-pay",
+                    record.transfer_id[:16],
+                    chain_id,
+                )
+                return False
+            if verdict == "unreachable":
+                logger.warning(
+                    "Bridge release re-drive for %s on %s deferred: shared ledger unreachable (fail-closed)",
+                    record.transfer_id[:16],
+                    chain_id,
+                )
+                return False
+            return True
+        except Exception:  # noqa: BLE001
+            logger.exception("Bridge release re-drive claim renewal failed for %s", record.transfer_id)
+            return False
 
     def _mirror_release_attempts_to_source(self, record: CrossChainTransfer) -> None:
         """#4459: copy the re-drive stamps onto the source-chain row.

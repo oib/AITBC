@@ -89,6 +89,18 @@ class BridgeTransferConfirmMixin(BridgeBase):
         remaining evidence. Anything else (``pending``, ``locked``,
         ``failed``, unknown) is not release evidence.
         """
+        # #5006: a live release claim means the release lane is emitting or
+        # has emitted this transfer's only spend — refuse the refund out of
+        # its way even before any sealed evidence exists. This is the
+        # advance notice the pre-claim design never had; the claim mutex is
+        # what the release lane itself takes, so a refund refused here can
+        # only be racing a real release.
+        claim_kind = row.get("claim_kind")
+        if claim_kind == "release":
+            raise ValueError(
+                f"Transfer {record.transfer_id} is claimed for release on the shared ledger "
+                "— refusing refund while the release lane holds the mutex"
+            )
         status = str(row.get("status") or "")
         if status == "completed":
             tx_hash = row.get("target_tx_hash")
@@ -447,6 +459,15 @@ class BridgeTransferConfirmMixin(BridgeBase):
             # nothing deduped, so a retry after a failed commit or kill
             # credited the recipient twice.
             target_tx_hash = hashlib.sha256(f"{transfer_id}:{record.target_chain}".encode()).hexdigest()
+            # #5006: before the release leg is emitted, claim the transfer in
+            # the shared ledger — the first-claim-wins mutex that keeps a
+            # refunded transfer from being released (sender and recipient
+            # both paid). A conflict means the refund lane holds it or the
+            # transfer is terminal: refuse. An unreachable ledger fails
+            # closed — the relayer re-drives every pass, so a false refusal
+            # self-heals while a false emission double-pays. Unconfigured
+            # keeps the pre-ledger behaviour.
+            self._claim_lane_or_raise(transfer_id, "release", target_tx_hash)
             admitted_hash = self._release_credit_admitted(session, target_chain, transfer_id)
             if admitted_hash is not None:
                 # A previous attempt already admitted this transfer's release
@@ -895,6 +916,32 @@ class BridgeTransferConfirmMixin(BridgeBase):
             tx_hash=refund_tx_hash,
         )
 
+    def _claim_lane_or_raise(self, transfer_id: str, lane: str, leg_tx_hash: str) -> None:
+        """Acquire the ledger claim mutex for ``lane`` or refuse the emission (#5006).
+
+        A conflict means the other lane holds the mutex or the transfer is
+        terminal — emitting anyway is the double-pay this row exists to
+        prevent. An unreachable ledger fails closed: both lanes are retried
+        by their own machinery, so a false refusal self-heals while a false
+        emission cannot be unpayed. Unconfigured keeps pre-ledger behaviour.
+        """
+        from . import bridge_ledger as _bl
+
+        verb = "released" if lane == "release" else "refunded"
+        retry = "the relayer will retry" if lane == "release" else "retry when it recovers"
+        claim_verdict, claim_row = _bl.claim_transfer(transfer_id, lane, tx_hash=leg_tx_hash)
+        if claim_verdict == "conflict":
+            raise ValueError(
+                f"Transfer {transfer_id} cannot be {verb}: the shared ledger shows it "
+                f"claimed for {(claim_row or {}).get('claim_kind') or 'the other lane'} "
+                f"(status {(claim_row or {}).get('status')}) — refusing a {lane} that could double-pay"
+            )
+        if claim_verdict == "unreachable":
+            raise ValueError(
+                f"Cannot claim transfer {transfer_id} for {lane}: the shared bridge ledger is "
+                f"unreachable — refusing {lane} fail-closed; {retry}"
+            )
+
     def refund_transfer(self, transfer_id: str, sender: str, chain_id: str | None = None) -> BridgeTransfer:
         """Refund a pending bridge transfer — return locked funds to sender.
 
@@ -960,6 +1007,13 @@ class BridgeTransferConfirmMixin(BridgeBase):
             refund_tx_hash = hashlib.sha256(
                 f"{transfer_id}:refund:{record.source_chain}:{int(time.time())}".encode()
             ).hexdigest()
+            # #5006: before the refund leg is emitted, claim the transfer in
+            # the shared ledger — the same first-claim-wins mutex the release
+            # lane takes. A conflict means a release is claimed or the
+            # transfer already settled terminally: refuse rather than pay the
+            # sender on top of a recipient payout. Unreachable fails closed
+            # (the refund can be retried; a double-pay cannot be unpayed).
+            self._claim_lane_or_raise(transfer_id, "refund", refund_tx_hash)
             self._apply_legacy_refund_row(session, record, transfer_id, refund_tx_hash, refund_nonce, block_scoped)
             self._submit_refund_mempool_credit(record, transfer_id, refund_tx_hash, refund_nonce, block_scoped)
             record.status = "refunded"

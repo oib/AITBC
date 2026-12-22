@@ -49,6 +49,20 @@ class CrossChainTransfer(ChainBase, table=True):
     # the stamp existed; the finalizer falls back to the value-0
     # BRIDGE_RELEASE anchor row as the legacy signature for those.
     release_path: str | None = Field(default=None)
+    # #5006: first-claim-wins mutex fields for the shared-ledger claim
+    # protocol. Orthogonal to the lifecycle ``status`` on purpose — the
+    # confirmed writeback lands *after* confirm_transfer emits, so a claim
+    # expressed as a status value would regress the monotonic ladder. A
+    # live claim means one lane (refund or release) is emitting or has
+    # emitted the transfer's only spend; the other lane must refuse.
+    # ``claim_tx_hash`` is the leg the claim covers — the death-proof input
+    # for the reversal path (#5008 territory); ``claim_expires_at`` is the
+    # lease after which the claim lapses and the row becomes claimable
+    # again. Auto-added to existing chain.db files by
+    # _migrate_existing_columns like the GAP-47/#4443 columns.
+    claim_kind: str | None = Field(default=None)
+    claim_expires_at: datetime | None = None
+    claim_tx_hash: str | None = Field(default=None)
 
 
 class CrossChainSwap(ChainBase, table=True):

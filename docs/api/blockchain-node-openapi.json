@@ -10464,6 +10464,117 @@
         }
       }
     },
+    "/rpc/bridge/ledger/{transfer_id}/claim": {
+      "post": {
+        "tags": [
+          "rpc",
+          "bridge-ledger"
+        ],
+        "summary": "First-claim-wins mutex for a transfer lane (#5006)",
+        "description": "Atomically claim a transfer for one lane (``refund`` or ``release``).\n\nThe mutex that makes a double-pay impossible rather than detectable: the\nlane emitting the transfer's only spend must hold the claim first. A\nsingle conditional ``UPDATE \u2026 WHERE`` decides \u2014 never client\nread-then-write, which would just move the race inside the ledger\nclient. Claimable means: not terminal, and either unclaimed or already\nclaimed by the *same* lane (renewal extends the lease \u2014 a slow claimant\nis not a dead one). Everything else is a 409 carrying the row so the\ncaller can see who holds it. Expired claims lapse lazily at the start of\nthe same transaction, so a dead claimant bricks nothing.",
+        "operationId": "ledger_claim_route_rpc_bridge_ledger__transfer_id__claim_post",
+        "security": [
+          {
+            "APIKeyHeader": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "transfer_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Transfer Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/LedgerClaimRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Ledger Claim Route Rpc Bridge Ledger  Transfer Id  Claim Post"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid claim kind '{body.kind}' (allowed: {sorted(_CLAIM_KINDS)})",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden: missing or invalid API key",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Transfer not found: {transfer_id}",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Conflict",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Ledger store unavailable / Escrow RPC is not configured for authentication",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/rpc/bridge/ledger/{transfer_id}/status": {
       "post": {
         "tags": [
@@ -10544,6 +10655,16 @@
           },
           "404": {
             "description": "Transfer not found: {transfer_id}",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Transfer {transfer_id} is claimed for {record.claim_kind} \u2014 refusing terminal write '{new_status}' that belongs to the other lane",
             "content": {
               "application/json": {
                 "schema": {
@@ -24269,6 +24390,117 @@
         }
       }
     },
+    "/v1/bridge/ledger/{transfer_id}/claim": {
+      "post": {
+        "tags": [
+          "v1",
+          "bridge-ledger"
+        ],
+        "summary": "First-claim-wins mutex for a transfer lane (#5006)",
+        "description": "Atomically claim a transfer for one lane (``refund`` or ``release``).\n\nThe mutex that makes a double-pay impossible rather than detectable: the\nlane emitting the transfer's only spend must hold the claim first. A\nsingle conditional ``UPDATE \u2026 WHERE`` decides \u2014 never client\nread-then-write, which would just move the race inside the ledger\nclient. Claimable means: not terminal, and either unclaimed or already\nclaimed by the *same* lane (renewal extends the lease \u2014 a slow claimant\nis not a dead one). Everything else is a 409 carrying the row so the\ncaller can see who holds it. Expired claims lapse lazily at the start of\nthe same transaction, so a dead claimant bricks nothing.",
+        "operationId": "ledger_claim_route_v1_bridge_ledger__transfer_id__claim_post",
+        "security": [
+          {
+            "APIKeyHeader": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "transfer_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Transfer Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/LedgerClaimRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Ledger Claim Route V1 Bridge Ledger  Transfer Id  Claim Post"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid claim kind '{body.kind}' (allowed: {sorted(_CLAIM_KINDS)})",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden: missing or invalid API key",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Transfer not found: {transfer_id}",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Conflict",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Ledger store unavailable / Escrow RPC is not configured for authentication",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/v1/bridge/ledger/{transfer_id}/status": {
       "post": {
         "tags": [
@@ -24349,6 +24581,16 @@
           },
           "404": {
             "description": "Transfer not found: {transfer_id}",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Transfer {transfer_id} is claimed for {record.claim_kind} \u2014 refusing terminal write '{new_status}' that belongs to the other lane",
             "content": {
               "application/json": {
                 "schema": {
@@ -30035,6 +30277,37 @@
         ],
         "title": "LeaveIslandResponse",
         "description": "Response model for leaving an island"
+      },
+      "LedgerClaimRequest": {
+        "properties": {
+          "kind": {
+            "type": "string",
+            "minLength": 1,
+            "title": "Kind"
+          },
+          "tx_hash": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Tx Hash"
+          },
+          "lease_seconds": {
+            "type": "integer",
+            "title": "Lease Seconds",
+            "default": 600
+          }
+        },
+        "type": "object",
+        "required": [
+          "kind"
+        ],
+        "title": "LedgerClaimRequest",
+        "description": "First-claim-wins mutex acquisition (#5006).\n\n``tx_hash`` is the leg the claim covers \u2014 precomputable on both lanes\n(release hashes are deterministic per transfer, #4430; refund hashes are\nminted before emission) \u2014 and the death-proof input for the reversal\npath. ``lease_seconds`` is clamped server-side."
       },
       "LedgerDeadLetterRequeueRequest": {
         "properties": {

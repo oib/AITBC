@@ -101,6 +101,11 @@ def _storeless_no_sources(monkeypatch, verdict):
     monkeypatch.setattr(settings, "chain_sync_sources", "")
     monkeypatch.setattr(settings, "bridge_ledger_url", "http://ledger.test")
     monkeypatch.setattr(bridge_ledger, "fetch_transfer_verdict", lambda tid: verdict)
+    # #5006: the claim mutex is a separate concern with its own pins
+    # (test_bridge_claim_mutex_5006); these tests exercise the verdict guard,
+    # so the claim is stubbed as acquired. Tests for a refusal verdict never
+    # reach the claim — stubbing it is neutral either way.
+    monkeypatch.setattr(bridge_ledger, "claim_transfer", lambda tid, kind, **kw: ("claimed", {"status": "pending"}))
     return patch.object(CrossChainBridge, "_chain_db_ready", return_value=False)
 
 

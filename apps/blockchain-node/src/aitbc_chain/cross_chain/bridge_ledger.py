@@ -257,6 +257,54 @@ def fetch_transfer_verdict(transfer_id: str) -> tuple[str, dict[str, Any] | None
     return "found", row
 
 
+def claim_transfer(
+    transfer_id: str,
+    kind: str,
+    *,
+    tx_hash: str | None = None,
+    lease_seconds: int = 600,
+) -> tuple[str, dict[str, Any] | None]:
+    """Acquire the first-claim-wins mutex for one lane (#5006).
+
+    Quad-state so the caller can fail closed precisely:
+
+    - ``("claimed", row)`` — this lane now holds the mutex; emission may proceed.
+    - ``("conflict", row)`` — the other lane holds it, or the transfer is
+      terminal. The row says which; the caller must NOT emit.
+    - ``("unreachable", None)`` — the ledger cannot answer. Emission must not
+      proceed on a money path when the mutex is configured: both lanes are
+      re-driven by their own machinery, so a false refusal self-heals while
+      a false emission can double-pay.
+    - ``("unconfigured", None)`` — no ``BRIDGE_LEDGER_URL``: pre-ledger
+      deployment, the caller keeps legacy behaviour.
+    """
+    if not ledger_url():
+        return "unconfigured", None
+    payload = {"kind": kind, "tx_hash": tx_hash, "lease_seconds": lease_seconds}
+    response = _request_raw("POST", f"/rpc/bridge/ledger/{quote(transfer_id, safe='')}/claim", json=payload)
+    if response is None:
+        return "unreachable", None
+    if response.status_code == 409:
+        try:
+            detail = response.json().get("detail")
+            row = detail.get("transfer") if isinstance(detail, dict) else None
+        except ValueError:
+            row = None
+        return "conflict", row if isinstance(row, dict) else None
+    if response.status_code != 200:
+        logger.warning("Bridge ledger claim for %s returned http %s", transfer_id, response.status_code)
+        return "unreachable", None
+    try:
+        data = response.json()
+    except ValueError:
+        logger.warning("Bridge ledger claim response unreadable for %s", transfer_id)
+        return "unreachable", None
+    row = data.get("transfer") if isinstance(data, dict) else None
+    if not isinstance(row, dict):
+        return "unreachable", None
+    return "claimed", row
+
+
 def write_status(
     transfer_id: str,
     status: str,

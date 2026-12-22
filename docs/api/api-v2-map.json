@@ -1132,6 +1132,13 @@
           ]
         },
         {
+          "public": "/api/v2/chain/rpc/bridge/ledger/{transfer_id}/claim",
+          "upstream": "/rpc/bridge/ledger/{transfer_id}/claim",
+          "methods": [
+            "POST"
+          ]
+        },
+        {
           "public": "/api/v2/chain/rpc/bridge/ledger/{transfer_id}/status",
           "upstream": "/rpc/bridge/ledger/{transfer_id}/status",
           "methods": [
@@ -2566,6 +2573,13 @@
           "upstream": "/v1/bridge/ledger/{transfer_id}",
           "methods": [
             "GET"
+          ]
+        },
+        {
+          "public": "/api/v2/chain/v1/bridge/ledger/{transfer_id}/claim",
+          "upstream": "/v1/bridge/ledger/{transfer_id}/claim",
+          "methods": [
+            "POST"
           ]
         },
         {
