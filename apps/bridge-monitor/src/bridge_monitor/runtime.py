@@ -317,8 +317,12 @@ class BridgeMonitorRuntime:
         except Exception as e:  # noqa: BLE001
             logger.warning("ETH float check failed: %s", e)
 
-    def _record_outbound(self, w3, tx, block_num: int) -> None:
+    def _record_outbound(self, w3, tx, block_num: int) -> bool:
         """Ledger a send *from* the bridge wallet into bridge_outbound (B13).
+
+        Returns False when ledgering failed — #5066: the scan cursor must
+        hold so the leg is retried on the next poll instead of dropped from
+        the ledger for good.
 
         Kind, by strongest evidence first: the tx hash itself appearing in
         the wallet's release-leg tables -> ``withdrawal``; ``to`` the
@@ -335,6 +339,7 @@ class BridgeMonitorRuntime:
         try:
             tx_hash = canon_tx_hash(tx.hash.hex())
             self._record_outbound_leg(w3, tx, tx_hash, block_num)
+            return True
         # Containment boundary (#5023): a failure ledgering one outbound leg
         # (overflow, locked db, malformed receipt) must never escape into
         # the scan loop — an unhandled raise here used to abort
@@ -343,17 +348,18 @@ class BridgeMonitorRuntime:
         # evidence, not deposit-critical: contain, alert, and mark the
         # reconcile pass uncertain — it cannot account a leg it never saw.
         except Exception as e:  # noqa: BLE001
-            self._recon_uncertain = True
-            if self._recon_active:
-                # #5026: the degraded flag rides the carry — a crash or an
-                # aborted scan must not silently un-degrade the window
-                self._recon_persist()
+            # #5066: no reconcile-uncertain marking here anymore — the cursor
+            # now holds over a failed leg, so a window that completes at all
+            # has every leg accounted; a persisted degraded flag would ride
+            # the carry into the retry pass and falsely degrade a window
+            # that in fact recovered.
             key = tx_hash or f"block{block_num}"
             self._float_alert(
                 f"outbound_record:{key}",
                 f"ALERT: outbound ledgering failed for {tx_hash or 'a send'} in block {block_num}: {e} — "
-                "the leg is missing from bridge_outbound; reconcile passes are uncertain until it is recorded",
+                "the leg is missing from bridge_outbound; the scan cursor holds and retries next poll",
             )
+            return False
 
     def _record_outbound_leg(self, w3, tx, tx_hash: str, block_num: int) -> None:
         """The leg-ledgering body of ``_record_outbound``, run inside its
@@ -790,11 +796,13 @@ class BridgeMonitorRuntime:
                 if not self._handle_block_tx(w3, tx, block_num):
                     block_ok = False
             # Advance cursor only after every deposit in this block is
-            # in a terminal or PENDING_RETRY state (or was skipped).
+            # in a terminal or PENDING_RETRY state (or was skipped) and
+            # every outbound leg is ledgered (#5066).
             if not block_ok:
                 # A deposit in this block has no ledger row and was not
-                # queued — hold the cursor so the next poll rescans the
-                # whole block instead of losing the inflow silently.
+                # queued — or an outbound leg is missing (#5066) — hold
+                # the cursor so the next poll rescans the whole block
+                # instead of losing the evidence silently.
                 scan_completed = False
                 break
             set_cursor("last_processed_block", block_num)
@@ -811,7 +819,8 @@ class BridgeMonitorRuntime:
     def _handle_block_tx(self, w3: Any, tx: Any, block_num: int) -> bool:
         """Route one transaction: outbound ledgering, funding rows, dust
         FAILED rows, or full deposit processing. False means the deposit
-        could not be processed OR queued — the block cursor must hold."""
+        could not be processed OR queued — or an outbound leg failed to
+        ledger (#5066) — the block cursor must hold."""
         from_address = tx.get("from", "")
         if from_address and from_address.lower() == self.bridge_eth_address:
             # The bridge's own outbound sends are never deposits —
@@ -820,8 +829,7 @@ class BridgeMonitorRuntime:
             # bridge_outbound rows (B13): amount-bounded refund
             # evidence for a terminal unpaid deposit, release-leg
             # or funding return as withdrawal, anything else unidentified.
-            self._record_outbound(w3, tx, block_num)
-            return True
+            return self._record_outbound(w3, tx, block_num)
         to_address = tx.get("to", "")
         if not (to_address and to_address.lower() == self.bridge_eth_address):
             return True

@@ -13,7 +13,9 @@ Fixes pinned here:
   rebuilt forward, rows preserved);
 - a >2^63 send lands with its exact wei value and the scan cursor moves on;
 - a failure inside ``_record_outbound`` is contained per transaction:
-  alert + reconcile-uncertain, never a stalled scan.
+  alert, never an escaped raise. (#5066 later rewrote the cursor half of
+  this contract — the scan now deliberately holds and retries rather than
+  moving past a missing leg; see test_outbound_leg_transient_5066.py.)
 """
 
 import os
@@ -165,8 +167,11 @@ def test_migration_is_idempotent(db):
 
 def test_record_failure_contained_and_scan_continues(monitor, db, caplog):
     """A raising storage layer must not escape into the scan loop: the tx is
-    contained with an alert, the block handler still returns True, and the
-    reconcile pass is marked uncertain instead of guessing."""
+    contained with an alert. #5066 rewrote the rest of this contract: the
+    containment used to report success and mark the reconcile uncertain,
+    which dropped the leg from the ledger for good — the handler now
+    reports not-ok so the cursor holds and the next poll retries, and no
+    uncertainty is marked because a completed window always has every leg."""
     import logging
 
     monitor._recon_active = True
@@ -177,8 +182,8 @@ def test_record_failure_contained_and_scan_continues(monitor, db, caplog):
     ):
         with caplog.at_level(logging.CRITICAL):
             ok = monitor._handle_block_tx(_w3(), _tx("0xfail1", "0x" + "e" * 40, WEI_10_ETH), 7)
-    assert ok is True
-    assert monitor._recon_uncertain is True
+    assert ok is False  # #5066: cursor holds, the leg retries next poll
+    assert monitor._recon_uncertain is False  # #5066: retry recovers — no degraded carry
     assert any("outbound" in r.getMessage().lower() and "0xfail1" in r.getMessage() for r in caplog.records)
 
 
