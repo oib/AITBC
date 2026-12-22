@@ -2,6 +2,16 @@
 
 **Last updated:** 2026-12-21
 
+## Current release status
+
+Canonical development tracks **`main` on Gitea** toward **`v2026.0.0`** (`2026.0.0` package version).
+No `v2026.0.0` tag or GitHub release object exists yet; the public mirror may lag behind Gitea.
+
+Operational detail for the in-flight cutover lives in the next section and in
+[RELEASE-2026.md](2026/RELEASE-2026.md) / [RELEASE_PREP.md](RELEASE_PREP.md).
+
+---
+
 ## AITBC 2026 (in preparation)
 
 | Item | Status |
@@ -14,9 +24,13 @@
 
 See the [annual notes](2026/RELEASE-2026.md) and [cutover checklist](RELEASE_PREP.md) for #4551.
 
-> The table and operational snapshots below are archival. Version labels,
-> tag anchors, and deployment claims describe their historical windows, not
-> currently supported releases or live fleet state.
+---
+
+## Archive (historical)
+
+> Everything below is archival. Version labels, tag anchors, deployment snapshots,
+> and “live fleet” callouts describe their historical windows — not the current
+> supported release line or today’s fleet state unless explicitly re-verified.
 
 **Audit report:** [AUDIT.md](../archive/releases/AUDIT.md)
 

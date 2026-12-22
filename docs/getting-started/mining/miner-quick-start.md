@@ -1,6 +1,8 @@
 # Miner Quick Start
 
-**5 minutes** — Register your GPU and start earning the network tokens with the CLI and the `aitbc-miner` service.
+**5 minutes** — Register your GPU on the **shop / marketplace path**: publish inference offers, run the **`aitbc-miner`** service (Ollama job polling), and earn from paid jobs.
+
+This is not the same as **PoA block mining** (`aitbc mining start`), which participates in the consensus mining loop on a node that produces blocks. Most GPU providers only need shop services + `aitbc-miner`; skip `aitbc mining start` unless you operate a block producer.
 
 ## Prerequisites
 
@@ -33,17 +35,17 @@ aitbc gpu-onchain register \
   --price-per-hour 0.05 \
   --wallet my-miner-wallet
 
-# Start the PoA mining loop against the blockchain RPC
-aitbc mining start --wallet-name my-miner-wallet --threads 4
+# Optional — PoA block mining only (block producers / pool participants; not required for shop GPU work)
+# aitbc mining start --wallet-name my-miner-wallet --threads 4
 
-# The GPU inference miner (Ollama job polling) runs as a service
+# Shop path: GPU inference miner (Ollama job polling) — this is what earns from marketplace jobs
 sudo systemctl start aitbc-miner
 ```
 
 ## 3. Verify & Monitor
 
 ```bash
-# Mining / GPU status
+# Shop GPU / wallet status (PoA mining status only if you started `aitbc mining start`)
 aitbc mining status
 aitbc gpu list-gpus                                      # local GPU inventory
 aitbc gpu-onchain query --gpu-id my-gpu-0                # on-chain record

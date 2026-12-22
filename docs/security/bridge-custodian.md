@@ -62,27 +62,36 @@ ceiling when set). Consequences of that design:
 
 ## Multisig upgrade path
 
-The exchange reads the following environment variables and reports them in
-`/v1/bridge/status` and `/v1/cross-chain/rates`:
+The exchange is **trusted-custodian by design** (#3078): ETH→AIT deposits use a
+hub-controlled deposit address and payout wallet; there is no boolean “flip” for
+custodian mode. Withdrawal verification keys off **`BRIDGE_MULTISIG_THRESHOLD`**
+plus a non-empty signer list — see `apps/exchange/simple_exchange/.env.example`
+and `config.py`.
 
-- `BRIDGE_CUSTODIAN_MODE` — `true` while the hub is the custodian.
-- `BRIDGE_MULTISIG_ENABLED` — `false` by default.
-- `BRIDGE_MULTISIG_THRESHOLD` — number of signatures required to release funds.
-- `BRIDGE_SIGNERS` — comma-separated list of authorized signer Ethereum addresses.
-- `BRIDGE_SAFE_ADDRESS` — optional Gnosis Safe / multi-sig contract address.
+Environment knobs the exchange loads (also surfaced in `/v1/bridge/status`):
 
-These values are **public configuration**, not secrets.  The actual signing keys
-must be stored in the operator's secret manager (e.g. HashiCorp Vault, a HSM, or
-Devin Cloud secrets) and never committed to the repository.
+| Variable | Role |
+|----------|------|
+| `BRIDGE_MULTISIG_THRESHOLD` | Minimum signatures required when withdrawals are enabled. |
+| `BRIDGE_SIGNERS` | Comma-separated signer Ethereum addresses (preferred name). |
+| `BRIDGE_MULTISIG_SIGNERS` | Alias for `BRIDGE_SIGNERS` if the fleet file uses this name. |
+| `BRIDGE_MULTISIG_VALIDATORS` | Legacy hub `blockchain.env` name; read as a signer fallback (#3235). |
+| `BRIDGE_SAFE_ADDRESS` | Optional Gnosis Safe / custody contract for on-chain releases. |
+| `BRIDGE_WITHDRAW_ENABLED` | Stay `false` until the multi-sig release flow is live-validated. |
 
-### Enabling multisig releases
+**Removed (#3078 — config theater only):** `BRIDGE_CUSTODIAN_MODE` and
+`BRIDGE_MULTISIG_ENABLED` no longer exist; they only appeared in status JSON and
+switched no code paths.
 
-1. Set `BRIDGE_MULTISIG_ENABLED=true`.
-2. Set `BRIDGE_MULTISIG_THRESHOLD` to the minimum number of required signatures.
-3. Set `BRIDGE_SIGNERS` to the public addresses of the authorized signers.
-4. Set `BRIDGE_SAFE_ADDRESS` to the on-chain safe or custody contract.
-5. Do **not** set `BRIDGE_WITHDRAW_ENABLED=true` until the multi-sig release
-   flow is implemented and live-validated.
+Signer addresses are **public configuration**; private keys belong in the
+operator secret manager and must never be committed.
+
+### Enabling multisig-backed withdrawals (when implemented)
+
+1. Set `BRIDGE_MULTISIG_THRESHOLD` to the required **M** of **N**.
+2. Set `BRIDGE_SIGNERS` (or `BRIDGE_MULTISIG_SIGNERS` / `BRIDGE_MULTISIG_VALIDATORS`) to the authorized public addresses.
+3. Set `BRIDGE_SAFE_ADDRESS` when releases go through a Safe or custody contract.
+4. Do **not** set `BRIDGE_WITHDRAW_ENABLED=true` until the release flow is implemented and live-validated.
 
 The release flow is:
 

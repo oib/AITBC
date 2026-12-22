@@ -3,7 +3,7 @@
 **Level**: Intermediate
 **Prerequisites**: [Scenario 33 Exchange Financial Correctness](./33_exchange_financial_correctness.md), [Scenario 07 AI Job Submission](./07_ai_job_submission.md)
 **Estimated Time**: 25 minutes
-**Last Updated**: 2026-12-03
+**Last Updated**: 2026-12-22
 **Version**: 1.6
 
 **Legs**: 12
@@ -26,6 +26,8 @@ breadcrumb: Home > Scenarios > Hub↔Customer Node End-to-End
 ---
 
 ## Scenario Overview
+
+> **Fleet replay vs. public follow-along:** Step commands and wallet names below match the operator’s **live fleet replay** on `hub.aitbc` / `node0` / `node2` (real services, real chain). Anyone cloning from the **public GitHub mirror** should treat hostnames, addresses, and funded wallets as examples — substitute your hub URL, API keys, and wallets; behavior is the same once your node roles match [service selection](../getting-started/setup-service-selection.md).
 
 > **Live vs. simulated:** This is the live product path. `aitbc ai`, `aitbc market`, `aitbc wallet`, and `aitbc bridge` are **live** when the hub services are running. `aitbc exchange-island` and `aitbc reputation` steps may fall back to `(Simulated)` output if the exchange or reputation services are not reachable.
 
@@ -278,7 +280,7 @@ aitbc zk verify --job-id "$JOB_ID"
 
 **Expected output:** `verified: true`, `computation_correct: true`, `privacy_preserved: true`.
 
-See [Scenario 37: ZK Proof for High-Value Jobs](./47_zk_high_value_jobs.md) for full details.
+See [Scenario 47: ZK Proof for High-Value Jobs](./47_zk_high_value_jobs.md) for full details.
 
 ### Step 12: Reputation and trust-aware market ranking
 
@@ -359,5 +361,5 @@ aitbc zk verify --job-id "$ZK_JOB_ID"
 
 ---
 
-*Last updated: 2026-11-21 (buyer_address telemetry gap fixed)*
+*Last updated: 2026-12-22 (header/footer sync; fleet-replay note; ZK cross-link)*
 *Version: 1.6*

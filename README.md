@@ -16,8 +16,8 @@ Providers list GPU capacity, customers submit AI jobs, and payments settle on-ch
 
 ## Start here
 
-- **Run an AI job:** [Join an existing island](docs/agent/guides/open-island-joining-guide.md).
-- **Offer GPU compute:** [Set up a GPU provider](docs/getting-started/mining/miner-quick-start.md).
+- **Run an AI job:** Submit and pay for GPU inference on the marketplace — [Hub↔customer walkthrough](docs/scenarios/34_hub_customer_node_e2e.md) or [developer quickstart](docs/developer/quickstart.md). Joining the open island as a chain follower is a separate step; see [Join an existing island](docs/agent/guides/open-island-joining-guide.md).
+- **Offer GPU compute:** [Set up a GPU provider](docs/getting-started/mining/miner-quick-start.md) (shop path: market offers + `aitbc-miner`, not PoA block mining).
 - **Run an island:** [Install and configure a hub](docs/getting-started/SETUP.md).
 - **Build on AITBC:** [Run a paid task with the developer quickstart](docs/developer/quickstart.md).
 
@@ -41,7 +41,8 @@ More areas, such as governance, the cross-chain bridge, trading, wallets, the mi
 
 ## Documentation
 
-- [CLI reference](cli/README.md)
+- [Documentation hub](docs/README.md) — paths by role (operator, shop, customer, developer)
+- [CLI reference](cli/README.md) (extended narrative: [docs/cli/README.md](docs/cli/README.md))
 - [Documentation index](docs/MASTER_INDEX.md)
 - [Release status and history](docs/releases/STATUS.md)
 

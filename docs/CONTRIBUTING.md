@@ -13,8 +13,9 @@ cd /opt/aitbc
 pip install poetry
 poetry install
 
-# 3. Activate the project venv
-source .venv/bin/activate || true
+# 3. Use the Poetry venv (local dev) or the fleet venv on operator nodes
+source .venv/bin/activate   # after `poetry install` from the repo root
+# On fleet nodes the interpreter is typically: /opt/aitbc/venv/bin/python
 ```
 
 ## Branch and commit conventions
@@ -25,15 +26,21 @@ Create a feature branch from `main`:
 git checkout -b AITBC-<number>-<short-description>
 ```
 
-Use [Conventional Commits](https://www.conventionalcommits.org/) with the ledger issue reference inline when the change tracks one:
+Use [Conventional Commits](https://www.conventionalcommits.org/) for the **subject line** — no issue number in the subject:
 
 ```text
-type(scope): #<issue> short description
+type(scope): short description
 ```
 
-Example: `fix(wallet): #4230 probe pending mints via /rpc/mempool?nonce_view=true`
+When the change tracks a Gitea ledger issue, add **`Refs #<issue>`** in the **commit body** (anywhere in the message is accepted by fleet hooks) so the issue thread links the commit:
 
-Commits that land on `main` carry `Refs #<issue>` in the body so the issue ledger links the change (#4277 removed the dead `.github/scripts/check-commit-format.sh`, which enforced a `[ABS-XXX]` SAFe format no commit has ever used).
+```text
+fix(wallet): probe pending mints via nonce_view mempool
+
+Refs #4230
+```
+
+Doc-only or hygiene commits that do not map to a row may omit `Refs #n`.
 
 Keep the commit history linear. Rebase onto `main` before pushing:
 
@@ -48,12 +55,12 @@ git push --force-with-lease
 Run the relevant checks for the code or docs you touched:
 
 ```bash
-# Python lint and type check
-./venv/bin/python -m ruff check .
-./venv/bin/python -m mypy --show-error-codes aitbc/
+# Python lint and type check (use poetry's .venv locally, or /opt/aitbc/venv/bin/python on fleet nodes)
+python -m ruff check .
+python -m mypy --show-error-codes aitbc/
 
 # Unit tests
-./venv/bin/python -m pytest tests/unit -q
+python -m pytest tests/unit -q
 
 # The governance suite needs its own process -- it and coordinator-api map the same
 # table names onto SQLModel's global metadata, so the two cannot be imported together.
