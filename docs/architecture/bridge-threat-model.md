@@ -2,7 +2,7 @@
 
 **Status**: Living document — updated through v0.9.0 (B4 HTLC contract integration).
 **Scope**: Cross-chain bridge attack surfaces across v0.7.0–v0.9.0, including proof verification, validator set management, Merkle proofs, finality, HTLC settlement, and fund movement.
-**Related**: [Bridge Security Audit](../archive/releases/AUDIT.md) | [General Threat Model](../security/threat-model.md) | [Release Status](../releases/STATUS.md)
+**Related**: [Bridge RPC validation scenario](../scenarios/22_bridge_rpc_validation.md) | [General Threat Model](../security/threat-model.md) | [Release Status](../releases/STATUS.md)
 
 > **Important — default operational model:** The bridge is deployed as a **trusted-custodian bridge** by default. `bridge_release_enabled`, `bridge_multisig_enabled`, and `bridge_require_merkle_proof` all default to `False`. The cryptographic verification layers listed below (multi-sig, Merkle proofs, block-header validation) are implemented and regression-tested, but they are only enforced when an operator explicitly enables the corresponding flags and supplies a validator set and source-chain block headers.
 
@@ -250,14 +250,21 @@ on the row for auditability.
 
 ## 4. Configuration Summary
 
+> **Defaults (post-#3078):** Fresh deployments keep `bridge_release_enabled=false`.
+> Sepolia ETH↔AIT uses the **trusted custodian** model documented in
+> [bridge-custodian.md](../security/bridge-custodian.md). Cryptographic release
+> (`bridge_multisig_enabled`, `bridge_require_merkle_proof`, validator set) is
+> implemented and regression-tested but off until an operator enables it
+> explicitly — see [2-bridge-cross-chain.md](../features/2-bridge-cross-chain.md).
+
 | Flag | Default | Production | Risk if misconfigured |
 |------|---------|------------|----------------------|
-| `bridge_release_enabled` | `True` | `True` (verification hardened) | Active by default — ensure all verification layers are configured |
-| `bridge_multisig_enabled` | `False` | **`True`** | Off by default — single-signer path used, weaker security |
+| `bridge_release_enabled` | `False` | `False` on new fleets; enable only after validator set + Merkle path are ready | `True` without layers weakens the RPC release fence |
+| `bridge_multisig_enabled` | `False` | `True` only when running trust-minimized cross-island release | Off = single-signer verification when release is enabled |
 | `bridge_multisig_threshold` | `3` | `3` (minimum) | Lower = easier to forge proofs |
 | `bridge_multisig_validators` | `5` | `5` (minimum) | Lower = easier to collude |
-| `bridge_block_signature_required` | `True` | `True` | Disabling allows unsigned block headers |
-| `bridge_require_merkle_proof` | `False` | **`True`** | Off by default — proofs without Merkle inclusion accepted |
+| `bridge_block_signature_required` | `True` | `True` when block-header checks are in use | Disabling allows unsigned block headers |
+| `bridge_require_merkle_proof` | `False` | `True` when Merkle enforcement is enabled | Off = proofs without inclusion evidence may be accepted |
 | `bridge_verification_mode` | `in_process` | `in_process` | `oracle` mode is stub (NotImplementedError) |
 | `bridge_min_confirmations` | `3` | `3` | Lower = less finality before release |
 | `bridge_finality_blocks` | `6` | `6` | Lower = less finality for large transfers |
@@ -331,7 +338,7 @@ Remaining:
 
 ## 9. References
 
-- [Bridge Security Audit](../archive/releases/AUDIT.md) — Bug #3, #4 findings and fixes
+- [Historical bridge audit report (June 2026)](../archive/releases/AUDIT.md) — Bug #3, #4 findings and fixes (archived write-up)
 - [Release Status](../releases/STATUS.md) — All releases, config defaults, audit summary
 - [v0.9.0 Change Log](../releases/2026/README.md#v090) — Atomic settlement release
 - [v0.7.2 Change Log](../releases/2026/README.md#v072) — Bridge verification (Merkle proofs)

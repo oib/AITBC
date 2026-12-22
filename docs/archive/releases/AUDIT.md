@@ -1,3 +1,7 @@
+> **Historical — see live docs:** [Bridge threat model](../../architecture/bridge-threat-model.md)
+> · [scenario 22](../../scenarios/22_bridge_rpc_validation.md)
+> · [release STATUS (archival section)](../../releases/STATUS.md)
+
 # Bridge Security Audit Report
 
 **Date:** 2026-06-18
@@ -131,7 +135,7 @@ Activate multi-validator consensus (v0.7.5) after the soak test. Ensure the vali
 
 ## Configuration Summary
 
-For the current configuration defaults, production recommendations, and live status, see the [Release Status Overview](STATUS.md). The audit findings below were written against the defaults in effect when the audit was performed; the operational status document now owns the single source of truth for these flags.
+For the current configuration defaults, production recommendations, and live status, see the [Release Status Overview](../../releases/STATUS.md). The audit findings below were written against the defaults in effect when the audit was performed; the operational status document now owns the single source of truth for these flags.
 
 ---
 

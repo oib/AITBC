@@ -8,10 +8,11 @@ The short version of §1–§4 below — there is no `aitbc-chain` binary and no
 `~/.aitbc/chain.yaml`; configuration is env files plus systemd:
 
 ```bash
-# 1. Install (§1)
+# 1. Install (§1) — preferred: setup.sh creates /opt/aitbc/venv + profile deps
 cd /opt/aitbc
-python3 -m venv venv && source venv/bin/activate
-pip install -r requirements.txt
+sudo ./scripts/deployment/setup.sh --open-island https://hub.example.net --node-id <unique-node-id>
+# Manual equivalent after clone:
+# python3 -m venv venv && ./scripts/deployment/install-profiles.sh server-no-gpu
 
 # 2. Configure (§2) — create /etc/aitbc/blockchain.env and /etc/aitbc/node.env
 mkdir -p /etc/aitbc
@@ -64,10 +65,10 @@ cd /opt
 git clone <aitbc-repo-url> aitbc
 cd /opt/aitbc
 
-# Install dependencies
+# Install dependencies (fleet layout — single venv, profile export)
 python3 -m venv venv
-source venv/bin/activate
-pip install -r requirements.txt
+./scripts/deployment/install-profiles.sh server-no-gpu
+# Or run the full installer: sudo ./scripts/deployment/setup.sh
 ```
 
 ## 2. Configure Blockchain Environment

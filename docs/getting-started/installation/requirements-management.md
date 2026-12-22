@@ -91,11 +91,16 @@ profile. It is idempotent:
 ./scripts/deployment/install-profiles.sh server-no-gpu
 ```
 
-Development and test tooling is not part of any profile — install it separately:
+Development and test tooling is not part of any fleet profile. On operator
+nodes, re-run `install-profiles.sh` for the node's profile when core deps drift.
+For **local development**, use Poetry (same lockfile the exporter uses):
 
 ```bash
-pip install -r requirements-dev.txt
+poetry install --with dev
+source .venv/bin/activate
 ```
+
+`pip install -r requirements-dev.txt` remains a fallback when Poetry is not available.
 
 ## See Also
 

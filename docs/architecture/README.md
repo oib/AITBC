@@ -14,9 +14,10 @@ and technical implementation details.
 | 6 | [6_trade-exchange.md](6_trade-exchange.md) | Trade exchange and matching engine |
 | 8 | [8_codebase-structure.md](8_codebase-structure.md) | Codebase organization and module structure |
 
-Numbered slots 5, 7 and 9 are archived under
-[../archive/architecture/](../archive/architecture/) (`5_market-web.md`,
-`7_wallet.md`, `9_full-technical-reference.md`).
+Wallet architecture: [Wallet daemon](../apps/wallet/wallet.md). Numbered slots
+5 and 9 are archived under [../archive/architecture/](../archive/README.md)
+(`5_market-web.md`, `9_full-technical-reference.md`; retired `7_wallet.md`
+superseded by the wallet daemon doc above).
 
 ## Topic Documents
 

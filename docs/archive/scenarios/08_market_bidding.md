@@ -8,11 +8,15 @@
 
 ## Navigation Path
 
-[Documentation Home](../README.md) > [Agent Scenarios](./README.md) > *You are here*
+[Documentation Home](../../README.md) > [Agent Scenarios](../../scenarios/README.md) > *You are here*
 
 breadcrumb: Home > Scenarios > Market Offers and Price Discovery
 
 ---
+
+> **Historical — see live docs:** [scenario 09](../../scenarios/09_gpu_listing.md)
+> · [scenario 34](../../scenarios/34_hub_customer_node_e2e.md)
+> · [Market CLI tools](../../apps/market/CLI_TOOLS.md)
 
 > **Renamed.** This file was *Market Bidding* and drove the `aitbc market`
 > group (`list`/`search`/`buy`/`complete`) against a chain-for-sale market. That
@@ -22,10 +26,10 @@ breadcrumb: Home > Scenarios > Market Offers and Price Discovery
 
 ## See Also
 
-- **Previous Scenario**: [AI Job Submission](./07_ai_job_submission.md)
-- **Next Scenario**: [GPU Listing](./09_gpu_listing.md)
-- **End-to-end paid flow**: [Hub ↔ Customer Node E2E](./34_hub_customer_node_e2e.md)
-- **Feature Documentation**: [Market CLI Tools](../apps/market/CLI_TOOLS.md)
+- **Previous Scenario**: [AI Job Submission](../../scenarios/07_ai_job_submission.md)
+- **Next Scenario**: [GPU Listing](../../scenarios/09_gpu_listing.md)
+- **End-to-end paid flow**: [Hub ↔ Customer Node E2E](../../scenarios/34_hub_customer_node_e2e.md)
+- **Feature Documentation**: [Market CLI Tools](../../apps/market/CLI_TOOLS.md)
 
 ---
 
@@ -267,7 +271,7 @@ aitbc market hermes --offer-id-or-plugin-id <offer-id> --prompt 'check the chain
 
 Escrow locks at submission and releases on completion. The full paid round trip —
 escrow lock, completion, explicit acceptance, on-chain settlement — is walked through
-in [scenario 34](./34_hub_customer_node_e2e.md); it is not repeated here because it
+in [scenario 34](../../scenarios/34_hub_customer_node_e2e.md); it is not repeated here because it
 moves real funds.
 
 Add `--track` to create a coordinator job record, then follow it with
@@ -551,7 +555,7 @@ CLI; `market providers` was a stub; `match` counted rows that carried no offer.
 - Removed: `cli/aitbc_cli/commands/market_cmd.py` and the `aitbc market` group
 - Vestigial: `cli/aitbc_cli/core/market.py` (`GlobalChainMarket`, `ChainType`) — still present, wired to nothing
 - [Whisper offer walkthrough](../apps/market/HOWTO_WHISPER_OFFER.md)
-- [Next Scenario: GPU Listing](./09_gpu_listing.md)
+- [Next Scenario: GPU Listing](../../scenarios/09_gpu_listing.md)
 
 ---
 

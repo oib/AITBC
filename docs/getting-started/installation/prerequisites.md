@@ -1,6 +1,10 @@
 # Prerequisites
 
 This guide covers the system and software requirements for installing AITBC.
+For the supported install path (fleet venv at `/opt/aitbc/venv`, profile-based
+dependencies via `scripts/deployment/setup.sh`), start with
+[SETUP.md](../SETUP.md) and [Quick Start](quick-start.md). Local contributors
+use `poetry install` at the repo root — see [CONTRIBUTING.md](../../CONTRIBUTING.md).
 
 ## System Requirements
 
