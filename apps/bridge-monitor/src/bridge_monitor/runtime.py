@@ -394,11 +394,13 @@ class BridgeMonitorRuntime:
             tx_hash, to_address, value_wei, block_num, kind, gas_wei, matched_deposit_tx=matched, note=note
         )
         _warn_unidentified_send(kind, written, tx_hash, to_address)
-        self._recon_add_outbound(tx_hash, kind, value_wei, gas_wei, moved)
+        self._recon_add_outbound(tx_hash, kind, value_wei, gas_wei, moved, block_num)
         if written:
             logger.info("Outbound %s recorded: %s -> %s", kind, tx_hash, to_address)
 
-    def _recon_add_outbound(self, tx_hash: str, kind: str, value_wei: int, gas_wei: int | None, moved: bool | None) -> None:
+    def _recon_add_outbound(
+        self, tx_hash: str, kind: str, value_wei: int, gas_wei: int | None, moved: bool | None, block_num: int | None = None
+    ) -> None:
         """Account one outbound send for the range reconcile (#3702, #5026).
 
         Uses the post-receipt values: a reverted send moved no value
@@ -408,6 +410,11 @@ class BridgeMonitorRuntime:
         than guessing. Entries key on the tx hash: rescans are idempotent.
         """
         if not self._recon_active:
+            return
+        if block_num is not None and block_num < self._recon_since_block:
+            # #5065: an outbound leg in a block before the window start is
+            # already inside the starting balance — accounting it again
+            # fabricates a surplus of exactly the leg's value.
             return
         h = canon_tx_hash(tx_hash)
         entry = self._recon_txs.get(h)
@@ -502,7 +509,7 @@ class BridgeMonitorRuntime:
         self._recon_active = True
         self._recon_persist()
 
-    def _recon_add_inflow(self, w3: Any, tx: Any, value_wei: int) -> None:
+    def _recon_add_inflow(self, w3: Any, tx: Any, value_wei: int, block_num: int | None = None) -> None:
         """Account one top-level inflow to the bridge for the reconcile.
 
         Only successful receipts count — a reverted deposit tx moves no
@@ -512,6 +519,10 @@ class BridgeMonitorRuntime:
         receipts are immutable chain state, a hiccup always resolves.
         """
         if not self._recon_active:
+            return
+        if block_num is not None and block_num < self._recon_since_block:
+            # #5065: blocks before the window start are already inside the
+            # starting balance — accounting them again fabricates movement.
             return
         tx_hash = canon_tx_hash(tx.hash.hex())
         entry = self._recon_txs.get(tx_hash)
@@ -583,6 +594,13 @@ class BridgeMonitorRuntime:
         """
         try:
             if not self._recon_active:
+                return
+            if end_block < self._recon_since_block:
+                # #5065: a pass ending before the carried window start must
+                # never compare — the end balance would be read at a height
+                # BEFORE the start balance, and net outflow in between (a
+                # legitimate payout) reads as phantom balance growth.
+                self._recon_persist()
                 return
             if self._recon_start_balance is None:
                 bal = self._eth_balance_at(w3, self._recon_since_block - 1)
@@ -810,7 +828,7 @@ class BridgeMonitorRuntime:
         value = tx.get("value", 0)
         eth_amount = Decimal(value) / Decimal(10**18)
         tx_hash = canon_tx_hash(tx.hash.hex())
-        self._recon_add_inflow(w3, tx, int(value or 0))
+        self._recon_add_inflow(w3, tx, int(value or 0), block_num)
         if from_address.lower() in self.funding_sources:
             if create_deposit(
                 tx_hash,
