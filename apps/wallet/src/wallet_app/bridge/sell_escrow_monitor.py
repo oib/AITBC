@@ -49,8 +49,11 @@ from aitbc.crypto.signature_recovery import canonical_address
 
 from . import bridge_withdraw_monitor as wdm
 from .bridge_db import (
+    get_escrow_inbox_pending,
     get_open_sell_locks,
     get_sell_lock_by_ait_tx_hash,
+    mark_escrow_inbox_done,
+    upsert_escrow_scan_inbox,
     get_sell_pending_eth_reserve,
     get_sell_quote,
     get_sell_quotes_by_status,
@@ -644,8 +647,41 @@ async def _fetch_transfers_scan(address: str) -> list[dict[str, Any]]:
         # design) — nothing new is owed.
         owed = floor if owed is None else min(owed, floor)
 
+    _inbox_scan_rows(address, rows)
     _set_escrow_scan_state(max_seen or None, owed)
     return rows
+
+
+def _inbox_scan_rows(address: str, rows: list[dict[str, Any]]) -> None:
+    """#5019: record every sealed inflow into the durable scan inbox BEFORE
+    the cursor moves. The scan window is only a discovery mechanism after
+    this — a lock left for later (seal depth, endpoint refusal, a handler
+    exception) is retried from the inbox by whichever lane owns it, and a
+    lane that never even saw the row (the shared cursor moved past it on
+    another lane's poll) still consumes it. Only sealed-confirmed inflows
+    qualify: nothing has moved for an unsealed or apply-failed tx, and the
+    re-check window covers in-flight seal upgrades as before."""
+    import json as _json
+
+    entries: list[tuple[str, str, int | None]] = []
+    seen: set[str] = set()
+    for tx in rows:
+        recipient = tx.get("recipient") or tx.get("to") or ""
+        if recipient.lower() != address.lower():
+            continue
+        if not wdm.tx_sealed_confirmed(tx):
+            continue
+        tx_hash = tx.get("tx_hash") or tx.get("hash") or ""
+        if not tx_hash or tx_hash in seen:
+            continue
+        seen.add(tx_hash)
+        tid = tx.get("transaction_id")
+        entries.append((tx_hash, _json.dumps(tx, sort_keys=True), tid if isinstance(tid, int) else None))
+    # Fail closed: an inbox write failure must propagate so the cursor is
+    # never written — the scan re-covers the same window next poll and the
+    # rows are inboxed then. Swallowing it would advance the cursor past
+    # rows nobody recorded — exactly the defect this table exists to close.
+    upsert_escrow_scan_inbox(entries)
 
 
 async def _drain_escrow_backlog(address: str, owed: int, rows: list[dict[str, Any]], max_seen: int) -> tuple[int | None, int]:
@@ -830,24 +866,32 @@ def _exchange_lock_lane(quote_value: Any, ait_tx_hash: str | None = None) -> boo
 async def _scan_escrow_locks(cfg: SellConfig) -> dict[str, int]:
     """Record confirmed TRANSFERs to the escrow address as sell locks.
 
-    The fetch is cursor-bounded (``_fetch_transfers_scan``): each poll sees
-    every escrow-touching tx newer than the persisted high-water mark plus
-    a bounded re-check window — the scan cursor, not a page limit, is what
-    bounds the walk (#3349).
+    The fetch is cursor-bounded (``_fetch_transfers_scan``) but only feeds
+    the durable scan inbox (#5019): handling consumes ``escrow_scan_inbox``
+    rows pending for this lane, so a lock that could not be handled at
+    first sight — or one this lane never saw because the shared cursor
+    moved past it on another lane's poll — is retried from the inbox row
+    instead of the volatile re-check window. A row leaves the pending set
+    when its classification completes; classification is content-
+    deterministic, so a completed pass is terminal for this lane.
     """
-    txs = await _fetch_transfers_scan(cfg.escrow_address)
+    await _fetch_transfers_scan(cfg.escrow_address)
     funding = _funding_sources()
     scanned = 0
     recorded = 0
-    for tx in txs:
+    for tx in get_escrow_inbox_pending("sell"):
+        tx_hash = tx.get("tx_hash") or tx.get("hash") or ""
         try:
             candidate, did_record = _handle_escrow_lock_tx(cfg, tx, funding)
-        # row containment — one bad tx must not strand the scan tail behind the cursor
+        # row containment — one bad tx must not strand the scan tail; the
+        # inbox row stays pending and is retried next poll
         except Exception as e:  # noqa: BLE001
-            logger.error("Sell lock scan failed on tx %s: %s", tx.get("tx_hash") or tx.get("hash"), e)
+            logger.error("Sell lock scan failed on tx %s: %s", tx_hash, e)
             continue
         scanned += int(candidate)
         recorded += int(did_record)
+        if tx_hash:
+            mark_escrow_inbox_done("sell", tx_hash)
     return {"scanned": scanned, "recorded": recorded}
 
 

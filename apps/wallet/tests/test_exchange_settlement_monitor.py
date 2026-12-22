@@ -88,6 +88,21 @@ def _sell_lock_tx_stub(state: dict[str, Any]):
     return _fetch_tx
 
 
+def _escrow_scan_page_stub(state):
+    """#5019: page-level scan stub driving the REAL scan machinery — the scan
+    itself feeds the durable scan inbox exactly as in production, so tests
+    exercise the cursor + inbox path rather than a replaced scan."""
+
+    async def _transfers_page(address: str, *, limit: int, before_id: int | None = None) -> list[dict]:
+        txs = state.setdefault("transfers", [])
+        for pos, t in enumerate(txs):
+            t.setdefault("transaction_id", pos + 1)
+        rows = [t for t in txs if before_id is None or t["transaction_id"] < before_id]
+        return sorted(rows, key=lambda t: -t["transaction_id"])[:limit]
+
+    return _transfers_page
+
+
 @pytest.fixture
 def exchange_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     """Settlement-monitor environment: throwaway bridge + exchange DBs,
@@ -182,7 +197,8 @@ def exchange_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setattr(wdm, "_broadcast_release_tx", _broadcast)
     monkeypatch.setattr(sellmon, "_broadcast_ait_tx", _ait_broadcast)
     monkeypatch.setattr(sellmon, "_account_view", _account_view)
-    monkeypatch.setattr(sellmon, "_fetch_transfers_scan", _transfers)
+
+    monkeypatch.setattr(sellmon, "_fetch_transfers_page", _escrow_scan_page_stub(state))
     monkeypatch.setattr(sellmon, "_fetch_escrow_below", _no_escrow_below)
     monkeypatch.setattr(sellmon, "_fetch_tx_by_hash", _sell_lock_tx_stub(state))
     monkeypatch.setattr(sellmon, "_chain_height", _height)

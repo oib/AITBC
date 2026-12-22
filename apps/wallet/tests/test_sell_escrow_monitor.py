@@ -170,7 +170,8 @@ def _install_chain_stubs(monkeypatch: pytest.MonkeyPatch, state: dict) -> None:
     monkeypatch.setattr(wdm, "_broadcast_release_tx", _broadcast)
     monkeypatch.setattr(sellmon, "_broadcast_ait_tx", _ait_broadcast)
     monkeypatch.setattr(sellmon, "_account_view", _account_view)
-    monkeypatch.setattr(sellmon, "_fetch_transfers_scan", _transfers)
+
+    monkeypatch.setattr(sellmon, "_fetch_transfers_page", _escrow_scan_page_stub(state))
     monkeypatch.setattr(sellmon, "_fetch_escrow_below", _no_escrow_below)
     monkeypatch.setattr(sellmon, "_fetch_tx_by_hash", _fetch_tx)
     monkeypatch.setattr(sellmon, "_chain_height", _height)
@@ -193,6 +194,21 @@ def _install_chain_stubs(monkeypatch: pytest.MonkeyPatch, state: dict) -> None:
     # port 80, which proxies the real chain RPC there. The #3360 pins
     # override this per-test with explicit block fixtures.
     monkeypatch.setattr(ses, "_fetch_block_by_height", _no_seal_block)
+
+
+def _escrow_scan_page_stub(state):
+    """#5019: page-level scan stub driving the REAL scan machinery — the scan
+    itself feeds the durable scan inbox exactly as in production, so tests
+    exercise the cursor + inbox path rather than a replaced scan."""
+
+    async def _transfers_page(address: str, *, limit: int, before_id: int | None = None) -> list[dict]:
+        txs = state.setdefault("transfers", [])
+        for pos, t in enumerate(txs):
+            t.setdefault("transaction_id", pos + 1)
+        rows = [t for t in txs if before_id is None or t["transaction_id"] < before_id]
+        return sorted(rows, key=lambda t: -t["transaction_id"])[:limit]
+
+    return _transfers_page
 
 
 @pytest.fixture
@@ -1637,12 +1653,23 @@ class TestConfigSafety:
 
     @pytest.mark.asyncio
     async def test_scan_fetches_unbounded(self, sell_env):
-        """The lock scan goes through the cursor-bounded fetch — coverage
-        comes from the persisted high-water cursor, so a poll can never
-        page-truncate away a lock (#3349)."""
+        """The lock scan's coverage is structural — the cursor-bounded fetch
+        pages to the bottom of history and every sealed inflow lands in the
+        durable scan inbox before the cursor moves (#3349/#5019), so a poll
+        can never page-truncate away a lock."""
+        quote_id = _insert_quote()
+        sell_env["transfers"] = [
+            _lock_tx(quote_id, tx_hash="0x" + f"{i + 1:064x}", sender=f"0x{i + 1:040x}") for i in range(30)
+        ]
         await sellmon.poll_sells_once()
-        assert sell_env["scan_limits"]  # the scan ran
-        assert all(limit == 0 for limit in sell_env["scan_limits"])
+        from wallet_app.bridge import bridge_db as db
+
+        conn = sqlite3.connect(db.DB_PATH)
+        try:
+            count = conn.execute("SELECT COUNT(*) FROM escrow_scan_inbox").fetchone()[0]
+        finally:
+            conn.close()
+        assert count == 30, "every seeded inflow must be inboxed in a single poll — no truncation"
 
 
 class TestSellRoutes:

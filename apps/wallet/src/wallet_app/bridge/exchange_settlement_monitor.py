@@ -66,6 +66,7 @@ from . import sell_escrow_monitor as sellmon
 from .bridge_db import (
     exchange_trade_ids_in_eth_reserve,
     find_order_refund_by_lock_tx_hash,
+    get_escrow_inbox_pending,
     get_exchange_settlement,
     get_open_exchange_settlements,
     get_sell_lock_by_ait_tx_hash,
@@ -73,6 +74,7 @@ from .bridge_db import (
     insert_exchange_settlement,
     insert_monitor_mark,
     insert_order_refund_with_lock_mark,
+    mark_escrow_inbox_done,
     monitor_mark,
     monitor_marks_with_prefix,
 )
@@ -443,40 +445,53 @@ async def _scan_order_locks(cfg: ExchangeCfg, head: int | None) -> dict[str, int
     lock tx is marked so the bounded re-check window stays cheap — including a
     lock at/below the refund sweep fee (``below_fee``): the mark is terminal,
     logged once at WARNING and left for operator review rather than re-evaluated
-    every poll."""
-    txs = await sellmon._fetch_transfers_scan(cfg.escrow.escrow_address)
+    every poll.
+
+    #5019: handling consumes the durable scan inbox, not the volatile
+    window — a lock left unmarked for retry (seal depth, endpoint refusal,
+    a handler exception) is retried from its inbox row even after 2,000+
+    newer transfers push it out of the re-check window, and a lock this
+    lane never saw because the shared cursor moved on another lane's poll
+    is still consumed."""
+    await sellmon._fetch_transfers_scan(cfg.escrow.escrow_address)
     stats = {"scanned": 0, "funded": 0, "refunds": 0, "http_refused": 0}
-    for tx in txs:
-        await _scan_order_lock_tx(cfg, tx, head, stats)
+    for tx in get_escrow_inbox_pending("exchange"):
+        done = await _scan_order_lock_tx(cfg, tx, head, stats)
+        tx_hash = tx.get("tx_hash") or tx.get("hash") or ""
+        if done and tx_hash:
+            mark_escrow_inbox_done("exchange", tx_hash)
     return stats
 
 
-async def _scan_order_lock_tx(cfg: ExchangeCfg, tx: dict[str, Any], head: int | None, stats: dict[str, int]) -> None:
+async def _scan_order_lock_tx(cfg: ExchangeCfg, tx: dict[str, Any], head: int | None, stats: dict[str, int]) -> bool:
     """Classify and ledger one escrow-touching tx for the order-lock scan —
     per-row containment: one bad tx must not strand the scan tail behind
-    the cursor."""
+    the cursor. Returns whether this lane is DONE with the row (#5019):
+    every content-deterministic classification is terminal for the lane,
+    while a refused (``outcome is None``) or failed handling leaves the
+    inbox row pending for the next poll."""
     try:
         recipient = tx.get("recipient") or tx.get("to") or ""
         if recipient.lower() != cfg.escrow.escrow_address.lower():
-            return
+            return True
         if not wdm.tx_sealed_confirmed(tx):
-            return  # not sealed, or sealed-but-failed — no value moved (#1916)
+            return True  # the inbox only stores sealed-confirmed rows; unreachable in practice
         payload = tx.get("payload") or {}
         order_id = _exchange_order_id(payload.get("sell_quote"))
         if order_id is None:
-            return
+            return True  # not this lane's lock — content-deterministic
         tx_hash = tx.get("tx_hash") or tx.get("hash") or ""
         if not tx_hash:
-            return
+            return True
         # #3343: first durable claim wins. If the sell lane already ledgered
         # this lock (claimed while EXCHANGE_SETTLEMENT_ENABLED was off), the
         # exchange lane must not fund or refund it — that would spend the
         # same escrowed AIT twice.
         if get_sell_lock_by_ait_tx_hash(tx_hash) is not None:
-            return
+            return True
         stats["scanned"] += 1
         if monitor_mark(f"lock:{tx_hash}") is not None:
-            return
+            return True
         sender = tx.get("sender") or tx.get("from") or ""
         order = _ro_one(
             cfg,
@@ -488,17 +503,19 @@ async def _scan_order_lock_tx(cfg: ExchangeCfg, tx: dict[str, Any], head: int | 
         # unmarked item retried next poll — a failed lock must not kill the lane
         except Exception as e:  # noqa: BLE001
             logger.error("order-lock handling failed for %s on order %s: %s", tx_hash, order_id, e)
-            return  # unmarked — retried next poll
+            return False  # unmarked — retried next poll
         if outcome is None:
             # Refused locks retry next poll. below_fee marks like every
             # other terminal outcome — a permanent dust lock must not be
             # re-evaluated forever (CLEAN-1); the mark keeps it visible
             # for operator review instead of silently stranding it.
-            return
+            return False
         insert_monitor_mark(f"lock:{tx_hash}", detail=sender, outcome=outcome)
+        return True
     # row containment — one bad tx must not strand the scan tail behind the cursor
     except Exception as e:  # noqa: BLE001
         logger.error("Order-lock scan failed on tx %s: %s", tx.get("tx_hash") or tx.get("hash"), e)
+        return False
 
 
 async def _lock_refund(

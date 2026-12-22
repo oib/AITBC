@@ -83,6 +83,9 @@ if TYPE_CHECKING:
         get_open_exchange_settlements,
         delete_monitor_mark,
         exchange_escrow_inflight_blocker,
+        get_escrow_inbox_pending,
+        mark_escrow_inbox_done,
+        upsert_escrow_scan_inbox,
         insert_exchange_settlement,
         insert_monitor_mark,
         insert_order_refund_with_lock_mark,
@@ -753,6 +756,24 @@ def init_db() -> None:
         )
     """)
 
+    # #5020-followup/#5019: the escrow scan's durable inbox — every sealed
+    # inflow transfer the scan sees, recorded BEFORE the scan cursor moves,
+    # so a lock left for later (depth/503/exception) is retried from this
+    # table rather than from the volatile re-check window. Per-lane done
+    # flags let the sell and exchange lanes consume independently: the
+    # shared cursor may advance past a row one lane has never seen, the
+    # inbox never forgets it.
+    cursor.execute("""
+        CREATE TABLE IF NOT EXISTS escrow_scan_inbox (
+            tx_hash TEXT PRIMARY KEY,
+            tx_json TEXT NOT NULL,
+            first_seen_id INTEGER,
+            sell_done INTEGER NOT NULL DEFAULT 0,
+            exchange_done INTEGER NOT NULL DEFAULT 0,
+            created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+        )
+    """)
+
     # B13/BR-6: the outbound-ETH ledger lives in this shared file too — the
     # monitor writes it, either service may bootstrap it first. Same DDL as
     # bridge_monitor/storage.py.
@@ -1007,9 +1028,12 @@ _NAME_TO_MODULE = {
     "get_exchange_eth_committed_since": "bridge_db_settlement",
     "list_exchange_settlements": "bridge_db_settlement",
     "update_exchange_settlement": "bridge_db_settlement",
+    "get_escrow_inbox_pending": "bridge_db_settlement",
     "insert_monitor_mark": "bridge_db_settlement",
     "update_exchange_settlement_inflight_guarded": "bridge_db_settlement",
     "update_sell_lock_status_inflight_guarded": "bridge_db_sell",
+    "mark_escrow_inbox_done": "bridge_db_settlement",
+    "upsert_escrow_scan_inbox": "bridge_db_settlement",
     "delete_monitor_mark": "bridge_db_settlement",
     "update_monitor_mark": "bridge_db_settlement",
     "upsert_monitor_mark": "bridge_db_settlement",
@@ -1098,9 +1122,12 @@ __all__ = [
     "get_exchange_eth_committed_since",
     "list_exchange_settlements",
     "update_exchange_settlement",
+    "get_escrow_inbox_pending",
     "insert_monitor_mark",
     "update_exchange_settlement_inflight_guarded",
     "update_sell_lock_status_inflight_guarded",
+    "mark_escrow_inbox_done",
+    "upsert_escrow_scan_inbox",
     "delete_monitor_mark",
     "update_monitor_mark",
     "upsert_monitor_mark",

@@ -956,3 +956,66 @@ def monitor_mark(mark: str) -> dict[str, Any] | None:
     if row is None:
         return None
     return {"mark": row[0], "detail": row[1], "outcome": row[2], "created_at": row[3]}
+
+
+def upsert_escrow_scan_inbox(entries: list[tuple[str, str, int | None]]) -> int:
+    """#5019: record scan-seen escrow inflows durably — (tx_hash, tx_json,
+    first_seen transaction_id). INSERT OR IGNORE: the re-check window
+    re-reads the same rows every poll, so only the first sighting is kept.
+    Returns the number of newly inserted rows."""
+    if not entries:
+        return 0
+    conn = _connect_db()
+    try:
+        cursor = conn.executemany(
+            "INSERT OR IGNORE INTO escrow_scan_inbox (tx_hash, tx_json, first_seen_id) VALUES (?, ?, ?)",
+            entries,
+        )
+        conn.commit()
+        return cursor.rowcount if cursor.rowcount is not None else 0
+    finally:
+        conn.close()
+
+
+def get_escrow_inbox_pending(lane: str, limit: int = 500) -> list[dict[str, Any]]:
+    """#5019: unhandled inbox rows for one lane ('sell'/'exchange'),
+    oldest-first. A row leaves the pending set only when the lane marks
+    its own done flag — the scan cursor's position is irrelevant."""
+    import json as _json
+
+    # Fully static per-lane SQL — interpolating even a dict-keyed column
+    # literal is a bandit B608 medium, and a dead nosec is a push-hook
+    # failure; two spelled-out statements are the honest shape.
+    sql = {
+        "sell": "SELECT tx_hash, tx_json, first_seen_id FROM escrow_scan_inbox WHERE sell_done = 0 ORDER BY first_seen_id ASC, tx_hash ASC LIMIT ?",
+        "exchange": "SELECT tx_hash, tx_json, first_seen_id FROM escrow_scan_inbox WHERE exchange_done = 0 ORDER BY first_seen_id ASC, tx_hash ASC LIMIT ?",
+    }[lane]
+    conn = _connect_db()
+    conn.row_factory = sqlite3.Row
+    try:
+        rows = conn.execute(sql, (limit,)).fetchall()
+    finally:
+        conn.close()
+    out = []
+    for row in rows:
+        try:
+            tx = _json.loads(row["tx_json"])
+        except (ValueError, TypeError):
+            continue
+        out.append(tx)
+    return out
+
+
+def mark_escrow_inbox_done(lane: str, tx_hash: str) -> None:
+    """#5019: one lane is finished with an inbox row — its classification
+    reached a terminal or recorded state. Retries stop here."""
+    sql = {
+        "sell": "UPDATE escrow_scan_inbox SET sell_done = 1 WHERE tx_hash = ?",
+        "exchange": "UPDATE escrow_scan_inbox SET exchange_done = 1 WHERE tx_hash = ?",
+    }[lane]
+    conn = _connect_db()
+    try:
+        conn.execute(sql, (tx_hash,))
+        conn.commit()
+    finally:
+        conn.close()

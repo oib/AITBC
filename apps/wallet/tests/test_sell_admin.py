@@ -44,6 +44,21 @@ def _escrow_address() -> str:
     return eth_keys.PrivateKey(bytes.fromhex("22" * 32)).public_key.to_checksum_address()
 
 
+def _escrow_scan_page_stub(state):
+    """#5019: page-level scan stub driving the REAL scan machinery — the scan
+    itself feeds the durable scan inbox exactly as in production, so tests
+    exercise the cursor + inbox path rather than a replaced scan."""
+
+    async def _transfers_page(address: str, *, limit: int, before_id: int | None = None) -> list[dict]:
+        txs = state.setdefault("transfers", [])
+        for pos, t in enumerate(txs):
+            t.setdefault("transaction_id", pos + 1)
+        rows = [t for t in txs if before_id is None or t["transaction_id"] < before_id]
+        return sorted(rows, key=lambda t: -t["transaction_id"])[:limit]
+
+    return _transfers_page
+
+
 @pytest.fixture
 def admin_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     """sell_admin environment: tmp DB + empty env file (keeps real
@@ -134,7 +149,8 @@ def admin_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
         return int(state.get("chain_height", 1000))
 
     monkeypatch.setattr(sellmon, "_account_view", _account_view)
-    monkeypatch.setattr(sellmon, "_fetch_transfers_scan", _transfers)
+
+    monkeypatch.setattr(sellmon, "_fetch_transfers_page", _escrow_scan_page_stub(state))
     monkeypatch.setattr(sellmon, "_fetch_escrow_below", _no_escrow_below)
     monkeypatch.setattr(sellmon, "_fetch_tx_by_hash", _fetch_tx)
     monkeypatch.setattr(sellmon, "_broadcast_ait_tx", _broadcast)
