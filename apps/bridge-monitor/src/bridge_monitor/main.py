@@ -32,6 +32,7 @@ from .storage import (
     get_submitted_deposits,
     init_db,
     set_monitor_state,
+    sum_committed_ait,
     try_admin_lock,
     update_deposit,
     WALLET_LIFECYCLE_STATUSES,
@@ -920,7 +921,16 @@ class BridgeMonitor(BridgeMonitorRuntime):
     def _retry_cap_gate(self, tx_hash: str, ait_amount: Decimal) -> bool:
         """Retry-path payout-cap gate — same verdicts as
         ``_first_sight_cap_gate``; "exceeds" fails the PENDING_RETRY row,
-        "unknown" defers it without spending retry budget (#4381)."""
+        "unknown" defers it without spending retry budget (#4381).
+
+        ``manual-*`` rows are exempt from the cap itself (#5029): a manual
+        payout is the deliberately-uncapped remedy for an over-cap deposit,
+        so re-applying the cap after an abandon fails the very row the
+        operator issued to beat it. Uncapped is not unbacked — the float
+        must still cover the amount, and an unreadable or short float
+        defers (never fails) the operator's deliberate payout."""
+        if tx_hash.startswith("manual-"):
+            return self._manual_retry_balance_gate(tx_hash, ait_amount)
         verdict, why = self._exceeds_payout_cap(ait_amount, exclude_tx_hash=tx_hash)
         if verdict == "exceeds":
             logger.critical(
@@ -938,6 +948,39 @@ class BridgeMonitor(BridgeMonitorRuntime):
             return True
         if verdict == "unknown":
             self._defer_for_slot(tx_hash, reason=f"payout cap unevaluated: {why}")
+            return True
+        return False
+
+    def _manual_retry_balance_gate(self, tx_hash: str, ait_amount: Decimal) -> bool:
+        """Coverage-only gate for a manual payout retry (#5029).
+
+        The cap is policy for automated deposits; the operator sizing a
+        manual payout IS the policy. What remains is physics: the float
+        must cover amount + one fee headroom on the committed-aware
+        available balance, or the signed envelope reverts on-chain and
+        burns a nonce and fee for nothing. Both shortfall and an
+        unreadable balance defer without spending retry budget — a topped-up
+        float re-attempts next pass, and the low-float / balance-visibility
+        alerts already page for both causes. Terminal failure stays the
+        operator's deliberate write-off, never the sweep's verdict on a
+        payout the operator sized themselves.
+        """
+        balance = self._payout_wallet_balance()
+        if balance is None:
+            self._defer_for_slot(tx_hash, reason="manual payout retry: balance unknown — coverage unevaluated")
+            return True
+        committed_units = ait_to_units(
+            sum_committed_ait(exclude_tx_hash=tx_hash, shared_mint_account=self.shared_mint_account)
+        )
+        available = max(0, balance - committed_units - DEFAULT_TX_FEE_UNITS)
+        if Decimal(ait_to_units(ait_amount)) > available:
+            self._defer_for_slot(
+                tx_hash,
+                reason=(
+                    f"manual payout retry: float does not cover {ait_amount} AIT "
+                    f"(available {available} units) — awaiting top-up"
+                ),
+            )
             return True
         return False
 
