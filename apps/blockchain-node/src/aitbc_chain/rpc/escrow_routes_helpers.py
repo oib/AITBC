@@ -800,7 +800,7 @@ async def _find_existing_receipt_claim(job_id: str) -> str | None:
 
 
 async def _mempool_nonce_floor(sender: str, sealed: int) -> int:
-    """max(sealed, the sender's highest pending mempool nonce + 1).
+    """Lowest nonce at or above ``sealed`` the sender's pending set leaves free (#5084).
 
     A probe miss (non-200, unreachable, malformed answer, full window) degrades
     to ``sealed``; the submit retry covers the admitted-but-unlisted window.
@@ -827,7 +827,16 @@ async def _mempool_nonce_floor(sender: str, sealed: int) -> int:
             and not isinstance(tx.get("nonce"), bool)
         ]
         if pending_nonces:
-            return int(max(sealed, max(pending_nonces) + 1))
+            # #5084: fill the lowest free slot at or above the sealed floor
+            # rather than jumping past the highest pending — highest + 1
+            # signs above a hole (a never-signed or dead entry), and apply
+            # seals nonces sequentially, so the new tx stalls behind the
+            # hole forever. The hole is the only slot that can land.
+            occupied = set(pending_nonces)
+            nonce = sealed
+            while nonce in occupied:
+                nonce += 1
+            return nonce
     # probe containment: a mempool miss degrades to the sealed nonce
     except Exception as e:  # noqa: BLE001
         _er._logger.warning("mempool nonce probe failed for %s: %s", sender, e)

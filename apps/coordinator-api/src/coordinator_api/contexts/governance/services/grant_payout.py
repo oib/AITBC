@@ -99,12 +99,7 @@ def _is_nonce_refusal(exc: Exception) -> bool:
     nonce for sender', 'nonce too far ahead for sender'; 'invalid nonce'
     stays as a legacy match for mixed-fleet nodes."""
     s = str(exc).lower()
-    return (
-        "nonce slot" in s
-        or "invalid nonce" in s
-        or "stale nonce" in s
-        or "nonce too far ahead" in s
-    )
+    return "nonce slot" in s or "invalid nonce" in s or "stale nonce" in s or "nonce too far ahead" in s
 
 
 async def _drop_cached_payout_nonce() -> None:
@@ -477,8 +472,9 @@ class GrantPayoutService:
             return _payout_nonce
 
     def _pending_mempool_nonce(self, sender: str) -> int | None:
-        """Highest pending-mempool nonce + 1 for the treasury; None when the
-        probe fails (caller degrades to the sealed nonce)."""
+        """Lowest gap in the treasury's pending-mempool nonce range (#5084);
+        None when the probe fails or nothing is pending (caller degrades to
+        the sealed nonce)."""
         try:
             client = AITBCHTTPClient(timeout=5.0)
             row = client.get(
@@ -509,4 +505,15 @@ class GrantPayoutService:
             and isinstance(tx.get("nonce"), int)
             and not isinstance(tx.get("nonce"), bool)
         ]
-        return max(pending) + 1 if pending else None
+        if not pending:
+            return None
+        # #5084: the lowest gap in the pending range, not highest + 1 — a
+        # hole (never-signed or dead entry) is the only slot that can land;
+        # signing above it stalls behind the hole forever. The caller still
+        # floors against the sealed nonce, so a gap that falls in the
+        # already-sealed region resolves to the sealed floor there.
+        occupied = set(pending)
+        nonce: int = min(pending)
+        while nonce in occupied:
+            nonce += 1
+        return nonce

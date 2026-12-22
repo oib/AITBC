@@ -785,9 +785,10 @@ class BondSlashingService:
             return _slash_nonce
 
     def _pending_mempool_nonce(self, sender: str) -> int | None:
-        """Highest pending-mempool nonce + 1 for the signer; None when the
-        mempool holds none or the probe fails (caller degrades to the sealed
-        nonce, and the submit retry covers the admitted-but-unlisted window)."""
+        """Lowest gap in the signer's pending-mempool nonce range (#5084);
+        None when the mempool holds none or the probe fails (caller degrades
+        to the sealed nonce, and the submit retry covers the
+        admitted-but-unlisted window)."""
         try:
             client = AITBCHTTPClient(timeout=5.0)
             r = client.get(
@@ -817,7 +818,18 @@ class BondSlashingService:
             and isinstance(tx.get("nonce"), int)
             and not isinstance(tx.get("nonce"), bool)
         ]
-        return max(pending) + 1 if pending else None
+        if not pending:
+            return None
+        # #5084: the lowest gap in the pending range, not highest + 1 — a
+        # hole (never-signed or dead entry) is the only slot that can land;
+        # signing above it stalls behind the hole forever. The caller still
+        # floors against the sealed nonce, so a gap in the already-sealed
+        # region resolves to the sealed floor there.
+        occupied = set(pending)
+        nonce: int = min(pending)
+        while nonce in occupied:
+            nonce += 1
+        return nonce
 
     async def _submit_slash_tx(self, tx: dict[str, Any], job_id: str) -> dict[str, Any] | None:
         """Assign the nonce, sign and submit. On a nonce refusal — the other
