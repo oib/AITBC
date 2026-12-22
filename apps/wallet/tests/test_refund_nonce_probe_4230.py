@@ -107,10 +107,12 @@ async def test_refund_retry_probe_miss_refuses(wdm):
     from wallet_app.bridge import withdraw_admin
 
     db = SimpleNamespace(
+        get_other_refund_tx_hashes=lambda h: set(),
+        get_unresolved_withdrawals=lambda: [],
         get_withdrawal_by_ait_tx_hash=lambda h: {
             "from_address": "0x" + "c" * 40,
             "amount_ait": "1.5",
-        }
+        },
     )
     _RouteTableClient.status = 500
 
@@ -138,10 +140,12 @@ async def test_refund_retry_scan_reads_real_route(wdm):
         ]
     }
     db = SimpleNamespace(
+        get_other_refund_tx_hashes=lambda h: set(),
+        get_unresolved_withdrawals=lambda: [],
         get_withdrawal_by_ait_tx_hash=lambda h: {
             "from_address": want_to,
             "amount_ait": "1.5",
-        }
+        },
     )
 
     found = await withdraw_admin._find_existing_refund(wdm, db, "0x" + "aa" * 32)

@@ -316,6 +316,7 @@ def _classify_scan_txs(
     want_nonce: int | None,
     slot_taker: str | None,
     payments: list[str],
+    exclude: frozenset[str] = frozenset(),
 ) -> str | None:
     """Classify one block's transactions for _scan_release_window —
     collects matching payments and the recorded-nonce taker."""
@@ -331,13 +332,79 @@ def _classify_scan_txs(
         if str(tx.get("to") or "").lower() == dest and want_value >= 0:
             try:
                 if int(tx.get("value") or "0x0", 16) == want_value:
-                    payments.append(str(tx.get("hash")))
+                    tx_hash = str(tx.get("hash"))
+                    # #5022: a hash the ledger attributes to another row
+                    # (or another lane) is never evidence for this one.
+                    if tx_hash.lower() in exclude:
+                        continue
+                    payments.append(tx_hash)
             except (TypeError, ValueError):
                 continue
     return slot_taker
 
 
-async def _scan_release_window(wdm: Any, rpc_url: str, row: dict[str, Any], head: int) -> dict[str, Any]:
+def _eth_payout_exclusion_set(wdm: Any, db: Any, row: dict[str, Any]) -> set[str]:
+    """#5022: every ETH payment hash the ledger already attributes to a
+    DIFFERENT payment — other withdrawal rows' releases, sell-lane payouts,
+    exchange settlement payouts. The same bridge wallet pays all three
+    lanes, so a scan matching only recipient+amount must never count them
+    as evidence for the row under review. The row's OWN recorded hash is
+    deliberately not excluded: finding it sealed is the strongest proof
+    this row paid.
+    """
+    out: set[str] = set(db.get_other_eth_tx_hashes(str(row.get("ait_tx_hash") or "")))
+    out |= set(db.get_sell_eth_tx_hashes())
+    out |= set(db.get_exchange_eth_tx_hashes())
+    return out
+
+
+def _eth_payment_shape_contested(wdm: Any, db: Any, row: dict[str, Any]) -> bool:
+    """#5022: True when another UNRESOLVED withdrawal row shares this row's
+    recipient+amount shape — an unattributed matching transfer could be
+    either row's payment, so adopting it for this one is a guess."""
+    dest = str(row.get("eth_address") or "").lower()
+    try:
+        want = Decimal(str(row.get("amount_eth") or "0"))
+    except InvalidOperation:
+        return True  # an unreadable shape can never be safely uncontested
+    for other in db.get_unresolved_withdrawals():
+        if str(other.get("ait_tx_hash")) == str(row.get("ait_tx_hash")):
+            continue
+        if str(other.get("eth_address") or "").lower() != dest:
+            continue
+        try:
+            if Decimal(str(other.get("amount_eth") or "0")) == want:
+                return True
+        except InvalidOperation:
+            continue
+    return False
+
+
+def _refund_hash_exclusion_set(wdm: Any, db: Any, ait_tx_hash: str) -> set[str]:
+    """#5022: refund hashes the ledger attributes to other rows."""
+    return set(db.get_other_refund_tx_hashes(ait_tx_hash))
+
+
+def _refund_shape_contested(wdm: Any, db: Any, row: dict[str, Any]) -> bool:
+    """#5022: True when another unresolved row shares this row's refund
+    recipient+amount shape — an unmarked legacy match could be either's."""
+    want_to = wdm.canonical_address(str(row.get("from_address") or "")).lower()
+    want_amount = wdm.ait_to_units(Decimal(str(row.get("amount_ait") or "0")))
+    for other in db.get_unresolved_withdrawals():
+        if str(other.get("ait_tx_hash")) == str(row.get("ait_tx_hash")):
+            continue
+        try:
+            other_to = wdm.canonical_address(str(other.get("from_address") or "")).lower()
+            if other_to != want_to:
+                continue
+            if wdm.ait_to_units(Decimal(str(other.get("amount_ait") or "0"))) == want_amount:
+                return True
+        except (InvalidOperation, TypeError, ValueError):
+            continue
+    return False
+
+
+async def _scan_release_window(wdm: Any, db: Any, rpc_url: str, row: dict[str, Any], head: int) -> dict[str, Any]:
     """Scan blocks head..head-_REVIEW_SCAN_BLOCKS for the withdrawal's ETH.
 
     Two things prove the release's fate when the recorded hash is dead
@@ -364,6 +431,11 @@ async def _scan_release_window(wdm: Any, rpc_url: str, row: dict[str, Any], head
     want_nonce = int(nonce) if nonce is not None else None
     lo = max(0, head - _REVIEW_SCAN_BLOCKS + 1)
 
+    # #5022: attribution evidence is endpoint-independent — computed once
+    # per scan rather than per block.
+    exclude = frozenset(h.lower() for h in _eth_payout_exclusion_set(wdm, db, row))
+    contested = _eth_payment_shape_contested(wdm, db, row)
+
     slot_taker: str | None = None
     pending_payments: list[str] = []
     scanned = 0
@@ -379,11 +451,29 @@ async def _scan_release_window(wdm: Any, rpc_url: str, row: dict[str, Any], head
                 want_nonce=want_nonce,
                 slot_taker=slot_taker,
                 payments=pending_payments,
+                exclude=exclude,
             )
         # A sealed status-1 receipt proves payment — stop scanning.
         for ph in pending_payments:
             r = await _rpc_call(rpc_url, "eth_getTransactionReceipt", [ph])
             if r is not None and wdm._receipt_status(r) == 1:
+                if contested and ph.lower() != str(row.get("eth_tx_hash") or "").lower():
+                    # #5022: an unattributed transfer while another
+                    # unresolved row shares the recipient+amount shape —
+                    # either row could own it; never guessed. The row's OWN
+                    # recorded intent hash is exempt: it is attributable to
+                    # this row by construction, however crowded the shape.
+                    out.update(
+                        {
+                            "verdict": "ambiguous",
+                            "detail": (
+                                f"matching transfer {ph} sealed successful but unattributed — "
+                                "another unresolved row shares recipient+amount; attribution contested"
+                            ),
+                            "scan_blocks": scanned,
+                        }
+                    )
+                    return out
                 out.update(
                     {
                         "verdict": "sent",
@@ -419,7 +509,7 @@ async def _scan_release_window(wdm: Any, rpc_url: str, row: dict[str, Any], head
     return out
 
 
-async def _review_verdict(wdm: Any, rpc_url: str, row: dict[str, Any]) -> dict[str, Any]:
+async def _review_verdict(wdm: Any, db: Any, rpc_url: str, row: dict[str, Any]) -> dict[str, Any]:
     """Prove a 'needs_review' row's release fate on ONE endpoint (#3332).
 
     verdict: 'sent' | 'unpaid' | 'ambiguous'. 'sent' — the recorded
@@ -459,7 +549,7 @@ async def _review_verdict(wdm: Any, rpc_url: str, row: dict[str, Any]) -> dict[s
             out["detail"] = "recorded hash known to the node but unmined — it may still seal"
             return out
 
-    scan = await _scan_release_window(wdm, rpc_url, row, head)
+    scan = await _scan_release_window(wdm, db, rpc_url, row, head)
     out.update(scan)
     return out
 
@@ -968,33 +1058,137 @@ async def _cmd_mark_review(wdm: Any, db: Any, args: argparse.Namespace) -> int:
     return 0
 
 
-def _mempool_refund_match(wdm: Any, txs: list[Any], sender: str, want_to: str, want_amount: int) -> str | None:
-    """First pending TRANSFER matching the refund shape, or None."""
+def _refund_shape_match(wdm: Any, tx: Any, sender: str, want_to: str, want_amount: int) -> bool:
+    """True when the tx carries the refund shape: refund sender, the
+    bridge_withdrawal_failed reason, exact recipient and amount — the
+    shared predicate behind both mempool matchers (#5022)."""
+    if not isinstance(tx, dict):
+        return False
+    if str(tx.get("from") or tx.get("sender") or "").lower() != sender:
+        return False
+    payload = tx.get("payload")
+    if not isinstance(payload, dict) or payload.get("reason") != "bridge_withdrawal_failed":
+        return False
+    if str(tx.get("to") or "").lower() != want_to:
+        return False
+    amount_raw = tx.get("amount")
+    if amount_raw is None:
+        return False
+    try:
+        return int(amount_raw) == want_amount
+    except (TypeError, ValueError):
+        return False
+
+
+def _refund_tx_hash(wdm: Any, tx: Any) -> str | None:
+    """The tx hash, recomputed over the admitted body minus response-only
+    decoration when the mempool entry omits it (#2741)."""
+    if not isinstance(tx, dict):
+        return None
+    found = tx.get("tx_hash") or tx.get("transaction_hash")
+    if not found:
+        found = wdm._compute_tx_hash({k: v for k, v in tx.items() if k != "state"})
+    return str(found) if found else None
+
+
+def _refund_payload_marker(tx: Any) -> str | None:
+    """The payload withdrawal marker of a tx, when present and well-formed."""
+    if not isinstance(tx, dict):
+        return None
+    payload = tx.get("payload")
+    if not isinstance(payload, dict):
+        return None
+    marker = payload.get("withdrawal")
+    return str(marker) if marker else None
+
+
+def _mempool_refund_exact_match(
+    wdm: Any,
+    txs: list[Any],
+    sender: str,
+    ait_tx_hash: str,
+    want_to: str,
+    want_amount: int,
+) -> str | None:
+    """#5022: a pending refund whose payload carries THIS withdrawal's hash —
+    exact attribution by construction, immune to shape collisions.
+
+    New refunds record ``payload.withdrawal``; the marker is written inside
+    the same signed envelope the lane broadcasts, so only the bridge wallet
+    itself can place it. The recipient+amount shape is verified all the
+    same: the marker attributes intent, but only a correctly-shaped
+    transfer actually repays the row.
+    """
     for tx in txs:
-        if not isinstance(tx, dict):
+        if _refund_payload_marker(tx) != ait_tx_hash:
             continue
-        if str(tx.get("from") or tx.get("sender") or "").lower() != sender:
+        if not _refund_shape_match(wdm, tx, sender, want_to, want_amount):
             continue
-        payload = tx.get("payload")
-        if not isinstance(payload, dict) or payload.get("reason") != "bridge_withdrawal_failed":
-            continue
-        if str(tx.get("to") or "").lower() != want_to:
-            continue
-        amount_raw = tx.get("amount")
-        if amount_raw is None:
-            continue
-        try:
-            if int(amount_raw) != want_amount:
-                continue
-        except (TypeError, ValueError):
-            continue
-        found = tx.get("tx_hash") or tx.get("transaction_hash")
-        if not found:
-            # Mempool entries may omit the hash — recompute over the
-            # admitted body minus response-only decoration (#2741).
-            found = wdm._compute_tx_hash({k: v for k, v in tx.items() if k != "state"})
-        return str(found)
+        found = _refund_tx_hash(wdm, tx)
+        if found:
+            return found
     return None
+
+
+def _mempool_refund_match(
+    wdm: Any,
+    txs: list[Any],
+    sender: str,
+    want_to: str,
+    want_amount: int,
+    *,
+    exclude: frozenset[str] = frozenset(),
+) -> str | None:
+    """First pending TRANSFER matching the refund shape, or None.
+
+    #5022: legacy-shape matching (pre-marker envelopes) never adopts a hash
+    the ledger already attributes to another row."""
+    for tx in txs:
+        if not _refund_shape_match(wdm, tx, sender, want_to, want_amount):
+            continue
+        found = _refund_tx_hash(wdm, tx)
+        if not found:
+            continue
+        if found.lower() in exclude:
+            # #5022: the ledger records this hash on another row — it is
+            # that row's refund, never evidence for this one.
+            continue
+        return found
+    return None
+
+
+def _mempool_existing_refund(
+    wdm: Any,
+    db: Any,
+    txs: list[Any],
+    sender: str,
+    ait_tx_hash: str,
+    want_to: str,
+    want_amount: int,
+    row: dict[str, Any],
+) -> str | None:
+    """The mempool half of the refund-existence proof (#5022).
+
+    Exact attribution first — a refund whose payload carries this
+    withdrawal's hash is this row's by construction, even when another
+    unresolved row shares the shape. Legacy unmarked matches never adopt
+    a hash the ledger attributes to another row; an unattributed match
+    while the shape is contested refuses as ambiguous — adopting guesses,
+    signing fresh risks a double-refund when it was this row's own.
+    """
+    exact = _mempool_refund_exact_match(wdm, txs, sender, ait_tx_hash, want_to, want_amount)
+    if exact:
+        return exact
+    exclude = frozenset(h.lower() for h in _refund_hash_exclusion_set(wdm, db, ait_tx_hash))
+    found = _mempool_refund_match(wdm, txs, sender, want_to, want_amount, exclude=exclude)
+    if not found:
+        return None
+    if _refund_shape_contested(wdm, db, row):
+        raise RuntimeError(
+            f"mempool refund {found} matches recipient+amount but is unattributed — "
+            "another unresolved row shares the shape; refusing as ambiguous"
+        )
+    return found
 
 
 async def _find_existing_refund(wdm: Any, db: Any, ait_tx_hash: str) -> str | None:
@@ -1025,9 +1219,9 @@ async def _find_existing_refund(wdm: Any, db: Any, ait_tx_hash: str) -> str | No
         # Absence must be proven, never assumed — a probe miss refuses the
         # retry rather than risk a second refund for an already-paid row.
         raise RuntimeError(f"refund-existence mempool probe failed: {probe_error}")
-    found = _mempool_refund_match(wdm, txs, sender, want_to, want_amount)
-    if found:
-        return found
+    mempool_hit = _mempool_existing_refund(wdm, db, txs, sender, ait_tx_hash, want_to, want_amount, fresh)
+    if mempool_hit:
+        return mempool_hit
     recorded = fresh.get("refund_tx_hash")
     if recorded:
         sealed = await wdm._fetch_withdraw_tx(str(recorded))
@@ -1128,7 +1322,7 @@ async def _cmd_resolve_review(wdm: Any, db: Any, args: argparse.Namespace) -> in
         _emit("refusing: --note is required (the reason lands in the row's error field)")
         return 2
 
-    verdicts = await _gather_proofs(wdm, row, args.verify_rpc, verdict_fn=_review_verdict)
+    verdicts = await _gather_proofs(wdm, row, args.verify_rpc, verdict_fn=lambda w, url, r: _review_verdict(w, db, url, r))
     if verdicts is None:
         return 1
     _print_verdicts(verdicts)
@@ -1138,6 +1332,15 @@ async def _cmd_resolve_review(wdm: Any, db: Any, args: argparse.Namespace) -> in
         _emit("refusing: endpoints do not agree — need 'sent' or 'unpaid' on every endpoint")
         return 1
 
+    # #5022: the adopted scan payment lands on the row. Endpoints must not
+    # disagree about WHICH transfer paid — two distinct adopted hashes is
+    # not proof, it's a contested attribution.
+    adopted = {v.get("payment_tx") for v in verdicts if v.get("payment_tx")}
+    if all_sent and len(adopted) > 1:
+        _emit("refusing: endpoints adopted different payment transfers — attribution contested")
+        return 1
+    payment_tx = adopted.pop() if adopted else None
+
     if not args.confirm:
         if all_sent:
             _emit("dry-run: would mark 'completed' — a matching ETH transfer is proven on every endpoint")
@@ -1145,16 +1348,32 @@ async def _cmd_resolve_review(wdm: Any, db: Any, args: argparse.Namespace) -> in
             _emit("dry-run: would mark 'failed' and refund the AIT — the ETH provably never left")
         _emit("Re-run with --confirm to apply.")
         return 0
-    return await _apply_review_resolution(wdm, db, args, row, all_sent)
+    return await _apply_review_resolution(wdm, db, args, row, all_sent, payment_tx)
 
 
-async def _apply_review_resolution(wdm: Any, db: Any, args: argparse.Namespace, row: dict[str, Any], all_sent: bool) -> int:
+async def _apply_review_resolution(
+    wdm: Any,
+    db: Any,
+    args: argparse.Namespace,
+    row: dict[str, Any],
+    all_sent: bool,
+    payment_tx: str | None = None,
+) -> int:
     """The --confirm half of resolve-review: 'completed' on proven payment,
     'failed' + AIT refund on proven non-payment. CAS on 'needs_review'
-    throughout — a row that moved on is never clobbered."""
+    throughout — a row that moved on is never clobbered. An adopted
+    scan-window payment is stored on the row (#5022) — the attribution
+    the verdict relied on stays auditable, and the recorded hash joins
+    the exclusion set protecting every other row."""
     ait_tx_hash = args.ait_tx_hash
     if all_sent:
-        ok = db.update_withdrawal_status(ait_tx_hash, "completed", error=args.note.strip(), expected_statuses={"needs_review"})
+        ok = db.update_withdrawal_status(
+            ait_tx_hash,
+            "completed",
+            error=args.note.strip(),
+            expected_statuses={"needs_review"},
+            eth_tx_hash=payment_tx or None,
+        )
         if not ok:
             _emit("refusing: 'completed' write lost CAS — the row moved on; re-check status")
             return 1

@@ -798,6 +798,23 @@ def get_sell_pending_eth_reserve(exclude_ait_tx_hash: str | None = None) -> Deci
     return total
 
 
+def get_sell_eth_tx_hashes() -> set[str]:
+    """Every eth_tx_hash recorded on a sell-lock row (#5022).
+
+    The same bridge wallet pays sell-lane releases — a scan matching only
+    recipient+amount must never take a sell payout as proof for a
+    withdrawal under review.
+    """
+    conn = _connect_db()
+    cursor = conn.cursor()
+    cursor.execute(
+        "SELECT eth_tx_hash FROM bridge_sell_locks WHERE eth_tx_hash IS NOT NULL AND eth_tx_hash != ''",  # nosec
+    )
+    rows = cursor.fetchall()
+    conn.close()
+    return {str(r[0]).lower() for r in rows if r[0]}
+
+
 def get_sell_eth_committed_since(since_iso: str) -> Decimal:
     """Sum of ETH released (or possibly released) by sell locks since a
     timestamp — the persisted basis for the daily release cap.

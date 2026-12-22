@@ -124,6 +124,18 @@ URL's credential path is never printed or stored (ETH-15).
   proven-absent envelope is replaced with a fresh signature. A failed
   submit leaves the row `failed` for another retry.
 
+  Attribution is exact post-#5022: fresh refunds carry the withdrawal
+  hash in the transfer payload, so a pending refund is matched to its
+  row by construction. Legacy unmarked matches never adopt a hash the
+  ledger records on another row, and an unattributed match while another
+  unresolved row shares recipient+amount refuses as ambiguous — adopting
+  it would close the wrong row, signing fresh would double-pay if it was
+  this row's own. The same attribution rules bind `resolve-review`'s
+  scan window: hashes recorded on any withdrawal/sell/exchange row are
+  never evidence, contested shapes come back `ambiguous`, and an adopted
+  payment hash is stored on the row (joining the exclusion set that
+  protects every other row).
+
 ### The interrupted-refund resume pass (#5011)
 
 Every refund — automatic or operator-driven — persists the **full signed

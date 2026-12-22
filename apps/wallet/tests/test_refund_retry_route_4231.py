@@ -79,7 +79,11 @@ async def test_refund_retry_adopts_existing_refund_via_real_route(monkeypatch):
         "amount_ait": "1.5",
         "status": "failed",
     }
-    db = SimpleNamespace(get_withdrawal_by_ait_tx_hash=lambda h: row)
+    db = SimpleNamespace(
+        get_withdrawal_by_ait_tx_hash=lambda h: row,
+        get_other_refund_tx_hashes=lambda h: set(),
+        get_unresolved_withdrawals=lambda: [],
+    )
 
     class _NullLock:
         async def __aenter__(self):

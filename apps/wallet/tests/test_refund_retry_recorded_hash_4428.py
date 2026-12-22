@@ -47,7 +47,11 @@ def _db(with_hash: bool = True):
         "status": "failed",
         "refund_tx_hash": REFUND_HASH if with_hash else None,
     }
-    return SimpleNamespace(get_withdrawal_by_ait_tx_hash=lambda h: row)
+    return SimpleNamespace(
+        get_withdrawal_by_ait_tx_hash=lambda h: row,
+        get_other_refund_tx_hashes=lambda h: set(),
+        get_unresolved_withdrawals=lambda: [],
+    )
 
 
 @pytest.mark.asyncio

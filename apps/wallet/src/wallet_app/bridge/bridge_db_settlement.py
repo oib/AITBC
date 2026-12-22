@@ -391,6 +391,19 @@ def _exchange_sweep_blob_is_refund(escrow_out_tx: Any, buyer_address: Any, selle
     return bool(to and seller and to == seller)
 
 
+def get_exchange_eth_tx_hashes() -> set[str]:
+    """Every eth_tx_hash recorded on an exchange settlement row (#5022) —
+    the exchange lane pays out of the same bridge wallet."""
+    conn = _connect_db()
+    cursor = conn.cursor()
+    cursor.execute(
+        "SELECT eth_tx_hash FROM exchange_settlements WHERE eth_tx_hash IS NOT NULL AND eth_tx_hash != ''",  # nosec
+    )
+    rows = cursor.fetchall()
+    conn.close()
+    return {str(r[0]).lower() for r in rows if r[0]}
+
+
 def exchange_trade_ids_in_eth_reserve() -> set[int]:
     """ref_ids (trade ids) of ``kind='trade'`` settlements currently inside
     the ETH reserve (#3367).

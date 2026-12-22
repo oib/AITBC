@@ -1308,8 +1308,10 @@ class TestReviewVerdict:
         state, _, _ = admin_env
         state["rpc"].update(rpc_state)
         monkeypatch.setattr(wdm, "ETH_WALLET_ADDRESS", TEST_ETH_ADDRESS)
+        from wallet_app.bridge import bridge_db
+
         row = get_withdrawal_by_ait_tx_hash(AIT_HASH)
-        return asyncio.run(admin._review_verdict(wdm, RPC_A, row))
+        return asyncio.run(admin._review_verdict(wdm, bridge_db, RPC_A, row))
 
     def _block(self, *txs):
         return {"transactions": list(txs)}

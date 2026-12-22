@@ -108,6 +108,7 @@ async def _submit_bridge_refund(
     amount_ait: Decimal,
     *,
     on_intent: Any = None,
+    withdrawal: str | None = None,
 ) -> str:
     """Submit the refund transaction returning AIT to the user.
 
@@ -156,7 +157,7 @@ async def _submit_bridge_refund(
         "to": wdm.canonical_address(recipient),
         "amount": value,
         "fee": fee,
-        "payload": {"amount": value, "reason": "bridge_withdrawal_failed"},
+        "payload": {"amount": value, "reason": "bridge_withdrawal_failed", "withdrawal": withdrawal},
     }
 
     private_key_hex = (
@@ -392,7 +393,9 @@ async def _refund_withdrawal(
                         expected_statuses=expected_statuses,
                     )
 
-                refund_tx_hash = await wdm._submit_bridge_refund(user, gross_ait, on_intent=_persist_refund_intent)
+                refund_tx_hash = await wdm._submit_bridge_refund(
+                    user, gross_ait, on_intent=_persist_refund_intent, withdrawal=ait_tx_hash
+                )
         if wdm.update_withdrawal_status(
             ait_tx_hash, "refunded", refund_tx_hash=refund_tx_hash, error=reason, expected_statuses=expected_statuses
         ):

@@ -213,10 +213,12 @@ async def test_refund_retry_scan_scopes_to_refund_sender(monkeypatch) -> None:
     monkeypatch.setattr(httpx, "AsyncClient", _AsyncClient)
     monkeypatch.setenv("CHAIN_ID", "test-chain")
     db = SimpleNamespace(
+        get_other_refund_tx_hashes=lambda h: set(),
+        get_unresolved_withdrawals=lambda: [],
         get_withdrawal_by_ait_tx_hash=lambda h: {
             "from_address": OTHER,
             "amount_ait": "1.5",
-        }
+        },
     )
 
     await withdraw_admin._find_existing_refund(wdm, db, "0x" + "aa" * 32)

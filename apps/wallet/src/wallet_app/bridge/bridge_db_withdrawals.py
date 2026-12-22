@@ -625,6 +625,67 @@ def get_unrefunded_rejected_withdrawals() -> list[dict[str, Any]]:
     return [dict(zip(_WITHDRAWAL_KEYS, row, strict=False)) for row in rows]
 
 
+# Terminal statuses for payment-shape attribution (#5022): a row in one of
+# these can never again be owed a payment, so it never contests the shape
+# of an unattributed transfer. Everything else — pre-release states,
+# needs_review parks, failed rows awaiting refund, rejected rows whose
+# refund is still owed — is "unresolved" for attribution purposes.
+_WITHDRAWAL_TERMINAL_STATUSES = frozenset({"completed", "refunded", "orphaned"})
+
+
+def get_other_eth_tx_hashes(ait_tx_hash: str) -> set[str]:
+    """Every eth_tx_hash recorded on a withdrawal row OTHER than the given
+    one (#5022).
+
+    A payment hash on this list belongs to another row by ledger evidence —
+    an operator scan matching recipient+amount must never take it as proof
+    for the row under review.
+    """
+    conn = _connect_db()
+    cursor = conn.cursor()
+    cursor.execute(
+        "SELECT eth_tx_hash FROM eth_withdrawals WHERE eth_tx_hash IS NOT NULL AND eth_tx_hash != '' AND ait_tx_hash != ?",  # nosec
+        (ait_tx_hash,),
+    )
+    rows = cursor.fetchall()
+    conn.close()
+    return {str(r[0]).lower() for r in rows if r[0]}
+
+
+def get_other_refund_tx_hashes(ait_tx_hash: str) -> set[str]:
+    """Every refund_tx_hash recorded on a withdrawal row OTHER than the
+    given one (#5022) — the refund-side exclusion set."""
+    conn = _connect_db()
+    cursor = conn.cursor()
+    cursor.execute(
+        "SELECT refund_tx_hash FROM eth_withdrawals WHERE refund_tx_hash IS NOT NULL AND refund_tx_hash != '' AND ait_tx_hash != ?",  # nosec
+        (ait_tx_hash,),
+    )
+    rows = cursor.fetchall()
+    conn.close()
+    return {str(r[0]).lower() for r in rows if r[0]}
+
+
+def get_unresolved_withdrawals() -> list[dict[str, Any]]:
+    """Rows in non-terminal statuses — the shape-attribution contest set
+    (#5022). Small table, operator-command use only; shape filtering
+    happens in the caller."""
+    conn = _connect_db()
+    cursor = conn.cursor()
+    placeholders = ", ".join("?" for _ in _WITHDRAWAL_TERMINAL_STATUSES)
+    cursor.execute(
+        f"""
+        SELECT {_WITHDRAWAL_SELECT_COLS}
+        FROM eth_withdrawals
+        WHERE status NOT IN ({placeholders})
+        """,  # nosec
+        tuple(sorted(_WITHDRAWAL_TERMINAL_STATUSES)),
+    )
+    rows = cursor.fetchall()
+    conn.close()
+    return [dict(zip(_WITHDRAWAL_KEYS, row, strict=False)) for row in rows]
+
+
 def get_refund_interrupted_withdrawals() -> list[dict[str, Any]]:
     """Rows carrying a recorded refund intent (hash or envelope) whose
     refund never completed — the resume-pass selection (#5011).
