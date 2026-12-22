@@ -265,12 +265,11 @@ class StakingService:
             if getattr(won, "rowcount", 0) != 1:
                 raise ValueError("Stake is not unbonding")
             self.session.refresh(stake)
+            # #5034: no penalty is ever charged at the chain boundary — the
+            # release is the full locked amount — so reporting a fictional 10%
+            # early-completion deduction was a lie about money movement.
             penalty = Decimal("0.0")
             total_amount = stake.amount
-            unbonding_time = self._ensure_utc_datetime(stake.unbonding_time)
-            if unbonding_time and datetime.now(UTC) < unbonding_time + timedelta(days=30):
-                penalty = total_amount * Decimal("0.1")
-                total_amount -= penalty
             agent_metrics = self.get_agent_metrics(stake.agent_wallet)
             if agent_metrics:
                 self._bump_total_staked(stake.agent_wallet, -stake.amount)
@@ -761,27 +760,21 @@ class StakingService:
             now = datetime.now(UTC)
             # #1837: SQL-side reward credit under a status predicate — the ORM
             # += interleaved with concurrent add_to_stake on a stale amount.
-            if stake.auto_compound and current_rewards >= 100:
-                self.session.execute(
-                    update(AgentStake)
-                    .where(AgentStake.stake_id == stake_id, AgentStake.status == StakeStatus.ACTIVE)  # type: ignore[arg-type]
-                    .values(
-                        amount=AgentStake.amount + current_rewards,
-                        accumulated_rewards=Decimal("0.0"),
-                        last_reward_time=now,
-                    )
-                    .execution_options(synchronize_session=False)
+            # #5034: rewards NEVER fold into `amount` — the auto-compound branch
+            # used to inflate the DB stake above the on-chain lock, and the
+            # completion release (release_amount=stake.amount) then asked the
+            # chain for more than the lock holds. `amount` must always equal
+            # the locked principal; rewards accrue in accumulated_rewards for
+            # compounders and non-compounders alike.
+            self.session.execute(
+                update(AgentStake)
+                .where(AgentStake.stake_id == stake_id, AgentStake.status == StakeStatus.ACTIVE)  # type: ignore[arg-type]
+                .values(
+                    accumulated_rewards=AgentStake.accumulated_rewards + current_rewards,
+                    last_reward_time=now,
                 )
-            else:
-                self.session.execute(
-                    update(AgentStake)
-                    .where(AgentStake.stake_id == stake_id, AgentStake.status == StakeStatus.ACTIVE)  # type: ignore[arg-type]
-                    .values(
-                        accumulated_rewards=AgentStake.accumulated_rewards + current_rewards,
-                        last_reward_time=now,
-                    )
-                    .execution_options(synchronize_session=False)
-                )
+                .execution_options(synchronize_session=False)
+            )
         except Exception as e:
             logger.error("Failed to calculate rewards: %s", e)
             raise
