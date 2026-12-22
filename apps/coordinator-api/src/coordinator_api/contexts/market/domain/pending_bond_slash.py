@@ -47,9 +47,9 @@ class PendingBondSlash(SQLModel, table=True):
     identifier slash appeals and the chain point-read use — while ``bond_pk``
     pins the local ``ProviderBond.id`` row the detection resolved, so the
     executor's CAS snapshot does not depend on provider_id uniqueness.
-    ``slash_amount_units``/``pre_slash_amount_units`` are whole-AIT / compute-unit
-    snapshots taken at detection: the penalty is fixed when the violation is
-    found, not recomputed at execution.
+    ``slash_amount_units``/``pre_slash_amount_units`` are compute-unit
+    snapshots taken at detection (#5047 unified both to chain units): the
+    penalty is fixed when the violation is found, not recomputed at execution.
     """
 
     __tablename__ = "pending_bond_slash"
@@ -81,8 +81,9 @@ class PendingBondSlash(SQLModel, table=True):
     provider_id: str = Field(default="", max_length=255, index=True)
     condition: str = Field(default="", max_length=32)
     slash_rate: str = Field(default="", max_length=32)
-    # Whole-AIT slash amount snapshotted at detection (what _build_slash_tx
-    # receives before ait_to_units conversion).
+    # Compute-unit slash amount snapshotted at detection — pre-#5047 rows
+    # carry whole-AIT values here; do not interpret old rows without the
+    # deploy-time migration the row evidence prescribes.
     slash_amount_units: int = Field(default=0)
     # Chain compute-units of bond.amount at detection — the pre-slash baseline
     # the stale-executing reconcile compares the point-read against.

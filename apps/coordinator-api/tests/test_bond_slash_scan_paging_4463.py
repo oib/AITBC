@@ -48,7 +48,9 @@ def _row(created_at=T0, row_id: str = "ps_pin00000001") -> PendingBondSlash:
         id=row_id,
         job_id="job-pin",
         bond_id="bond-x",
-        slash_amount_units=1,
+        # #5047: the field is compute-units now — 36M matches the 1-AIT
+        # payloads _tx() builds, same match the old whole-AIT 1 produced.
+        slash_amount_units=36_000_000,
         pre_slash_amount_units=36_000_000,
         detected_at=created_at,
         window_ends_at=created_at + timedelta(hours=1),

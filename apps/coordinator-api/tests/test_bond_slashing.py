@@ -132,13 +132,15 @@ def test_job_bond_required_reads_constraints(db_session):
 
 
 def test_slash_amount_computed_deterministically():
+    # #5047: amounts are compute-units (1 AIT = 36,000,000) — a 10% slash of a
+    # 1 AIT bond is 3.6M units (0.1 AIT), not the whole bond.
     bond = ProviderBond(amount=Decimal("10"))
-    assert _compute_slash_amount(bond, SlashingCondition.DOWNTIME) == 1  # 10%
-    assert _compute_slash_amount(bond, SlashingCondition.BAD_RESULT) == 3  # 30%
-    assert _compute_slash_amount(bond, SlashingCondition.FRAUD) == 5  # 50%
+    assert _compute_slash_amount(bond, SlashingCondition.DOWNTIME) == 36_000_000  # 10% = 1 AIT
+    assert _compute_slash_amount(bond, SlashingCondition.BAD_RESULT) == 108_000_000  # 30% = 3 AIT
+    assert _compute_slash_amount(bond, SlashingCondition.FRAUD) == 180_000_000  # 50% = 5 AIT
 
     bond = ProviderBond(amount=Decimal("1"))
-    assert _compute_slash_amount(bond, SlashingCondition.DOWNTIME) == 1
+    assert _compute_slash_amount(bond, SlashingCondition.DOWNTIME) == 3_600_000  # 0.1 AIT
 
 
 @pytest.fixture
@@ -226,8 +228,8 @@ async def test_slash_marks_shortfall_when_remaining_below_required(db_session, s
         await _confirm_executing(db_session, client)
 
     db_session.refresh(bond)
-    assert bond.amount == Decimal("4")  # 30% of 6 rounded up = 2 slashed
-    assert bond.status == ProviderBondStatus.SHORTFALL.value  # 4 < required 5
+    assert bond.amount == Decimal("4.2")  # #5047: exactly 30% of 6 = 1.8 slashed in units
+    assert bond.status == ProviderBondStatus.SHORTFALL.value  # 4.2 < required 5
 
 
 @pytest.mark.asyncio
@@ -247,6 +249,14 @@ async def test_slash_liquidates_bond_when_full(db_session, slash_env):
         result = await BondSlashingService(db_session).slash(job, SlashingCondition.FRAUD, "fraud")
 
         assert result["slashed"] is False  # #5045: in flight, not executed
+        # #5047: a percentage slash of a positive balance never zeroes it on
+        # its own — liquidation arrives when the stored slash was computed
+        # against a larger balance than the bond holds at confirmation (a
+        # sibling slash drained it in between), so the units cap binds to the
+        # full remainder.
+        db_session.refresh(bond)
+        bond.amount = Decimal("0.4")
+        db_session.commit()
         await _confirm_executing(db_session, client)
 
     db_session.refresh(bond)

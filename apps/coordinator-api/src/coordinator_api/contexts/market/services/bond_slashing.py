@@ -24,7 +24,7 @@ from aitbc.exceptions import AITBCError, AmbiguousRequestError, NetworkError
 from aitbc.network import AITBCHTTPClient
 from aitbc.utils.chain_id import resolve_chain_id
 from aitbc.utils.tx_status import tx_sealed_for_money
-from aitbc.utils.units import ait_to_units
+from aitbc.utils.units import UNITS_PER_AIT, ait_to_units, units_to_ait
 from sqlalchemy import update as sa_update
 from sqlalchemy.exc import IntegrityError
 from sqlmodel import Session, col, select
@@ -257,14 +257,23 @@ def _job_bond_required(session: Session, job: Job) -> bool:
 
 
 def _compute_slash_amount(bond: ProviderBond, condition: SlashingCondition) -> int:
-    """Deterministic integer amount to slash from the on-chain bond."""
+    """Deterministic integer slash amount in compute-units (#5047).
+
+    This used to round ``bond.amount * rate`` up to an integer number of
+    whole AIT — a 1 AIT bond hit by a 10% slash lost 1 AIT (everything)
+    instead of 0.1 AIT. The chain settles integer compute-units
+    (1 AIT = 36,000,000), so the slash is exact at unit granularity;
+    rounding up to the nearest unit never under-slash by more than
+    1/36,000,000 AIT. ``slash_amount_units`` now genuinely carries units.
+    """
     rate = _SLASH_RATES.get(condition, Decimal("0.10"))
-    amount_decimal = (bond.amount * rate).to_integral_value(rounding=ROUND_UP)
-    if amount_decimal <= 0:
+    amount_units = int((bond.amount * rate * UNITS_PER_AIT).to_integral_value(rounding=ROUND_UP))
+    if amount_units <= 0:
         return 0
-    if amount_decimal > bond.amount:
-        amount_decimal = bond.amount
-    return int(amount_decimal)
+    bond_units = ait_to_units(bond.amount)
+    if amount_units > bond_units:
+        amount_units = bond_units
+    return amount_units
 
 
 def _env_evm_address(name: str) -> str:
@@ -714,7 +723,9 @@ class BondSlashingService:
         payload: dict[str, Any] = {
             "bond_id": bond_id,
             "provider": provider,
-            "amount": ait_to_units(slash_amount),
+            # #5047: slash_amount is already compute-units end to end —
+            # a second ait_to_units here shrank the burn 36,000,000-fold.
+            "amount": slash_amount,
             "to": self.bond_burn_address,
         }
         if pending_id:
@@ -1035,8 +1046,8 @@ class BondSlashingService:
             self.session.commit()  # ratchet: unawaited-async
             return "moot", None
         await run_in_threadpool(self.session.refresh, bond)
-        slash_amount = min(row.slash_amount_units, int(bond.amount))
-        if slash_amount <= 0:
+        slash_amount_units = min(row.slash_amount_units, ait_to_units(bond.amount))
+        if slash_amount_units <= 0:
             self._finish_pending(row, PendingBondSlashStatus.CANCELLED, last_error="bond amount exhausted")
             # sync Session (sqlmodel)
             self.session.commit()  # ratchet: unawaited-async
@@ -1048,7 +1059,7 @@ class BondSlashingService:
 
         bond_id = bond.bond_id or row.bond_id
 
-        tx = self._build_slash_tx(bond_id, provider, slash_amount, pending_id=row.id)
+        tx = self._build_slash_tx(bond_id, provider, slash_amount_units, pending_id=row.id)
         result = await self._submit_slash_tx(tx, row.job_id or row.id)
         if result is None:
             return self._record_attempt_failure(row, RuntimeError("nonce refused twice")), None
@@ -1206,8 +1217,8 @@ class BondSlashingService:
                     row.bond_id,
                 )
                 return False
-            slash_amount = min(row.slash_amount_units, int(bond.amount))
-            new_amount = bond.amount - Decimal(slash_amount)
+            slash_amount_units = min(row.slash_amount_units, ait_to_units(bond.amount))
+            new_amount = bond.amount - units_to_ait(slash_amount_units)
             if new_amount <= 0:
                 status = ProviderBondStatus.LIQUIDATED
             else:
@@ -1217,7 +1228,8 @@ class BondSlashingService:
             slash_meta: dict[str, Any] = {
                 "slash_condition": condition.value,
                 "slash_evidence": row.evidence,
-                "slash_amount": str(slash_amount),
+                "slash_amount": str(units_to_ait(slash_amount_units)),
+                "slash_amount_units": str(slash_amount_units),
                 "slash_tx_hash": tx_hash,
                 "slash_job_id": row.job_id,
                 "slashed_at": datetime.now(UTC).isoformat(),
@@ -1240,7 +1252,7 @@ class BondSlashingService:
                     "Bond %s slash booked for chain-confirmed tx %s: amount=%s job=%s",
                     row.bond_id,
                     tx_hash,
-                    slash_amount,
+                    slash_amount_units,
                     row.job_id,
                 )
                 return True
@@ -1361,7 +1373,7 @@ class BondSlashingService:
         no longer inconclusive once the authority has >= LIMIT slash txs.
         """
         horizon = row.created_at - _SEALED_SLASH_SCAN_CLOCK_SKEW if row.created_at else None
-        expected_amount = ait_to_units(row.slash_amount_units) if row.slash_amount_units else None
+        expected_amount = row.slash_amount_units or None
         untagged_for_bond = False
         before_id: int | None = None
         try:
@@ -1486,7 +1498,7 @@ class BondSlashingService:
         # missing on older nodes) means 'cannot tell' — must not resubmit.
         if not isinstance(txs, list) or r.get("raw_window_truncated") is not False:
             return True
-        expected_amount = ait_to_units(row.slash_amount_units) if row.slash_amount_units else None
+        expected_amount = row.slash_amount_units or None
         for tx in txs or []:
             if not isinstance(tx, dict) or tx.get("type") != "BOND_SLASH":
                 continue

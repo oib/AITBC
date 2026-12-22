@@ -254,7 +254,7 @@ async def test_detection_enqueues_pending_and_suspends_without_chain_tx(db_sessi
     pending = rows[0]
     assert pending.status == PendingBondSlashStatus.PENDING.value
     assert pending.condition == "bad_result"
-    assert pending.slash_amount_units == 3  # 30% of 10 AIT, snapshotted at detection
+    assert pending.slash_amount_units == 108_000_000  # #5047: 30% of 10 AIT = 3 AIT in units
     assert pending.job_id == job.id
     assert pending.bond_id == bond.bond_id
     assert pending.provider_id == miner.id
@@ -316,7 +316,7 @@ async def test_compound_violations_enqueue_independent_rows(db_session, slash_en
     rows = _pending_rows(db_session)
     assert len(rows) == 2
     assert {r.condition for r in rows} == {"downtime", "bad_result"}
-    assert {r.slash_amount_units for r in rows} == {1, 3}
+    assert {r.slash_amount_units for r in rows} == {36_000_000, 108_000_000}  # #5047: 1 and 3 AIT in units
     # One shared suspension event — the first row owns it.
     assert len({r.suspension_event_id for r in rows}) == 1
     db_session.refresh(bond)
@@ -1248,7 +1248,7 @@ async def test_reclaim_untagged_legacy_tx_keeps_amount_drop_heuristic(db_session
         "block_height": 100,
         "payload": {
             "bond_id": "bond-test",
-            "amount": ait_to_units(pending.slash_amount_units),
+            "amount": pending.slash_amount_units,  # #5047: stored value is already units
         },
     }
     with patch(f"{SLASH_MODULE}.AITBCHTTPClient") as mock_client:
