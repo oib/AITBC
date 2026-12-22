@@ -31,6 +31,56 @@ from test_suites import FAST_SUITES, MANUAL_SUITES, NIGHTLY_SUITES, REPO_ROOT, t
 _WALK_SKIP = {".git", ".venv", "venv", "node_modules", "__pycache__", "contracts", "website"}
 
 
+def _git_tracked_test_suites(root: Path) -> list[Path] | None:
+    """The ``tests`` directories git sees holding ``test_*.py`` — tracked plus
+    staged, never gitignored — or None outside a git repository.
+
+    #5083: the index is the project boundary, same shape as #5005's
+    orphan-docs fix. The os.walk scan descends into gitignored in-tree
+    virtualenvs (node2's ``venv-poetry/``), vendored checkouts and scratch
+    copies whose packages ship their own ``tests/`` directories — false
+    uncovered-suite failures on content that is not project content at all.
+    In the pre-commit position the index is exactly the commit content, so a
+    suite staged for this commit scans and ignored local content never does.
+    """
+    import subprocess
+
+    try:
+        top = subprocess.run(
+            ["git", "-C", str(root), "rev-parse", "--show-toplevel"],
+            capture_output=True,
+            timeout=30,
+        )
+        if top.returncode != 0:
+            return None
+        # ls-files paths are toplevel-relative; when the scan root is not
+        # the toplevel the comparison against repo-relative testpaths would
+        # misalign, so only the canonical position uses the index.
+        if Path(top.stdout.decode().strip()) != Path(root).resolve():
+            return None
+        out = subprocess.run(
+            ["git", "-C", str(root), "ls-files", "-z", "--full-name"],
+            capture_output=True,
+            timeout=30,
+        )
+    # no git binary at all: fall back to the tree scan
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if out.returncode != 0:
+        return None
+    suites: set[Path] = set()
+    for rel in out.stdout.decode().split("\0"):
+        if not rel or not Path(rel).name.startswith("test_") or not rel.endswith(".py"):
+            continue
+        parts = Path(rel).parts
+        if "tests" not in parts:
+            continue
+        # the nearest enclosing directory named exactly ``tests`` is the suite
+        idx = len(parts) - 1 - parts[::-1].index("tests")
+        suites.add(Path(*parts[: idx + 1]))
+    return sorted(suites)
+
+
 def uncovered_test_dirs(root: Path | None = None, paths: list[str] | None = None) -> list[str]:
     """``tests`` directories holding pytest files that no testpaths entry covers.
 
@@ -38,11 +88,23 @@ def uncovered_test_dirs(root: Path | None = None, paths: list[str] | None = None
     listed — apps/ollama_gate/tests ran in no gate for a day while the check
     printed "parity ok" (#980). A directory named ``tests`` that contains a
     ``test_*.py`` anywhere below it is a pytest suite; it is covered only when
-    it is, or sits inside, a testpaths entry.
+    it is, or sits inside, a testpaths entry. Where a git repository governs
+    the tree the candidates come from the index — gitignored content is not
+    project content (#5083) — with the tree scan as the non-git fallback.
     """
     root = Path(root) if root is not None else REPO_ROOT
     entries = [Path(p) for p in (testpaths() if paths is None else paths)]
-    uncovered: list[str] = []
+
+    tracked = _git_tracked_test_suites(root)
+    if tracked is not None:
+        uncovered: list[str] = []
+        for rel in tracked:
+            if any(rel == e or e in rel.parents for e in entries):
+                continue
+            uncovered.append(str(rel))
+        return sorted(uncovered)
+
+    uncovered = []
     for dirpath, dirnames, _filenames in os.walk(root):
         dirnames[:] = [d for d in dirnames if d not in _WALK_SKIP]
         d = Path(dirpath)
