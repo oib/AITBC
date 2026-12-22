@@ -882,20 +882,21 @@ async def _start_lease_tracker() -> None:
         _app_logger.error("Failed to start lease tracker in RPC service: %s", e)
 
 
-def _start_sweepers() -> tuple[Any, Any, Any]:
+def _start_sweepers() -> tuple[Any, Any, Any, Any]:
     """Per-host sweeper leadership (#832): under --workers N every worker runs
     this lifespan, so exactly one leads via a flock beside chain.db and
     starts the sweepers; the rest skip.
 
-    Returns ``(sweeper_leader_fd, mempool_sweeper, settlement_sweeper)``."""
+    Returns ``(sweeper_leader_fd, mempool_sweeper, settlement_sweeper, stake_phantom_sweeper)``."""
     from .rpc.sweeper_leader import try_acquire_sweeper_leadership
     from .rpc.escrow_settlement_sweeper import start_settlement_sweeper
+    from .rpc.stake_phantom_sweeper import start_stake_phantom_sweeper
 
     sweeper_leader_fd = try_acquire_sweeper_leadership()
     if sweeper_leader_fd is None:
         _app_logger.info("Sweeper leadership held by another RPC worker: mempool and settlement sweepers not started here")
-        return sweeper_leader_fd, None, None
-    return sweeper_leader_fd, _start_mempool_sweeper(), start_settlement_sweeper()
+        return sweeper_leader_fd, None, None, None
+    return sweeper_leader_fd, _start_mempool_sweeper(), start_settlement_sweeper(), start_stake_phantom_sweeper()
 
 
 async def _await_bounded(coro: Any, timeout: float, timeout_text: str, error_text: str) -> None:
@@ -908,11 +909,13 @@ async def _await_bounded(coro: Any, timeout: float, timeout_text: str, error_tex
         _app_logger.warning(error_text, exc)
 
 
-async def _shutdown_node(proposers: list[Any], mempool_sweeper: Any, settlement_sweeper: Any, sweeper_leader_fd: Any) -> None:
+async def _shutdown_node(
+    proposers: list[Any], mempool_sweeper: Any, settlement_sweeper: Any, stake_phantom_sweeper: Any, sweeper_leader_fd: Any
+) -> None:
     from .rpc.sweeper_leader import release_sweeper_leadership
 
     release_sweeper_leadership(sweeper_leader_fd)
-    for sweeper in (mempool_sweeper, settlement_sweeper):
+    for sweeper in (mempool_sweeper, settlement_sweeper, stake_phantom_sweeper):
         if sweeper is not None:
             sweeper.cancel()
             try:
@@ -1000,7 +1003,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
 
     await _start_lease_tracker()
 
-    sweeper_leader_fd, mempool_sweeper, settlement_sweeper = _start_sweepers()
+    sweeper_leader_fd, mempool_sweeper, settlement_sweeper, stake_phantom_sweeper = _start_sweepers()
 
     try:
         yield
@@ -1010,7 +1013,8 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         # safety net for any component that still blocks.
         try:
             await asyncio.wait_for(
-                _shutdown_node(proposers, mempool_sweeper, settlement_sweeper, sweeper_leader_fd), timeout=18.0
+                _shutdown_node(proposers, mempool_sweeper, settlement_sweeper, stake_phantom_sweeper, sweeper_leader_fd),
+                timeout=18.0,
             )
         except asyncio.TimeoutError:
             _app_logger.warning("Blockchain node shutdown did not complete within 18s; systemd will kill the process")

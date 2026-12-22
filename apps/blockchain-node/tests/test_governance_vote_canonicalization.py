@@ -42,6 +42,7 @@ from sqlalchemy.pool import StaticPool
 from sqlmodel import Session, select
 
 from aitbc_chain.metadata import chain_metadata
+from aitbc_chain.base_models import Transaction
 from aitbc_chain.models import GovernanceProposal, GovernanceVote, Stake
 from aitbc_chain.rpc import staking as rpc_staking
 
@@ -196,11 +197,34 @@ async def test_vote_route_stores_canonical_voter_address(rpc_db) -> None:
 
 @pytest.mark.asyncio
 async def test_vote_route_counts_stakes_of_either_spelling(rpc_db) -> None:
-    """Voting power reads every stake spelling — canonical and legacy lowercase."""
+    """Voting power reads every stake spelling — canonical and legacy lowercase.
+
+    Post-#5075 the rows must also carry a sealed backing lock — the fixture
+    seeds one per row via the legacy payload match, keeping this test scoped
+    to the spelling coverage it means to pin."""
     with Session(rpc_db) as session:
         _proposal(session)
-        session.add(Stake(chain_id=CHAIN, address=VOTER, amount=500, locked_until=datetime.now(UTC), status="active"))
-        session.add(Stake(chain_id=CHAIN, address=VOTER.lower(), amount=300, locked_until=datetime.now(UTC), status="active"))
+        row_a = Stake(chain_id=CHAIN, address=VOTER, amount=500, locked_until=datetime.now(UTC), status="active")
+        row_b = Stake(chain_id=CHAIN, address=VOTER.lower(), amount=300, locked_until=datetime.now(UTC), status="active")
+        session.add(row_a)
+        session.add(row_b)
+        session.commit()
+        session.refresh(row_a)
+        session.refresh(row_b)
+        for row, amount in ((row_a, 500), (row_b, 300)):
+            session.add(
+                Transaction(
+                    chain_id=CHAIN,
+                    tx_hash="0x" + keccak(f"lock-{row.id}".encode()).hex()[:64],
+                    block_height=100,
+                    sender=VOTER,
+                    recipient="0x" + "00" * 19 + "01",
+                    value=amount,
+                    type="STAKE_LOCK",
+                    status="confirmed",
+                    payload={"stake_id": str(row.id), "lock_days": 30},
+                )
+            )
         session.commit()
     result = rpc_staking.cast_governance_vote(Mock(), _signed_vote_body(voter_address=VOTER.lower()))
     assert result["voting_power"] == 800

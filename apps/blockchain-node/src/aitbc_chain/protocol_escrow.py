@@ -359,6 +359,54 @@ def confirmed_lock_txs(
     return _scope_lock_txs(candidates, sender, recipient)
 
 
+def stake_row_lock_confirmed(session: Any, chain_id: str, row: Any) -> bool:
+    """#5075: positive sealed proof that this Stake row's lock landed.
+
+    ``stake_tokens`` writes the row active before the STAKE_LOCK seals; a
+    lock rejected at apply or evicted from the mempool leaves the row
+    reading as real stake — consensus weight, governance voting power,
+    balance-tracker "staked" — backed by nothing (#2630 covers only the
+    refused-queue case). Every counting site must require this proof.
+
+    Resolution order:
+
+    * Rows carrying recorded ``lock_tx_hashes`` (#5069) are backed when any
+      recorded hash resolves to a money-sealed STAKE_LOCK. The recorded set
+      is authoritative — no payload fallback — exactly as in the release
+      selection, because the payload ``stake_id`` is a per-node number that
+      collides across nodes.
+    * Rows predating recording (NULL) fall back to the legacy match: a
+      confirmed STAKE_LOCK whose payload names this row id, sent by the
+      row's owner, for exactly the row's amount. The cross-node collision
+      residual (same owner, same row number, same amount on two nodes) is
+      accepted for legacy rows exactly as in #5069 — the row is local and
+      votes never propagate, so a false positive cannot compound anywhere.
+    """
+    from sqlmodel import col, select
+
+    from .models import Transaction
+
+    recorded = list(getattr(row, "lock_tx_hashes", None) or [])
+    if recorded:
+        found = session.exec(
+            select(Transaction).where(
+                Transaction.chain_id == chain_id,
+                col(Transaction.tx_hash).in_(recorded),
+                Transaction.type == "STAKE_LOCK",
+                Transaction.status == "confirmed",
+                Transaction.block_height.is_not(None),  # type: ignore[union-attr]
+            )
+        ).first()
+        return found is not None
+    locks = confirmed_lock_txs(session, chain_id, "STAKE_LOCK", "stake_id", str(row.id), sender=row.address)
+    # Belt and suspenders: confirmed_lock_txs keys on the block-height
+    # presence, which today implies confirmed because rejected writebacks
+    # are height-less by contract (poa_proposal_gates) — the explicit
+    # status check keeps the backing proof correct even if that writeback
+    # shape ever changes.
+    return any(int(tx.value or 0) == int(row.amount) and tx.status == "confirmed" for tx in locks)
+
+
 def confirmed_lock_total(
     session: Any,
     chain_id: str,

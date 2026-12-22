@@ -23,6 +23,7 @@ from sqlmodel import func as sql_func
 from ..base_models import LiquidityStake, address_spellings
 from ..logger import get_logger
 from ..models import Account, CrossChainTransfer, Stake, Transaction
+from ..protocol_escrow import stake_row_lock_confirmed
 
 logger = get_logger(__name__)
 
@@ -94,13 +95,17 @@ class BalanceTracker:
         with self._session_factory() as session:
             account = session.get(Account, (chain_id, address))
             available = account.balance if account else 0
-            statement = select(sql_func.sum(Stake.amount)).where(
-                Stake.chain_id == chain_id,
-                # Verbatim column, so match every spelling of the account (V23-65).
-                sql_func.lower(Stake.address).in_(address_spellings(address)),
-                Stake.status == "active",
-            )
-            staked = session.exec(statement).one() or 0
+            # #5075: sum only rows whose STAKE_LOCK provably sealed —
+            # unbacked active rows are phantom stake, not holdings.
+            rows = session.exec(
+                select(Stake).where(
+                    Stake.chain_id == chain_id,
+                    # Verbatim column, so match every spelling of the account (V23-65).
+                    sql_func.lower(Stake.address).in_(address_spellings(address)),
+                    Stake.status == "active",
+                )
+            ).all()
+            staked = sum(int(r.amount) for r in rows if stake_row_lock_confirmed(session, chain_id, r))
             statement = select(sql_func.sum(LiquidityStake.amount)).where(
                 LiquidityStake.chain_id == chain_id,
                 # Verbatim column, so match every spelling of the account (V23-65).
@@ -159,13 +164,18 @@ class BalanceTracker:
                 sql_func.lower(Transaction.sender).in_(address_spellings(address)),
             )
             total_fees_paid = session.exec(fees_stmt).one() or 0
-            staked_stmt = select(sql_func.sum(Stake.amount)).where(
-                Stake.chain_id == chain_id,
-                # Verbatim column, so match every spelling of the account (V23-65).
-                sql_func.lower(Stake.address).in_(address_spellings(address)),
-                Stake.status == "active",
-            )
-            total_staked = session.exec(staked_stmt).one() or 0
+            stake_rows = session.exec(
+                select(Stake).where(
+                    Stake.chain_id == chain_id,
+                    # Verbatim column, so match every spelling of the account (V23-65).
+                    sql_func.lower(Stake.address).in_(address_spellings(address)),
+                    Stake.status == "active",
+                )
+            ).all()
+            # #5075: the reconcile model follows the same proof rule — an
+            # unbacked row never moved balance, so it must not enter the
+            # expectation either.
+            total_staked = sum(int(r.amount) for r in stake_rows if stake_row_lock_confirmed(session, chain_id, r))
             expected_balance = initial + total_received - total_sent - total_staked
             mismatch = current_balance != expected_balance
             result = {

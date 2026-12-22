@@ -68,19 +68,45 @@ def _account(balance: int = 1000) -> Account:
     return Account(chain_id=CHAIN, address=CHECKSUMMED, balance=balance, nonce=0)
 
 
+def _backing_lock(engine, *, chain_id: str, address: str, amount: int) -> None:
+    """Post-#5075 counting requires a sealed backing lock — seed one via the
+    legacy payload match once the row's id exists."""
+    from eth_utils import keccak
+    from sqlmodel import select
+
+    from aitbc_chain.base_models import Transaction
+
+    with Session(engine) as session:
+        row = session.exec(
+            select(Stake).where(Stake.chain_id == chain_id, Stake.address == address, Stake.amount == amount)
+        ).first()
+        session.add(
+            Transaction(
+                chain_id=chain_id,
+                tx_hash="0x" + keccak(f"backing-{row.id}".encode()).hex()[:64],
+                block_height=100,
+                sender=CHECKSUMMED,
+                recipient="0x" + "00" * 19 + "01",
+                value=amount,
+                type="STAKE_LOCK",
+                status="confirmed",
+                payload={"stake_id": str(row.id), "lock_days": 30},
+            )
+        )
+        session.commit()
+
+
 def test_breakdown_counts_checksummed_stake_for_lowercase_query(engine):
     """The live defect: EIP-55 stake row + lowercased RPC input → staked: 0."""
-    _seed(
-        engine,
-        _account(),
-        Stake(
-            chain_id=CHAIN,
-            address=CHECKSUMMED,
-            amount=1_800_000,
-            locked_until=datetime(2030, 1, 1, tzinfo=UTC),
-            status="active",
-        ),
+    stake = Stake(
+        chain_id=CHAIN,
+        address=CHECKSUMMED,
+        amount=1_800_000,
+        locked_until=datetime(2030, 1, 1, tzinfo=UTC),
+        status="active",
     )
+    _seed(engine, _account(), stake)
+    _backing_lock(engine, chain_id=CHAIN, address=CHECKSUMMED, amount=1_800_000)
     breakdown = _tracker(engine).get_balance_breakdown(LOWER, CHAIN)
     assert breakdown["staked"] == 1_800_000
     assert breakdown["total_balance"] == 1000 + 1_800_000
@@ -88,11 +114,9 @@ def test_breakdown_counts_checksummed_stake_for_lowercase_query(engine):
 
 def test_breakdown_counts_lowercase_stored_stake_for_checksum_query(engine):
     """The reverse direction — a legacy/lowercase stored row must also match."""
-    _seed(
-        engine,
-        _account(),
-        Stake(chain_id=CHAIN, address=LOWER, amount=500, locked_until=datetime(2030, 1, 1, tzinfo=UTC), status="active"),
-    )
+    stake = Stake(chain_id=CHAIN, address=LOWER, amount=500, locked_until=datetime(2030, 1, 1, tzinfo=UTC), status="active")
+    _seed(engine, _account(), stake)
+    _backing_lock(engine, chain_id=CHAIN, address=LOWER, amount=500)
     breakdown = _tracker(engine).get_balance_breakdown(CHECKSUMMED, CHAIN)
     assert breakdown["staked"] == 500
 
@@ -110,17 +134,15 @@ def test_breakdown_ignores_inactive_stake(engine):
 
 
 def test_reconcile_total_staked_is_case_insensitive(engine):
-    _seed(
-        engine,
-        _account(),
-        Stake(
-            chain_id=CHAIN,
-            address=CHECKSUMMED,
-            amount=1_800_000,
-            locked_until=datetime(2030, 1, 1, tzinfo=UTC),
-            status="active",
-        ),
+    stake = Stake(
+        chain_id=CHAIN,
+        address=CHECKSUMMED,
+        amount=1_800_000,
+        locked_until=datetime(2030, 1, 1, tzinfo=UTC),
+        status="active",
     )
+    _seed(engine, _account(), stake)
+    _backing_lock(engine, chain_id=CHAIN, address=CHECKSUMMED, amount=1_800_000)
     result = _tracker(engine).reconcile_balance(LOWER, CHAIN)
     assert result["components"]["total_staked"] == 1_800_000
 

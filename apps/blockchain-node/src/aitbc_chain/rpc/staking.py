@@ -27,6 +27,7 @@ from ..protocol_escrow import (
     release_consumes_locks,
     select_row_locks,
     stake_escrow_address,
+    stake_row_lock_confirmed,
 )
 from ..state.state_transition import _STAKE_LOCK_BLOCKS_PER_DAY
 from .retired import raise_for_unarmed
@@ -531,7 +532,12 @@ def get_staking_info(request: Request, address: str, chain_id: str | None = None
             .order_by(col(Stake.id))
         )
         stakes = session.exec(statement).all()
-        total_staked = sum(s.amount for s in stakes if s.status == "active")
+        # #5075: "active" alone is not stake — the row's STAKE_LOCK must have
+        # sealed. Rows whose lock was rejected at apply or evicted read
+        # active forever otherwise (live recon: node0 carried 2.9 AIT of
+        # never-locked stake).
+        backed = [s for s in stakes if s.status == "active" and stake_row_lock_confirmed(session, chain_id, s)]
+        total_staked = sum(s.amount for s in backed)
         active_stakes = [
             {
                 "stake_id": s.id,
@@ -540,8 +546,7 @@ def get_staking_info(request: Request, address: str, chain_id: str | None = None
                 "status": s.status,
                 "created_at": s.created_at.isoformat() if s.created_at else None,
             }
-            for s in stakes
-            if s.status == "active"
+            for s in backed
         ]
         return {
             "success": True,
@@ -783,16 +788,17 @@ def cast_governance_vote(request: Request, vote_data: dict[str, Any]) -> dict[st
         # request-supplied value is never trusted. Stake rows predating
         # canonical-at-write may hold the lowercase spelling, so compare
         # case-insensitively against the canonical request address.
-        voting_power = int(
-            session.exec(
-                select(func.coalesce(func.sum(Stake.amount), 0)).where(
-                    Stake.chain_id == chain_id,
-                    func.lower(Stake.address) == voter_address.lower(),
-                    Stake.status == "active",
-                )
-            ).one()
-            or 0
-        )
+        # #5075: phantom rows must not vote — the sum covers only rows
+        # whose lock provably sealed. The per-row probe costs one indexed
+        # query each; a voter's row count is small and votes are rare.
+        voter_rows = session.exec(
+            select(Stake).where(
+                Stake.chain_id == chain_id,
+                func.lower(Stake.address) == voter_address.lower(),
+                Stake.status == "active",
+            )
+        ).all()
+        voting_power = sum(int(s.amount) for s in voter_rows if stake_row_lock_confirmed(session, chain_id, s))
         proposal = session.exec(
             select(GovernanceProposal).where(
                 GovernanceProposal.chain_id == chain_id, GovernanceProposal.proposal_id == proposal_id

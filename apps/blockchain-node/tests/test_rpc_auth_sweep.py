@@ -459,13 +459,32 @@ class TestVotingPowerFromStake:
                     nonce=0,
                 )
             )
+            stake = Stake(
+                chain_id="ait-testnet",
+                address="0x" + "b" * 40,
+                amount=250,
+                locked_until=now + timedelta(days=30),
+                status="active",
+            )
+            s.add(stake)
+            s.commit()
+            s.refresh(stake)
+            # Post-#5075 voting power requires a sealed backing lock — the
+            # fixture seeds one via the legacy payload match, keeping these
+            # tests scoped to the power math they mean to pin.
+            from aitbc_chain.models import Transaction
+
             s.add(
-                Stake(
+                Transaction(
                     chain_id="ait-testnet",
-                    address="0x" + "b" * 40,
-                    amount=250,
-                    locked_until=now + timedelta(days=30),
-                    status="active",
+                    tx_hash="0x" + "ab" * 32,
+                    block_height=100,
+                    sender="0x" + "b" * 40,
+                    recipient="0x" + "00" * 19 + "01",
+                    value=250,
+                    type="STAKE_LOCK",
+                    status="confirmed",
+                    payload={"stake_id": str(stake.id), "lock_days": 30},
                 )
             )
             s.commit()
@@ -515,13 +534,30 @@ class TestVotingPowerFromStake:
         the request address is lowercased. The lookup must still match."""
         now = datetime.now(UTC)
         with env.session_scope() as s:
+            stake = env.Stake(
+                chain_id="ait-testnet",
+                address="0x" + "Dd" * 20,
+                amount=777,
+                locked_until=now + timedelta(days=30),
+                status="active",
+            )
+            s.add(stake)
+            s.commit()
+            s.refresh(stake)
+            # Post-#5075 backing proof, same legacy payload match as the fixture.
+            from aitbc_chain.models import Transaction
+
             s.add(
-                env.Stake(
+                Transaction(
                     chain_id="ait-testnet",
-                    address="0x" + "Dd" * 20,
-                    amount=777,
-                    locked_until=now + timedelta(days=30),
-                    status="active",
+                    tx_hash="0x" + "cd" * 32,
+                    block_height=100,
+                    sender="0x" + "Dd" * 20,
+                    recipient="0x" + "00" * 19 + "01",
+                    value=777,
+                    type="STAKE_LOCK",
+                    status="confirmed",
+                    payload={"stake_id": str(stake.id), "lock_days": 30},
                 )
             )
             s.commit()

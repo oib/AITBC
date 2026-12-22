@@ -211,6 +211,14 @@ class NodeConfig(BaseModel):
     # proposer mempool past the min age is marked ``void`` — no funds moved.
     escrow_phantom_void_min_age_seconds: int = 3600
     escrow_phantom_void_max_rows: int = 50
+    # Stake phantom-close pass (#5075): Stake rows written active against a
+    # STAKE_LOCK that never sealed (rejected at apply, evicted) read as real
+    # consensus weight and voting power forever. Past the min age, a row
+    # with no confirmed backing and no pending lock is marked ``void`` —
+    # bookkeeping for "no funds ever moved"; a late-sealing lock revives it.
+    stake_phantom_min_age_seconds: int = 3600
+    stake_phantom_max_rows: int = 50
+    stake_phantom_sweep_interval: int = 300
     # Known-unproven baseline (#2604): comma-separated job_ids whose deferred
     # unproven rows are recorded dispositions. The settlement passes count
     # these under the deferred_unproven_baseline result instead of
