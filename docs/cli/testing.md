@@ -1,31 +1,34 @@
 # AITBC CLI Testing
 
-**Last updated:** 2026-08-16
+**Last updated:** 2026-12-22
 
-The CLI's tests live in `cli/tests/`: 87 tests across seven files. As of V23-84 they run with
-everything else — `cli/tests` is in `testpaths` in the root `pyproject.toml`, so a bare
-`pytest` from the repository root collects them.
+The CLI's tests live in `cli/tests/`. Count drifts with every row — get the current
+collection size from the repo root:
 
-Before that they were collected by nothing. `cli/` carried its own `pytest.ini` whose
-`testpaths = cli/tests` resolved against rootdir `cli/`, so it pointed at `cli/cli/tests`,
-which does not exist; pytest warned and fell back to searching the working directory. The 87
-tests were found by that fallback, and only when the invocation happened to start at `cli/` or
-`cli/tests`. The ini file is gone; there is one pytest configuration for the repository.
+```bash
+/opt/aitbc/venv/bin/python -m pytest cli/tests --collect-only -q
+```
+
+`cli/tests` is in `testpaths` in the root `pyproject.toml`, so a bare `pytest` from the
+repository root collects them together with the rest of the tree.
+
+Legacy note (V23-84): `cli/pytest.ini` used to resolve `testpaths` incorrectly; it was
+removed so one root configuration applies fleet-wide.
 
 ## Running them
 
 ```bash
-/opt/aitbc/venv/bin/pytest cli/tests -q
+/opt/aitbc/venv/bin/python -m pytest cli/tests -q
 ```
 
 From anywhere in the tree, with the root configuration. To run one file or one class:
 
 ```bash
-/opt/aitbc/venv/bin/pytest cli/tests/test_explorer.py -q
+/opt/aitbc/venv/bin/python -m pytest cli/tests/test_explorer.py -q
 ```
 
 ```bash
-/opt/aitbc/venv/bin/pytest cli/tests/test_cli_comprehensive.py::TestSimulateCommand -v
+/opt/aitbc/venv/bin/python -m pytest cli/tests/test_cli_comprehensive.py::TestSimulateCommand -v
 ```
 
 Use `venv/bin/pytest` rather than a system pytest: the root configuration still
@@ -34,10 +37,9 @@ the rest of the test tier. Retries are no longer global — `pytest.mark.flaky`
 marks them per test, and the root conftest treats `--reruns` as a no-op where
 `pytest-rerunfailures` is absent.
 
-`cd cli && pytest` still runs just these 87. Removing `cli/pytest.ini` did not change that:
-rootdir is now the repository root, so the real configuration applies, and pytest skips
-`testpaths` when the invocation directory is not the rootdir and collects from where it was
-invoked instead.
+`cd cli && python -m pytest` still targets `cli/tests/` when invoked from that directory.
+From the repo root, prefer the `python -m pytest cli/tests` form above so `--strict-markers`
+and shared plugins apply.
 
 ## What is covered
 

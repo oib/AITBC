@@ -1,5 +1,7 @@
 # Market
 
+**Last Updated**: 2026-12-22
+
 ## 3. Market
 
 ### Core Market

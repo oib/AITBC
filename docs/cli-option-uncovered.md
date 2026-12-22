@@ -1,5 +1,7 @@
 # Unexercised CLI options — canonical list
 
+**Header refreshed**: 2026-12-22 (body unchanged — rerun `scripts/dev/option-coverage.py` to regenerate counts).
+
 Snapshot from the OPTION-DOCS-1 census — a dated record kept as the
 row-citation source for scenario coverage rows. The live coverage tooling
 is `scripts/dev/option-coverage.py` (writes the staging progress report);

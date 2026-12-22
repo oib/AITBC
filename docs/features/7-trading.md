@@ -1,5 +1,7 @@
 # Trading
 
+**Last Updated**: 2026-12-22
+
 ## 7. Trading
 
 ### Trade Requests

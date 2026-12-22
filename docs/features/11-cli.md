@@ -1,5 +1,7 @@
 # CLI
 
+**Last Updated**: 2026-12-22
+
 ## 11. CLI
 
 ### Blockchain & Chain Commands

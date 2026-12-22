@@ -1,6 +1,25 @@
 # Testing Scripts
 
-This directory contains various test scripts and utilities for testing the AITBC platform.
+**Last Updated**: 2026-12-22
+
+Legacy integration helpers and one-off probes for blockchain import, payments, and client
+registration. Most modules are **production-host gated** — see `conftest.py` (skipped unless
+`AITBC_VERIFICATION_OPT_IN=1`).
+
+## Running (dev node)
+
+Full pytest suites belong on **node2** (`ssh node2`, checkout `/opt/aitbc`). Use the fleet
+venv and explicit module invocation:
+
+```bash
+export TMPDIR=/nvme-tmp/ptmp   # inside the node2 container — keeps tmpfs pressure down
+/opt/aitbc/venv/bin/python -m pytest tests/verification/ -q
+```
+
+For repo-wide verification before push, coders use the staging wrapper
+`tasks/_source/verify-node2.sh` from the IDE host (archives the tree on node2, runs pytest +
+optional mutation). The IDE host itself is read-only for heavy test tiers — do not run large
+suites locally.
 
 ## Test Scripts
 
@@ -24,9 +43,10 @@ This directory contains various test scripts and utilities for testing the AITBC
 
 ## Usage
 
-Most test scripts can be run directly with Python:
+Prefer pytest collection over ad-hoc `python3 test_*.py` unless a script documents its own env:
+
 ```bash
-python3 test_block_import.py
+/opt/aitbc/venv/bin/python -m pytest tests/verification/test_minimal.py -q
 ```
 
-Some scripts may require specific environment setup or configuration.
+Some scripts require specific environment setup or configuration.

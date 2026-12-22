@@ -1,5 +1,7 @@
 # Wallet
 
+**Last Updated**: 2026-12-22
+
 ## 9. Wallet
 
 ### Wallet Management

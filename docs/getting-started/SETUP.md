@@ -1,6 +1,6 @@
 # AITBC Setup Guide
 
-**Last Updated:** 2026-12-21
+**Last Updated:** 2026-12-22
 
 Pick the node you want, run its command, then check it is up. Details for every
 step are in the topic pages listed under [Documentation Structure](#documentation-structure).
@@ -164,7 +164,7 @@ For a follower node joining an open island (e.g. `hub.example.net`):
 
 ```bash
 sudo /opt/aitbc/scripts/deployment/setup.sh \
-  --open-island http://hub.example.net \
+  --open-island https://hub.example.net \
   --node-id <unique-node-id>
 ```
 

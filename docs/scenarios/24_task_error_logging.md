@@ -3,7 +3,7 @@
 **Level**: Intermediate
 **Prerequisites**: [Scenario 23 Mempool Eviction Order](./23_mempool_eviction_order.md)
 **Estimated Time**: 10 minutes
-**Last Updated**: 2026-08-21
+**Last Updated**: 2026-12-22
 **Version**: 1.3
 
 **Legs**: 3

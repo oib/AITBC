@@ -1,5 +1,7 @@
 # Blockchain Core
 
+**Last Updated**: 2026-12-22
+
 ## 1. Blockchain Core
 
 ### Node Operations

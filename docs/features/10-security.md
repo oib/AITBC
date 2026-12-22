@@ -1,5 +1,7 @@
 # Security
 
+**Last Updated**: 2026-12-22
+
 ## 10. Security
 
 ### Secret Management

@@ -1,5 +1,8 @@
 # Release notes — 2026 topic-organized index
 
+> **Historical index** — topic-organized engineering log, not the supported-release page.
+> See [RELEASE-2026.md](RELEASE-2026.md) for the annual release narrative.
+
 **Level**: All Levels
 **Last Updated**: December 21, 2026
 

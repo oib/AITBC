@@ -1,6 +1,11 @@
 # shared-domain
 
-> **Skeleton stub** (generated June 2026, one line per field) — accurate as an orientation only. The service source and the page under `docs/apps/` are authoritative; expand this file when the service's behavior changes.
+Poetry library of shared SQLModel domain types imported by microservices (for example
+`agent-management`), not a deployed unit. See the
+[documentation index](../../docs/README.md) for how apps map to fleet services; this
+package's `src/` tree is authoritative for model definitions.
+
+> **Orientation stub** — expand when shared models change; avoid duplicating field lists here.
 
 ## Status
 

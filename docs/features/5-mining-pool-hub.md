@@ -1,5 +1,7 @@
 # Mining & Pool Hub
 
+**Last Updated**: 2026-12-22
+
 ## 5. Mining & Pool Hub
 
 ### Miner Registration

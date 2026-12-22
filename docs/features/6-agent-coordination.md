@@ -1,5 +1,7 @@
 # Agent Coordination
 
+**Last Updated**: 2026-12-22
+
 ## 6. Agent Coordination
 
 ### Agent Registry

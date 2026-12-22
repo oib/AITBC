@@ -1,5 +1,9 @@
 # aitbc.crypto
 
+Signing, hashing, address derivation, and token/password helpers for the root `aitbc`
+package. Security architecture context:
+[Security architecture](../../docs/security/2_security-architecture.md).
+
 Cryptographic utilities for AITBC applications.
 
 ## Submodules

@@ -1,5 +1,9 @@
 # aitbc.async_helpers
 
+Small async/sync bridge helpers (`run_sync`, bounded `gather`, retries, timeouts) shared by
+services that import the root `aitbc` package. Fleet documentation:
+[Python packages (`aitbc/*`)](../../docs/README.md).
+
 Async utility functions for AITBC applications.
 
 ## Exports

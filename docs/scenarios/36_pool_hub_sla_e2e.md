@@ -3,7 +3,7 @@
 **Level**: Intermediate
 **Prerequisites**: [Scenario 13 Mining Setup](./13_mining_setup.md), [Scenario 34 Hub↔Customer Node End-to-End](./34_hub_customer_node_e2e.md)
 **Estimated Time**: 15 minutes
-**Last Updated**: 2026-08-22
+**Last Updated**: 2026-12-22
 **Version**: 1.2
 
 **Legs**: 3

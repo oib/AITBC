@@ -6,6 +6,8 @@
 
 Complete reference for configuring `node.env`, `blockchain.env`, and `blockchain-secrets.env` files for AITBC blockchain nodes.
 
+**On this page:** [Overview](#overview) · [When configuration changes take effect](#when-configuration-changes-take-effect-restart-required) · [node.env Reference](#nodeenv-reference)
+
 ## Overview
 
 AITBC uses three environment configuration files:

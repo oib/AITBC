@@ -1,5 +1,7 @@
 # Bridge / Cross-Chain
 
+**Last Updated**: 2026-12-22
+
 ## 2. Bridge / Cross-Chain
 
 ### Operational security model
@@ -118,7 +120,7 @@ the same values.
 | Multi-Sig Verification (`bridge_multisig_enabled`) | Multi-signature verification for transfers (opt-in; `bridge_multisig_enabled` default `False`) | [docs/releases/v0.7/v0.7.1_change.log](../releases/2026/README.md#v071) | ✅ | v0.7.1 |
 | Time-Locks (`timelock`) | Time-locked transfers with refund windows | [docs/releases/v0.7/v0.7.1_change.log](../releases/2026/README.md#v071) | ✅ | v0.7.1 |
 | Bridge Security Status (`bridge_security_status`) | Bridge security status check | [docs/releases/v0.7/v0.7.1_change.log](../releases/2026/README.md#v071) | ✅ | v0.7.1 |
-| Bridge Threat Model | Threat modeling for bridge security | [docs/architecture/bridge-threat-model.md](../architecture/bridge-threat-model.md) | 📄 doc | — |
+| Bridge Threat Model | Threat modeling for bridge security | [bridge threat model](../architecture/bridge-threat-model.md), [bridge custodian](../security/bridge-custodian.md), [audit framework](../security/4_security-audit-framework.md) | 📄 doc | — |
 
 ### Bridge Verification
 

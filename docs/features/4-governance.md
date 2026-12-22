@@ -1,5 +1,7 @@
 # Governance
 
+**Last Updated**: 2026-12-22
+
 ## 4. Governance
 
 ### Proposals

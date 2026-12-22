@@ -1,8 +1,8 @@
-# AITBC Bridge Threat Model (v0.9.0)
+# AITBC Bridge Threat Model
 
-**Status**: Living document — updated through v0.9.0 (B4 HTLC contract integration).
-**Scope**: Cross-chain bridge attack surfaces across v0.7.0–v0.9.0, including proof verification, validator set management, Merkle proofs, finality, HTLC settlement, and fund movement.
-**Related**: [Bridge RPC validation scenario](../scenarios/22_bridge_rpc_validation.md) | [General Threat Model](../security/threat-model.md) | [Release Status](../releases/STATUS.md)
+**Status**: Living document — **Last Updated**: 2026-12-22 (aligned with trusted-custodian + retired settlement #2385).
+**Scope**: Cross-chain bridge attack surfaces: RPC proof verification, validator sets, Merkle proofs, finality, Sepolia custodian payouts, and historical HTLC settlement reads.
+**Related**: [Bridge custodian model](../security/bridge-custodian.md) | [Bridge / cross-chain feature page](../features/2-bridge-cross-chain.md) | [Bridge RPC validation scenario](../scenarios/22_bridge_rpc_validation.md) | [General Threat Model](../security/threat-model.md)
 
 > **Important — default operational model:** The bridge is deployed as a **trusted-custodian bridge** by default. `bridge_release_enabled`, `bridge_multisig_enabled`, and `bridge_require_merkle_proof` all default to `False`. The cryptographic verification layers listed below (multi-sig, Merkle proofs, block-header validation) are implemented and regression-tested, but they are only enforced when an operator explicitly enables the corresponding flags and supplies a validator set and source-chain block headers.
 
@@ -270,12 +270,23 @@ on the row for auditability.
 | `bridge_finality_blocks` | `6` | `6` | Lower = less finality for large transfers |
 | `bridge_large_transfer_threshold` | `10000` | `10000` | Higher = more transfers bypass full finality |
 | `bridge_validator_set_grace_period` | `7200` | `7200` | Higher = longer window for stale-set attacks |
-| `escrow_enabled` | `False` | `True` (after audit) | Gates HTLC settlement |
-| `escrow_htlc_enabled` | `True` | `True` | Disabling falls back to manual admin refund |
-| `escrow_htlc_contract_address` | `""` | Set to deployed address | Empty = uses Python-native contract |
-| `escrow_timeout_default` | `3600` | `3600` | Shorter = less time for secret reveal |
-| `escrow_timeout_large` | `86400` | `86400` | Shorter = less time for large trade settlement |
 | `multi_validator_consensus_enabled` | `False` | **`True`** (after soak) | Off = single-validator PoA, centralized block production |
+
+### Settlement / HTLC env keys (historical — not live bridge release defaults)
+
+Inter-chain HTLC **writes** are retired (#2385): mutating `/bridge/settlement/*` and
+trading lock-escrow paths return HTTP 410. Read endpoints for existing escrows remain.
+`escrow_enabled` / `escrow_htlc_*` still exist on `ChainSettings` for legacy reads and
+tests; they **do not** open the bridge confirm/release path — only `bridge_release_enabled`
+(with multisig/Merkle when enabled) does. Do not treat these rows as production knobs for
+new cross-chain traffic; live Sepolia ETH↔AIT uses the [custodian model](../security/bridge-custodian.md).
+
+| Flag | Code default | Notes |
+|------|--------------|-------|
+| `escrow_enabled` | `True` | Bookkeeping gate for legacy settlement reads; alone does **not** enable bridge confirm (#4769) |
+| `escrow_htlc_enabled` | `True` | Historical HTLC settlement config; mutating RPC retired |
+| `escrow_htlc_contract_address` | `""` | Optional deployed contract address when settlement was active |
+| `escrow_timeout_default` / `escrow_timeout_large` | `3600` / `86400` | Timelock defaults for retired settlement path |
 
 ## 5. Residual Risk Summary (After v0.9.0 B4)
 
@@ -322,11 +333,11 @@ on the row for auditability.
 ## 8. Critical Path to Production
 
 ```
-Current state (v0.9.0 B4 complete):
-  ✅ Bridge proof verification (Merkle + signatures + finality)
-  ✅ HTLC contract integration (fund movement + timelock + secret reveal)
-  ✅ Proof chain (tamper-evident settlement audit trail)
-  ✅ 102 tests passing (bridge + settlement)
+Current state (2026-12):
+  ✅ Bridge proof verification (Merkle + signatures + finality) — off by default (`bridge_release_enabled=false`)
+  ✅ Sepolia custodian payouts documented ([bridge-custodian.md](../security/bridge-custodian.md))
+  ⚠️ Inter-chain HTLC settlement writes retired (#2385); legacy reads + regression tests remain
+  ✅ Bridge + settlement regression tests in `apps/blockchain-node/tests/`
 
 Remaining:
   1. v0.7.5 consensus activation — 3+ node testnet, 48h soak, 1 Byzantine

@@ -1,5 +1,7 @@
 # Edge / GPU
 
+**Last Updated**: 2026-12-22
+
 ## 8. Edge / GPU
 
 ### GPU Management
