@@ -637,7 +637,14 @@ def verify_bounty(request: Request, bounty_id: str, body: dict[str, Any]) -> dic
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from None
     submission_id = payload.get("submission_id")
-    verified = bool(payload.get("verified"))
+    # #5052: money verdicts never coerce. bool("false") is True — a client
+    # that stringifies its booleans turns a signed rejection into an
+    # approval and the payout queues. The key must be present and a real
+    # JSON boolean; anything else is a client bug and fails loud.
+    verdict = payload.get("verified")
+    if not isinstance(verdict, bool):
+        raise HTTPException(status_code=400, detail="verified must be a boolean")
+    verified = verdict
     _signed_bounty_id_matches(payload, bounty_id, required=verified)
     if not submission_id:
         raise HTTPException(status_code=400, detail="submission_id is required")
