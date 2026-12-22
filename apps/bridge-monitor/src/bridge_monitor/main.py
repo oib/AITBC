@@ -721,7 +721,22 @@ class BridgeMonitor(BridgeMonitorRuntime):
             if create_deposit(
                 tx_hash, from_address, str(eth_amount), ait_recipient, deposit_address=self.bridge_eth_address
             ) or self._monitor_owns_row(tx_hash):
-                self._mark_for_retry(tx_hash, "Price oracle unavailable", expected_owner="monitor")
+                if eth_usd is None or ait_usd is None:
+                    # #5025: the price itself is missing — an environmental
+                    # outage, not a row failure. Defer without spending the
+                    # payout-attempt budget or a >72.5-minute outage fails
+                    # the deposit for good.
+                    self._defer_for_outage(
+                        tx_hash,
+                        cause="price_oracle",
+                        detail="price oracle unavailable — payout pricing deferred",
+                        expected_owner="monitor",
+                    )
+                else:
+                    # Prices answered yet no payable amount came out — the
+                    # row (or the feed's sanity) is genuinely broken; that
+                    # class still spends the budget and ends after five.
+                    self._mark_for_retry(tx_hash, "price calculation produced no payable amount", expected_owner="monitor")
             else:
                 logger.info("Deposit %s already recorded — leaving its retry state to its owner", tx_hash)
             return None, eth_usd, ait_usd
@@ -846,7 +861,13 @@ class BridgeMonitor(BridgeMonitorRuntime):
                 eth_usd_price=str(eth_usd) if eth_usd else None,
                 ait_usd_price=str(ait_usd) if ait_usd else None,
             ):
-                self._mark_for_retry(tx_hash, "Failed to build signed payout")
+                self._resolve_build_failure(
+                    tx_hash,
+                    "Failed to build signed payout",
+                    ait_amount=str(ait_amount),
+                    eth_usd_price=str(eth_usd) if eth_usd else "",
+                    ait_usd_price=str(ait_usd) if ait_usd else "",
+                )
         finally:
             os.close(lock_fd)
 
@@ -863,6 +884,7 @@ class BridgeMonitor(BridgeMonitorRuntime):
         self,
         tx_hash: str,
         reason: str = "queued behind unsealed payout (nonce serialization)",
+        expected_owner: str | None = None,
         **fields: str,
     ) -> None:
         """Queue a deposit behind the in-flight payout without spending its
@@ -880,8 +902,55 @@ class BridgeMonitor(BridgeMonitorRuntime):
             error_message=reason,
             next_retry_at=next_retry,
             expected_statuses={BridgeDepositStatus.PENDING, BridgeDepositStatus.PENDING_RETRY},
+            expected_owner=expected_owner,
             **fields,
         )
+
+    def _defer_for_outage(
+        self, tx_hash: str, *, cause: str, detail: str, expected_owner: str | None = None, **fields: str
+    ) -> None:
+        """Defer a deposit whose only failure is environmental — a missing
+        price or an unreachable chain RPC — WITHOUT spending its
+        payout-attempt budget (#5025): waiting out an outage is not a row
+        failure. The five-attempt budget (~72.5 minutes of backoff) exists
+        for genuinely broken rows; a 73-minute outage must not fail a
+        deposit for good. One throttled alert per cause covers the outage
+        itself instead of per-deposit spam."""
+        self._float_alert(
+            f"outage_defer:{cause}",
+            f"ALERT: {detail} — deposits defer without spending retry budget until it clears "
+            f"(current row {tx_hash}); investigate the price feed / chain RPC",
+        )
+        self._defer_for_slot(tx_hash, reason=detail, expected_owner=expected_owner, **fields)
+
+    def _chain_rpc_unreachable(self) -> bool:
+        """True when the exact chain-RPC read the payout build needs — the
+        payout account with a parseable nonce — cannot be had right now
+        (#5025). A sick node (non-200, malformed answer) counts as
+        unreachable: the build would fail the same way. Probed only on the
+        build-failure path, to tell an environmental outage (defer free)
+        from a genuinely broken row or host (spend the attempt)."""
+        try:
+            resp = self._rpc_http().get(f"{self.blockchain_rpc_url}/rpc/account/{self.genesis_wallet_address}", timeout=5)
+            if resp.status_code != 200:
+                return True
+            return parse_account_nonce(resp.json()) is None
+        except Exception:  # noqa: BLE001
+            # any probe failure reads as unreachable
+            return True
+
+    def _resolve_build_failure(self, tx_hash: str, mark_message: str, **defer_fields: str) -> None:
+        """A payout build produced nothing. When the chain RPC the build
+        reads from is unreachable the cause is environmental — defer
+        without spending the payout-attempt budget (#5025), or a long RPC
+        outage fails the deposit for good. Otherwise the row or host is
+        genuinely broken and the attempt is spent."""
+        if self._chain_rpc_unreachable():
+            self._defer_for_outage(
+                tx_hash, cause="chain_rpc", detail="chain RPC unreachable — payout build deferred", **defer_fields
+            )
+        else:
+            self._mark_for_retry(tx_hash, mark_message)
 
     def _first_sight_cap_gate(self, tx_hash: str, ait_amount: Decimal, eth_usd: object, ait_usd: object) -> bool:
         """First-sight payout-cap gate. True → the deposit is resolved
@@ -1255,14 +1324,51 @@ class BridgeMonitor(BridgeMonitorRuntime):
         # which inputs produced the amount.
         try:
             eth_usd, ait_usd = self._fetch_fresh_prices()
+        # the fetch never touches row data — a raise here is the oracle or
+        # its transport, an environmental outage (#5025): defer free
+        except Exception as e:  # noqa: BLE001
+            logger.error("Retry %s price fetch error: %s", tx_hash, e)
+            self._defer_for_outage(tx_hash, cause="price_oracle", detail=f"price oracle error — payout pricing deferred: {e}")
+            return None
+        if eth_usd is None or ait_usd is None:
+            # #5025: missing/stale price = outage — defer without spending
+            # the budget or a >72.5-minute outage fails the row for good.
+            self._defer_for_outage(
+                tx_hash, cause="price_oracle", detail="price oracle still unavailable — payout pricing deferred"
+            )
+            return None
+        try:
             ait_amount = self.calculate_ait_amount(Decimal(d["eth_amount"]), eth_usd=eth_usd, ait_usd=ait_usd)
-        # per-retry containment — failure marks the row for another retry
+        # row-data arithmetic (corrupt eth_amount) is a genuine row failure
+        # — it keeps spending the budget and ends after five attempts
         except Exception as e:  # noqa: BLE001
             logger.error("Retry %s price recalculation error: %s", tx_hash, e)
             self._mark_for_retry(tx_hash, f"Price recalculation error: {e}")
             return None
         if not ait_amount:
-            self._mark_for_retry(tx_hash, "Price oracle still unavailable")
+            # Prices answered yet no payable amount came out — broken row
+            # or an insane feed, not an outage: the budget still binds.
+            self._mark_for_retry(tx_hash, "price calculation produced no payable amount despite fresh prices")
+            return None
+        # #5025: this is FIRST pricing — the minimum gate first sight runs
+        # must run here too, or a below-minimum deposit first seen during
+        # an outage gets paid where the first-sight path rejects it.
+        if ait_amount < self.min_ait_deposit:
+            logger.warning(
+                "Retry deposit %s: AIT amount %s below minimum %s, rejecting", tx_hash, ait_amount, self.min_ait_deposit
+            )
+            update_deposit(
+                tx_hash,
+                ait_amount=str(ait_amount),
+                eth_usd_price=str(eth_usd) if eth_usd else None,
+                ait_usd_price=str(ait_usd) if ait_usd else None,
+                status=BridgeDepositStatus.FAILED,
+                error_message=f"AIT amount {ait_amount} below minimum {self.min_ait_deposit}",
+                expected_statuses={BridgeDepositStatus.PENDING_RETRY},
+            )
+            logger.critical(
+                "ALERT: deposit %s permanently FAILED — first priced on the retry path and below minimum payout", tx_hash
+            )
             return None
         ait_amount_str = str(ait_amount)
         update_deposit(
@@ -1292,7 +1398,7 @@ class BridgeMonitor(BridgeMonitorRuntime):
             logger.exception("Retry %s: payout build failed unexpectedly", tx_hash)
             transaction, payout_hash = None, None
         if not transaction or not payout_hash:
-            self._mark_for_retry(tx_hash, "Retry: failed to build signed payout")
+            self._resolve_build_failure(tx_hash, "Retry: failed to build signed payout")
             return
         if not update_deposit(
             tx_hash,
