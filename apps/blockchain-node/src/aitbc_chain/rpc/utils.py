@@ -195,7 +195,14 @@ def _protocol_auth_parties_ok(tx_type: str, auth: dict[str, Any], tx_data: dict[
         return False
     if tx_type == "STAKE_LOCK":
         return signer == sender and recipient == escrow
-    return signer == recipient and sender == escrow
+    if tx_type == "STAKE_RELEASE":
+        return signer == recipient and sender == escrow
+    # The wallet-signature shape exists only for the two user-signed staking
+    # types (#5049). The operator-signed bounty/unbond types must never pass
+    # here: their envelopes are attacker-shapeable, and the release-shaped
+    # fallthrough this guard replaces admitted a crafted escrow-draining
+    # BOUNTY_LOCK/REFUND/PAYOUT with nothing but a self-signed auth.
+    return False
 
 
 def unsigned_protocol_transfer_admissible(tx_data: dict[str, Any]) -> bool:
@@ -233,7 +240,8 @@ def unsigned_protocol_transfer_admissible(tx_data: dict[str, Any]) -> bool:
     if not _payload_auth_binds_transfer(tx_type, message, tx_data):
         return False
     if (
-        _protocol_auth_fresh(message)
+        tx_type in _GOSSIP_PROTOCOL_TX_TYPES
+        and _protocol_auth_fresh(message)
         and _protocol_auth_nonce_present(message)
         and _protocol_auth_parties_ok(tx_type, auth, tx_data)
     ):
