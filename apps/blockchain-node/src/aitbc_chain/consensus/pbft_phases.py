@@ -773,6 +773,38 @@ class _PhasesMixin(_PbftBaseMixin):
         self._prepared_heights[height] = (view, pre_prepare_msg.block_hash)
         return None
 
+    def _local_commit_allowed(self, prepare_msg: PBFTMessage) -> bool:
+        """Local-validator commit gate for ``commit_phase``; False refuses before a message exists."""
+        if self._refuse_sealed_rival(prepare_msg.sequence_number, prepare_msg.view_number, prepare_msg.block_hash, "commit"):
+            return False
+        # #4999: never commit a rival of the checkpointed quorum envelope.
+        _rival_probe = getattr(self, "_pending_quorum_blocks_rival", None)
+        if _rival_probe is not None and _rival_probe(prepare_msg.sequence_number, prepare_msg.block_hash):
+            logger.warning(
+                "PBFT refusing commit at height %s: rival of pending quorum commit",
+                prepare_msg.sequence_number,
+            )
+            pbft_trace.trace(
+                "refuse.commit",
+                hr=f"{prepare_msg.sequence_number}:{prepare_msg.view_number}",
+                reason="pending_quorum_commit_rival",
+                hash=pbft_trace.short_hash(prepare_msg.block_hash),
+            )
+            return False
+        # #1940 F3-B: once the cross-view commit lock is armed for this
+        # sequence, this node may not emit a commit for a different
+        # block_hash in a later view — the first committed value is
+        # final. Refusal happens BEFORE the message exists, so nothing
+        # is stored or broadcast; prepare rotation is untouched.
+        if not self._commit_lock_allows(prepare_msg.sequence_number, prepare_msg.block_hash, prepare_msg.view_number):
+            return False
+        # #2005 F3-C: the floor rule + NEW_VIEW permit gate the commit
+        # exactly like the prepare — a node that raised its floor may
+        # only commit the value the verified NEW_VIEW selected.
+        if not self._view_change_commit_allows(prepare_msg.sequence_number, prepare_msg.view_number, prepare_msg.block_hash):
+            return False
+        return True
+
     async def commit_phase(self, validator: str, prepare_msg: PBFTMessage) -> bool:
         """Phase 3: Commit"""
         self._recalculate_fault_tolerance()
@@ -785,37 +817,7 @@ class _PhasesMixin(_PbftBaseMixin):
         if validator == self._local_validator:
             if key in self._local_committed:
                 return len(self.state.committed_messages.get(key, [])) >= self.required_messages
-            if self._refuse_sealed_rival(
-                prepare_msg.sequence_number, prepare_msg.view_number, prepare_msg.block_hash, "commit"
-            ):
-                return False
-            # #4999: never commit a rival of the checkpointed quorum envelope.
-            _rival_probe = getattr(self, "_pending_quorum_blocks_rival", None)
-            if _rival_probe is not None and _rival_probe(prepare_msg.sequence_number, prepare_msg.block_hash):
-                logger.warning(
-                    "PBFT refusing commit at height %s: rival of pending quorum commit",
-                    prepare_msg.sequence_number,
-                )
-                pbft_trace.trace(
-                    "refuse.commit",
-                    hr=f"{prepare_msg.sequence_number}:{prepare_msg.view_number}",
-                    reason="pending_quorum_commit_rival",
-                    hash=pbft_trace.short_hash(prepare_msg.block_hash),
-                )
-                return False
-            # #1940 F3-B: once the cross-view commit lock is armed for this
-            # sequence, this node may not emit a commit for a different
-            # block_hash in a later view — the first committed value is
-            # final. Refusal happens BEFORE the message exists, so nothing
-            # is stored or broadcast; prepare rotation is untouched.
-            if not self._commit_lock_allows(prepare_msg.sequence_number, prepare_msg.block_hash, prepare_msg.view_number):
-                return False
-            # #2005 F3-C: the floor rule + NEW_VIEW permit gate the commit
-            # exactly like the prepare — a node that raised its floor may
-            # only commit the value the verified NEW_VIEW selected.
-            if not self._view_change_commit_allows(
-                prepare_msg.sequence_number, prepare_msg.view_number, prepare_msg.block_hash
-            ):
+            if not self._local_commit_allowed(prepare_msg):
                 return False
             self._local_committed.add(key)
 
