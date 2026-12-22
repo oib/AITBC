@@ -969,7 +969,20 @@ def record_outbound(
 
 
 def match_outbound_refund(to_address: str, value_wei: int) -> str | None:
-    """Match a positive send against a terminal unpaid deposit, not a payout in flight."""
+    """Match a positive send against a terminal unpaid deposit, not a payout in flight.
+
+    #5028 two-part correctness fix:
+
+    - ``signed_tx`` must match the empty string as well as NULL: the
+      abandon path clears the dead envelope to ``''``, so a deposit that
+      failed *after abandoned payouts* — exactly the row an operator
+      refunds — never matched and its refund booked ``unidentified``.
+    - What ``bridge_outbound`` already records as refunded *for that
+      deposit* is subtracted first: a send matches only up to the
+      deposit's remaining unrefunded amount. A second full refund to the
+      same depositor therefore no longer re-matches the same deposit —
+      before this, a double refund looked like two proper refunds.
+    """
     if value_wei <= 0 or not to_address:
         return None
     with closing(_db_connection()) as conn:
@@ -978,13 +991,28 @@ def match_outbound_refund(to_address: str, value_wei: int) -> str | None:
             SELECT tx_hash, amount_eth FROM eth_deposits
             WHERE lower(from_address) = ? AND status IN (?, ?)
               AND (ait_tx_hash IS NULL OR ait_tx_hash = '')
-              AND signed_tx IS NULL
+              AND (signed_tx IS NULL OR signed_tx = '')
             ORDER BY created_at DESC, tx_hash DESC
             """,
             (to_address.lower(), BridgeDepositStatus.FAILED, BridgeDepositStatus.WRITTEN_OFF),
-        )
+        ).fetchall()
         for tx_hash, amount_eth in rows:
-            if value_wei <= _outbound_row_wei(None, amount_eth):
+            canon_hash, bare_hash = _tx_hash_keys(tx_hash)
+            refunded_wei = 0
+            for (prior_wei,) in conn.execute(
+                """
+                SELECT value_wei FROM bridge_outbound
+                WHERE kind = 'refund' AND lower(matched_deposit_tx) IN (?, ?)
+                """,
+                (canon_hash, bare_hash),
+            ):
+                if prior_wei:
+                    try:
+                        refunded_wei += int(prior_wei)
+                    except (TypeError, ValueError):
+                        continue  # unreadable leg — count nothing rather than die
+            remaining_wei = _outbound_row_wei(None, amount_eth) - refunded_wei
+            if value_wei <= remaining_wei:
                 return canon_tx_hash(tx_hash)
     return None
 
