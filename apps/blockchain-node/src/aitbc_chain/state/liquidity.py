@@ -44,6 +44,14 @@ def pool_emission_address() -> str:
     return _env_or_derived(b"aitbc.pool.emission", "LIQUIDITY_EMISSION_ADDRESS")
 
 
+# v35 (#5032, AUDIT-BN-LIQUIDITY-APY-REPAID-EVERY-CLAIM-1): at or above this
+# state-transition version ``_realize_fixed_apy`` emits only the delta between
+# the lifetime APY owed and what the stake has already realized, instead of
+# re-paying the whole lifetime accrual on every claim. Below the rung the
+# legacy full-lifetime realization replays byte-identically.
+LIQUIDITY_APY_DELTA_RUNG = 35
+
+
 def _tier_apy(lock_days: int) -> Decimal:
     """Base APY based on lock tier."""
     if lock_days >= 90:
@@ -181,6 +189,8 @@ def _realize_fixed_apy(
     pool: LiquidityPool,
     stake: LiquidityStake,
     now: datetime | None = None,
+    *,
+    block_version: int | None = None,
 ) -> int:
     """Realize fixed APY for a stake by moving emission treasury into the pool reward pool.
 
@@ -188,6 +198,16 @@ def _realize_fixed_apy(
     the accrual window is then a pure function of (transaction, prior state,
     block header). ``None`` keeps the wall-clock behaviour for pre-v18
     replay and queue-time RPC callers.
+
+    ``block_version`` selects the realization semantics. At or above
+    ``LIQUIDITY_APY_DELTA_RUNG`` (v35, #5032) the emission is the delta between
+    the lifetime APY owed and the stake's ``fixed_rewards_realized`` watermark —
+    repeated claims no longer re-pay the whole lifetime accrual, and an emission
+    shortfall pays what the account holds with the remainder staying accrued.
+    Below the rung the legacy full-lifetime emission replays byte-identically
+    (watermark untouched). ``None`` — non-consensus readers estimating pending
+    rewards — uses the post-rung semantics, since an estimate should reflect
+    what a claim would pay under current rules.
 
     Returns the number of compute-units added to the pool reward-per-share.
     """
@@ -198,7 +218,12 @@ def _realize_fixed_apy(
         created = created.replace(tzinfo=UTC)
     elapsed = ((now or datetime.now(UTC)) - created).total_seconds()
     apy = _tier_apy(stake.lock_days)
-    fixed = _apy_reward_units(stake.amount, apy, elapsed)
+    lifetime = _apy_reward_units(stake.amount, apy, elapsed)
+    delta_semantics = block_version is None or block_version >= LIQUIDITY_APY_DELTA_RUNG
+    if delta_semantics:
+        fixed = lifetime - stake.fixed_rewards_realized
+    else:
+        fixed = lifetime
     if fixed <= 0:
         return 0
 
@@ -206,14 +231,23 @@ def _realize_fixed_apy(
     emission = accounts[pool_emission_address()]
     treasury = accounts[pool_treasury_address()]
     if emission.balance < fixed:
-        # Emission treasury empty: fixed APY cannot be paid this time.
-        logger.warning("Emission treasury shortfall for stake %s: %s < %s", stake.stake_id, emission.balance, fixed)
-        return 0
+        if not delta_semantics:
+            # Emission treasury empty: fixed APY cannot be paid this time.
+            logger.warning("Emission treasury shortfall for stake %s: %s < %s", stake.stake_id, emission.balance, fixed)
+            return 0
+        # Post-rung: pay what the emission account holds; the unpaid remainder
+        # stays accrued in the watermark and realizes once emission refills.
+        fixed = emission.balance
+        if fixed <= 0:
+            return 0
 
     emission.balance -= fixed
     treasury.balance += fixed
     session.add(emission)
     session.add(treasury)
+    if delta_semantics:
+        stake.fixed_rewards_realized += fixed
+        session.add(stake)
 
     _distribute_to_pool(session, chain_id, stake.pool_id, fixed, "emission")
     return fixed

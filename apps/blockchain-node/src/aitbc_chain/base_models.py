@@ -564,6 +564,13 @@ class LiquidityStake(ChainBase, table=True):
     locked_until: datetime | None = None
     reward_per_share_at_stake: Decimal = Field(default=Decimal("0"), sa_column=Column(Numeric(28, 18), default=0))
     rewards_claimed: int = Field(default=0, sa_column=Column(BigInteger, default=0))
+    # #5032 (AUDIT-BN-LIQUIDITY-APY-REPAID-EVERY-CLAIM-1, v35 rung): compute-units
+    # of fixed-APY already realized into the pool for this stake. Post-rung
+    # realizations emit only ``lifetime_owed - fixed_rewards_realized``; rows
+    # created before the column existed migrate in at 0, so their first
+    # post-rung realization pays the full lifetime once and accrues deltas
+    # afterwards. Pre-rung replay never touches the watermark.
+    fixed_rewards_realized: int = Field(default=0, sa_column=Column(BigInteger, default=0))
     status: str = Field(default="active", index=True)  # active, withdrawn
     created_at: datetime = Field(default_factory=lambda: datetime.now(UTC))
     updated_at: datetime = Field(default_factory=lambda: datetime.now(UTC))

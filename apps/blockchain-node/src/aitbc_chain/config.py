@@ -383,6 +383,19 @@ class ChainSettings(ConsensusConfig, InfraConfig, BridgeConfig, SyncConfig, Node
     # keeps every deferral unbounded: byte-identical to pre-rung behaviour.
     # Pin fleet-wide only after every validator runs the code.
     state_transition_v34_height: int | None = None
+    # v35 (#5032, AUDIT-BN-LIQUIDITY-APY-REPAID-EVERY-CLAIM-1): at or above this
+    # height ``_realize_fixed_apy`` realizes only the delta between the lifetime
+    # fixed-APY owed and the stake's ``fixed_rewards_realized`` watermark, so
+    # repeated LIQUIDITY_CLAIMs no longer re-pay the whole lifetime accrual and
+    # emission shortfalls pay partially with the remainder staying accrued.
+    # Below the height the legacy full-lifetime realization replays
+    # byte-identically. Stakes active at activation carry a zero watermark, so
+    # their first post-rung realization pays the full lifetime once before
+    # delta accrual starts — bounded and deliberate (see #5032 evidence).
+    # ``None`` (the default) keeps the rung dormant: pin fleet-wide only after
+    # every validator runs the code, since a mixed set would fork.
+    state_transition_v35_height: int | None = None
+
     # v36 (#5031, AUDIT-BN-PROTOCOL-AUTH-FEE-UNBOUND-1): at or above this height
     # unsigned protocol transfers (STAKE_LOCK/STAKE_RELEASE/STAKE_UNBOND/
     # BOUNTY_LOCK/BOUNTY_PAYOUT/BOUNTY_REFUND authorised by ``payload.auth``)

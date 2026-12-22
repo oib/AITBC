@@ -261,7 +261,7 @@ def apply_liquidity_claim(
     # identical reward amount.
     now = _v18_apply_time(block_version, block_time) or datetime.now(UTC)
     # Realize fixed APY before computing rewards
-    _realize_fixed_apy(session, chain_id, pool, stake, now=now)
+    _realize_fixed_apy(session, chain_id, pool, stake, now=now, block_version=block_version)
     rewards = _pending_rewards(stake, pool)
     if rewards <= 0:
         # Still charge the fee and advance nonce if the user wants to refresh
@@ -461,7 +461,7 @@ def apply_liquidity_withdraw(
     pool = _get_or_create_pool(session, chain_id, pool_id)
 
     # Realize fixed APY and compute total rewards
-    _realize_fixed_apy(session, chain_id, pool, stake, now=now)
+    _realize_fixed_apy(session, chain_id, pool, stake, now=now, block_version=block_version)
     rewards = _pending_rewards(stake, pool)
 
     accounts = _ensure_pool_accounts(session, chain_id)
