@@ -571,6 +571,14 @@ class LiquidityStake(ChainBase, table=True):
     # post-rung realization pays the full lifetime once and accrues deltas
     # afterwards. Pre-rung replay never touches the watermark.
     fixed_rewards_realized: int = Field(default=0, sa_column=Column(BigInteger, default=0))
+    # #5033 (AUDIT-BN-LIQUIDITY-APY-SPREAD-OVER-POOL-1, v39 rung): fixed-APY
+    # compute-units realized for this stake and not yet claimed. Post-rung
+    # realizations credit this per-stake balance instead of the pool-wide
+    # reward_per_share, so yield goes to the staker who earned it. Always 0
+    # pre-rung (never written), which makes ``_pending_rewards`` reading it
+    # unconditionally a no-op on legacy replay.
+    fixed_rewards_pending: int = Field(default=0, sa_column=Column(BigInteger, default=0))
+
     status: str = Field(default="active", index=True)  # active, withdrawn
     created_at: datetime = Field(default_factory=lambda: datetime.now(UTC))
     updated_at: datetime = Field(default_factory=lambda: datetime.now(UTC))

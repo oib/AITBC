@@ -253,7 +253,10 @@ def test_realize_fixed_apy_moves_emission_to_treasury(session):
     _fund(session, pool_emission_address(), 100_000_000)
     session.commit()
 
-    realized = _realize_fixed_apy(session, CHAIN, pool, stake, now=now)
+    # The distribution mechanics under test are the pre-v39 legacy path —
+    # pin the version explicitly; post-rung realizations credit the stake's
+    # own pending balance instead (covered in test_liquidity_apy_perstake_5033).
+    realized = _realize_fixed_apy(session, CHAIN, pool, stake, now=now, block_version=36)
     assert realized == 2_880_000
     session.flush()
     emission = session.get(Account, (CHAIN, _to_ait_address(pool_emission_address())))

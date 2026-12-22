@@ -51,6 +51,15 @@ def pool_emission_address() -> str:
 # legacy full-lifetime realization replays byte-identically.
 LIQUIDITY_APY_DELTA_RUNG = 35
 
+# v39 (#5033, AUDIT-BN-LIQUIDITY-APY-SPREAD-OVER-POOL-1): at or above this
+# state-transition version a stake's fixed-APY realization accrues to the
+# stake's own ``fixed_rewards_pending`` instead of the pool-wide
+# ``reward_per_share`` — a large late depositor can no longer harvest another
+# staker's earned yield. Below the rung the pool-split replays identically.
+# (Renumbered from v37 after the #5039 collision; v38 is #5048's.)
+LIQUIDITY_APY_PER_STAKE_RUNG = 39
+
+
 
 def _tier_apy(lock_days: int) -> Decimal:
     """Base APY based on lock tier."""
@@ -249,7 +258,15 @@ def _realize_fixed_apy(
         stake.fixed_rewards_realized += fixed
         session.add(stake)
 
-    _distribute_to_pool(session, chain_id, stake.pool_id, fixed, "emission")
+    # v39: the realization belongs to this stake — credit its own pending
+    # balance instead of diluting it into the pool-wide share. ``None``
+    # (non-consensus reward estimates) uses post-rung semantics, matching
+    # what a claim would pay under current rules.
+    if block_version is None or block_version >= LIQUIDITY_APY_PER_STAKE_RUNG:
+        stake.fixed_rewards_pending += fixed
+        session.add(stake)
+    else:
+        _distribute_to_pool(session, chain_id, stake.pool_id, fixed, "emission")
     return fixed
 
 
@@ -266,7 +283,9 @@ def _pending_rewards(stake: LiquidityStake, pool: LiquidityPool) -> int:
             rounding=ROUND_FLOOR
         )
     )
-    return max(0, share_units - stake.rewards_claimed)
+    # ``fixed_rewards_pending`` is written only post-v39, so reading it
+    # unconditionally is a no-op on pre-rung state and legacy replay.
+    return max(0, share_units - stake.rewards_claimed) + stake.fixed_rewards_pending
 
 
 def _generate_stake_id() -> str:

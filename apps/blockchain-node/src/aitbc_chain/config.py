@@ -437,6 +437,20 @@ class ChainSettings(ConsensusConfig, InfraConfig, BridgeConfig, SyncConfig, Node
     # (v35 is #5032's, v36 #5031's, v37 #5033's — same batch, independent
     # heights.)
     state_transition_v38_height: int | None = None
+    # v39 (#5033, AUDIT-BN-LIQUIDITY-APY-SPREAD-OVER-POOL-1): at or above this
+    # height a stake's fixed-APY realization accrues to the stake itself
+    # (``fixed_rewards_pending``) instead of diluting into the pool-wide
+    # ``reward_per_share`` — a large late depositor can no longer harvest
+    # another staker's earned yield. ``reward_per_share`` keeps carrying
+    # shared fee income only. Realizations already inside the share pool at
+    # activation stay there and pay out through the share mechanism — no
+    # migration, nothing stranded. Below the height the pool-split replays
+    # byte-identically. ``None`` (the default) keeps the rung dormant: pin
+    # fleet-wide only after every validator runs the code. (Renumbered from
+    # the v37 allocation that collided with #5039; v38 landed as #5048's —
+    # same batch, independent heights.)
+    state_transition_v39_height: int | None = None
+
     # #2257: node-local reconciler for stale ``pending`` bridge transfer rows.
     # Bookkeeping only (no tx, no consensus effect). Off by default; with
     # ``dry_run`` on (default) it only logs what it would change.

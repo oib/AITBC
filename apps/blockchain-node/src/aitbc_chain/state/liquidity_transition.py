@@ -297,7 +297,15 @@ def apply_liquidity_claim(
     session.refresh(sender_account)
     sender_account.balance += rewards
     treasury_account.balance -= rewards
-    stake.rewards_claimed += rewards
+    # #5033: ``rewards`` is share-pending plus the stake's fixed-APY pending.
+    # ``rewards_claimed`` must track only the share component — otherwise the
+    # fixed part would over-subtract the stake's future share income. The
+    # fixed part pays out in full (claims are all-or-nothing on treasury
+    # sufficiency) and the pending balance zeroes. Pre-v37 the pending is
+    # always zero, making this identical to the legacy ``+= rewards``.
+    fixed_part = stake.fixed_rewards_pending
+    stake.rewards_claimed += rewards - fixed_part
+    stake.fixed_rewards_pending = 0
     stake.updated_at = now
     session.add(sender_account)
     session.add(treasury_account)
