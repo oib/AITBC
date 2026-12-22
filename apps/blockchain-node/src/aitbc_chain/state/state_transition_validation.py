@@ -1115,6 +1115,9 @@ class _ValidationMixin(_ValidationGpuMixin):
         quota_bytes = ctx.payload.get("quota_bytes")
         if not isinstance(quota_bytes, int) or quota_bytes < 0:
             return (False, "IPFS_SUBSCRIPTION payload must include non-negative quota_bytes")
+        if ctx.block_version >= 41 and quota_bytes == 0:
+            # v41 (#5040): charged-but-useless — zero quota can never serve a byte.
+            return (False, "IPFS_SUBSCRIPTION payload must include positive quota_bytes")
         if ctx.value <= 0:
             return (False, "IPFS_SUBSCRIPTION requires value > 0")
         v37_verdict = self._ipfs_subscription_v37_verdict(ctx)

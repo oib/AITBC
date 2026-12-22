@@ -465,6 +465,16 @@ class ChainSettings(ConsensusConfig, InfraConfig, BridgeConfig, SyncConfig, Node
     # which the dormant default exists for. ``None`` keeps the rung dormant:
     # pin fleet-wide only after every validator runs the code.
     state_transition_v40_height: int | None = None
+    # v41 (#5040, AUDIT-IPFS-SUB-ZERO-QUOTA-1): at or above this height
+    # consensus validation refuses IPFS_SUBSCRIPTION envelopes with
+    # quota_bytes == 0. Pre-rung a zero-quota purchase validates and is
+    # charged (value > 0 is enforced) yet the subscription can never serve
+    # a single byte — a strictly useless purchase the chain should never
+    # accept. Replay-safe forward-only: pre-rung history replays under the
+    # old non-negative rule byte-identically. ``None`` (the default) keeps
+    # the rung dormant: pin fleet-wide only after every validator runs the
+    # code.
+    state_transition_v41_height: int | None = None
 
     # #2257: node-local reconciler for stale ``pending`` bridge transfer rows.
     # Bookkeeping only (no tx, no consensus effect). Off by default; with

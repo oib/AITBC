@@ -459,6 +459,10 @@ def _ipfs_subscription_field_error(payload: dict[str, Any], value: int, block_ve
         return "IPFS_SUBSCRIPTION payload must include non-negative quota_bytes"
     if value <= 0:
         return "IPFS_SUBSCRIPTION requires value > 0"
+    if block_version >= 41 and quota_bytes == 0:
+        # v41 (#5040): a zero-quota subscription is charged yet can never
+        # serve a byte — refuse it rather than sealing a useless purchase.
+        return "IPFS_SUBSCRIPTION payload must include positive quota_bytes"
     if block_version >= 37:
         return _ipfs_subscription_v37_field_error(payload)
     return None
