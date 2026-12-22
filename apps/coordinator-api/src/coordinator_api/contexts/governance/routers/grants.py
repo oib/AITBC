@@ -252,6 +252,8 @@ async def vote_grant(
         return await run_in_threadpool(
             service.vote, grant_id=grant_id, vote=body.vote, voting_power=voting_power, voter_id=voter_id
         )
+    except PermissionError as e:
+        raise HTTPException(status_code=403, detail=str(e)) from e
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e)) from e
     except Exception as e:

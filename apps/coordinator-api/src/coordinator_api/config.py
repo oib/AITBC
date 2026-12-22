@@ -74,6 +74,13 @@ class Settings(BaseAITBCConfig):
     fhe_allow_mock: bool | None = Field(
         default=None, description="Allow the plaintext MockFHEProvider; default is True in dev/test, False in production"
     )
+    grant_quorum: float = Field(
+        default=1.0,
+        ge=0.0,
+        description="Minimum total voting power a grant proposal must attract to resolve (#5057). "
+        "Combined with the applicant self-vote refusal, any positive value forces participation beyond "
+        "the applicant. Tune to the deployment's voting-power scale.",
+    )
 
     @model_validator(mode="before")
     @classmethod

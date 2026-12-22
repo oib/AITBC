@@ -11,6 +11,7 @@ from sqlalchemy import case, select, update
 from sqlmodel import Session, col
 
 from ..domain.grant import GrantMilestone, GrantProposal, GrantStatus, MilestoneStatus
+from coordinator_api.config import settings
 
 logger = logging.getLogger(__name__)
 
@@ -90,6 +91,10 @@ class GrantService:
             status=GrantStatus.VOTING,
             voting_starts=now,
             voting_ends=now + timedelta(days=voting_days),
+            # #5057: the resolution check (`total < grant.quorum`) was vacuous
+            # because nothing ever set the field — a grant could pass on the
+            # applicant's self-vote alone.
+            quorum=settings.grant_quorum,
         )
         self.session.add(grant)
         self.session.commit()
@@ -198,6 +203,10 @@ class GrantService:
             raise ValueError("Grant not found")
         if grant.status not in _VOTABLE_STATUSES:
             raise ValueError("Grant is not open for voting")
+        if voter_id is not None and voter_id == grant.developer_id:
+            # #5057: the applicant may not vote on their own proposal —
+            # combined with a zero quorum pre-fix, one self-vote decided grants.
+            raise PermissionError("The grant applicant may not vote on their own proposal")
         if voter_id is not None:
             self._record_grant_voter(grant, voter_id)
         now = _utc_now()
