@@ -3,7 +3,7 @@
 **Level**: Intermediate
 **Prerequisites**: Familiarity with the AITBC codebase and local dev workflow
 **Estimated Time**: 20-30 minutes
-**Last Updated**: 2026-12-04
+**Last Updated**: 2026-12-22
 **Version**: 1.0
 
 ## 🧭 **Navigation Path:**
@@ -37,6 +37,7 @@
 | 10 | [10_ethereum-wallet-setup.md](./10_ethereum-wallet-setup.md) | ETH on-ramp integration |
 | 13 | [fhe-service.md](./fhe-service.md) | Fully homomorphic encryption |
 | — | [TYPE_CHECKING.md](./TYPE_CHECKING.md) | MyPy/type-checking debt tracker |
+| — | [source-adjacent-readmes.md](./source-adjacent-readmes.md) | Curated fleet map of `apps/`, `aitbc/`, and `packages/` READMEs |
 
 ## Related
 
@@ -48,11 +49,12 @@
 - [API reference — edge/ML features](api_reference.md) — market edge-GPU endpoints
 - [Validation patterns](validation-patterns.md) — request-validation middleware notes
 - [FHE service](fhe-service.md) — homomorphic-encryption service notes
+- [Source-adjacent READMEs](source-adjacent-readmes.md) — fleet-relevant code-adjacent README index
 
 Use [CONTRIBUTING.md](../CONTRIBUTING.md) and the guides in this directory for current practice.
 
 ---
 
-*Last updated: 2026-12-04*
+*Last updated: 2026-12-22*
 *Version: 1.0*
 *Status: Development entry point*

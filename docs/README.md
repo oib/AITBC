@@ -226,6 +226,8 @@ Docs standards live under [meta](meta/README.md) — start with
 
 ## Component READMEs
 
+Fleet-oriented curated map:
+[source-adjacent README index](development/source-adjacent-readmes.md).
 Library and tooling READMEs that sit beside their code:
 
 - Core package `aitbc/`:

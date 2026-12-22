@@ -14,6 +14,7 @@
 
 - [Documentation Template Standard](../meta/DOCUMENTATION_TEMPLATE_STANDARD.md)
 - [Master Index](../MASTER_INDEX.md) — full catalog
+- [Source-adjacent README index](../development/source-adjacent-readmes.md) — curated `apps/` / `aitbc/` / `packages/` README map
 - [Getting Started](../getting-started/) — install and configure a node
 - [Service Ports Reference](../reference/SERVICE_PORTS.md) — authoritative ports
 
@@ -64,6 +65,7 @@ These directories cover cross-cutting concerns rather than a single app:
 
 ## Related Resources
 
+- [Source-adjacent README index](../development/source-adjacent-readmes.md) — fleet-oriented README links by role
 - [Getting Started](../getting-started/README.md) — pick a hub/shop/client path
 - [CLI README](../../cli/README.md) — command reference
 - [Release Status](../releases/STATUS.md) — what is complete vs. in flight
