@@ -1,32 +1,26 @@
 # List Compute Requests
 
-List compute requests with filters
+> **Doc note:** This page is a **short operator summary**, not an auto-generated
+> route index. For CLI usage see
+> [edge-serve-list-requests](../cli/commands/edge-serve-list-requests.md).
+
+List edge compute / serve requests with optional filters.
 
 - **Status**: ✅
 - **Release**: —
 
-## Implementation Details
+## What it does
 
-- `apps/agent-coordinator/src/agent_app/routers/coin_requests.py` — Request to execute an approved coin request forwarded from a follower node.
-- API endpoint `GET /requests` implemented in `apps/edge/src/aitbc_edge/routers/serve.py`
-- API endpoint `POST /requests` implemented in `apps/edge/src/aitbc_edge/routers/serve.py`
-- API endpoint `GET /requests/{request_id}` implemented in `apps/edge/src/aitbc_edge/routers/serve.py`
-- API endpoint `POST /requests/{request_id}/cancel` implemented in `apps/edge/src/aitbc_edge/routers/serve.py`
-- `Coordinator API` exposes `GET /v1/trading/requests` (operation `list_trade_requests_v1_trading_requests_get`) — List Trade Requests
-- `Blockchain Node` exposes `GET /rpc/contracts` (operation `list_contracts_route_rpc_contracts_get`) — List deployed contracts
-- `Blockchain Node` exposes `GET /rpc/islands` (operation `list_islands_route_rpc_islands_get`) — List all islands
+```bash
+aitbc edge serve list-requests
+aitbc edge serve get-request --request-id <id>
+```
 
-## Examples
+Shop edge implements `GET /requests` and
+`GET /requests/{request_id}` on the edge API (:8201 gateway path on node2).
 
-- `GET /requests` (`list_compute_requests` in `apps/edge/src/aitbc_edge/routers/serve.py`)
-- `POST /requests` (`submit_compute_request` in `apps/edge/src/aitbc_edge/routers/serve.py`)
-- `GET /requests/{request_id}` (`get_compute_request` in `apps/edge/src/aitbc_edge/routers/serve.py`)
-- `POST /requests/{request_id}/cancel` (`cancel_compute_request` in `apps/edge/src/aitbc_edge/routers/serve.py`)
-- `GET /requests/{request_id}/result` (`get_compute_result` in `apps/edge/src/aitbc_edge/routers/serve.py`)
-- `GET /v1/trading/requests` (`list_trade_requests_v1_trading_requests_get`) on `Coordinator API`
-- `GET /rpc/contracts` (`list_contracts_route_rpc_contracts_get`) on `Blockchain Node`
-- `GET /rpc/islands` (`list_islands_route_rpc_islands_get`) on `Blockchain Node`
+## Related
 
-## Operational Notes
-
-- **Status / Release:** `✅` / `—`
+- [8-edge-gpu](./8-edge-gpu.md) — edge compute section
+- CLI: [edge-serve-submit-request](../cli/commands/edge-serve-submit-request.md),
+  [get-compute-request](./get-compute-request.md)

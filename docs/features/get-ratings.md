@@ -1,31 +1,26 @@
 # Get Ratings
 
-Get ratings for an offer
+> **Doc note:** This page is a **short operator summary**, not an auto-generated
+> route index. For CLI usage see
+> [market-ratings](../cli/commands/market-ratings.md).
+
+Read aggregated ratings for a market offer or service.
 
 - **Status**: ✅
 - **Release**: —
 
-## Implementation Details
+## What it does
 
-- `aitbc/trading/offer_types.py` — from **future** import annotations from dataclasses import dataclass, field from enum import StrEnum...
-- `aitbc/market/offer_fsm.py` — from **future** import annotations import logging from enum import StrEnum logger = logging.getLogge...
-- `aitbc/trading/offer_cache.py` — Get a single offer from the cache.
-- `apps/trading/src/trading_service/services/offer_search_service.py` — Initialize the external search backend client.
-- `Market` exposes `GET /v1/market/offer/{service_id}/ratings` (operation `get_service_ratings_v1_market_offer__service_id__ratings_get`) — Get Service Ratings
-- `Market` exposes `GET /v1/market/offers/{offer_id}` (operation `get_offer_v1_market_offers__offer_id__get`) — Get Offer
-- `Market` exposes `GET /v1/market/offers/{offer_id}/history` (operation `get_offer_history_v1_market_offers__offer_id__history_get`) — Get Offer History
+```bash
+aitbc market ratings --service-id <offer_or_service_id>
+```
 
-## Examples
+The market service exposes
+`GET /v1/market/offer/{service_id}/ratings`; providers sync on-chain copies
+with `aitbc market sync-ratings` (see [rate-offer](./rate-offer.md)).
 
-- `GET /v1/trading/offers/sync-status` (`get_offer_sync_status` in `apps/trading/src/trading_service/routers/offers.py`)
-- `GET /v1/trading/offers/cache` (`get_cached_offers` in `apps/trading/src/trading_service/routers/offers.py`)
-- `GET /v1/trading/offers/subscription-status` (`get_subscription_status` in `apps/trading/src/trading_service/routers/subscriptions.py`)
-- `GET /offers/cross-chain` (`get_integrated_market_offers` in `apps/coordinator-api/src/coordinator_api/contexts/market/routers/global_market_integration.py`) *(router defined but not mounted in `main.py` — 404s today)*
-- `GET /offers/{offer_id}/cross-chain-details` (`get_cross_chain_offer_details` in `apps/coordinator-api/src/coordinator_api/contexts/market/routers/global_market_integration.py`) *(router defined but not mounted in `main.py` — 404s today)*
-- `GET /v1/market/offer/{service_id}/ratings` (`get_service_ratings_v1_market_offer__service_id__ratings_get`) on `Market`
-- `GET /v1/market/offers/{offer_id}` (`get_offer_v1_market_offers__offer_id__get`) on `Market`
-- `GET /v1/market/offers/{offer_id}/history` (`get_offer_history_v1_market_offers__offer_id__history_get`) on `Market`
+## Related
 
-## Operational Notes
-
-- **Status / Release:** `✅` / `—`
+- [3-market](./3-market.md) — Ratings & Reputation section
+- CLI: [market-rate](../cli/commands/market-rate.md),
+  [market-sync-ratings](../cli/commands/market-sync-ratings.md)

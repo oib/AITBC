@@ -1,32 +1,34 @@
 # Market Stats
 
-Get market statistics
+> **Doc note:** This page is a **short operator summary**, not an auto-generated
+> route index. Summary counters are HTTP-first; use bridge status CLIs for
+> operator smoke checks.
+
+Get aggregate marketplace and exchange statistics.
 
 - **Status**: ✅
 - **Release**: —
 
-## Implementation Details
+## What it does
 
-- `apps/coordinator-api/src/coordinator_api/contexts/market/services/market_analytics.py` — Market Analytics Service for real-time metrics and trend analysis.
-- API endpoint `GET /v1/exchange/market-stats` implemented in `apps/trading/src/trading_service/routers/exchange_compat.py`
-- API endpoint `GET /security-stats` implemented in `apps/coordinator-api/src/coordinator_api/contexts/security/routers/security_router.py`
-- API endpoint `GET /market/stats` implemented in `apps/coordinator-api/src/coordinator_api/contexts/market/routers/market.py`
-- `Blockchain Node` exposes `GET /rpc/ai/stats` (operation `ai_stats_rpc_ai_stats_get`) — AI service statistics
-- `Coordinator API` exposes `GET /v1/market/stats` (operation `get_market_stats_v1_market_stats_get`) — Get market summary statistics
-- `Coordinator API` exposes `GET /v1/bounty/stats` (operation `get_stats_v1_bounty_stats_get`) — Get bounty statistics
+```bash
+aitbc market exchange status
+aitbc market exchange price
+```
 
-## Examples
+Primary HTTP routes:
 
-- `GET /v1/exchange/market-stats` (`get_market_stats` in `apps/trading/src/trading_service/routers/exchange_compat.py`)
-- `GET /security-stats` (`get_security_statistics` in `apps/coordinator-api/src/coordinator_api/contexts/security/routers/security_router.py`)
-- `GET /market/stats` (`get_market_stats` in `apps/coordinator-api/src/coordinator_api/contexts/market/routers/market.py`)
-- `GET /exchange/market-stats` (`get_market_stats` in `apps/coordinator-api/src/coordinator_api/contexts/infrastructure/routers/exchange.py`)
-- `GET /bounties/stats` (`get_bounty_statistics` in `apps/coordinator-api/src/coordinator_api/contexts/developer_platform/routers/bounties.py`)
-- `GET /rpc/ai/stats` (`ai_stats_rpc_ai_stats_get`) on `Blockchain Node`
-- `GET /v1/market/stats` (`get_market_stats_v1_market_stats_get`) on `Coordinator API`
-- `GET /v1/bounty/stats` (`get_stats_v1_bounty_stats_get`) on `Coordinator API`
+| Surface | Route | Role |
+|---------|-------|------|
+| Market | `GET /v1/market/stats` | Coordinator market summary |
+| Trading | `GET /v1/exchange/market-stats` | Exchange compat router |
+| Blockchain RPC | `GET /rpc/ai/stats` | AI service counters |
 
-## Operational Notes
+For richer analytics dashboards see [market-analytics](./market-analytics.md)
+(HTTP `GET /v1/market/analytics` on the market service).
 
-- **Status / Release:** `✅` / `—`
-- Provides portfolio management, order execution, market data ingestion, and risk controls.
+## Related
+
+- [3-market](./3-market.md) — Core Market section
+- [7-trading](./7-trading.md) — exchange stats row
+- CLI: [market-exchange-status](../cli/commands/market-exchange-status.md)

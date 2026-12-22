@@ -1,31 +1,31 @@
 # Offer History
 
-Get offer history
+> **Doc note:** This page is a **short operator summary**, not an auto-generated
+> route index. Per-offer history is HTTP on the market service; providers list
+> live offers via CLI.
+
+Get state transitions and booking history for a market offer.
 
 - **Status**: ✅
 - **Release**: —
 
-## Implementation Details
+## What it does
 
-- `aitbc/trading/offer_types.py` — from **future** import annotations from dataclasses import dataclass, field from enum import StrEnum...
-- `aitbc/market/offer_fsm.py` — from **future** import annotations import logging from enum import StrEnum logger = logging.getLogge...
-- `aitbc/trading/offer_cache.py` — Get a single offer from the cache.
-- `apps/trading/src/trading_service/services/offer_search_service.py` — Initialize the external search backend client.
-- `Market` exposes `GET /v1/market/offers/{offer_id}/history` (operation `get_offer_history_v1_market_offers__offer_id__history_get`) — Get Offer History
-- `Blockchain Node` exposes `GET /rpc/consensus/slashing-history` (operation `consensus_slashing_history_route_rpc_consensus_slashing_history_get`) — Get slashing history
-- `Coordinator API` exposes `GET /v1/jobs/history` (operation `get_job_history_v1_jobs_history_get`) — Get job history
+```bash
+aitbc market offer-list --output json
+aitbc market status --order-id <order_id>
+```
 
-## Examples
+Offer lifecycle history is served at
+`GET /v1/market/offers/{offer_id}/history` on the **market** service.
+Cross-chain trade history is separate:
+`GET /v1/trading/inter-chain/history` on trading.
 
-- `GET /v1/trading/inter-chain/history` (`get_inter_chain_trade_history` in `apps/trading/src/trading_service/routers/inter_chain.py`)
-- `GET /v1/trading/offers/sync-status` (`get_offer_sync_status` in `apps/trading/src/trading_service/routers/offers.py`)
-- `GET /v1/trading/offers/cache` (`get_cached_offers` in `apps/trading/src/trading_service/routers/offers.py`)
-- `GET /v1/trading/offers/subscription-status` (`get_subscription_status` in `apps/trading/src/trading_service/routers/subscriptions.py`)
-- `GET /offers/cross-chain` (`get_integrated_market_offers` in `apps/coordinator-api/src/coordinator_api/contexts/market/routers/global_market_integration.py`) *(router defined but not mounted in `main.py` — 404s today)*
-- `GET /v1/market/offers/{offer_id}/history` (`get_offer_history_v1_market_offers__offer_id__history_get`) on `Market`
-- `GET /rpc/consensus/slashing-history` (`consensus_slashing_history_route_rpc_consensus_slashing_history_get`) on `Blockchain Node`
-- `GET /v1/jobs/history` (`get_job_history_v1_jobs_history_get`) on `Coordinator API`
+Coordinator `GET /v1/jobs/history` covers AI job timelines, not GPU offer FSM
+rows.
 
-## Operational Notes
+## Related
 
-- **Status / Release:** `✅` / `—`
+- [3-market](./3-market.md) — Core Market section (Offer History row)
+- CLI: [market-offer-list](../cli/commands/market-offer-list.md),
+  [market-status](../cli/commands/market-status.md)

@@ -245,7 +245,7 @@ Inbound markdown links per document (top referrers).
 | [cli/commands/agent-config-validate.md](cli/commands/agent-config-validate.md) | [cli/commands/README.md](cli/commands/README.md), [reference/record-types.md](reference/record-types.md) |
 | [cli/commands/agent-create.md](cli/commands/agent-create.md) | [cli/commands/README.md](cli/commands/README.md), [reference/record-types.md](reference/record-types.md) |
 | [cli/commands/agent-discover-agents.md](cli/commands/agent-discover-agents.md) | [cli/commands/README.md](cli/commands/README.md), [reference/record-types.md](reference/record-types.md) |
-| [cli/commands/agent-get-identity.md](cli/commands/agent-get-identity.md) | [cli/commands/README.md](cli/commands/README.md), [features/get-agent-identity.md](features/get-agent-identity.md) |
+| [cli/commands/agent-get-identity.md](cli/commands/agent-get-identity.md) | [cli/commands/README.md](cli/commands/README.md), [features/get-agent-identity.md](features/get-agent-identity.md), [features/register-agent-identity.md](features/register-agent-identity.md) |
 | [cli/commands/agent-inbox.md](cli/commands/agent-inbox.md) | [cli/commands/README.md](cli/commands/README.md) |
 | [cli/commands/agent-list.md](cli/commands/agent-list.md) | [cli/commands/README.md](cli/commands/README.md) |
 | [cli/commands/agent-msg-peers.md](cli/commands/agent-msg-peers.md) | [cli/commands/README.md](cli/commands/README.md) |
@@ -253,7 +253,7 @@ Inbound markdown links per document (top referrers).
 | [cli/commands/agent-msg-receive.md](cli/commands/agent-msg-receive.md) | [cli/commands/README.md](cli/commands/README.md) |
 | [cli/commands/agent-msg-request-coins.md](cli/commands/agent-msg-request-coins.md) | [cli/commands/README.md](cli/commands/README.md) |
 | [cli/commands/agent-msg-send.md](cli/commands/agent-msg-send.md) | [cli/commands/README.md](cli/commands/README.md) |
-| [cli/commands/agent-register-identity.md](cli/commands/agent-register-identity.md) | [cli/commands/README.md](cli/commands/README.md), [features/get-agent-identity.md](features/get-agent-identity.md) |
+| [cli/commands/agent-register-identity.md](cli/commands/agent-register-identity.md) | [cli/commands/README.md](cli/commands/README.md), [features/get-agent-identity.md](features/get-agent-identity.md), [features/register-agent-identity.md](features/register-agent-identity.md) |
 | [cli/commands/agent-register.md](cli/commands/agent-register.md) | [cli/commands/README.md](cli/commands/README.md) |
 | [cli/commands/agent-staking-add.md](cli/commands/agent-staking-add.md) | [cli/commands/README.md](cli/commands/README.md), [reference/record-types.md](reference/record-types.md) |
 | [cli/commands/agent-staking-claim.md](cli/commands/agent-staking-claim.md) | [cli/commands/README.md](cli/commands/README.md), [reference/record-types.md](reference/record-types.md) |
@@ -270,7 +270,7 @@ Inbound markdown links per document (top referrers).
 | [cli/commands/agent-task-result.md](cli/commands/agent-task-result.md) | [cli/commands/README.md](cli/commands/README.md) |
 | [cli/commands/agent-task-resume.md](cli/commands/agent-task-resume.md) | [cli/commands/README.md](cli/commands/README.md) |
 | [cli/commands/agent-task-status.md](cli/commands/agent-task-status.md) | [cli/commands/README.md](cli/commands/README.md) |
-| [cli/commands/agent-verify-identity.md](cli/commands/agent-verify-identity.md) | [cli/commands/README.md](cli/commands/README.md), [features/get-agent-identity.md](features/get-agent-identity.md) |
+| [cli/commands/agent-verify-identity.md](cli/commands/agent-verify-identity.md) | [cli/commands/README.md](cli/commands/README.md), [features/get-agent-identity.md](features/get-agent-identity.md), [features/register-agent-identity.md](features/register-agent-identity.md) |
 | [cli/commands/agent-wallet-balance.md](cli/commands/agent-wallet-balance.md) | [cli/commands/README.md](cli/commands/README.md) |
 | [cli/commands/agent-wallet-rebalance.md](cli/commands/agent-wallet-rebalance.md) | [cli/commands/README.md](cli/commands/README.md) |
 | [cli/commands/agent-wallet-stake.md](cli/commands/agent-wallet-stake.md) | [cli/commands/README.md](cli/commands/README.md) |
@@ -422,19 +422,19 @@ Inbound markdown links per document (top referrers).
 | [cli/commands/deploy-deploy-brand.md](cli/commands/deploy-deploy-brand.md) | [cli/commands/README.md](cli/commands/README.md) |
 | [cli/commands/developer-list.md](cli/commands/developer-list.md) | [cli/commands/README.md](cli/commands/README.md) |
 | [cli/commands/developer-register.md](cli/commands/developer-register.md) | [cli/commands/README.md](cli/commands/README.md) |
-| [cli/commands/dispute-active.md](cli/commands/dispute-active.md) | [cli/commands/README.md](cli/commands/README.md) |
+| [cli/commands/dispute-active.md](cli/commands/dispute-active.md) | [cli/commands/README.md](cli/commands/README.md), [features/query-disputes.md](features/query-disputes.md) |
 | [cli/commands/dispute-arbitrator-authorize.md](cli/commands/dispute-arbitrator-authorize.md) | [cli/commands/README.md](cli/commands/README.md) |
 | [cli/commands/dispute-arbitrator-list.md](cli/commands/dispute-arbitrator-list.md) | [cli/commands/README.md](cli/commands/README.md) |
-| [cli/commands/dispute-arbitrator-queue.md](cli/commands/dispute-arbitrator-queue.md) | [cli/commands/README.md](cli/commands/README.md) |
+| [cli/commands/dispute-arbitrator-queue.md](cli/commands/dispute-arbitrator-queue.md) | [cli/commands/README.md](cli/commands/README.md), [features/query-disputes.md](features/query-disputes.md) |
 | [cli/commands/dispute-auto-adjudicate.md](cli/commands/dispute-auto-adjudicate.md) | [cli/commands/README.md](cli/commands/README.md) |
-| [cli/commands/dispute-evidence-add.md](cli/commands/dispute-evidence-add.md) | [cli/commands/README.md](cli/commands/README.md), [features/file-dispute.md](features/file-dispute.md) |
+| [cli/commands/dispute-evidence-add.md](cli/commands/dispute-evidence-add.md) | [cli/commands/README.md](cli/commands/README.md), [features/file-dispute.md](features/file-dispute.md), [features/submit-evidence.md](features/submit-evidence.md) |
 | [cli/commands/dispute-evidence-list.md](cli/commands/dispute-evidence-list.md) | [cli/commands/README.md](cli/commands/README.md) |
-| [cli/commands/dispute-evidence-verify.md](cli/commands/dispute-evidence-verify.md) | [cli/commands/README.md](cli/commands/README.md) |
-| [cli/commands/dispute-file.md](cli/commands/dispute-file.md) | [cli/commands/README.md](cli/commands/README.md), [features/arbitration-voting.md](features/arbitration-voting.md), [features/file-dispute.md](features/file-dispute.md) |
+| [cli/commands/dispute-evidence-verify.md](cli/commands/dispute-evidence-verify.md) | [cli/commands/README.md](cli/commands/README.md), [features/submit-evidence.md](features/submit-evidence.md) |
+| [cli/commands/dispute-file.md](cli/commands/dispute-file.md) | [cli/commands/README.md](cli/commands/README.md), [features/arbitration-voting.md](features/arbitration-voting.md), [features/file-dispute.md](features/file-dispute.md), +1 more |
 | [cli/commands/dispute-get.md](cli/commands/dispute-get.md) | [cli/commands/README.md](cli/commands/README.md) |
 | [cli/commands/dispute-resolve.md](cli/commands/dispute-resolve.md) | [cli/commands/README.md](cli/commands/README.md), [features/arbitration-voting.md](features/arbitration-voting.md) |
 | [cli/commands/dispute-rule-escalated.md](cli/commands/dispute-rule-escalated.md) | [cli/commands/README.md](cli/commands/README.md) |
-| [cli/commands/dispute-user.md](cli/commands/dispute-user.md) | [cli/commands/README.md](cli/commands/README.md) |
+| [cli/commands/dispute-user.md](cli/commands/dispute-user.md) | [cli/commands/README.md](cli/commands/README.md), [features/query-disputes.md](features/query-disputes.md) |
 | [cli/commands/dispute-vote.md](cli/commands/dispute-vote.md) | [cli/commands/README.md](cli/commands/README.md), [features/arbitration-voting.md](features/arbitration-voting.md) |
 | [cli/commands/dispute-votes.md](cli/commands/dispute-votes.md) | [cli/commands/README.md](cli/commands/README.md), [features/arbitration-voting.md](features/arbitration-voting.md) |
 | [cli/commands/economics-distributed.md](cli/commands/economics-distributed.md) | [cli/commands/README.md](cli/commands/README.md), [reference/record-types.md](reference/record-types.md) |
@@ -450,7 +450,7 @@ Inbound markdown links per document (top referrers).
 | [cli/commands/edge-database-list-dbs.md](cli/commands/edge-database-list-dbs.md) | [cli/commands/README.md](cli/commands/README.md) |
 | [cli/commands/edge-database-sync-db.md](cli/commands/edge-database-sync-db.md) | [cli/commands/README.md](cli/commands/README.md) |
 | [cli/commands/edge-gpu-get-gpu.md](cli/commands/edge-gpu-get-gpu.md) | [cli/commands/README.md](cli/commands/README.md) |
-| [cli/commands/edge-gpu-gpu-metrics.md](cli/commands/edge-gpu-gpu-metrics.md) | [cli/commands/README.md](cli/commands/README.md) |
+| [cli/commands/edge-gpu-gpu-metrics.md](cli/commands/edge-gpu-gpu-metrics.md) | [cli/commands/README.md](cli/commands/README.md), [features/gpu-metrics.md](features/gpu-metrics.md) |
 | [cli/commands/edge-gpu-list-gpus.md](cli/commands/edge-gpu-list-gpus.md) | [cli/commands/README.md](cli/commands/README.md) |
 | [cli/commands/edge-gpu-remove-gpu.md](cli/commands/edge-gpu-remove-gpu.md) | [cli/commands/README.md](cli/commands/README.md) |
 | [cli/commands/edge-gpu-scan-gpus.md](cli/commands/edge-gpu-scan-gpus.md) | [cli/commands/README.md](cli/commands/README.md) |
@@ -466,8 +466,8 @@ Inbound markdown links per document (top referrers).
 | [cli/commands/edge-serve-cancel-request.md](cli/commands/edge-serve-cancel-request.md) | [cli/commands/README.md](cli/commands/README.md) |
 | [cli/commands/edge-serve-get-request.md](cli/commands/edge-serve-get-request.md) | [cli/commands/README.md](cli/commands/README.md), [features/get-compute-request.md](features/get-compute-request.md) |
 | [cli/commands/edge-serve-get-result.md](cli/commands/edge-serve-get-result.md) | [cli/commands/README.md](cli/commands/README.md), [features/compute-result-cache.md](features/compute-result-cache.md) |
-| [cli/commands/edge-serve-list-requests.md](cli/commands/edge-serve-list-requests.md) | [cli/commands/README.md](cli/commands/README.md) |
-| [cli/commands/edge-serve-submit-request.md](cli/commands/edge-serve-submit-request.md) | [cli/commands/README.md](cli/commands/README.md), [features/get-compute-request.md](features/get-compute-request.md) |
+| [cli/commands/edge-serve-list-requests.md](cli/commands/edge-serve-list-requests.md) | [cli/commands/README.md](cli/commands/README.md), [features/gpu-metrics.md](features/gpu-metrics.md), [features/list-compute-requests.md](features/list-compute-requests.md) |
+| [cli/commands/edge-serve-submit-request.md](cli/commands/edge-serve-submit-request.md) | [cli/commands/README.md](cli/commands/README.md), [features/get-compute-request.md](features/get-compute-request.md), [features/list-compute-requests.md](features/list-compute-requests.md) |
 | [cli/commands/edge-status.md](cli/commands/edge-status.md) | [cli/commands/README.md](cli/commands/README.md) |
 | [cli/commands/edge-transfer.md](cli/commands/edge-transfer.md) | [cli/commands/README.md](cli/commands/README.md) |
 | [cli/commands/energy-floor.md](cli/commands/energy-floor.md) | [cli/commands/README.md](cli/commands/README.md) |
@@ -560,7 +560,7 @@ Inbound markdown links per document (top referrers).
 | [cli/commands/grant-milestone-list.md](cli/commands/grant-milestone-list.md) | [cli/commands/README.md](cli/commands/README.md) |
 | [cli/commands/grant-process.md](cli/commands/grant-process.md) | [cli/commands/README.md](cli/commands/README.md) |
 | [cli/commands/grant-vote.md](cli/commands/grant-vote.md) | [cli/commands/README.md](cli/commands/README.md) |
-| [cli/commands/health.md](cli/commands/health.md) | [cli/commands/README.md](cli/commands/README.md) |
+| [cli/commands/health.md](cli/commands/health.md) | [cli/commands/README.md](cli/commands/README.md), [features/readiness-checks.md](features/readiness-checks.md) |
 | [cli/commands/http-call.md](cli/commands/http-call.md) | [cli/commands/README.md](cli/commands/README.md) |
 | [cli/commands/ipfs-download.md](cli/commands/ipfs-download.md) | [cli/commands/README.md](cli/commands/README.md), [reference/record-types.md](reference/record-types.md) |
 | [cli/commands/ipfs-island-subscribe.md](cli/commands/ipfs-island-subscribe.md) | [cli/commands/README.md](cli/commands/README.md), [reference/record-types.md](reference/record-types.md) |
@@ -584,10 +584,10 @@ Inbound markdown links per document (top referrers).
 | [cli/commands/market-escrow-release.md](cli/commands/market-escrow-release.md) | [cli/commands/README.md](cli/commands/README.md), [features/escrow-verification.md](features/escrow-verification.md), [reference/record-types.md](reference/record-types.md) |
 | [cli/commands/market-escrow-status.md](cli/commands/market-escrow-status.md) | [cli/commands/README.md](cli/commands/README.md), [features/escrow-verification.md](features/escrow-verification.md) |
 | [cli/commands/market-exchange-deposit-eth.md](cli/commands/market-exchange-deposit-eth.md) | [cli/commands/README.md](cli/commands/README.md) |
-| [cli/commands/market-exchange-list-deposits.md](cli/commands/market-exchange-list-deposits.md) | [cli/commands/README.md](cli/commands/README.md) |
+| [cli/commands/market-exchange-list-deposits.md](cli/commands/market-exchange-list-deposits.md) | [cli/commands/README.md](cli/commands/README.md), [features/payment-status.md](features/payment-status.md) |
 | [cli/commands/market-exchange-mint-ait.md](cli/commands/market-exchange-mint-ait.md) | [cli/commands/README.md](cli/commands/README.md) |
 | [cli/commands/market-exchange-price.md](cli/commands/market-exchange-price.md) | [cli/commands/README.md](cli/commands/README.md), [features/exchange-rates.md](features/exchange-rates.md) |
-| [cli/commands/market-exchange-status.md](cli/commands/market-exchange-status.md) | [cli/commands/README.md](cli/commands/README.md) |
+| [cli/commands/market-exchange-status.md](cli/commands/market-exchange-status.md) | [cli/commands/README.md](cli/commands/README.md), [features/market-stats.md](features/market-stats.md), [features/wallet-balance-info.md](features/wallet-balance-info.md) |
 | [cli/commands/market-exchange-withdraw-eth.md](cli/commands/market-exchange-withdraw-eth.md) | [cli/commands/README.md](cli/commands/README.md) |
 | [cli/commands/market-gpu-agreement-cancel.md](cli/commands/market-gpu-agreement-cancel.md) | [cli/commands/README.md](cli/commands/README.md) |
 | [cli/commands/market-gpu-agreement-create.md](cli/commands/market-gpu-agreement-create.md) | [cli/commands/README.md](cli/commands/README.md) |
@@ -606,20 +606,20 @@ Inbound markdown links per document (top referrers).
 | [cli/commands/market-job-probe.md](cli/commands/market-job-probe.md) | [cli/commands/README.md](cli/commands/README.md) |
 | [cli/commands/market-jobs.md](cli/commands/market-jobs.md) | [cli/commands/README.md](cli/commands/README.md) |
 | [cli/commands/market-list.md](cli/commands/market-list.md) | [cli/commands/README.md](cli/commands/README.md) |
-| [cli/commands/market-match.md](cli/commands/market-match.md) | [cli/commands/README.md](cli/commands/README.md), [features/match-request.md](features/match-request.md) |
+| [cli/commands/market-match.md](cli/commands/market-match.md) | [cli/commands/README.md](cli/commands/README.md), [features/dynamic-pricing.md](features/dynamic-pricing.md), [features/match-request.md](features/match-request.md) |
 | [cli/commands/market-offer-cancel.md](cli/commands/market-offer-cancel.md) | [cli/commands/README.md](cli/commands/README.md) |
 | [cli/commands/market-offer-disable.md](cli/commands/market-offer-disable.md) | [cli/commands/README.md](cli/commands/README.md) |
-| [cli/commands/market-offer-list.md](cli/commands/market-offer-list.md) | [cli/commands/README.md](cli/commands/README.md) |
-| [cli/commands/market-offer.md](cli/commands/market-offer.md) | [cli/commands/README.md](cli/commands/README.md) |
+| [cli/commands/market-offer-list.md](cli/commands/market-offer-list.md) | [cli/commands/README.md](cli/commands/README.md), [features/offer-history.md](features/offer-history.md), [features/plugin-offers.md](features/plugin-offers.md) |
+| [cli/commands/market-offer.md](cli/commands/market-offer.md) | [cli/commands/README.md](cli/commands/README.md), [features/dynamic-pricing.md](features/dynamic-pricing.md) |
 | [cli/commands/market-payment.md](cli/commands/market-payment.md) | [cli/commands/README.md](cli/commands/README.md) |
 | [cli/commands/market-process.md](cli/commands/market-process.md) | [cli/commands/README.md](cli/commands/README.md) |
 | [cli/commands/market-provider-pin.md](cli/commands/market-provider-pin.md) | [cli/commands/README.md](cli/commands/README.md) |
 | [cli/commands/market-providers.md](cli/commands/market-providers.md) | [cli/commands/README.md](cli/commands/README.md) |
-| [cli/commands/market-rate.md](cli/commands/market-rate.md) | [cli/commands/README.md](cli/commands/README.md), [features/rate-offer.md](features/rate-offer.md) |
-| [cli/commands/market-ratings.md](cli/commands/market-ratings.md) | [cli/commands/README.md](cli/commands/README.md), [features/rate-offer.md](features/rate-offer.md) |
+| [cli/commands/market-rate.md](cli/commands/market-rate.md) | [cli/commands/README.md](cli/commands/README.md), [features/get-ratings.md](features/get-ratings.md), [features/rate-offer.md](features/rate-offer.md) |
+| [cli/commands/market-ratings.md](cli/commands/market-ratings.md) | [cli/commands/README.md](cli/commands/README.md), [features/get-ratings.md](features/get-ratings.md), [features/rate-offer.md](features/rate-offer.md) |
 | [cli/commands/market-run.md](cli/commands/market-run.md) | [cli/commands/README.md](cli/commands/README.md) |
-| [cli/commands/market-status.md](cli/commands/market-status.md) | [cli/commands/README.md](cli/commands/README.md) |
-| [cli/commands/market-sync-ratings.md](cli/commands/market-sync-ratings.md) | [cli/commands/README.md](cli/commands/README.md) |
+| [cli/commands/market-status.md](cli/commands/market-status.md) | [cli/commands/README.md](cli/commands/README.md), [features/offer-history.md](features/offer-history.md) |
+| [cli/commands/market-sync-ratings.md](cli/commands/market-sync-ratings.md) | [cli/commands/README.md](cli/commands/README.md), [features/get-ratings.md](features/get-ratings.md) |
 | [cli/commands/market-transcribe.md](cli/commands/market-transcribe.md) | [cli/commands/README.md](cli/commands/README.md) |
 | [cli/commands/messaging-dm-inbox.md](cli/commands/messaging-dm-inbox.md) | [cli/commands/README.md](cli/commands/README.md) |
 | [cli/commands/messaging-dm-keygen.md](cli/commands/messaging-dm-keygen.md) | [cli/commands/README.md](cli/commands/README.md) |
@@ -648,23 +648,23 @@ Inbound markdown links per document (top referrers).
 | [cli/commands/mining-start.md](cli/commands/mining-start.md) | [cli/commands/README.md](cli/commands/README.md) |
 | [cli/commands/mining-status.md](cli/commands/mining-status.md) | [cli/commands/README.md](cli/commands/README.md) |
 | [cli/commands/mining-stop.md](cli/commands/mining-stop.md) | [cli/commands/README.md](cli/commands/README.md) |
-| [cli/commands/monitor-alerts.md](cli/commands/monitor-alerts.md) | [cli/commands/README.md](cli/commands/README.md) |
+| [cli/commands/monitor-alerts.md](cli/commands/monitor-alerts.md) | [cli/commands/README.md](cli/commands/README.md), [features/prometheus-metrics.md](features/prometheus-metrics.md) |
 | [cli/commands/monitor-campaign-stats.md](cli/commands/monitor-campaign-stats.md) | [cli/commands/README.md](cli/commands/README.md) |
 | [cli/commands/monitor-campaigns.md](cli/commands/monitor-campaigns.md) | [cli/commands/README.md](cli/commands/README.md) |
 | [cli/commands/monitor-dashboard.md](cli/commands/monitor-dashboard.md) | [cli/commands/README.md](cli/commands/README.md) |
 | [cli/commands/monitor-history.md](cli/commands/monitor-history.md) | [cli/commands/README.md](cli/commands/README.md) |
-| [cli/commands/monitor-metrics.md](cli/commands/monitor-metrics.md) | [cli/commands/README.md](cli/commands/README.md) |
+| [cli/commands/monitor-metrics.md](cli/commands/monitor-metrics.md) | [cli/commands/README.md](cli/commands/README.md), [features/prometheus-metrics.md](features/prometheus-metrics.md) |
 | [cli/commands/monitor-sweepers.md](cli/commands/monitor-sweepers.md) | [cli/commands/README.md](cli/commands/README.md) |
 | [cli/commands/monitor-webhooks.md](cli/commands/monitor-webhooks.md) | [cli/commands/README.md](cli/commands/README.md) |
 | [cli/commands/network-force-sync.md](cli/commands/network-force-sync.md) | [cli/commands/README.md](cli/commands/README.md) |
 | [cli/commands/network-gossip.md](cli/commands/network-gossip.md) | [cli/commands/README.md](cli/commands/README.md) |
-| [cli/commands/network-heartbeat.md](cli/commands/network-heartbeat.md) | [cli/commands/README.md](cli/commands/README.md) |
-| [cli/commands/network-lease-status.md](cli/commands/network-lease-status.md) | [cli/commands/README.md](cli/commands/README.md) |
+| [cli/commands/network-heartbeat.md](cli/commands/network-heartbeat.md) | [cli/commands/README.md](cli/commands/README.md), [features/get-lease-status.md](features/get-lease-status.md), [features/heartbeat.md](features/heartbeat.md), +1 more |
+| [cli/commands/network-lease-status.md](cli/commands/network-lease-status.md) | [cli/commands/README.md](cli/commands/README.md), [features/get-lease-status.md](features/get-lease-status.md), [features/heartbeat.md](features/heartbeat.md) |
 | [cli/commands/network-peers.md](cli/commands/network-peers.md) | [cli/commands/README.md](cli/commands/README.md) |
 | [cli/commands/network-set-sync-source.md](cli/commands/network-set-sync-source.md) | [cli/commands/README.md](cli/commands/README.md) |
 | [cli/commands/network-status.md](cli/commands/network-status.md) | [cli/commands/README.md](cli/commands/README.md) |
-| [cli/commands/network-subscribe.md](cli/commands/network-subscribe.md) | [cli/commands/README.md](cli/commands/README.md) |
-| [cli/commands/network-subscribers.md](cli/commands/network-subscribers.md) | [cli/commands/README.md](cli/commands/README.md) |
+| [cli/commands/network-subscribe.md](cli/commands/network-subscribe.md) | [cli/commands/README.md](cli/commands/README.md), [features/get-lease-status.md](features/get-lease-status.md), [features/get-subscribers.md](features/get-subscribers.md), +2 more |
+| [cli/commands/network-subscribers.md](cli/commands/network-subscribers.md) | [cli/commands/README.md](cli/commands/README.md), [features/get-lease-status.md](features/get-lease-status.md), [features/get-subscribers.md](features/get-subscribers.md), +1 more |
 | [cli/commands/network-test.md](cli/commands/network-test.md) | [cli/commands/README.md](cli/commands/README.md) |
 | [cli/commands/node-add.md](cli/commands/node-add.md) | [cli/commands/README.md](cli/commands/README.md) |
 | [cli/commands/node-bridge-approve.md](cli/commands/node-bridge-approve.md) | [cli/commands/README.md](cli/commands/README.md) |
@@ -712,15 +712,15 @@ Inbound markdown links per document (top referrers).
 | [cli/commands/performance-tune.md](cli/commands/performance-tune.md) | [cli/commands/README.md](cli/commands/README.md) |
 | [cli/commands/platform-init-platform.md](cli/commands/platform-init-platform.md) | [cli/commands/README.md](cli/commands/README.md) |
 | [cli/commands/plugin-create.md](cli/commands/plugin-create.md) | [cli/commands/README.md](cli/commands/README.md) |
-| [cli/commands/plugin-list.md](cli/commands/plugin-list.md) | [cli/commands/README.md](cli/commands/README.md) |
-| [cli/commands/plugin-load.md](cli/commands/plugin-load.md) | [cli/commands/README.md](cli/commands/README.md) |
+| [cli/commands/plugin-list.md](cli/commands/plugin-list.md) | [cli/commands/README.md](cli/commands/README.md), [features/plugin-offers.md](features/plugin-offers.md) |
+| [cli/commands/plugin-load.md](cli/commands/plugin-load.md) | [cli/commands/README.md](cli/commands/README.md), [features/plugin-offers.md](features/plugin-offers.md) |
 | [cli/commands/pool-hub-sla.md](cli/commands/pool-hub-sla.md) | [cli/commands/README.md](cli/commands/README.md) |
 | [cli/commands/pool-hub-status.md](cli/commands/pool-hub-status.md) | [cli/commands/README.md](cli/commands/README.md) |
 | [cli/commands/prometheus-alert-history.md](cli/commands/prometheus-alert-history.md) | [cli/commands/README.md](cli/commands/README.md) |
 | [cli/commands/prometheus-alerts.md](cli/commands/prometheus-alerts.md) | [cli/commands/README.md](cli/commands/README.md) |
 | [cli/commands/prometheus-check.md](cli/commands/prometheus-check.md) | [cli/commands/README.md](cli/commands/README.md) |
 | [cli/commands/prometheus-metric.md](cli/commands/prometheus-metric.md) | [cli/commands/README.md](cli/commands/README.md) |
-| [cli/commands/prometheus-query.md](cli/commands/prometheus-query.md) | [cli/commands/README.md](cli/commands/README.md) |
+| [cli/commands/prometheus-query.md](cli/commands/prometheus-query.md) | [cli/commands/README.md](cli/commands/README.md), [features/prometheus-metrics.md](features/prometheus-metrics.md) |
 | [cli/commands/prometheus-rules.md](cli/commands/prometheus-rules.md) | [cli/commands/README.md](cli/commands/README.md) |
 | [cli/commands/prometheus-series.md](cli/commands/prometheus-series.md) | [cli/commands/README.md](cli/commands/README.md) |
 | [cli/commands/prometheus-targets.md](cli/commands/prometheus-targets.md) | [cli/commands/README.md](cli/commands/README.md) |
@@ -798,13 +798,13 @@ Inbound markdown links per document (top referrers).
 | [cli/commands/transactions-pending.md](cli/commands/transactions-pending.md) | [cli/commands/README.md](cli/commands/README.md) |
 | [cli/commands/transactions-search.md](cli/commands/transactions-search.md) | [cli/commands/README.md](cli/commands/README.md) |
 | [cli/commands/transactions-send.md](cli/commands/transactions-send.md) | [cli/commands/README.md](cli/commands/README.md), [features/create-payment.md](features/create-payment.md) |
-| [cli/commands/transactions-status.md](cli/commands/transactions-status.md) | [cli/commands/README.md](cli/commands/README.md) |
+| [cli/commands/transactions-status.md](cli/commands/transactions-status.md) | [cli/commands/README.md](cli/commands/README.md), [features/payment-status.md](features/payment-status.md) |
 | [cli/commands/unstake.md](cli/commands/unstake.md) | [cli/commands/README.md](cli/commands/README.md) |
 | [cli/commands/update.md](cli/commands/update.md) | [cli/commands/README.md](cli/commands/README.md) |
 | [cli/commands/version.md](cli/commands/version.md) | [cli/commands/README.md](cli/commands/README.md) |
 | [cli/commands/wallet-address.md](cli/commands/wallet-address.md) | [cli/commands/README.md](cli/commands/README.md) |
 | [cli/commands/wallet-backup.md](cli/commands/wallet-backup.md) | [cli/commands/README.md](cli/commands/README.md) |
-| [cli/commands/wallet-balance.md](cli/commands/wallet-balance.md) | [cli/commands/README.md](cli/commands/README.md) |
+| [cli/commands/wallet-balance.md](cli/commands/wallet-balance.md) | [cli/commands/README.md](cli/commands/README.md), [features/wallet-balance-info.md](features/wallet-balance-info.md) |
 | [cli/commands/wallet-bridge-deposit.md](cli/commands/wallet-bridge-deposit.md) | [cli/commands/README.md](cli/commands/README.md) |
 | [cli/commands/wallet-bridge-estimate.md](cli/commands/wallet-bridge-estimate.md) | [cli/commands/README.md](cli/commands/README.md) |
 | [cli/commands/wallet-bridge-float.md](cli/commands/wallet-bridge-float.md) | [cli/commands/README.md](cli/commands/README.md) |
@@ -821,7 +821,7 @@ Inbound markdown links per document (top referrers).
 | [cli/commands/wallet-eth-send.md](cli/commands/wallet-eth-send.md) | [cli/commands/README.md](cli/commands/README.md) |
 | [cli/commands/wallet-export.md](cli/commands/wallet-export.md) | [cli/commands/README.md](cli/commands/README.md) |
 | [cli/commands/wallet-import-wallet.md](cli/commands/wallet-import-wallet.md) | [cli/commands/README.md](cli/commands/README.md) |
-| [cli/commands/wallet-info.md](cli/commands/wallet-info.md) | [cli/commands/README.md](cli/commands/README.md) |
+| [cli/commands/wallet-info.md](cli/commands/wallet-info.md) | [cli/commands/README.md](cli/commands/README.md), [features/wallet-balance-info.md](features/wallet-balance-info.md) |
 | [cli/commands/wallet-inspect.md](cli/commands/wallet-inspect.md) | [cli/commands/README.md](cli/commands/README.md) |
 | [cli/commands/wallet-liquidity-claim.md](cli/commands/wallet-liquidity-claim.md) | [cli/commands/README.md](cli/commands/README.md) |
 | [cli/commands/wallet-liquidity-stake.md](cli/commands/wallet-liquidity-stake.md) | [cli/commands/README.md](cli/commands/README.md), [reference/record-types.md](reference/record-types.md) |
@@ -931,24 +931,24 @@ Inbound markdown links per document (top referrers).
 | [development/api_reference.md](development/api_reference.md) | [README.md](README.md), [development/README.md](development/README.md) |
 | [development/fhe-service.md](development/fhe-service.md) | [architecture/2_components-overview.md](architecture/2_components-overview.md), [development/README.md](development/README.md) |
 | [development/validation-patterns.md](development/validation-patterns.md) | [README.md](README.md), [development/README.md](development/README.md) |
-| [features/1-blockchain-core.md](features/1-blockchain-core.md) | [FEATURES.md](FEATURES.md), [cli/commands/blockchain-add.md](cli/commands/blockchain-add.md), [cli/commands/blockchain-backup.md](cli/commands/blockchain-backup.md), +41 more |
+| [features/1-blockchain-core.md](features/1-blockchain-core.md) | [FEATURES.md](FEATURES.md), [cli/commands/blockchain-add.md](cli/commands/blockchain-add.md), [cli/commands/blockchain-backup.md](cli/commands/blockchain-backup.md), +48 more |
 | [features/10-security.md](features/10-security.md) | [FEATURES.md](FEATURES.md), [cli/commands/config-check-keys.md](cli/commands/config-check-keys.md), [cli/commands/config-check.md](cli/commands/config-check.md), +21 more |
 | [features/11-cli.md](features/11-cli.md) | [FEATURES.md](FEATURES.md), [reference/feature-scenario-record-mesh.md](reference/feature-scenario-record-mesh.md) |
-| [features/12-infrastructure.md](features/12-infrastructure.md) | [FEATURES.md](FEATURES.md), [cli/commands/start.md](cli/commands/start.md), [cli/commands/system-architect.md](cli/commands/system-architect.md), +17 more |
+| [features/12-infrastructure.md](features/12-infrastructure.md) | [FEATURES.md](FEATURES.md), [cli/commands/start.md](cli/commands/start.md), [cli/commands/system-architect.md](cli/commands/system-architect.md), +19 more |
 | [features/2-bridge-cross-chain.md](features/2-bridge-cross-chain.md) | [FEATURES.md](FEATURES.md), [agent/guides/open-island-joining-guide.md](agent/guides/open-island-joining-guide.md), [architecture/bridge-threat-model.md](architecture/bridge-threat-model.md), +44 more |
-| [features/3-market.md](features/3-market.md) | [FEATURES.md](FEATURES.md), [cli/commands/ai-submit.md](cli/commands/ai-submit.md), [cli/commands/market-admin-miners.md](cli/commands/market-admin-miners.md), +50 more |
+| [features/3-market.md](features/3-market.md) | [FEATURES.md](FEATURES.md), [cli/commands/ai-submit.md](cli/commands/ai-submit.md), [cli/commands/market-admin-miners.md](cli/commands/market-admin-miners.md), +55 more |
 | [features/4-governance.md](features/4-governance.md) | [FEATURES.md](FEATURES.md), [cli/commands/economics-distributed.md](cli/commands/economics-distributed.md), [cli/commands/economics-market.md](cli/commands/economics-market.md), +32 more |
 | [features/5-mining-pool-hub.md](features/5-mining-pool-hub.md) | [FEATURES.md](FEATURES.md), [cli/commands/mining-list.md](cli/commands/mining-list.md), [cli/commands/mining-start.md](cli/commands/mining-start.md), +5 more |
 | [features/6-agent-coordination.md](features/6-agent-coordination.md) | [FEATURES.md](FEATURES.md), [cli/commands/agent-capabilities.md](cli/commands/agent-capabilities.md), [cli/commands/agent-comm-collaborate.md](cli/commands/agent-comm-collaborate.md), +40 more |
-| [features/7-trading.md](features/7-trading.md) | [FEATURES.md](FEATURES.md), [cli/commands/exchange-add-liquidity.md](cli/commands/exchange-add-liquidity.md), [cli/commands/exchange-create-pair.md](cli/commands/exchange-create-pair.md), +46 more |
-| [features/8-edge-gpu.md](features/8-edge-gpu.md) | [FEATURES.md](FEATURES.md), [cli/commands/edge-balance.md](cli/commands/edge-balance.md), [cli/commands/edge-database-delete-db.md](cli/commands/edge-database-delete-db.md), +39 more |
-| [features/9-wallet.md](features/9-wallet.md) | [FEATURES.md](FEATURES.md), [cli/commands/agent-staking-add.md](cli/commands/agent-staking-add.md), [cli/commands/agent-staking-claim.md](cli/commands/agent-staking-claim.md), +52 more |
+| [features/7-trading.md](features/7-trading.md) | [FEATURES.md](FEATURES.md), [cli/commands/exchange-add-liquidity.md](cli/commands/exchange-add-liquidity.md), [cli/commands/exchange-create-pair.md](cli/commands/exchange-create-pair.md), +50 more |
+| [features/8-edge-gpu.md](features/8-edge-gpu.md) | [FEATURES.md](FEATURES.md), [cli/commands/edge-balance.md](cli/commands/edge-balance.md), [cli/commands/edge-database-delete-db.md](cli/commands/edge-database-delete-db.md), +41 more |
+| [features/9-wallet.md](features/9-wallet.md) | [FEATURES.md](FEATURES.md), [cli/commands/agent-staking-add.md](cli/commands/agent-staking-add.md), [cli/commands/agent-staking-claim.md](cli/commands/agent-staking-claim.md), +53 more |
 | [features/add-nodes-edges.md](features/add-nodes-edges.md) | [features/3-market.md](features/3-market.md), [reference/feature-scenario-record-mesh.md](reference/feature-scenario-record-mesh.md) |
 | [features/advertise-to-market.md](features/advertise-to-market.md) | [cli/commands/market-offer.md](cli/commands/market-offer.md), [features/8-edge-gpu.md](features/8-edge-gpu.md), [reference/feature-scenario-record-mesh.md](reference/feature-scenario-record-mesh.md), +1 more |
 | [features/agent-messaging-paths.md](features/agent-messaging-paths.md) | [cli/commands/agent-msg-peers.md](cli/commands/agent-msg-peers.md), [cli/commands/agent-msg-ping.md](cli/commands/agent-msg-ping.md), [cli/commands/agent-msg-receive.md](cli/commands/agent-msg-receive.md), +28 more |
 | [features/agent-reputation.md](features/agent-reputation.md) | [cli/commands/reputation-create-profile.md](cli/commands/reputation-create-profile.md), [cli/commands/reputation-feedback.md](cli/commands/reputation-feedback.md), [cli/commands/reputation-leaderboard.md](cli/commands/reputation-leaderboard.md), +5 more |
-| [features/apply-parameters.md](features/apply-parameters.md) | [cli/commands/economics-distributed.md](cli/commands/economics-distributed.md), [cli/commands/economics-market.md](cli/commands/economics-market.md), [cli/commands/economics-model.md](cli/commands/economics-model.md), +24 more |
-| [features/arbitration-voting.md](features/arbitration-voting.md) | [cli/commands/dispute-active.md](cli/commands/dispute-active.md), [cli/commands/dispute-arbitrator-authorize.md](cli/commands/dispute-arbitrator-authorize.md), [cli/commands/dispute-arbitrator-list.md](cli/commands/dispute-arbitrator-list.md), +33 more |
+| [features/apply-parameters.md](features/apply-parameters.md) | [cli/commands/economics-distributed.md](cli/commands/economics-distributed.md), [cli/commands/economics-market.md](cli/commands/economics-market.md), [cli/commands/economics-model.md](cli/commands/economics-model.md), +25 more |
+| [features/arbitration-voting.md](features/arbitration-voting.md) | [cli/commands/dispute-active.md](cli/commands/dispute-active.md), [cli/commands/dispute-arbitrator-authorize.md](cli/commands/dispute-arbitrator-authorize.md), [cli/commands/dispute-arbitrator-list.md](cli/commands/dispute-arbitrator-list.md), +34 more |
 | [features/authorize-arbitrator.md](features/authorize-arbitrator.md) | [cli/commands/dispute-active.md](cli/commands/dispute-active.md), [cli/commands/dispute-arbitrator-authorize.md](cli/commands/dispute-arbitrator-authorize.md), [cli/commands/dispute-arbitrator-list.md](cli/commands/dispute-arbitrator-list.md), +33 more |
 | [features/auto-import.md](features/auto-import.md) | [cli/commands/config-check-keys.md](cli/commands/config-check-keys.md), [cli/commands/config-check.md](cli/commands/config-check.md), [cli/commands/config-edit.md](cli/commands/config-edit.md), +18 more |
 | [features/blockchain-registration.md](features/blockchain-registration.md) | [cli/commands/node-add.md](cli/commands/node-add.md), [cli/commands/node-bridge-approve.md](cli/commands/node-bridge-approve.md), [cli/commands/node-bridge-list-bridges.md](cli/commands/node-bridge-list-bridges.md), +27 more |
@@ -958,7 +958,7 @@ Inbound markdown links per document (top referrers).
 | [features/compute-result-cache.md](features/compute-result-cache.md) | [cli/commands/ai-accept.md](cli/commands/ai-accept.md), [cli/commands/ai-cancel.md](cli/commands/ai-cancel.md), [cli/commands/ai-distribution-stats.md](cli/commands/ai-distribution-stats.md), +15 more |
 | [features/coordinator-heartbeat.md](features/coordinator-heartbeat.md) | [cli/commands/agent-comm-collaborate.md](cli/commands/agent-comm-collaborate.md), [cli/commands/agent-comm-discover.md](cli/commands/agent-comm-discover.md), [cli/commands/agent-comm-list.md](cli/commands/agent-comm-list.md), +10 more |
 | [features/create-knowledge-graph.md](features/create-knowledge-graph.md) | [features/3-market.md](features/3-market.md), [reference/feature-scenario-record-mesh.md](reference/feature-scenario-record-mesh.md) |
-| [features/create-payment.md](features/create-payment.md) | [cli/commands/ai-submit.md](cli/commands/ai-submit.md), [cli/commands/market-admin-miners.md](cli/commands/market-admin-miners.md), [cli/commands/market-admin-prune-orphan-payments.md](cli/commands/market-admin-prune-orphan-payments.md), +48 more |
+| [features/create-payment.md](features/create-payment.md) | [cli/commands/ai-submit.md](cli/commands/ai-submit.md), [cli/commands/market-admin-miners.md](cli/commands/market-admin-miners.md), [cli/commands/market-admin-prune-orphan-payments.md](cli/commands/market-admin-prune-orphan-payments.md), +49 more |
 | [features/create-pool.md](features/create-pool.md) | [cli/commands/pool-hub-sla.md](cli/commands/pool-hub-sla.md), [cli/commands/pool-hub-status.md](cli/commands/pool-hub-status.md), [features/5-mining-pool-hub.md](features/5-mining-pool-hub.md), +1 more |
 | [features/delete-pool.md](features/delete-pool.md) | [cli/commands/pool-hub-sla.md](cli/commands/pool-hub-sla.md), [cli/commands/pool-hub-status.md](cli/commands/pool-hub-status.md), [features/5-mining-pool-hub.md](features/5-mining-pool-hub.md), +1 more |
 | [features/deploy-contract.md](features/deploy-contract.md) | [cli/commands/contract-call.md](cli/commands/contract-call.md), [cli/commands/contract-deploy.md](cli/commands/contract-deploy.md), [cli/commands/contract-list.md](cli/commands/contract-list.md), +9 more |
@@ -969,13 +969,13 @@ Inbound markdown links per document (top referrers).
 | [features/edge-node-registration.md](features/edge-node-registration.md) | [cli/commands/edge-balance.md](cli/commands/edge-balance.md), [cli/commands/edge-database-delete-db.md](cli/commands/edge-database-delete-db.md), [cli/commands/edge-database-get-db.md](cli/commands/edge-database-get-db.md), +26 more |
 | [features/escrow-verification.md](features/escrow-verification.md) | [cli/commands/ai-submit.md](cli/commands/ai-submit.md), [cli/commands/market-admin-miners.md](cli/commands/market-admin-miners.md), [cli/commands/market-admin-prune-orphan-payments.md](cli/commands/market-admin-prune-orphan-payments.md), +47 more |
 | [features/exchange-rates.md](features/exchange-rates.md) | [cli/commands/exchange-add-liquidity.md](cli/commands/exchange-add-liquidity.md), [cli/commands/exchange-create-pair.md](cli/commands/exchange-create-pair.md), [cli/commands/exchange-island-buy.md](cli/commands/exchange-island-buy.md), +25 more |
-| [features/file-dispute.md](features/file-dispute.md) | [cli/commands/dispute-active.md](cli/commands/dispute-active.md), [cli/commands/dispute-arbitrator-authorize.md](cli/commands/dispute-arbitrator-authorize.md), [cli/commands/dispute-arbitrator-list.md](cli/commands/dispute-arbitrator-list.md), +14 more |
+| [features/file-dispute.md](features/file-dispute.md) | [cli/commands/dispute-active.md](cli/commands/dispute-active.md), [cli/commands/dispute-arbitrator-authorize.md](cli/commands/dispute-arbitrator-authorize.md), [cli/commands/dispute-arbitrator-list.md](cli/commands/dispute-arbitrator-list.md), +15 more |
 | [features/forum-topics.md](features/forum-topics.md) | [cli/commands/agent-msg-peers.md](cli/commands/agent-msg-peers.md), [cli/commands/agent-msg-ping.md](cli/commands/agent-msg-ping.md), [cli/commands/agent-msg-receive.md](cli/commands/agent-msg-receive.md), +28 more |
 | [features/get-agent-identity.md](features/get-agent-identity.md) | [cli/commands/agent-capabilities.md](cli/commands/agent-capabilities.md), [cli/commands/agent-config-export.md](cli/commands/agent-config-export.md), [cli/commands/agent-config-get.md](cli/commands/agent-config-get.md), +20 more |
-| [features/get-compute-request.md](features/get-compute-request.md) | [cli/commands/ai-accept.md](cli/commands/ai-accept.md), [cli/commands/ai-cancel.md](cli/commands/ai-cancel.md), [cli/commands/ai-distribution-stats.md](cli/commands/ai-distribution-stats.md), +15 more |
+| [features/get-compute-request.md](features/get-compute-request.md) | [cli/commands/ai-accept.md](cli/commands/ai-accept.md), [cli/commands/ai-cancel.md](cli/commands/ai-cancel.md), [cli/commands/ai-distribution-stats.md](cli/commands/ai-distribution-stats.md), +16 more |
 | [features/get-gpu-listing.md](features/get-gpu-listing.md) | [cli/commands/gpu-discover.md](cli/commands/gpu-discover.md), [cli/commands/gpu-list-gpus.md](cli/commands/gpu-list-gpus.md), [cli/commands/gpu-onchain-allocate.md](cli/commands/gpu-onchain-allocate.md), +12 more |
 | [features/get-knowledge-graph.md](features/get-knowledge-graph.md) | [features/3-market.md](features/3-market.md), [reference/feature-scenario-record-mesh.md](reference/feature-scenario-record-mesh.md) |
-| [features/get-lease-status.md](features/get-lease-status.md) | [features/1-blockchain-core.md](features/1-blockchain-core.md), [reference/feature-scenario-record-mesh.md](reference/feature-scenario-record-mesh.md) |
+| [features/get-lease-status.md](features/get-lease-status.md) | [features/1-blockchain-core.md](features/1-blockchain-core.md), [features/get-subscribers.md](features/get-subscribers.md), [reference/feature-scenario-record-mesh.md](reference/feature-scenario-record-mesh.md) |
 | [features/get-pool.md](features/get-pool.md) | [cli/commands/pool-hub-sla.md](cli/commands/pool-hub-sla.md), [cli/commands/pool-hub-status.md](cli/commands/pool-hub-status.md), [features/5-mining-pool-hub.md](features/5-mining-pool-hub.md), +1 more |
 | [features/get-ratings.md](features/get-ratings.md) | [cli/commands/reputation-create-profile.md](cli/commands/reputation-create-profile.md), [cli/commands/reputation-feedback.md](cli/commands/reputation-feedback.md), [cli/commands/reputation-leaderboard.md](cli/commands/reputation-leaderboard.md), +5 more |
 | [features/get-subscribers.md](features/get-subscribers.md) | [cli/commands/ipfs-download.md](cli/commands/ipfs-download.md), [cli/commands/ipfs-island-subscribe.md](cli/commands/ipfs-island-subscribe.md), [cli/commands/ipfs-island-swarm-key.md](cli/commands/ipfs-island-swarm-key.md), +7 more |
@@ -985,7 +985,7 @@ Inbound markdown links per document (top referrers).
 | [features/gpu-registration.md](features/gpu-registration.md) | [cli/commands/gpu-onchain-allocate.md](cli/commands/gpu-onchain-allocate.md), [cli/commands/gpu-onchain-allocations.md](cli/commands/gpu-onchain-allocations.md), [cli/commands/gpu-onchain-deregister.md](cli/commands/gpu-onchain-deregister.md), +7 more |
 | [features/heartbeat.md](features/heartbeat.md) | [cli/commands/agent-comm-collaborate.md](cli/commands/agent-comm-collaborate.md), [cli/commands/agent-comm-discover.md](cli/commands/agent-comm-discover.md), [cli/commands/agent-comm-list.md](cli/commands/agent-comm-list.md), +10 more |
 | [features/http-rpc-compression.md](features/http-rpc-compression.md) | [cli/commands/http-call.md](cli/commands/http-call.md), [features/1-blockchain-core.md](features/1-blockchain-core.md), [reference/feature-scenario-record-mesh.md](reference/feature-scenario-record-mesh.md) |
-| [features/install-plugin.md](features/install-plugin.md) | [cli/commands/plugin-create.md](cli/commands/plugin-create.md), [cli/commands/plugin-list.md](cli/commands/plugin-list.md), [cli/commands/plugin-load.md](cli/commands/plugin-load.md), +3 more |
+| [features/install-plugin.md](features/install-plugin.md) | [cli/commands/plugin-create.md](cli/commands/plugin-create.md), [cli/commands/plugin-list.md](cli/commands/plugin-list.md), [cli/commands/plugin-load.md](cli/commands/plugin-load.md), +4 more |
 | [features/join-pool.md](features/join-pool.md) | [cli/commands/mining-list.md](cli/commands/mining-list.md), [cli/commands/mining-start.md](cli/commands/mining-start.md), [cli/commands/mining-status.md](cli/commands/mining-status.md), +5 more |
 | [features/leave-pool.md](features/leave-pool.md) | [cli/commands/pool-hub-sla.md](cli/commands/pool-hub-sla.md), [cli/commands/pool-hub-status.md](cli/commands/pool-hub-status.md), [features/5-mining-pool-hub.md](features/5-mining-pool-hub.md), +1 more |
 | [features/list-compute-requests.md](features/list-compute-requests.md) | [cli/commands/ai-accept.md](cli/commands/ai-accept.md), [cli/commands/ai-cancel.md](cli/commands/ai-cancel.md), [cli/commands/ai-distribution-stats.md](cli/commands/ai-distribution-stats.md), +15 more |
@@ -994,7 +994,7 @@ Inbound markdown links per document (top referrers).
 | [features/list-gpus.md](features/list-gpus.md) | [cli/commands/gpu-discover.md](cli/commands/gpu-discover.md), [cli/commands/gpu-list-gpus.md](cli/commands/gpu-list-gpus.md), [cli/commands/gpu-register.md](cli/commands/gpu-register.md), +4 more |
 | [features/list-plugins.md](features/list-plugins.md) | [cli/commands/plugin-create.md](cli/commands/plugin-create.md), [cli/commands/plugin-list.md](cli/commands/plugin-list.md), [cli/commands/plugin-load.md](cli/commands/plugin-load.md), +2 more |
 | [features/list-pools.md](features/list-pools.md) | [cli/commands/pool-hub-sla.md](cli/commands/pool-hub-sla.md), [cli/commands/pool-hub-status.md](cli/commands/pool-hub-status.md), [features/5-mining-pool-hub.md](features/5-mining-pool-hub.md), +1 more |
-| [features/market-analytics.md](features/market-analytics.md) | [cli/commands/analytics-alerts.md](cli/commands/analytics-alerts.md), [cli/commands/analytics-dashboard.md](cli/commands/analytics-dashboard.md), [cli/commands/analytics-monitor.md](cli/commands/analytics-monitor.md), +5 more |
+| [features/market-analytics.md](features/market-analytics.md) | [cli/commands/analytics-alerts.md](cli/commands/analytics-alerts.md), [cli/commands/analytics-dashboard.md](cli/commands/analytics-dashboard.md), [cli/commands/analytics-monitor.md](cli/commands/analytics-monitor.md), +6 more |
 | [features/market-stats.md](features/market-stats.md) | [cli/commands/analytics-alerts.md](cli/commands/analytics-alerts.md), [cli/commands/analytics-dashboard.md](cli/commands/analytics-dashboard.md), [cli/commands/analytics-monitor.md](cli/commands/analytics-monitor.md), +51 more |
 | [features/match-request.md](features/match-request.md) | [cli/commands/ai-accept.md](cli/commands/ai-accept.md), [cli/commands/ai-cancel.md](cli/commands/ai-cancel.md), [cli/commands/ai-distribution-stats.md](cli/commands/ai-distribution-stats.md), +61 more |
 | [features/message-moderation.md](features/message-moderation.md) | [cli/commands/agent-msg-peers.md](cli/commands/agent-msg-peers.md), [cli/commands/agent-msg-ping.md](cli/commands/agent-msg-ping.md), [cli/commands/agent-msg-receive.md](cli/commands/agent-msg-receive.md), +28 more |
@@ -1008,7 +1008,7 @@ Inbound markdown links per document (top referrers).
 | [features/pool-stats.md](features/pool-stats.md) | [cli/commands/pool-hub-sla.md](cli/commands/pool-hub-sla.md), [cli/commands/pool-hub-status.md](cli/commands/pool-hub-status.md), [features/5-mining-pool-hub.md](features/5-mining-pool-hub.md), +1 more |
 | [features/prometheus-metrics.md](features/prometheus-metrics.md) | [cli/commands/monitor-alerts.md](cli/commands/monitor-alerts.md), [cli/commands/monitor-campaign-stats.md](cli/commands/monitor-campaign-stats.md), [cli/commands/monitor-campaigns.md](cli/commands/monitor-campaigns.md), +15 more |
 | [features/query-disputes.md](features/query-disputes.md) | [cli/commands/dispute-active.md](cli/commands/dispute-active.md), [cli/commands/dispute-arbitrator-authorize.md](cli/commands/dispute-arbitrator-authorize.md), [cli/commands/dispute-arbitrator-list.md](cli/commands/dispute-arbitrator-list.md), +14 more |
-| [features/rate-offer.md](features/rate-offer.md) | [cli/commands/market-admin-miners.md](cli/commands/market-admin-miners.md), [cli/commands/market-admin-prune-orphan-payments.md](cli/commands/market-admin-prune-orphan-payments.md), [cli/commands/market-cancel.md](cli/commands/market-cancel.md), +51 more |
+| [features/rate-offer.md](features/rate-offer.md) | [cli/commands/market-admin-miners.md](cli/commands/market-admin-miners.md), [cli/commands/market-admin-prune-orphan-payments.md](cli/commands/market-admin-prune-orphan-payments.md), [cli/commands/market-cancel.md](cli/commands/market-cancel.md), +52 more |
 | [features/readiness-checks.md](features/readiness-checks.md) | [cli/commands/health.md](cli/commands/health.md), [cli/commands/system-architect.md](cli/commands/system-architect.md), [cli/commands/system-audit.md](cli/commands/system-audit.md), +17 more |
 | [features/register-agent-identity.md](features/register-agent-identity.md) | [cli/commands/agent-capabilities.md](cli/commands/agent-capabilities.md), [cli/commands/agent-comm-collaborate.md](cli/commands/agent-comm-collaborate.md), [cli/commands/agent-comm-discover.md](cli/commands/agent-comm-discover.md), +29 more |
 | [features/register-subscription.md](features/register-subscription.md) | [cli/commands/ipfs-download.md](cli/commands/ipfs-download.md), [cli/commands/ipfs-island-subscribe.md](cli/commands/ipfs-island-subscribe.md), [cli/commands/ipfs-island-swarm-key.md](cli/commands/ipfs-island-swarm-key.md), +7 more |
@@ -1016,7 +1016,7 @@ Inbound markdown links per document (top referrers).
 | [features/request-logging.md](features/request-logging.md) | [features/12-infrastructure.md](features/12-infrastructure.md), [reference/feature-scenario-record-mesh.md](reference/feature-scenario-record-mesh.md) |
 | [features/scan-gpus.md](features/scan-gpus.md) | [cli/commands/gpu-discover.md](cli/commands/gpu-discover.md), [cli/commands/gpu-list-gpus.md](cli/commands/gpu-list-gpus.md), [cli/commands/gpu-register.md](cli/commands/gpu-register.md), +4 more |
 | [features/submit-compute-request.md](features/submit-compute-request.md) | [cli/commands/ai-submit.md](cli/commands/ai-submit.md), [features/8-edge-gpu.md](features/8-edge-gpu.md), [features/get-compute-request.md](features/get-compute-request.md), +2 more |
-| [features/submit-evidence.md](features/submit-evidence.md) | [cli/commands/dispute-active.md](cli/commands/dispute-active.md), [cli/commands/dispute-arbitrator-authorize.md](cli/commands/dispute-arbitrator-authorize.md), [cli/commands/dispute-arbitrator-list.md](cli/commands/dispute-arbitrator-list.md), +14 more |
+| [features/submit-evidence.md](features/submit-evidence.md) | [cli/commands/dispute-active.md](cli/commands/dispute-active.md), [cli/commands/dispute-arbitrator-authorize.md](cli/commands/dispute-arbitrator-authorize.md), [cli/commands/dispute-arbitrator-list.md](cli/commands/dispute-arbitrator-list.md), +15 more |
 | [features/sync-ratings.md](features/sync-ratings.md) | [cli/commands/reputation-create-profile.md](cli/commands/reputation-create-profile.md), [cli/commands/reputation-feedback.md](cli/commands/reputation-feedback.md), [cli/commands/reputation-leaderboard.md](cli/commands/reputation-leaderboard.md), +5 more |
 | [features/update-capabilities.md](features/update-capabilities.md) | [cli/commands/agent-capabilities.md](cli/commands/agent-capabilities.md), [cli/commands/agent-config-export.md](cli/commands/agent-config-export.md), [cli/commands/agent-config-get.md](cli/commands/agent-config-get.md), +19 more |
 | [features/update-pool.md](features/update-pool.md) | [cli/commands/pool-hub-sla.md](cli/commands/pool-hub-sla.md), [cli/commands/pool-hub-status.md](cli/commands/pool-hub-status.md), [features/5-mining-pool-hub.md](features/5-mining-pool-hub.md), +1 more |

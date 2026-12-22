@@ -1,31 +1,29 @@
 # Prometheus Metrics
 
-Prometheus metrics endpoints
+> **Doc note:** This page is a **short operator summary**, not an auto-generated
+> route index. For CLI usage see
+> [prometheus-query](../cli/commands/prometheus-query.md) and
+> [monitor-metrics](../cli/commands/monitor-metrics.md).
+
+Scrape or query Prometheus exposition endpoints across the fleet.
 
 - **Status**: ✅
 - **Release**: —
 
-## Implementation Details
+## What it does
 
-- `apps/blockchain-node/src/aitbc_chain/observability/consensus_metrics.py` — Register Prometheus metrics (idempotent).
-- `apps/blockchain-event-bridge/src/blockchain_event_bridge/metrics.py` — Prometheus metrics for blockchain event bridge.
-- `aitbc/middleware/prometheus_metrics.py` — Middleware to collect Prometheus metrics for all HTTP requests.
-- `apps/blockchain-node/src/aitbc_chain/metrics.py`
-- `Blockchain Node` exposes `GET /metrics` (operation `metrics_metrics_get`) — Prometheus metrics
-- `Coordinator API` exposes `GET /v1/monitoring/dashboard/metrics` (operation `system_metrics_v1_monitoring_dashboard_metrics_get`) — System Metrics
-- `Coordinator API` exposes `GET /v1/agents/{agent_wallet}/metrics` (operation `get_agent_metrics_v1_agents__agent_wallet__metrics_get`) — Get Agent Metrics
+Each major service exposes `GET /metrics` for Prometheus scrapers (blockchain
+node, agent-coordinator, pool-hub, etc.). Operators can run PromQL locally:
 
-## Examples
+```bash
+aitbc prometheus query --expr 'up{job="aitbc-blockchain-node"}'
+aitbc monitor metrics --period 24h
+```
 
-- `GET /metrics` (`get_prometheus_metrics` in `apps/agent-coordinator/src/agent_app/routers/monitoring.py`)
-- `GET /` (`list_gpus` in `apps/edge/src/aitbc_edge/routers/gpu.py`)
-- `GET /{gpu_id}` (`get_gpu_listing` in `apps/edge/src/aitbc_edge/routers/gpu.py`)
-- `DELETE /{gpu_id}` (`remove_gpu_listing` in `apps/edge/src/aitbc_edge/routers/gpu.py`)
-- `POST /scan` (`scan_gpus` in `apps/edge/src/aitbc_edge/routers/gpu.py`)
-- `GET /metrics` (`metrics_metrics_get`) on `Blockchain Node`
-- `GET /v1/monitoring/dashboard/metrics` (`system_metrics_v1_monitoring_dashboard_metrics_get`) on `Coordinator API`
-- `GET /v1/agents/{agent_wallet}/metrics` (`get_agent_metrics_v1_agents__agent_wallet__metrics_get`) on `Coordinator API`
+Coordinator dashboards also serve JSON metrics at
+`GET /v1/monitoring/dashboard/metrics` for UI clients — not a scrape target.
 
-## Operational Notes
+## Related
 
-- **Status / Release:** `✅` / `—`
+- [12-infrastructure](./12-infrastructure.md) — observability section
+- Alert triage: [monitor-alerts](../cli/commands/monitor-alerts.md)

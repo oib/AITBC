@@ -1,29 +1,28 @@
 # Readiness Checks
 
-Readiness checks for database connectivity
+> **Doc note:** This page is a **short operator summary**, not an auto-generated
+> route index. For CLI usage see
+> [health](../cli/commands/health.md).
+
+Kubernetes-style readiness probes for coordinator-facing services.
 
 - **Status**: ✅
 - **Release**: —
 
-## Implementation Details
+## What it does
 
-- `apps/coordinator-api/src/coordinator_api/database_async.py` — Async database module with connection pooling for Coordinator API.
-- `apps/shared-core/src/shared_core/core/database.py` — Shared database utilities for AITBC services.
-- `apps/blockchain-node/scripts/migrate_database_encryption.py` — Database encryption migration tool for AITBC blockchain node. This CLI tool provides commands to enc...
-- `apps/pool-hub/src/poolhub/database.py`
-- `Coordinator API` exposes `GET /health/ready` (operation `readiness_health_ready_get`) — Readiness probe
-- `Openapi` exposes `GET /health/ready` (operation `readiness_health_ready_get`) — Readiness probe
+Coordinator API (and OpenAPI mirror) expose database readiness at
+`GET /health/ready`. Fleet operators probe it remotely:
 
-## Examples
+```bash
+aitbc health --host https://hub.aitbc.bubuit.net --services coordinator-api
+```
 
-- `POST /init` (`init_database` in `apps/edge/src/aitbc_edge/routers/database.py`)
-- `GET /` (`list_databases` in `apps/edge/src/aitbc_edge/routers/database.py`)
-- `GET /{database_id}` (`get_database` in `apps/edge/src/aitbc_edge/routers/database.py`)
-- `DELETE /{database_id}` (`delete_database` in `apps/edge/src/aitbc_edge/routers/database.py`)
-- `POST /{database_id}/sync` (`sync_database` in `apps/edge/src/aitbc_edge/routers/database.py`)
-- `GET /health/ready` (`readiness_health_ready_get`) on `Coordinator API`
-- `GET /health/ready` (`readiness_health_ready_get`) on `Openapi`
+A non-200 response means the async DB pool is not connected — check unit
+logs before routing customer traffic.
 
-## Operational Notes
+## Related
 
-- **Status / Release:** `✅` / `—`
+- [12-infrastructure](./12-infrastructure.md) — infrastructure feature matrix
+- Liveness vs readiness: service `GET /health` endpoints vary by unit; use
+  `systemctl status` + `journalctl` for per-service detail.

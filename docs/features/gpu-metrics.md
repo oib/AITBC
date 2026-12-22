@@ -1,31 +1,26 @@
 # GPU Metrics
 
-Get GPU metrics
+> **Doc note:** This page is a **short operator summary**, not an auto-generated
+> route index. For CLI usage see
+> [edge-gpu-gpu-metrics](../cli/commands/edge-gpu-gpu-metrics.md).
+
+Read utilization and telemetry for shop edge GPUs.
 
 - **Status**: ✅
 - **Release**: —
 
-## Implementation Details
+## What it does
 
-- `apps/gpu/src/gpu_service/services/edge_gpu_service.py` — Edge GPU service for managing GPU operations
-- `apps/edge/src/aitbc_edge/clients/gpu_service.py` — GPU service client for Edge API Service
-- `apps/edge/src/aitbc_edge/services/gpu_service.py` — GPU service for Edge API Service
-- `Coordinator API` exposes `GET /v1/edge-gpu/metrics/{gpu_id}` (operation `get_gpu_metrics_v1_edge_gpu_metrics__gpu_id__get`) — Get Gpu Metrics
-- `Coordinator API` exposes `GET /v1/edge-gpu/metrics` (operation `get_all_metrics_v1_edge_gpu_metrics_get`) — Get All Metrics
-- `Openapi` exposes `GET /v1/edge-gpu/metrics/{gpu_id}` (operation `get_gpu_metrics_v1_edge_gpu_metrics__gpu_id__get`) — Get Gpu Metrics
+```bash
+aitbc edge gpu gpu-metrics --gpu-id <gpu_id>
+aitbc edge gpu list-gpus
+```
 
-## Examples
+Edge serves `GET /{gpu_id}/metrics` on the shop API; the coordinator
+aggregator exposes `GET /v1/edge-gpu/metrics` and
+`GET /v1/edge-gpu/metrics/{gpu_id}` for fleet dashboards.
 
-- `GET /{gpu_id}/metrics` (`get_gpu_metrics` in `apps/edge/src/aitbc_edge/routers/gpu.py`)
-- `GET /metrics/{gpu_id}` (`get_gpu_metrics` in `apps/coordinator-api/src/coordinator_api/contexts/edge_gpu/routers/edge_gpu.py`)
-- `GET /{gpu_id}` (`get_gpu_listing` in `apps/edge/src/aitbc_edge/routers/gpu.py`)
-- `GET /{metric_id}` (`get_metrics` in `apps/edge/src/aitbc_edge/routers/metrics.py`)
-- `GET /metrics/{miner_id}` (`get_miner_sla_metrics` in `apps/pool-hub/src/poolhub/app/routers/sla.py`)
-- `GET /v1/edge-gpu/metrics/{gpu_id}` (`get_gpu_metrics_v1_edge_gpu_metrics__gpu_id__get`) on `Coordinator API`
-- `GET /v1/edge-gpu/metrics` (`get_all_metrics_v1_edge_gpu_metrics_get`) on `Coordinator API`
-- `GET /v1/edge-gpu/metrics/{gpu_id}` (`get_gpu_metrics_v1_edge_gpu_metrics__gpu_id__get`) on `Openapi`
+## Related
 
-## Operational Notes
-
-- **Status / Release:** `✅` / `—`
-- Requires GPU for model inference and training.
+- [8-edge-gpu](./8-edge-gpu.md) — edge GPU feature matrix
+- CLI: [edge-serve-list-requests](../cli/commands/edge-serve-list-requests.md)
