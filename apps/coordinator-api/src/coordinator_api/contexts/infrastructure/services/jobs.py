@@ -34,7 +34,9 @@ from ..domain.user import User
 from ...reputation.domain.reputation import AgentReputation
 from ....contexts.market.domain.provider_bond import (
     _default_bond_min_amount,
+    default_bond_coverage_seconds,
     is_provider_eligible,
+    longest_appeal_window_seconds,
     reconcile_provider_bond,
 )
 from ....utils.client_resolver import resolve_client
@@ -346,6 +348,16 @@ _GPU_COMPUTE_RENTAL_SLACK_SECONDS = int(
 # backstop. Bound it to the same ceiling the miner enforces for execution
 # (GPU_COMPUTE_MAX_SECONDS, default 3600) via a coordinator-side setting.
 _GPU_COMPUTE_MAX_DURATION_SECONDS = max(1, int(os.getenv("COORDINATOR_GPU_JOB_MAX_DURATION_SECONDS", "3600")))
+
+
+def _bond_coverage_for_job(job) -> float:
+    """#5044: seconds the performance bond must still be locked for this job —
+    its explicit duration when set, else the configured max job duration, plus
+    the longest slash-appeal window."""
+    duration = job.duration_seconds if job.duration_seconds and job.duration_seconds > 0 else None
+    if duration is None:
+        return float(default_bond_coverage_seconds())
+    return float(duration + longest_appeal_window_seconds())
 
 
 def _raw_payload_duration_seconds(payload: dict[str, Any]) -> float | None:
@@ -1399,10 +1411,15 @@ class JobService:
             )
             return False
         min_bond = constraints.min_bond_amount if constraints.min_bond_amount is not None else _default_bond_min_amount()
+        # #5044: the bond must stay locked for this job's horizon — its time
+        # limit plus the longest slash-appeal window — or the deposit can be
+        # withdrawn mid-job/mid-appeal and a pending slash has nothing to act
+        # on. Jobs without an explicit duration use the configured maximum.
+        coverage = _bond_coverage_for_job(job)
         if min_bond is not None and min_bond > 0:
-            eligible = is_provider_eligible(self.session, miner.id, min_amount=min_bond)
+            eligible = is_provider_eligible(self.session, miner.id, min_amount=min_bond, coverage_seconds=coverage)
         else:
-            eligible = is_provider_eligible(self.session, miner.id)
+            eligible = is_provider_eligible(self.session, miner.id, coverage_seconds=coverage)
         if not eligible:
             logger.info(
                 "Job %s requires a performance bond; miner %s is not eligible (min %s)",

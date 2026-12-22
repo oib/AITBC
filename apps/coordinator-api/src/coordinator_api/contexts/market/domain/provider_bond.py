@@ -92,16 +92,88 @@ def _default_bond_min_amount() -> Decimal:
     return Decimal(os.getenv("COORDINATOR_BOND_MIN_AMOUNT", "1"))
 
 
+def _env_int(name: str, default: int) -> int:
+    try:
+        return int(os.getenv(name, str(default)))
+    except (TypeError, ValueError):
+        return default
+
+
+def longest_appeal_window_seconds() -> int:
+    """The longest pre-burn slash appeal window currently configured.
+
+    Mirrors the env keys ``bond_slashing`` reads (``BOND_SLASH_WINDOW_*`` —
+    same keys, so an operator override reaches both readers). When the window
+    mechanism is disabled, slashes execute immediately and the bond only has
+    to cover the job itself.
+    """
+    enabled = os.getenv("BOND_SLASH_WINDOW_ENABLED", "true").strip().lower() in ("1", "true", "yes", "on")
+    if not enabled:
+        return 0
+    return max(
+        _env_int("BOND_SLASH_WINDOW_DOWNTIME_SECONDS", 900),
+        _env_int("BOND_SLASH_WINDOW_BAD_RESULT_SECONDS", 3600),
+    )
+
+
+def default_bond_coverage_seconds() -> int:
+    """#5044: the horizon a bond's lock must cover when the caller does not
+    state one — the configured maximum job duration plus the longest appeal
+    window. A bond expiring inside that window can be withdrawn mid-job or
+    mid-appeal, leaving a pending slash with nothing to act on."""
+    max_job = max(1, _env_int("COORDINATOR_GPU_JOB_MAX_DURATION_SECONDS", 3600))
+    return max_job + longest_appeal_window_seconds()
+
+
+def _chain_lock_end_coverage_seconds(meta: dict[str, Any]) -> float | None:
+    """Seconds of lock coverage the chain-verified meta proves from now.
+
+    ``None`` — no chain-verified lock end on record: the coverage dimension is
+    unenforced (the pre-#5044 amount/status-only verdict), NOT a failure. That
+    is safe because the only money-moving consumer — dispatch — always runs
+    ``reconcile_provider_bond`` first, which either writes this key or fails
+    the dispatch closed itself (#1926): wherever funds move, fresh evidence
+    exists. Rows never re-verified since the key existed keep their legacy
+    verdict for reads, exactly as before this rule landed. ``inf`` — the chain
+    reports an active bond with NULL ``locked_until``, which at v22+ can never
+    be released: permanent coverage. Otherwise the wall-clock seconds the
+    recorded lock end still covers."""
+    if "chain_locked_until" not in meta:
+        return None
+    raw = meta.get("chain_locked_until")
+    if raw is None:
+        return float("inf")
+    if not isinstance(raw, str):
+        return 0.0  # key present but unreadable — corrupt evidence fails closed
+    try:
+        lock_end = datetime.fromisoformat(raw)
+    except ValueError:
+        return 0.0
+    if lock_end.tzinfo is None:
+        lock_end = lock_end.replace(tzinfo=UTC)
+    return (lock_end - datetime.now(UTC)).total_seconds()
+
+
 def is_provider_eligible(
     session: Session,
     provider_id: str,
     min_amount: Decimal | None = None,
+    coverage_seconds: float | None = None,
 ) -> bool:
     """Return True if the provider has an active/locked bond that meets the floor.
 
     If ``min_amount`` is not supplied, the provider's own ``required_amount`` is
     used when set, otherwise the global ``COORDINATOR_BOND_MIN_AMOUNT`` floor.
-    """
+
+    #5044: the bond must also still be locked for ``coverage_seconds`` — a bond
+    whose chain lock end has passed (or ends inside the job horizon) can be
+    withdrawn at any moment and secures nothing. ``coverage_seconds`` defaults
+    to :func:`default_bond_coverage_seconds` (max job duration + longest
+    appeal window). Rows without chain-verified coverage evidence keep the
+    legacy amount/status-only verdict — evidence always exists where funds
+    move because dispatch reconciles first; a chain-verified NULL
+    ``locked_until`` is permanent coverage at v22+ (release refuses it
+    forever)."""
     statement = select(ProviderBond).where(ProviderBond.provider_id == provider_id)
     bond = session.exec(statement).first()
     if bond is None:
@@ -115,7 +187,13 @@ def is_provider_eligible(
             min_amount = bond.required_amount
         else:
             min_amount = _default_bond_min_amount()
-    return bond.amount >= min_amount
+    if bond.amount < min_amount:
+        return False
+    required_coverage = coverage_seconds if coverage_seconds is not None else default_bond_coverage_seconds()
+    coverage = _chain_lock_end_coverage_seconds(bond.meta or {})
+    if coverage is not None and required_coverage > 0 and coverage < required_coverage:
+        return False
+    return True
 
 
 # #1926: how long a chain verification stays fresh before the next
@@ -180,6 +258,14 @@ def _apply_chain_entry(bond: ProviderBond, entry: dict[str, Any]) -> str | None:
     chain_amount = units_to_ait(int(entry.get("amount") or 0))
     if chain_amount != bond.amount:
         bond.amount = chain_amount
+    # #5044 (AUDIT-BOND-LOCK-EXPIRY-IGNORED-1): carry the chain-verified lock
+    # end into the projection meta — eligibility counts the bond only while
+    # this covers the job horizon. The key is written unconditionally (null
+    # included) so "chain-verified NULL" (a permanent lock at v22+) stays
+    # distinguishable from "never verified".
+    meta = dict(bond.meta or {})
+    meta["chain_locked_until"] = entry.get("locked_until") if chain_status == "active" else None
+    bond.meta = meta
     return chain_status
 
 
@@ -241,7 +327,7 @@ def reconcile_provider_bond(session: Session, provider_id: str) -> ProviderBond 
         bond,
         status=projection.status,
         amount=projection.amount,
-        meta={**meta, "chain_status": chain_status, "chain_verified_at": now.isoformat()},
+        meta={**(projection.meta or meta), "chain_status": chain_status, "chain_verified_at": now.isoformat()},
     ):
         session.expire(bond)
         return None

@@ -207,6 +207,10 @@ def _persist_verified_binding(
             "chain_provider": wallet,
             "chain_amount_units": int(entry.get("amount") or 0),
             "chain_status": entry.get("status"),
+            # #5044: the entry is verified right here — capture its lock end so
+            # a fresh bond carries coverage evidence from creation rather than
+            # waiting on the first dispatch reconcile.
+            "chain_locked_until": entry.get("locked_until"),
             "verified_at": now.isoformat(),
         }
     )
