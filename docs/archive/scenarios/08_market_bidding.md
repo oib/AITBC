@@ -554,10 +554,10 @@ CLI; `market providers` was a stub; `match` counted rows that carried no offer.
 - Source: `cli/aitbc_cli/commands/market/` (`offers.py`, `gpu.py`, `escrow.py`, `jobs.py`, `ratings.py`)
 - Removed: `cli/aitbc_cli/commands/market_cmd.py` and the `aitbc market` group
 - Vestigial: `cli/aitbc_cli/core/market.py` (`GlobalChainMarket`, `ChainType`) — still present, wired to nothing
-- [Whisper offer walkthrough](../apps/market/HOWTO_WHISPER_OFFER.md)
+- [Whisper offer walkthrough](../../apps/market/HOWTO_WHISPER_OFFER.md)
 - [Next Scenario: GPU Listing](../../scenarios/09_gpu_listing.md)
 
 ---
 
-*Last updated: 2026-09-15*
+*Last updated: 2026-12-22 (relative link fix: HOWTO_WHISPER_OFFER)*
 *Version: 2.1*

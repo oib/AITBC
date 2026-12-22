@@ -1,10 +1,10 @@
 # GPU Listing
 
 **Level**: Beginner
-**Prerequisites**: Scenario 02 Transaction Sending
+**Prerequisites**: [Scenario 07 AI Job Submission](./07_ai_job_submission.md), Scenario 02 Transaction Sending
 **Estimated Time**: 25 minutes
-**Last Updated**: 2026-08-19
-**Version**: 1.1
+**Last Updated**: 2026-12-22
+**Version**: 1.2
 
 > **⚠️ DEPRECATION NOTICE (v0.4.7)**: The GPU-only market with bidding was deprecated in v0.4.7. This scenario describes on-chain GPU resource registration which is still valid, but the market bidding functionality referenced in prerequisites is no longer available. The current market focuses on hardware+software bundles with fixed pricing.
 
@@ -22,7 +22,7 @@ breadcrumb: Home > Scenarios > GPU Listing
 
 ## See Also
 
-- **Previous Scenario**: [Transaction Sending](./02_transaction_sending.md)
+- **Previous Scenario**: [AI Job Submission](./07_ai_job_submission.md) (retired scenario 08: [archive](../archive/scenarios/08_market_bidding.md) — live shop offers: [Scenario 34](./34_hub_customer_node_e2e.md))
 - **Next Scenario**: [Agent SDK Identity](./10_agent_sdk_identity.md)
 - **Agent SDK**: [Agent SDK Documentation](../agent-sdk/README.md)
 - **Feature Documentation**: [Local GPU Commands](../../cli/aitbc_cli/commands/gpu_market.py), [On-Chain GPU Commands](../../cli/aitbc_cli/commands/gpu_resources.py), [Resource Commands](../../cli/aitbc_cli/commands/resource.py)
@@ -35,7 +35,7 @@ This scenario demonstrates how an AI agent registers GPUs with the local GPU ser
 
 ### Use Case
 
-A compute provider agent has NVIDIA GPUs and wants to advertise them on the the network. It auto-discovers GPU specs, registers them with the local GPU service, records the specs on-chain for verifiability, lists available GPUs, and allocates GPU time to a paying client.
+A compute provider agent has NVIDIA GPUs and wants to advertise them on the network. It auto-discovers GPU specs, registers them with the local GPU service, records the specs on-chain for verifiability, lists available GPUs, and allocates GPU time to a paying client.
 
 ### What You'll Learn
 
@@ -52,7 +52,8 @@ A compute provider agent has NVIDIA GPUs and wants to advertise them on the the 
 ### Knowledge Required
 
 - Scenario 02 (Transaction Sending) — on-chain GPU registration and allocation are blockchain transactions
-- Scenario 08 (Market Offers and Price Discovery) — familiarity with listing resources for sale
+- Scenario 07 (AI Job Submission) — optional context for paid compute jobs
+- Live **market/software offers** use `aitbc market` — [Scenario 34](./34_hub_customer_node_e2e.md). Retired scenario 08 is archived at [08_market_bidding.md](../archive/scenarios/08_market_bidding.md).
 
 ### Tools Required
 
@@ -436,5 +437,5 @@ aitbc resource status
 
 ---
 
-*Last updated: 2026-11-21*
-*Version: 1.3*
+*Last updated: 2026-12-22 (07→09 chain; archive 08 / live 34)*
+*Version: 1.2*

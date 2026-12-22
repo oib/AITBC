@@ -3,8 +3,8 @@
 **Level**: Beginner
 **Prerequisites**: [List prerequisites, e.g. "Scenario 01 Wallet Basics"]
 **Estimated Time**: [X minutes]
-**Last Updated**: 2026-08-21
-**Version**: 1.0
+**Last Updated**: 2026-12-22
+**Version**: 1.1
 
 ## Navigation Path
 
@@ -24,6 +24,11 @@ breadcrumb: Home > Scenarios > [Scenario Name]
 ---
 
 ## Scenario Overview
+
+> **Fleet replay vs. public follow-along:** When steps name `hub.aitbc`, `node0`,
+> or `node2`, they describe the operator **live fleet** (real systemd units,
+> `/opt/aitbc`, Gitea `main`). Public mirror readers should substitute their
+> hub URL, wallets, and node roles per [service selection](../getting-started/setup-service-selection.md).
 
 [Brief description of what this scenario demonstrates and what the agent will accomplish.]
 
@@ -128,10 +133,13 @@ After completing this scenario, you should be able to:
 
 ## Validation
 
-[How to validate the scenario succeeded — commands to check state]
+[How to validate the scenario succeeded — commands to check state. Prefer
+`aitbc` CLI checks; reserve `journalctl` / SSH fleet probes for operator-only
+legs documented as such.]
 
 ```bash
-# Validation commands
+# Validation commands (example: on a dev node with /opt/aitbc)
+aitbc <command> …
 ```
 
 ---
@@ -143,5 +151,5 @@ After completing this scenario, you should be able to:
 
 ---
 
-*Last updated: 2026-08-21*
-*Version: 1.0*
+*Last updated: 2026-12-22 (fleet replay callout, validation guidance)*
+*Version: 1.1*

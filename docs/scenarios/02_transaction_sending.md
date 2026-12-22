@@ -3,8 +3,8 @@
 **Level**: Beginner
 **Prerequisites**: [Scenario 01 — Wallet Basics](./01_wallet_basics.md)
 **Estimated Time**: 20 minutes
-**Last Updated**: 2026-08-19
-**Version**: 1.1
+**Last Updated**: 2026-12-22
+**Version**: 1.2
 
 **Legs**: 8
 
@@ -67,7 +67,7 @@ An AI agent needs to transfer AIT tokens to another address — for example, pay
 
 ### Step 1: Send a Single Transaction
 
-The `send` command signs a transfer transaction with the sender wallet's private key (Ed25519) and submits it to the blockchain RPC endpoint. The default RPC URL is `http://localhost:8202`.
+The `send` command signs a transfer transaction with the sender wallet's secp256k1 private key and submits it to the blockchain RPC endpoint. The default RPC URL is `http://localhost:8202`.
 
 ```bash
 # Send 10 AIT from my-agent-wallet to a recipient address
@@ -226,7 +226,7 @@ Pending transactions: 2
 
 ## Code Examples Using Agent SDK
 
-The `aitbc_agent` SDK's `Agent` class does not expose a direct `send_transaction` method — transaction signing in the CLI uses Ed25519 keys, while the SDK's `AgentIdentity` uses RSA for message signing. For agent workflows, the recommended pattern is to invoke the `aitbc` CLI via `subprocess` or to use the shared `AITBCHTTPClient` to submit pre-signed transactions to the RPC endpoint.
+The `aitbc_agent` SDK's `Agent` class does not expose a direct `send_transaction` method — on-chain transfers are signed with **secp256k1** wallet keys in the CLI, while the SDK's `AgentIdentity` uses **RSA** for inter-agent message signing. For agent workflows, the recommended pattern is to invoke the `aitbc` CLI via `subprocess` or to use the shared `AITBCHTTPClient` to submit pre-signed transactions to the RPC endpoint.
 
 ### Example 1: Send a Transaction via CLI Subprocess
 
@@ -365,5 +365,5 @@ aitbc wallet balance --name my-agent-wallet
 
 ---
 
-*Last updated: 2026-08-20*
+*Last updated: 2026-12-22 (secp256k1 wallet signing wording)*
 *Version: 1.2*

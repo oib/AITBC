@@ -3,7 +3,7 @@
 **Level**: Intermediate
 **Prerequisites**: [Scenario 32 Hardcoded Secrets Fail-Fast](./32_hardcoded_secrets_failfast.md)
 **Estimated Time**: 15 minutes
-**Last Updated**: 2026-08-21
+**Last Updated**: 2026-12-22
 **Version**: 1.3
 
 **Legs**: 3
@@ -124,5 +124,5 @@ Schema/Decimal/BEGIN IMMEDIATE checks belong in those tests, not in an operator 
 
 ---
 
-*Last updated: 2026-08-21*
+*Last updated: 2026-12-22*
 *Version: 1.3*

@@ -3,7 +3,7 @@
 **Level**: Intermediate
 **Prerequisites**: [Scenario 34 Hub↔Customer Node End-to-End](./34_hub_customer_node_e2e.md)
 **Estimated Time**: 15 minutes
-**Last Updated**: 2026-08-21
+**Last Updated**: 2026-12-22
 **Version**: 1.3
 
 **Legs**: 3
@@ -19,6 +19,7 @@ breadcrumb: Home > Scenarios > Fire-and-Forget Logging
 ## See Also
 
 - **Previous Scenario**: [Scenario 34 Hub↔Customer Node End-to-End](./34_hub_customer_node_e2e.md)
+- **Next Scenario**: [Scenario 36 Pool Hub SLA End-to-End](./36_pool_hub_sla_e2e.md)
 - **Related Scenario**: [Scenario 24 Fire-and-Forget Task Error Logging](./24_task_error_logging.md)
 
 ---
@@ -114,5 +115,5 @@ Source inspection (not the play) lives in `aitbc/async_tasks.py`.
 
 ---
 
-*Last updated: 2026-08-21*
+*Last updated: 2026-12-22*
 *Version: 1.3*

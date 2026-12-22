@@ -3,7 +3,7 @@
 **Level**: Beginner
 **Prerequisites**: Scenario 02 Transaction Sending, Scenario 06 Basic Trading
 **Estimated Time**: 20 minutes
-**Last Updated**: 2026-12-19
+**Last Updated**: 2026-12-22
 **Version**: 1.4
 
 **Legs**: 10
@@ -34,7 +34,7 @@ This scenario demonstrates how an AI agent submits compute jobs to the AITBC coo
 
 ### Use Case
 
-An AI agent needs to run an inference or training workload on the the network. It submits a job with a prompt, a payment amount in AIT, and a wallet for signing, then polls the coordinator until the job completes and retrieves the results.
+An AI agent needs to run an inference or training workload on the network. It submits a job with a prompt, a payment amount in AIT, and a wallet for signing, then polls the coordinator until the job completes and retrieves the results.
 
 ### What You'll Learn
 
@@ -423,5 +423,5 @@ aitbc ai jobs --status completed --limit 5
 
 ---
 
-*Last updated: 2026-12-19 (--provider-address on the paid submit)*
+*Last updated: 2026-12-22 (next-play → scenario 09; archive 08)*
 *Version: 1.4*

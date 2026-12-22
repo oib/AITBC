@@ -4,8 +4,8 @@
 **Status**: runnable — drill mesh carries the full service plane + per-mesh Prometheus since 6 Dec 2026
 **Prerequisites**: redacted-host Incus `raid1` project access; `~/repos/aitbc-sandbox/test/sandbox-power.sh`; scenario 91 played or its mesh-switching steps understood
 **Estimated Time**: 45 minutes core legs; +25 minutes if the optional quorum leg runs
-**Last Updated**: 2026-12-06
-**Version**: 1.0
+**Last Updated**: 2026-12-22
+**Version**: 1.1
 
 **Legs**: 8 (7 core + 1 optional)
 
@@ -14,6 +14,13 @@
 [Documentation Home](../README.md) > [Agent Scenarios](./README.md) > *You are here*
 
 breadcrumb: Home > Scenarios > Fault-Injection & Recovery Drills
+
+---
+
+## See Also
+
+- **Previous Scenario**: [Scenario 91 Mesh Resilience & Alert Contract](./91_mesh_resilience.md)
+- **Related**: `AGENTS/sandbox.md`, `AGENTS/alerts.md`, [Scenario 51](./51_multi_validator_poa_soak.md) (force-sync pattern)
 
 ---
 
@@ -332,5 +339,5 @@ sudo -n incus exec aitbc-drill-hub -- bash -c \
 
 ---
 
-*Last updated: 2026-12-20 (v1.1: parallel-mesh power rule replaces one-mesh-at-a-time (status-first, `only test drill` keeps test running); #4942)*
+*Last updated: 2026-12-22 (header/footer sync; See Also)*
 *Version: 1.1*

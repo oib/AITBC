@@ -1,13 +1,35 @@
-# Scenario 47: ZK proofs for high-value jobs
+# ZK Proofs for High-Value Jobs
 
-> **v0.14.4+ behavior.** Only `linear-1` is registered in `MODEL_CIRCUITS`;
-> any other model (e.g. `llama3.2:3b`) yields `zk_status: unsupported_model`
-> → `computation_correct=False` → escrow blocked/refunded. The `verified`/
-> `released` expectations below are pre-v0.14.4 — see scenario 34 for the
-> corrected refund flow.
+**Level**: Intermediate
+**Prerequisites**: [Scenario 07 AI Job Submission](./07_ai_job_submission.md), [Scenario 34 Hub↔Customer Node End-to-End](./34_hub_customer_node_e2e.md)
+**Estimated Time**: 30 minutes
+**Last Updated**: 2026-12-22
+**Version**: 2.0
 
+> **v0.14.4+ ZK gate.** Only `linear-1` is registered in `MODEL_CIRCUITS`.
+> Use `--model linear-1` with `--zk-proof-required` (automatic amount trigger is
+> off by default since #3079). Other models yield `zk_status: unsupported_model`
+> and block release. A successful run expects `zk_status: verified` and
+> `payment_status: released` (step 3). Failed proof generation parks escrow as
+> `settlement_failed` — refund and slash semantics: [Scenario 34](./34_hub_customer_node_e2e.md).
 
 **Legs**: 5
+
+## Navigation Path
+
+[Documentation Home](../README.md) > [Agent Scenarios](./README.md) > *You are here*
+
+breadcrumb: Home > Scenarios > ZK Proofs for High-Value Jobs
+
+---
+
+## See Also
+
+- **Previous Scenario**: [Scenario 34 Hub↔Customer Node End-to-End](./34_hub_customer_node_e2e.md)
+- **Related**: [Scenario 25 Job Payment Failure](./25_job_payment_failure.md)
+- **Feature Documentation**: `aitbc zk` CLI group, coordinator ZK env keys
+
+---
 
 ## Goal
 
@@ -18,7 +40,8 @@ proof.
 ## Preconditions
 
 - Coordinator API running with ZK enabled (`COORDINATOR_ENABLE_ZK_VERIFICATION=true`).
-- Active `aitbc-miner` on a shop node with Ollama and the `llama3.2:3b` model.
+- Active `aitbc-miner` on a shop node (`node2` on the live fleet) with a
+  circuit-registered model (`linear-1` on sandbox meshes).
 - Customer wallet with enough AIT for the payment (e.g. `genesis`).
 - `receipt_public` circuit files installed under the coordinator's `zk-circuits` tree.
 - `node` and the `snarkjs` / `poseidon-lite` node modules available to the coordinator.
@@ -182,3 +205,8 @@ Expected: `state: COMPLETED`, `payment_status: released`, `zk_status: verified`,
   (`output_mismatch`, `output_unparseable`) may slash a bond. A ground-up ZK
   redesign (real commitments binding job/escrow/miner/chain/nonce and the
   miner's output) is tracked separately and explicitly out of scope here.
+
+---
+
+*Last updated: 2026-12-22 (header, v0.14.4+ banner, linear-1 expectations)*
+*Version: 2.0*
