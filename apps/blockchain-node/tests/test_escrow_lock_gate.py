@@ -765,7 +765,13 @@ async def test_release_below_the_energy_floor_evicts_the_cache_and_settles_nothi
     er = _reload_routes()
     record = _record(
         protected=True,
+        energy_quote_snapshot={"quote_id": "quote-floor"},
+        energy_quote_id="quote-floor",
+        energy_quote_digest="digest-floor",
+        energy_settlement_route="native",
         energy_settlement_asset="AITBC",
+        energy_settlement_unit_scale=36_000_000,
+        energy_fee_basis_points=250,
         energy_provider_credit_units=1,
         energy_net_floor_units=72_000_000,
     )

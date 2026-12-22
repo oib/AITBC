@@ -216,9 +216,13 @@ def test_route_actually_applies_the_gate() -> None:
     assert "_approved_energy_quote_breakdown(" in kwargs_source
 
     gate_source = inspect.getsource(routes._approved_energy_quote_breakdown)
-    assert "_energy_operator_address()" in gate_source
-    assert "verify_operator_signature" in gate_source
-    # #4380: the unset-operator branch must refuse before the signature check.
-    assert "status_code=503" in gate_source
+    assert "_verify_energy_quote_operator_signature(" in gate_source
     # The guard must run before the funding evaluation, not after it.
-    assert gate_source.index("verify_operator_signature") < gate_source.index("evaluate_quote(")
+    assert gate_source.index("_verify_energy_quote_operator_signature(") < gate_source.index("evaluate_quote(")
+
+    signature_source = inspect.getsource(routes._verify_energy_quote_operator_signature)
+    assert "_energy_operator_address()" in signature_source
+    assert "verify_operator_signature" in signature_source
+    # #4380: the unset-operator branch must refuse before the signature check.
+    assert "status_code=503" in signature_source
+    assert signature_source.index("status_code=503") < signature_source.index("verify_operator_signature")

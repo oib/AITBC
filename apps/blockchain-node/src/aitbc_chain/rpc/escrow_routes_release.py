@@ -535,7 +535,11 @@ def _release_requested_amount(
 ) -> _er.Decimal | None:
     """E1: fixed-duration protected rentals take no metered override."""
     if escrow_record and escrow_record.protected:
+        # Asset/scale violations keep their established 422 semantics; once
+        # those pass, absent signed terms are the recovery-specific 409.
         _check_protected_release_terms(escrow_record, contract)
+        if _er._protected_energy_terms_missing(escrow_record):
+            raise _er._missing_protected_terms_error()
         return None
     return requested_amount
 
@@ -558,8 +562,12 @@ async def _release_settle_locked_impl(
     txn: _er.EscrowMutation,
 ) -> dict[str, _er.Any]:
     job_tx_hash = request.get("job_tx_hash")
-    escrow_record = plan.escrow_record
     contract_id = plan.contract_id
+    # The plan's row was read before ``_find_contract_id`` had a chance to
+    # reconstruct a missing row, and a same-process cache hit can prevent that
+    # reconstruction entirely. Re-read/repair protection here, keyed by the
+    # funded lock payload rather than by whichever contract object is cached.
+    escrow_record = await _er._heal_protected_escrow_terms(mgr, job_id, _er._create_energy_quote(request), plan.escrow_record)
     contract = await _release_prepare_contract(mgr, job_id, plan, job_tx_hash)
     requested_amount = _release_requested_amount(escrow_record, contract, requested_amount)
     _release_refuse_unpriced_protected(contract, escrow_record)

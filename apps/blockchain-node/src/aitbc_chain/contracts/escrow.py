@@ -249,6 +249,23 @@ def escrow_state_columns(
     }
 
 
+def sealed_escrow_lock_from_chain(session: Any, job_id: str) -> Any | None:
+    """The newest sealed, money-valid ESCROW_LOCK for one job in the local chain view."""
+    from sqlmodel import select
+
+    from ..base_models import Transaction
+
+    lock_stmt = (
+        select(Transaction)
+        .where(Transaction.type == "ESCROW_LOCK")
+        .where(Transaction.status == "confirmed")
+        .where(Transaction.block_height.is_not(None))  # type: ignore[union-attr]
+        .where(Transaction.payload["job_id"].as_string() == job_id)
+        .order_by(Transaction.id.desc())  # type: ignore[union-attr]
+    )
+    return session.exec(lock_stmt).first()
+
+
 def recompute_release_proofs(
     release_legs: list[dict[str, Any]],
     billed_legs: list[dict[str, Any]] | None,
@@ -813,6 +830,34 @@ class EscrowManager:
         except _ESCROW_DB_ERRORS as e:
             logger.warning("Failed to load escrow contracts from DB: %s", e)
 
+    async def reconstruct_escrow_row_from_chain(self, job_id: str) -> Escrow | None:
+        """Force the row-level chain reconstruction even when a contract is cached.
+
+        ``get_or_load_contract`` correctly prefers the cached contract, but a
+        create whose row write failed leaves exactly that state: a live cache
+        entry and no row. Recovery paths use this method when the row itself —
+        not merely the contract cache — is the thing being repaired.
+        """
+        try:
+            from ..database import session_scope
+            from ..base_models import Escrow as EscrowRecord
+        except ImportError as e:
+            logger.warning("Could not import DB for escrow row reconstruction: %s", e)
+            return None
+        try:
+            with session_scope() as session:
+                record = session.get(EscrowRecord, job_id)
+                if record is None:
+                    record = await self._reconstruct_escrow_from_chain(session, job_id)
+                if record is not None:
+                    # sync Session, runs in a worker thread
+                    session.refresh(record)  # ratchet: unawaited-async
+                    session.expunge(record)
+                return record
+        except _ESCROW_DB_ERRORS as e:
+            logger.warning("Failed to reconstruct escrow row for job %s: %s", job_id, e)
+            return None
+
     async def _reconstruct_escrow_from_chain(self, session, job_id: str) -> Escrow | None:
         """Rebuild an Escrow DB record from on-chain ESCROW_LOCK/RELEASE/REFUND txns.
 
@@ -821,9 +866,8 @@ class EscrowManager:
         Escrow record (and the in-memory contract) from the canonical on-chain state.
         """
         try:
-            from ..base_models import Escrow, Transaction
+            from ..base_models import Escrow
             from aitbc.crypto.signature_recovery import canonical_address
-            from sqlmodel import select
         except ImportError as e:
             logger.warning("Could not import chain models for escrow reconstruction: %s", e)
             return None
@@ -831,15 +875,7 @@ class EscrowManager:
         try:
             # #3156: a failed/rejected lock moved no funds — it must not
             # reconstruct a funded row (tx_sealed_for_money predicate).
-            lock_stmt = (
-                select(Transaction)
-                .where(Transaction.type == "ESCROW_LOCK")
-                .where(Transaction.status == "confirmed")
-                .where(Transaction.block_height.is_not(None))  # type: ignore[union-attr]
-                .where(Transaction.payload["job_id"].as_string() == job_id)
-                .order_by(Transaction.id.desc())  # type: ignore[union-attr]
-            )
-            lock_tx = session.exec(lock_stmt).first()
+            lock_tx = sealed_escrow_lock_from_chain(session, job_id)
             if not lock_tx:
                 return None
             payload = lock_tx.payload or {}
@@ -869,6 +905,32 @@ class EscrowManager:
             # create them directly here.
             chain_id = lock_tx.chain_id
 
+            energy_quote_id_raw = payload.get("energy_quote_id")
+            energy_quote_digest_raw = payload.get("energy_quote_digest")
+            # Fail closed on either marker: a malformed protected lock is still
+            # protected, even when one of the two payload fields is unusable.
+            energy_protected = bool(energy_quote_id_raw or energy_quote_digest_raw)
+            energy_unit_scale_raw = payload.get("settlement_unit_scale")
+            energy_unit_scale = (
+                energy_unit_scale_raw
+                if isinstance(energy_unit_scale_raw, int) and not isinstance(energy_unit_scale_raw, bool)
+                else None
+            )
+            state_columns = escrow_state_columns(
+                buyer=buyer,
+                provider=provider,
+                job_id=job_id,
+                amount_units=lock_tx.value,
+                created_at=lock_tx.created_at,
+                protected=energy_protected,
+                released_at=legs.get("released_at"),
+                refunded_at=legs.get("refunded_at"),
+            )
+            if energy_protected:
+                # The lock carries the quote id/digest, not the signed terms.
+                # NULL is the truthful lifecycle fee while those terms are missing;
+                # writing the 250 bps default would record a rate nobody signed.
+                state_columns["fee_bps"] = None
             record = Escrow(
                 job_id=job_id,
                 chain_id=chain_id,
@@ -887,15 +949,17 @@ class EscrowManager:
                 # settlement; the release hash belongs in its own column.
                 release_tx_hash=legs.get("release_tx_hash"),
                 refund_tx_hash=legs.get("refund_tx_hash"),
-                **escrow_state_columns(
-                    buyer=buyer,
-                    provider=provider,
-                    job_id=job_id,
-                    amount_units=lock_tx.value,
-                    created_at=lock_tx.created_at,
-                    released_at=legs.get("released_at"),
-                    refunded_at=legs.get("refunded_at"),
+                protected=energy_protected,
+                energy_quote_id=energy_quote_id_raw if isinstance(energy_quote_id_raw, str) else None,
+                energy_quote_digest=energy_quote_digest_raw if isinstance(energy_quote_digest_raw, str) else None,
+                energy_settlement_route=(
+                    payload.get("settlement_route") if isinstance(payload.get("settlement_route"), str) else None
                 ),
+                energy_settlement_asset=(
+                    payload.get("settlement_asset") if isinstance(payload.get("settlement_asset"), str) else None
+                ),
+                energy_settlement_unit_scale=energy_unit_scale,
+                **state_columns,
             )
             session.add(record)
             # sync Session, runs in a worker thread
@@ -953,6 +1017,10 @@ class EscrowManager:
             protected=record.protected,
             energy_quote_snapshot=record.energy_quote_snapshot,
             energy_quote_id=record.energy_quote_id,
+            energy_quote_digest=record.energy_quote_digest,
+            energy_settlement_route=record.energy_settlement_route,
+            energy_settlement_asset=record.energy_settlement_asset,
+            energy_settlement_unit_scale=record.energy_settlement_unit_scale,
             energy_net_floor_units=record.energy_net_floor_units,
             energy_provider_credit_units=record.energy_provider_credit_units,
             energy_fee_basis_points=record.energy_fee_basis_points,
