@@ -126,19 +126,9 @@ async def _refund_read_locked(
             headers={"Retry-After": "5"},
         ) from e
     record, locked_units = row.record, row.locked_units
-    if row.refunded:
-        # The stored hash answers the idempotent reply without a chain
-        # probe; the strict probe only runs when the row lacks one, and a
-        # probe outage refuses rather than risk a second refund.
-        refund_tx_hash = (record.refund_tx_hash if record else None) or await _er._find_existing_refund(job_id, strict=True)
-        if refund_tx_hash:
-            return {
-                "success": True,
-                "contract_id": "",
-                "job_id": job_id,
-                "message": "Escrow already refunded",
-                "refund_tx_hash": refund_tx_hash,
-            }
+    refunded_reply = await _refunded_row_reply(row, record, job_id)
+    if refunded_reply is not None:
+        return refunded_reply
     if row.released:
         raise _er.HTTPException(
             status_code=400,
@@ -174,10 +164,72 @@ async def _refund_read_locked(
             contract.refunded_amount = _er.Decimal("0")
             contract.state = _er.EscrowState.FUNDED
             mgr.active_contracts.add(contract_id)
+        elif contract.state == _er.EscrowState.RELEASED:
+            if await _cached_release_in_flight(mgr, job_id, contract_id):
+                raise _er.HTTPException(
+                    status_code=425,
+                    detail=(f"Escrow for job_id={job_id} has a release leg still in flight; retry when it settles"),
+                    headers={"Retry-After": "5"},
+                )
         else:
             raise _er.HTTPException(status_code=400, detail=f"Escrow already in final state: {contract.state.value}")
     reason = (body or {}).get("reason", "buyer_requested")
     return _er._RefundPlan(contract_id, reason, locked_units)
+
+
+async def _refunded_row_reply(row: _er.Any, record: _er.Any, job_id: str) -> dict[str, _er.Any] | None:
+    """The idempotent reply when the row already reads refunded, else None.
+
+    The stored hash answers without a chain probe; the strict probe only runs
+    when the row lacks one, and a probe outage refuses rather than risk a
+    second refund. (Split out of ``_refund_read_locked`` for the c901 ratchet;
+    nothing here raises, so the route's published error list is unchanged.)
+    """
+    if not row.refunded:
+        return None
+    refund_tx_hash = (record.refund_tx_hash if record else None) or await _er._find_existing_refund(job_id, strict=True)
+    if not refund_tx_hash:
+        return None
+    return {
+        "success": True,
+        "contract_id": "",
+        "job_id": job_id,
+        "message": "Escrow already refunded",
+        "refund_tx_hash": refund_tx_hash,
+    }
+
+
+async def _cached_release_in_flight(mgr: _er.Any, job_id: str, contract_id: str) -> bool:
+    """Probe chain truth behind a cache that claims RELEASED (#5003).
+
+    The cached RELEASED mark is in-memory-only until the release leg seals
+    (release_payment applies it before settlement). A leg admitted-then-dead
+    leaves the ghost: the row is honestly unmarked, yet the cache would
+    refuse the refund forever on a lie. A sealed ESCROW_RELEASE raises the
+    honest 400 here (the same literal the row.released gate above carries, so
+    the published spec keeps it); a still-pending leg returns True so the
+    caller refuses with retry semantics (the leg may yet seal; the refund
+    must not race it); neither means the cache is a ghost — evict it and let
+    the refund proceed. strict=True turns a probe outage into a 503 rather
+    than a refund settled on top of an unknown release state.
+    """
+    sealed_release = await _er._find_existing_release(job_id, strict=True)
+    if sealed_release:
+        raise _er.HTTPException(
+            status_code=400,
+            detail=f"Escrow for job_id={job_id} has already been released",
+        )
+    pending_release = await _er._find_pending_escrow_tx(job_id, "ESCROW_RELEASE", strict=True)
+    if pending_release:
+        return True
+    _er._logger.warning(
+        "Escrow %s for job %s is RELEASED in cache but not on-chain; "
+        "the release leg never sealed — evicting the ghost and proceeding with the refund",
+        contract_id,
+        job_id,
+    )
+    mgr.evict_contract(contract_id)
+    return False
 
 
 async def _refund_settle_locked(
