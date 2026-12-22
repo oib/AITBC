@@ -228,13 +228,21 @@ def test_requeue_refuses_non_gated_status(ledger):
 
 
 def _lock_state(monkeypatch, state):
-    """Stub the driver's inbound-lock proof for write-off tests (#3366)."""
+    """Stub the driver's raw lock probe for write-off tests (#3366, reseamed
+    in #5016: the command repeats ``_probe_lock_tx`` itself, gated on a
+    readable chain head)."""
     from wallet_app.bridge import exchange_settlement_driver as drv
+    from wallet_app.bridge import sell_escrow_monitor as sellmon
 
     async def _fake(tx_hash):
         return state, {"tx_hash": tx_hash} if state == "ok" else None
 
-    monkeypatch.setattr(drv, "_inbound_lock_state", _fake)
+    async def _head():
+        return 1000
+
+    monkeypatch.setattr(drv, "_probe_lock_tx", _fake)
+    monkeypatch.setattr(sellmon, "_chain_height", _head)
+    monkeypatch.setattr(admin, "_WRITE_OFF_PROOF_INTERVAL_S", 0, raising=False)
 
 
 def test_write_off_only_pre_release(ledger, monkeypatch):

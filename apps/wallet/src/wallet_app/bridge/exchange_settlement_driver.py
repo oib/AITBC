@@ -1200,13 +1200,23 @@ async def _mirror_pass(cfg: ExchangeCfg) -> int:
 # --- per-status handlers -----------------------------------------------------
 
 
-async def _inbound_lock_state(tx_hash: str) -> tuple[str, dict[str, Any] | None]:
-    """Canonical recheck of an inbound escrow lock tx (#2888) — same
-    tri-state as the sell lane's ``_check_inbound_lock``: ``("ok", tx)``
-    still canonically sealed 'confirmed', ``("wait", tx|None)`` transient
-    (RPC error or back in the mempool — recheck next poll), ``("reorged",
-    tx|None)`` the chain no longer seals it confirmed — the AIT never
-    arrived, so nothing may be paid out against it."""
+# #5016: consecutive absent probes before the reorg verdict — the sell
+# lane's #3347 rule, which the exchange lane never got. One 404 is a
+# transient view (a restarting or lagging node, RPC flakiness), never
+# proof of absence; the verdict is earned only by _INBOUND_ABSENT_POLLS
+# consecutive absences, and any reappearance resets the count.
+_INBOUND_ABSENT_POLLS = 3
+_inbound_absent_counts: dict[str, int] = {}
+
+
+async def _probe_lock_tx(tx_hash: str) -> tuple[str, dict[str, Any] | None]:
+    """One raw canonical probe of an inbound lock tx — no absence repetition
+    (#5016). ``("ok", tx)`` canonically sealed confirmed; ``("absent", None)``
+    the canonical chain does not know the tx at all (a transient view OR a
+    reorg — the caller's repetition rule decides which); ``("wait", tx|None)``
+    RPC error or mempool-pending; ``("reorged", tx)`` present but sealed
+    failed — deterministic chain content: the AIT leg never applied, no
+    repetition needed."""
     try:
         tx = await sellmon._fetch_tx_by_hash(tx_hash)
     # RPC containment: fail closed, retry next poll
@@ -1214,10 +1224,39 @@ async def _inbound_lock_state(tx_hash: str) -> tuple[str, dict[str, Any] | None]
         logger.error("Canonical recheck of exchange lock %s failed: %s", tx_hash, e)
         return "wait", None
     if tx is None:
-        return "reorged", None
+        return "absent", None
     if wdm.tx_sealed_confirmed(tx):
         return "ok", tx
     return ("wait", tx) if tx.get("block_height") is None else ("reorged", tx)
+
+
+async def _inbound_lock_state(tx_hash: str) -> tuple[str, dict[str, Any] | None]:
+    """Canonical recheck of an inbound escrow lock tx (#2888) — same
+    tri-state as the sell lane's ``_check_inbound_lock``: ``("ok", tx)``
+    still canonically sealed 'confirmed', ``("wait", tx|None)`` transient
+    (RPC error, back in the mempool, or a not-yet-repeated absence — #5016),
+    ``("reorged", tx|None)`` the chain no longer seals it confirmed — the
+    AIT never arrived, so nothing may be paid out against it."""
+    state, tx = await _probe_lock_tx(tx_hash)
+    if state != "absent":
+        # Any answer other than absence resets the evidence — even a
+        # mempool-pending or errored probe means the 404s were not
+        # consecutive. (An RPC error verdict "wait" is conservative here:
+        # it breaks the consecutive-absence chain either way.)
+        _inbound_absent_counts.pop(tx_hash, None)
+        return state, tx
+    seen = _inbound_absent_counts.get(tx_hash, 0) + 1
+    _inbound_absent_counts[tx_hash] = seen
+    if seen < _INBOUND_ABSENT_POLLS:
+        logger.warning(
+            "Exchange lock %s: canonical tx absent (%s/%s polls) — waiting before the reorg verdict",
+            tx_hash,
+            seen,
+            _INBOUND_ABSENT_POLLS,
+        )
+        return "wait", None
+    _inbound_absent_counts.pop(tx_hash, None)
+    return "reorged", None
 
 
 async def _release_admission_gate(cfg: ExchangeCfg, row: dict[str, Any]) -> bool:

@@ -648,6 +648,60 @@ async def _cmd_redrive(db: Any, mon: Any, drv: Any, sellmon: Any, args: argparse
     return 0
 
 
+# #5016: write-off is a one-shot command in its own process — the monitor's
+# repeated-poll absence rule cannot accumulate for it, so the command
+# repeats the probe itself. A single 404 is a transient view (restarting
+# or lagging node, RPC flakiness), never proof of a reorg; only
+# _WRITE_OFF_PROOF_PROBES consecutive absences earn the verdict.
+_WRITE_OFF_PROOF_PROBES = 3
+# Interval between the command's probes — monkeypatched to 0 in tests.
+_WRITE_OFF_PROOF_INTERVAL_S = 2.0
+
+
+async def _write_off_lock_absence_proof(lock_tx_hash: str) -> str | None:
+    """Probe the inbound lock repeatedly within the command (#5016) —
+    refusal text unless every probe agrees the canonical chain does not
+    seal it.
+
+    Any reappearance resets the evidence on the spot: the 'reorg' was a
+    transient view and the row is owed the refund lane, not an abandon.
+    An RPC error or a mempool-pending answer is not proof either. The
+    chain-head read gates the whole probe: a node that cannot report its
+    head cannot witness absence (the auditor's 'refuse if the node is
+    behind' — a node behind the lock's block answers 404 for a lock that
+    exists, and the head probe is the only competence check available to
+    a one-shot command)."""
+    from . import sell_escrow_monitor as sellmon
+
+    try:
+        await sellmon._chain_height()
+    # head probe containment — an unreadable head means an incompetent witness
+    except Exception as e:  # noqa: BLE001
+        return f"node head unreadable ({e}) — a node that cannot report its height cannot prove a lock gone"
+    from . import exchange_settlement_driver as drv
+
+    # The command repeats the raw probe itself — the monitor's repeated-poll
+    # rule cannot accumulate for a one-shot process. "Proven gone" per probe
+    # is either straight absence or a sealed-FAILED lock (deterministic
+    # chain content: the AIT leg never applied). Anything else — a sealed
+    # lock, a mempool answer, an RPC error — breaks the chain on the spot.
+    for attempt in range(1, _WRITE_OFF_PROOF_PROBES + 1):
+        probe, _tx = await drv._probe_lock_tx(str(lock_tx_hash))
+        if probe == "ok":
+            return (
+                f"inbound lock {lock_tx_hash} is canonically sealed (probe {attempt}/{_WRITE_OFF_PROOF_PROBES}) — "
+                "the escrowed AIT is owed a refund, not an abandon"
+            )
+        if probe == "wait":
+            return (
+                f"inbound lock {lock_tx_hash} probe {attempt}/{_WRITE_OFF_PROOF_PROBES} is inconclusive "
+                "(RPC error or mempool) — absence is not proven; retry when the node answers cleanly"
+            )
+        if attempt < _WRITE_OFF_PROOF_PROBES:
+            await asyncio.sleep(_WRITE_OFF_PROOF_INTERVAL_S)
+    return None
+
+
 async def _write_off_proof_refusal(row: dict[str, Any]) -> str | None:
     """#3366: the proof gates write-off must pass before 'failed' is honest.
 
@@ -656,21 +710,15 @@ async def _write_off_proof_refusal(row: dict[str, Any]) -> str | None:
     canonically proven gone: a still-sealed lock means the seller's
     AIT+fee sits in escrow and is owed back — the refund lane's job,
     not an abandon. 'wait' (RPC error / mempool) is not proof either.
+    Since #5016 the absence itself must be proven by repeated probes
+    within the command — one 404 is a transient view, never a verdict.
     Returns the refusal text, or None when the write-off may proceed."""
     if str(row.get("kind")) != "trade":
         return f"kind={row['kind']} rows owe their refund leg — write-off is trade-only; let the refund lane run (or escalate)"
     lock_tx_hash = row.get("lock_tx_hash")
     if not lock_tx_hash:
         return "no lock_tx_hash anchor — the inbound lock cannot be proven gone"
-    from . import exchange_settlement_driver as drv
-
-    lock_state, _tx = await drv._inbound_lock_state(str(lock_tx_hash))
-    if lock_state != "reorged":
-        return (
-            f"inbound lock {lock_tx_hash} is {lock_state!r}, not proven gone — "
-            "a sealed lock's escrowed AIT is owed a refund, not an abandon"
-        )
-    return None
+    return await _write_off_lock_absence_proof(str(lock_tx_hash))
 
 
 async def _cmd_write_off(db: Any, args: argparse.Namespace) -> int:

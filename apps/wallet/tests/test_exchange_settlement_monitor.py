@@ -205,6 +205,8 @@ def exchange_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setattr(esm, "_post_event", _post_event)
     monkeypatch.setattr(esm, "_db_initialized", False)
     monkeypatch.setattr(esm, "_exchange_polling_enabled", True)
+    # #5016: the absence-verdict counter must never leak evidence across tests.
+    esd._inbound_absent_counts.clear()
 
     with patch("wallet_app.bridge.bridge_db.DB_PATH", str(bridge_db_path)):
         init_db()
@@ -2335,7 +2337,12 @@ class TestCanonicalAndDepthGuards:
         row = _trade_row(lock_tx_hash="0x" + "aa" * 32)
         exchange_env["canonical_txs"] = {"0x" + "aa" * 32: None}
 
+        # #5016: the reorg verdict is earned by repeated consecutive absences
+        # — one 404 waits; the third in a row verdicts.
         await esm._handle_locked(cfg, row)
+        assert "no longer canonically sealed" not in str(get_exchange_settlement("trade", 1)["error"] or "")
+        await esm._handle_locked(cfg, get_exchange_settlement("trade", 1))
+        await esm._handle_locked(cfg, get_exchange_settlement("trade", 1))
         fresh = get_exchange_settlement("trade", 1)
         assert fresh["status"] == "locked"
         assert "no longer canonically sealed" in str(fresh["error"])
@@ -2384,6 +2391,10 @@ class TestCanonicalAndDepthGuards:
         exchange_env["canonical_txs"] = {"0x" + "ee" * 32: None}
 
         outcome = await esm._escrow_sweep(cfg, row, "settling", "queued_fee_settle", expected_status="released")
+        assert outcome == "deferred"  # #5016: one absence waits
+        outcome = await esm._escrow_sweep(cfg, row, "settling", "queued_fee_settle", expected_status="released")
+        assert outcome == "deferred"
+        outcome = await esm._escrow_sweep(cfg, row, "settling", "queued_fee_settle", expected_status="released")
         assert outcome == "reorged"
         fresh = get_exchange_settlement("trade", 1)
         assert fresh["status"] == "needs_review_sweep"
@@ -2405,6 +2416,10 @@ class TestCanonicalAndDepthGuards:
         assert sid
         exchange_env["canonical_txs"] = {"0x" + "ff" * 32: None}
 
+        # #5016: one absence waits; the third consecutive one verdicts.
+        await esm._process_settlement(cfg, get_exchange_settlement("order_refund", -77))
+        assert get_exchange_settlement("order_refund", -77)["status"] != "needs_review_sweep"
+        await esm._process_settlement(cfg, get_exchange_settlement("order_refund", -77))
         await esm._process_settlement(cfg, get_exchange_settlement("order_refund", -77))
         fresh = get_exchange_settlement("order_refund", -77)
         assert fresh["status"] == "needs_review_sweep"
