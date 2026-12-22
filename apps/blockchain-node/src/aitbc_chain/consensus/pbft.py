@@ -173,6 +173,12 @@ class _PbftBaseMixin:
         # checkpointed quorum commit pins a different hash at that height.
         # Assigned by the proposer; adds refusals only, never permissions.
         self._pending_quorum_blocks_rival: Callable[[int, str], bool] | None = None
+        # #5018: optional probe of the sealed chain — ``(height, hash) -> True``
+        # when that height is already sealed with a different block. Assigned
+        # by the proposer; like the oracle above it only ever adds refusals.
+        self._sealed_block_conflict: Callable[[int, str], bool] | None = None
+        # #5018: the sealed chain head last reported through ``sync_to_head``.
+        self._sealed_height: int | None = None
         self._local_committed: set[str] = set()
         # The (round, block hash) this node has prepared at each height: one
         # block per round, and rounds only ever move forward. See prepare_phase
@@ -197,6 +203,10 @@ class _PbftBaseMixin:
         # never a safety one (followers' durable prepared record still
         # refuses the second hash).
         self._emitted_preprepare: dict[tuple[int, int], tuple[str, dict[str, Any] | None]] = {}
+        # #5018: the full block behind an emission whose wire message carried no
+        # body (view-change gate unset), so a decided first emission can be
+        # published after the caller has moved on to a retry block.
+        self._recovery_bodies: dict[tuple[int, int], tuple[str, dict[str, Any]]] = {}
         # #2171: locked bodies this node asked for (accepted only when solicited)
         # and the last time it answered a request for one (rate limit).
         self._body_wanted: dict[tuple[int, str], int] = {}
@@ -307,14 +317,32 @@ class _PbftBaseMixin:
             height = int(head_height)
         except (TypeError, ValueError):
             return False
+        # #5018: "sealed" is a statement about the chain, not about votes. The
+        # vote records of a height stay until the chain has passed it.
+        self._sealed_height = height
+        note_sealed = getattr(self.consensus, "pbft_note_sealed", None)
+        if callable(note_sealed):
+            note_sealed(height)
         if height <= self.state.current_sequence:
+            self._cleanup_messages(self.state.current_sequence)
             return False
         self.state.current_sequence = height
         self._cleanup_messages(height)
         return True
 
+    def _open_from(self, sequence: int) -> int:
+        """The lowest height still open for voting, at most ``sequence`` (#5018).
+
+        A decided height is not a sealed one: this node may have voted on it and
+        on the next without either block reaching its chain. Until the chain
+        passes a height its vote state must stay. Without a reported head the
+        caller's ``sequence`` applies unchanged.
+        """
+        return sequence if self._sealed_height is None else min(sequence, self._sealed_height)
+
     def _cleanup_messages(self, sequence: int) -> None:
         """Clean up old messages to prevent memory leaks"""
+        sequence = self._open_from(sequence)
         old_keys = [key for key in self.state.prepared_messages.keys() if _int_key_seq(key) < sequence]
 
         for key in old_keys:
@@ -492,6 +520,9 @@ class _PbftBaseMixin:
         raise NotImplementedError
 
     async def _maybe_send_commit(self, key: str) -> bool:
+        raise NotImplementedError
+
+    def _refuse_sealed_rival(self, sequence: int, view: int, block_hash: str, phase: str) -> bool:
         raise NotImplementedError
 
     async def execute_phase(self, key: str) -> bool:

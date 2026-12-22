@@ -2268,8 +2268,10 @@ class TestLockedReproposal2157:
                 block_hash=block_hash,
                 block=block_payload,
             )
-            pbft.state.prepared_messages[key] = [object()] * Q
-            pbft.state.committed_messages[key] = [object()] * Q
+            # Quorums are counted per digest (#5018): votes for the pre-prepared block.
+            votes = [pbft.state.pre_prepare_messages[key]] * Q
+            pbft.state.prepared_messages[key] = votes
+            pbft.state.committed_messages[key] = votes
             return True
 
         async def fake_prepare(validator, msg):

@@ -453,7 +453,7 @@ class _VcEngineMixin(_PbftBaseMixin):
         bucket table with signed junk (seq, view) pairs and starve the honest
         VC for the real stalled height (#2005 r2 finding 3).
         """
-        if seq < self.state.current_sequence:
+        if seq < self._open_from(self.state.current_sequence):
             return False
         max_seq = self.state.current_sequence + getattr(settings, "pbft_max_sequence_ahead", 512)
         max_view = self.state.current_view + getattr(settings, "pbft_max_view_ahead", 64)
@@ -466,7 +466,7 @@ class _VcEngineMixin(_PbftBaseMixin):
         still full the farthest-ahead slot is dropped only when the newcomer is
         nearer, so the live stalled (h, v') pair always displaces junk.
         """
-        for stale in [k for k in table if k[0] < self.state.current_sequence]:
+        for stale in [k for k in table if k[0] < self._open_from(self.state.current_sequence)]:
             table.pop(stale, None)
         if len(table) < cap:
             return True
@@ -484,7 +484,7 @@ class _VcEngineMixin(_PbftBaseMixin):
         Byzantine validator can fill the shared table (from either side of the live
         pair) and starve honest VCs. Stale seqs are pruned first.
         """
-        for stale in [k for k in self._vc_messages if k[0] < self.state.current_sequence]:
+        for stale in [k for k in self._vc_messages if k[0] < self._open_from(self.state.current_sequence)]:
             self._vc_messages.pop(stale, None)
         own = [k for k, b in self._vc_messages.items() if sender in b]
         if len(own) < MAX_VC_BUCKETS_PER_SENDER:

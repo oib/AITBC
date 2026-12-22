@@ -197,6 +197,11 @@ class _IntakeMixin(_PbftBaseMixin):
             )
             pbft_trace.intake_drop("not_scheduled_proposer", message)
             return
+        # #5018: a proposer that lags behind the chain offers a second block at
+        # a sealed height. Dropped before it can move the view or a floor.
+        if self._refuse_sealed_rival(message.sequence_number, message.view_number, message.block_hash, "pre-prepare"):
+            pbft_trace.intake_drop("sealed_height_rival", message)
+            return
         # Follow the rotation the proposer's round implies. Every node
         # derives the same round from the same on-chain timestamps, so a
         # pre-prepare carrying a higher one is the view change arriving.

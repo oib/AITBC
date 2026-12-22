@@ -670,6 +670,25 @@ class _PoaBaseMixin:
             # #4999: same refusal inside the PBFT machine — no prepare/commit
             # for a rival of the checkpointed hash, no re-run of the wire for it.
             self._pbft_consensus._pending_quorum_blocks_rival = self._quorum_checkpoint.blocks_rival
+            # #5018: no vote for a second block at a height the chain has sealed.
+            self._pbft_consensus._sealed_block_conflict = self._sealed_block_conflict
+
+    def _sealed_block_conflict(self, height: int, block_hash: str) -> bool:
+        """True when ``height`` is sealed on the local chain with a block other than ``block_hash`` (#5018).
+
+        A height at or below the head without a stored block counts as a
+        conflict: it is sealed, and this node cannot show it is the same block.
+        """
+        with self._session_factory() as session:
+            head = session.exec(
+                select(Block.height).where(Block.chain_id == self._config.chain_id).order_by(text("height DESC")).limit(1)
+            ).first()
+            if head is None or height > head:
+                return False
+            sealed = session.exec(
+                select(Block.hash).where(Block.chain_id == self._config.chain_id, Block.height == height)
+            ).first()
+        return sealed is None or sealed.lower() != block_hash.lower()
 
     def _sync_pbft_to_head(self, head: Block | None = None) -> None:
         """#2145: PBFT's intake window is based on its local sequence; keep it at the sealed head."""

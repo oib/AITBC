@@ -110,6 +110,9 @@ class _StateMixin:
         # vote. Only armed while ``cross_view_commit_lock_active`` is true;
         # empty/dormant otherwise and pruned below the newest armed height.
         self._pbft_commit_locks: dict[int, str] = {}
+        # #5018: sealed chain head as last reported by the PBFT engine; vote
+        # records below it may be pruned, records at or above it may not.
+        self._pbft_sealed_height: int | None = None
 
         # #2005 F3-C: per-height VIEW_CHANGE protocol state — floor (highest
         # view this node sent a VC for), prepared (view, hash), commit_lock
@@ -820,17 +823,40 @@ class _StateMixin:
         """The committed ``block_hash`` locked at ``sequence``, if any."""
         return self._pbft_commit_locks.get(sequence)
 
+    def pbft_note_sealed(self, height: int) -> None:
+        """Record the sealed chain head that bounds vote-record pruning (#5018).
+
+        Follows the chain in both directions: a reorg to a lower head reopens
+        heights, so their records must not be pruned any more.
+        """
+        self._pbft_sealed_height = height
+
+    def _pbft_prunable(self, record_seq: int, sequence: int) -> bool:
+        """Whether the vote record of ``record_seq`` may go when ``sequence`` arms (#5018).
+
+        Voting on a newer height does not end the older one: until the chain has
+        passed it, a lagging proposer can still offer another block there, and
+        the record is all that stops this node from committing twice. The tip's
+        own record stays too, since the tip can still be reorged. Nothing is
+        pruned before a sealed head has been reported.
+        """
+        sealed = self._pbft_sealed_height
+        return sealed is not None and record_seq < min(sequence, sealed)
+
     def pbft_commit_lock_arm(self, sequence: int, block_hash: str) -> bool:
         """Persist ``sequence -> block_hash`` as this node's commit lock.
 
         Called BEFORE the commit is broadcast (#1940 F3-B): a restart must
-        not forget the vote. Locks for lower sequences are pruned — they can
-        never be voted on again once a higher height arms. Fails closed like
+        not forget the vote. Locks the sealed chain has passed are pruned
+        (``_pbft_prunable``). Fails closed like
         the #1268 vote journal: a ``save_state`` failure restores the
         previous in-memory state and returns False so the caller must not
         emit the commit.
         """
-        pruned = {seq: self._pbft_commit_locks.pop(seq) for seq in [s for s in self._pbft_commit_locks if s < sequence]}
+        pruned = {
+            seq: self._pbft_commit_locks.pop(seq)
+            for seq in [s for s in self._pbft_commit_locks if self._pbft_prunable(s, sequence)]
+        }
         previous = self._pbft_commit_locks.get(sequence)
         had_previous = sequence in self._pbft_commit_locks
         self._pbft_commit_locks[sequence] = block_hash
@@ -893,14 +919,17 @@ class _StateMixin:
 
         Fail closed like ``pbft_commit_lock_arm``: the in-memory record is
         restored on ``save_state`` failure and False is returned so the
-        caller must not emit the gated message. Heights below ``sequence``
-        are pruned — they can never be voted on again.
+        caller must not emit the gated message. Heights the sealed chain has
+        passed are pruned (``_pbft_prunable``).
         """
         import copy
 
         if self._pbft_vc_corrupt:
             return False
-        pruned = {seq: self._pbft_view_change.pop(seq) for seq in [s for s in self._pbft_view_change if s < sequence]}
+        pruned = {
+            seq: self._pbft_view_change.pop(seq)
+            for seq in [s for s in self._pbft_view_change if self._pbft_prunable(s, sequence)]
+        }
         had_previous = sequence in self._pbft_view_change
         previous = copy.deepcopy(self._pbft_view_change.get(sequence))
         rec = self._pbft_vc_record(sequence)

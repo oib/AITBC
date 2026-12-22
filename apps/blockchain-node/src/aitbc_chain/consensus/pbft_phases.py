@@ -182,7 +182,7 @@ class _PhasesMixin(_PbftBaseMixin):
 
         # #2281: record the emitted (hash, body) so a same-view retry reuses
         # it — see the substitution above. Prune heights already committed.
-        for stale in [k for k in self._emitted_preprepare if k[0] < sequence]:
+        for stale in [k for k in self._emitted_preprepare if k[0] < self._open_from(sequence)]:
             self._emitted_preprepare.pop(stale, None)
         self._emitted_preprepare[(sequence, view)] = (block_hash, block_payload)
         # asyncio.Event.set is synchronous
@@ -374,11 +374,19 @@ class _PhasesMixin(_PbftBaseMixin):
         sequence: int | None = None,
         view: int | None = None,
         block_payload: dict[str, Any] | None = None,
+        recovery_body: dict[str, Any] | None = None,
     ) -> bool:
         """Run the full PBFT proposal pipeline for the local proposer.
 
         Waits for a prepare quorum and then a commit quorum before returning.
-        The caller writes the block only when this returns True.
+        The caller writes the block only when this returns True, and True means
+        the quorum is for the caller's own ``block_hash`` (#5018): a round that
+        decided an earlier emission or a locked block returns False, and that
+        block reaches the chain through the re-seal path instead.
+
+        ``recovery_body`` is the caller's full block, kept locally and never
+        sent with the pre-prepare. It is needed only while the view-change gate
+        is unset, where no follower holds a body it could re-seal.
         """
         started_at = time.time()
         if not await self._ensure_synced():
@@ -426,6 +434,13 @@ class _PhasesMixin(_PbftBaseMixin):
         if not pre_prepare_msg:
             logger.warning("PBFT propose_and_wait aborted: missing pre-prepare for seq %s", pre_prepare_sequence)
             return False
+        # #5018: a same-view retry re-sends the first emission (#2281), so the
+        # votes of this round are for the pre-prepare's block, which need not be
+        # the one the caller offered.
+        decided_hash = pre_prepare_msg.block_hash
+        retry_substituted = decided_hash != block_hash
+        if recovery_body is not None and not retry_substituted:
+            self._keep_recovery_body(pre_prepare_sequence, pre_prepare_view, decided_hash, recovery_body)
 
         # Send our own prepare; it will trigger a local commit once a prepare quorum forms
         await self.prepare_phase(self._local_validator, pre_prepare_msg)
@@ -467,7 +482,7 @@ class _PhasesMixin(_PbftBaseMixin):
             "required=%s, prepares=%s, commits=%s, duration=%.3fs)",
             key,
             proposer,
-            block_hash,
+            decided_hash,
             self.required_messages,
             len(self.state.prepared_messages.get(key, [])),
             len(self.state.committed_messages.get(key, [])),
@@ -476,7 +491,74 @@ class _PhasesMixin(_PbftBaseMixin):
         # A re-proposed locked block is imported by the re-seal path (the
         # original block + this round's certificate), never sealed from the
         # caller's fresh block, whose hash is not the decided value.
+        if retry_substituted:
+            metrics_registry.increment("pbft_retry_block_not_decided_total")
+            logger.warning(
+                "PBFT decided the earlier block %s at seq %s view %s, not the retry block %s; the retry must not be sealed",
+                pbft_trace.short_hash(decided_hash),
+                pre_prepare_sequence,
+                pre_prepare_view,
+                pbft_trace.short_hash(block_hash),
+            )
+            await self._publish_recovery_body(pre_prepare_msg)
+            return False
         return locked is None
+
+    def _keep_recovery_body(self, sequence: int, view: int, block_hash: str, body: dict[str, Any]) -> None:
+        """Remember the block behind this node's emission at ``(sequence, view)`` (#5018)."""
+        for stale in [k for k in self._recovery_bodies if k[0] < self._open_from(sequence)]:
+            self._recovery_bodies.pop(stale, None)
+        self._recovery_bodies[(sequence, view)] = (block_hash, body)
+
+    async def _publish_recovery_body(self, pre_prepare_msg: PBFTMessage) -> None:
+        """Publish a decided first emission when no follower can re-seal it (#5018).
+
+        With the view-change gate armed every committer holds the body and
+        ``_maybe_reseal_committed_block`` publishes it; this is the counterpart
+        for the unset gate, where only the proposer ever had the full block.
+        """
+        sequence, view = pre_prepare_msg.sequence_number, pre_prepare_msg.view_number
+        if view_change_active(sequence):
+            return
+        held_hash, body = self._recovery_bodies.get((sequence, view), ("", None))
+        if body is None or held_hash != pre_prepare_msg.block_hash:
+            logger.warning("PBFT holds no body for the decided block at seq %s view %s", sequence, view)
+            return
+        await self._publish_decided_block(pre_prepare_msg, body)
+
+    def _refuse_sealed_rival(self, sequence: int, view: int, block_hash: str, phase: str) -> bool:
+        """True when ``sequence`` is already sealed with another block (#5018).
+
+        Votes for the sealed block itself stay allowed, so a lagging peer can
+        still complete its certificate. A failing probe refuses: without the
+        chain this node cannot tell whether the vote would be a second one.
+        """
+        probe = self._sealed_block_conflict
+        if probe is None:
+            return False
+        try:
+            if not probe(sequence, block_hash):
+                return False
+            reason = "sealed_height_rival"
+        # fail closed on any read error
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("PBFT sealed-chain probe failed at height %s: %s", sequence, exc)
+            reason = "sealed_probe_failed"
+        metrics_registry.increment("pbft_sealed_height_rival_refused_total")
+        logger.warning(
+            "PBFT refusing %s at height %s round %s for %s: %s",
+            phase,
+            sequence,
+            view,
+            pbft_trace.short_hash(block_hash),
+            reason,
+        )
+        pbft_trace.trace(f"refuse.{phase}", hr=f"{sequence}:{view}", reason=reason, hash=pbft_trace.short_hash(block_hash))
+        return True
+
+    def _matching_votes(self, messages: dict[str, list[PBFTMessage]], key: str) -> int:
+        """Votes in bucket ``key`` for the block this node holds a pre-prepare for (#5018)."""
+        return self._digest_count(messages.get(key, []), self._pre_prepare_digest(key))
 
     async def _wait_for_quorum(
         self,
@@ -495,7 +577,7 @@ class _PhasesMixin(_PbftBaseMixin):
         """
         while True:
             self._recalculate_fault_tolerance()
-            if len(messages.get(key, [])) >= self.required_messages:
+            if self._matching_votes(messages, key) >= self.required_messages:
                 return True
             if deadline and time.time() > deadline:
                 duration = time.time() - started_at
@@ -559,7 +641,7 @@ class _PhasesMixin(_PbftBaseMixin):
         self._message_event.set()  # ratchet: unawaited-async
 
         # Check if we have enough prepare messages and trigger commit
-        if len(self.state.prepared_messages[key]) >= self.required_messages:
+        if self._matching_votes(self.state.prepared_messages, key) >= self.required_messages:
             if self._local_validator:
                 await self._maybe_send_commit(key)
             return True
@@ -595,6 +677,8 @@ class _PhasesMixin(_PbftBaseMixin):
         # finish the height instead of only re-nominating for it.
         height = pre_prepare_msg.sequence_number
         view = pre_prepare_msg.view_number
+        if self._refuse_sealed_rival(height, view, pre_prepare_msg.block_hash, "prepare"):
+            return False
         prepared = self._prepared_heights.get(height) or self._durable_prepared(height)
         if prepared is not None:
             prepared_view, prepared_hash = prepared
@@ -684,6 +768,10 @@ class _PhasesMixin(_PbftBaseMixin):
         if validator == self._local_validator:
             if key in self._local_committed:
                 return len(self.state.committed_messages.get(key, [])) >= self.required_messages
+            if self._refuse_sealed_rival(
+                prepare_msg.sequence_number, prepare_msg.view_number, prepare_msg.block_hash, "commit"
+            ):
+                return False
             # #4999: never commit a rival of the checkpointed quorum envelope.
             _rival_probe = getattr(self, "_pending_quorum_blocks_rival", None)
             if _rival_probe is not None and _rival_probe(prepare_msg.sequence_number, prepare_msg.block_hash):
@@ -758,7 +846,7 @@ class _PhasesMixin(_PbftBaseMixin):
         self._message_event.set()  # ratchet: unawaited-async
 
         # Check if we have enough commit messages
-        if len(self.state.committed_messages[key]) >= self.required_messages:
+        if self._matching_votes(self.state.committed_messages, key) >= self.required_messages:
             return await self.execute_phase(key)
 
         return False
@@ -892,8 +980,9 @@ class _PhasesMixin(_PbftBaseMixin):
         if not self._execute_allowed_by_commit_lock(sequence, key, view):
             return False
 
-        # Update state
-        self.state.current_sequence = sequence
+        # Update state. #5018: late votes can complete a quorum for an older
+        # height; that must not move the intake window backwards.
+        self.state.current_sequence = max(self.state.current_sequence, sequence)
 
         # Clean up old messages
         self._cleanup_messages(sequence)
@@ -940,6 +1029,11 @@ class _PhasesMixin(_PbftBaseMixin):
         if not isinstance(body_get, dict):
             metrics_registry.increment("pbft_view_change_reseal_missing_body_total")
             return
+        await self._publish_decided_block(pp, body_get)
+
+    async def _publish_decided_block(self, pp: PBFTMessage, body_get: dict[str, Any]) -> None:
+        """Publish the block ``pp`` announced, unchanged, with its commit certificate."""
+        sequence, view = pp.sequence_number, pp.view_number
         certificate = self.get_certificate(pp.block_hash, view=view)
         if not certificate:
             return
@@ -1088,6 +1182,7 @@ class _PhasesMixin(_PbftBaseMixin):
         if key in self._local_committed:
             return True
 
-        # Use any prepare message to derive the commit fields
-        base = prepared[0]
+        # Use any prepare for the pre-prepared block to derive the commit fields
+        # (#5018: the first one received may name a different block)
+        base = next(m for m in prepared if m.digest == pp_digest)
         return await self.commit_phase(self._local_validator, base)
