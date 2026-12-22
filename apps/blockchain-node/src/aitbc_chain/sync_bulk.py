@@ -46,6 +46,7 @@ class BulkSyncMixin(SyncBase):
     # Protocol base declares the attributes the concrete ChainSync sets.
     _last_bulk_sync_time: int
     _orphan_reconcile_pending: list[dict[str, Any]]
+    _bulk_rate_limited_sources: set[str]
 
     async def close(self) -> None:
         """Close HTTP client."""
@@ -268,6 +269,13 @@ class BulkSyncMixin(SyncBase):
             return True
         return False
 
+    def bulk_pull_rate_limited(self, source_url: str) -> bool:
+        """True when the most recent bulk pull from this source was skipped
+        by this node's own rate limiter — i.e. the pull never ran and the
+        peer had no chance to help (#5021)."""
+        key = self._normalize_bulk_source_url(source_url) or source_url
+        return key in self._bulk_rate_limited_sources
+
     async def _import_first_bulk_block(
         self,
         source_url: str,
@@ -363,7 +371,14 @@ class BulkSyncMixin(SyncBase):
         adaptive_poll_interval = self._get_adaptive_poll_interval(gap_size)
         current_time = time.time()
         if self._bulk_sync_rate_limited(adaptive_bulk_interval, sync_mode, current_time):
+            # #5021: record the skip — the peer never got to serve a single
+            # block, so whoever kicked this pull (the proposal freshness
+            # gate) must not read the unmoved head as the peer being useless.
+            self._bulk_rate_limited_sources.add(source_url)
             return 0
+        # The pull is really attempted: the source has had its fair chance,
+        # whatever the import itself does next.
+        self._bulk_rate_limited_sources.discard(source_url)
         logger.info(
             "Starting bulk import",
             extra={

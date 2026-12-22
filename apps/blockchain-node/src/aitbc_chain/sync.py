@@ -61,6 +61,11 @@ class ChainSync(BulkSyncMixin, StateSyncMixin, BlockImportMixin, DivergenceMixin
         self._poll_interval = poll_interval
         self._client = httpx.AsyncClient(timeout=10.0, headers={"Accept-Encoding": "gzip, deflate"})
         self._last_bulk_sync_time = 0
+        # #5021: sources whose most recent bulk pull was skipped by OUR OWN
+        # rate limiter — the pull never ran, so the peer must not be blamed
+        # for the unmoved head. Cleared the moment a pull from that source
+        # actually passes the throttle.
+        self._bulk_rate_limited_sources: set[str] = set()
         self._min_bulk_sync_interval = getattr(settings, "min_bulk_sync_interval", 60)
         self._rejection_counts: dict[str, int] = {}
         self._deferred_forks: dict[int, float] = {}

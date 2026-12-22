@@ -294,6 +294,21 @@ class SyncManager:
         state = self._chain_states.get(chain_id)
         return bool(state and state.bulk_task and not state.bulk_task.done())
 
+    def pull_rate_limited(self, chain_id: str, source_url: str) -> bool:
+        """True when the most recent bulk pull from this source was skipped
+        by our own rate limiter (#5021) — the peer never had a chance to
+        serve a block, so an unmoved head afterwards must not be blamed on
+        it. Unknown chains and missing sync state answer False: the blame
+        logic then behaves exactly as before."""
+        state = self._chain_states.get(chain_id)
+        if not state or not state.chain_sync:
+            return False
+        try:
+            return bool(state.chain_sync.bulk_pull_rate_limited(source_url))
+        # probe failure must not rewrite blame semantics — answer conservatively
+        except Exception:  # noqa: BLE001
+            return False
+
     def _register_static_peers(self, chain_id: str) -> None:
         extra = getattr(settings, "sync_parallel_peers", "")
         if not extra:

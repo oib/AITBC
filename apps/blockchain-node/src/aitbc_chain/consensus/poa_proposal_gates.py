@@ -316,6 +316,19 @@ class _ProposalGatesMixin(_PoaBaseMixin):
             except Exception as exc:  # noqa: BLE001
                 self._logger.warning("[PROPOSE] freshness pull from %s failed to start: %s", result.peer_url, exc)
 
+    def _pull_was_rate_limited(self, peer: str) -> bool:
+        """True when this peer's most recent pull was skipped by our own
+        bulk-sync rate limiter (#5021). Any probe failure answers False —
+        the reconcile then behaves exactly as it did before the probe
+        existed."""
+        if self._sync_manager is None:
+            return False
+        try:
+            return bool(self._sync_manager.pull_rate_limited(self._config.chain_id, peer))
+        # peer pull probe: cannot tell -> treat as a real attempt
+        except Exception:  # noqa: BLE001
+            return False
+
     def _reconcile_freshness_pulls(self, local_height: int, now: float) -> None:
         """Quarantine ahead peers whose pull finished without moving our head.
 
@@ -342,6 +355,21 @@ class _ProposalGatesMixin(_PoaBaseMixin):
             del self._freshness_pulls[peer]
             if local_height > pulled_at_height:
                 continue  # head moved past the height the pull was kicked at — it helped
+            if self._pull_was_rate_limited(peer):
+                # #5021: the pull was skipped by OUR OWN bulk-sync rate
+                # limiter — it finished instantly without the peer serving a
+                # single block, so the unmoved head says nothing about the
+                # peer. Quarantining it here is what let a rate-limited node
+                # quarantine every ahead peer and then propose on its stale
+                # head (drill2 height-1885 split). The peer stays in the
+                # ahead check: the verdict remains STALE and the proposal
+                # stays blocked until a pull really runs.
+                metrics_registry.increment("proposal_freshness_pull_rate_limited_total")
+                self._logger.warning(
+                    "[PROPOSE] Pull from %s was skipped by our own bulk-sync rate limit — peer not blamed, still ahead",
+                    peer,
+                )
+                continue
             self._freshness_quarantined[peer] = now + quarantine_s
             metrics_registry.increment("proposal_freshness_peer_quarantine_marked_total")
             self._logger.warning(

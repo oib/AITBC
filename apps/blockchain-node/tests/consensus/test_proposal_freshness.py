@@ -60,6 +60,10 @@ def _sync_manager() -> Mock:
     sm = Mock()
     sm.pull_from_peer.return_value = True
     sm.pull_in_flight.return_value = False
+    # #5021: these tests predate the rate-limit probe — their pulls are all
+    # real attempts, so the probe answers False (a bare Mock would answer
+    # truthy and spare every peer).
+    sm.pull_rate_limited.return_value = False
     return sm
 
 
