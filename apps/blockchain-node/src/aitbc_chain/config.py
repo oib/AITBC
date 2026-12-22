@@ -450,6 +450,21 @@ class ChainSettings(ConsensusConfig, InfraConfig, BridgeConfig, SyncConfig, Node
     # the v37 allocation that collided with #5039; v38 landed as #5048's —
     # same batch, independent heights.)
     state_transition_v39_height: int | None = None
+    # v40 (#5072, AUDIT-BN-PROTOCOL-ESCROW-LEGS-CONSENSUS-1): at or above this
+    # height consensus validation binds the canonical custody legs of the six
+    # unsigned payload-auth protocol types — STAKE_RELEASE/STAKE_UNBOND must
+    # debit the stake escrow (the unbond marker both legs), BOUNTY_PAYOUT/
+    # BOUNTY_REFUND must debit the bounty escrow, and neither a lock's sender
+    # nor an outflow's payee may itself be keyless protocol custody. Without
+    # it a rogue proposer bypassing admission crafts envelopes that debit any
+    # victim (release/unbond wrong-sender theft) or launder shared escrow
+    # through the bounty system (escrow-sender lock + payout — the v30
+    # outflow bound counts value, never custody). Replay-safe forward-only:
+    # bc-2 recon 2026-12-22 — all sealed rows of the six types carry
+    # canonical legs, zero escrow-sender locks; open islands may differ,
+    # which the dormant default exists for. ``None`` keeps the rung dormant:
+    # pin fleet-wide only after every validator runs the code.
+    state_transition_v40_height: int | None = None
 
     # #2257: node-local reconciler for stale ``pending`` bridge transfer rows.
     # Bookkeeping only (no tx, no consensus effect). Off by default; with

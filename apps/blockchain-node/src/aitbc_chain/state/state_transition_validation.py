@@ -647,6 +647,81 @@ class _ValidationMixin(_ValidationGpuMixin):
             return (False, f"{ctx.tx_type} must pay the protocol escrow {expected}, got {ctx.recipient_addr}")
         return None
 
+    def _vt_protocol_escrow_legs(self, ctx: _TxValidationCtx) -> tuple[bool, str] | None:
+        """#5072 (AUDIT-BN-PROTOCOL-ESCROW-LEGS-CONSENSUS-1): canonical custody legs.
+
+        The six unsigned payload-auth types move real value on envelope legs
+        (the generic debit/credit path), yet nothing at consensus bound which
+        accounts those legs may be — the payload auth binds the *user* leg to
+        the signer, and the signer itself is unbound by design (operator sets
+        are node-local). A rogue proposer bypassing admission therefore
+        crafts what admission would refuse:
+
+        - STAKE_RELEASE/STAKE_UNBOND debiting any victim EOA — exact-sum
+          binds value, never custody, so the release pays the attacker the
+          sum of their own matured locks while the victim eats the debit;
+        - BOUNTY_LOCK debiting the stake escrow (or any other keyless
+          protocol account) — laundering shared custody into the bounty
+          system, whose outflows are not recipient-bound to lock senders
+          (the issue's exact crafted pair);
+        - BOUNTY_PAYOUT/BOUNTY_REFUND debiting victim EOAs under a real
+          bounty_id — the v30 bound counts value, not custody.
+
+        Two rules per type, from the same table admission already enforces:
+        the canonical escrow leg is pinned positively, and whichever leg is
+        the user's must not itself be keyless protocol custody (stake/
+        bounty/htlc escrows, bond escrow+burn, pool main/treasury/emission).
+        Per-job escrow addresses (``aitbc.escrow.<job_id>``) are unbounded
+        and unenumerable at validation — the residual laundering path they
+        carry is documented in the row's evidence; closing it needs
+        signer-binding, a separate design.
+
+        Rung-gated at v40 forward-only: bc-2 recon 2026-12-22 found every
+        sealed row of the six types canonical, but open islands may carry
+        their own history — dormant default, pin fleet-wide only after all
+        validators run the code. Keys on the resolved type, so a TRANSFER
+        envelope carrying ``payload.type`` inherits the binding.
+        """
+        six = ("STAKE_LOCK", "STAKE_RELEASE", "STAKE_UNBOND", "BOUNTY_LOCK", "BOUNTY_PAYOUT", "BOUNTY_REFUND")
+        if ctx.tx_type not in six or ctx.block_version < 40:
+            return None
+        from ..protocol_escrow import bounty_escrow_address, htlc_escrow_address, stake_escrow_address
+
+        stake_escrow = stake_escrow_address()
+        bounty_escrow = bounty_escrow_address()
+        table = {
+            "STAKE_LOCK": (None, stake_escrow),
+            "STAKE_RELEASE": (stake_escrow, None),
+            "STAKE_UNBOND": (stake_escrow, stake_escrow),
+            "BOUNTY_LOCK": (None, bounty_escrow),
+            "BOUNTY_PAYOUT": (bounty_escrow, None),
+            "BOUNTY_REFUND": (bounty_escrow, None),
+        }
+        want_sender, want_recipient = table[ctx.tx_type]
+        if want_sender is not None and ctx.sender_addr != want_sender:
+            return (False, f"{ctx.tx_type} must debit the protocol escrow {want_sender}, got {ctx.sender_addr}")
+        if want_recipient is not None and ctx.recipient_addr != want_recipient:
+            return (False, f"{ctx.tx_type} must pay the protocol escrow {want_recipient}, got {ctx.recipient_addr}")
+        if want_sender is None or want_recipient is None:
+            from .liquidity import pool_emission_address, pool_main_address, pool_treasury_address
+            from .state_transition_bond import _bond_burn_ait, _bond_escrow_ait
+
+            keyless = {
+                stake_escrow,
+                bounty_escrow,
+                htlc_escrow_address(),
+                _bond_escrow_ait(),
+                _bond_burn_ait(),
+                pool_main_address(),
+                pool_treasury_address(),
+                pool_emission_address(),
+            }
+            if want_sender is None and ctx.sender_addr in keyless:
+                return (False, f"{ctx.tx_type} sender must not be protocol custody, got {ctx.sender_addr}")
+            if want_recipient is None and ctx.recipient_addr in keyless:
+                return (False, f"{ctx.tx_type} payee must not be protocol custody, got {ctx.recipient_addr}")
+        return None
+
     def _vt_sender_account(self, ctx: _TxValidationCtx) -> tuple[bool, str] | None:
         sender_account = ctx.session.get(Account, (ctx.chain_id, ctx.sender_addr))
         if ctx.block_version >= 24:

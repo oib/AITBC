@@ -359,6 +359,7 @@ class StateTransition(_ValidationMixin, _ApplyMixin, _HandlerMixin):
             self._vt_stake_payload_auth,
             self._vt_protocol_auth_fee_zero,
             self._vt_lock_recipient_escrow,
+            self._vt_protocol_escrow_legs,
             self._vt_sender_account,
             self._vt_nonce,
             self._vt_governance_execute,
