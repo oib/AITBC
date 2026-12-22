@@ -24,6 +24,14 @@ import wallet_app.bridge.bridge_routes as br
 from wallet_app.bridge.bridge_db import init_db, insert_deposit
 
 
+@pytest.fixture(autouse=True)
+def _withdraw_lane_on(monkeypatch):
+    """#5010: the withdraw routes refuse while the lane is off — this file
+    exercises the lane-on error mappings, so the lane is explicitly on."""
+    monkeypatch.setenv("BRIDGE_ENABLED", "true")
+    monkeypatch.setenv("BRIDGE_WITHDRAW_ENABLED", "true")
+
+
 @pytest.fixture
 def bridge_db(tmp_path: Path):
     db_path = tmp_path / "bridge.db"

@@ -172,6 +172,10 @@ class TestRouteCapGate:
 
     @pytest.fixture
     def client(self, tmp_path, monkeypatch):
+        # #5010: the routes refuse while the lane is off — these caps are
+        # lane-on behavior.
+        monkeypatch.setenv("BRIDGE_ENABLED", "true")
+        monkeypatch.setenv("BRIDGE_WITHDRAW_ENABLED", "true")
         db = tmp_path / "bridge.db"
         monkeypatch.setattr("wallet_app.bridge.bridge_db.DB_PATH", str(db))
         init_db()

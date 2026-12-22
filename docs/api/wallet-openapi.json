@@ -1757,7 +1757,7 @@
             }
           },
           "503": {
-            "description": "Failed to calculate ETH amount",
+            "description": "Bridge withdrawals are disabled / Failed to calculate ETH amount",
             "content": {
               "application/json": {
                 "schema": {
@@ -1843,7 +1843,7 @@
             }
           },
           "503": {
-            "description": "Failed to calculate ETH amount / Chain id is not configured / Failed to build transaction",
+            "description": "Bridge withdrawals are disabled / Failed to calculate ETH amount / Chain id is not configured / Failed to build transaction",
             "content": {
               "application/json": {
                 "schema": {
@@ -1920,6 +1920,16 @@
           },
           "502": {
             "description": "Blockchain RPC error / Blockchain RPC unreachable / Blockchain RPC returned an unreadable response / Blockchain RPC returned no transaction hash",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Bridge withdrawals are disabled",
             "content": {
               "application/json": {
                 "schema": {

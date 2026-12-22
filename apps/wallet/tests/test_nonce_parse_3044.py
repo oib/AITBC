@@ -226,6 +226,10 @@ async def _call_withdraw_build(monkeypatch, account_payload):
     monkeypatch.setattr(br, "SharedHttpClient", _GetClient)
     monkeypatch.setattr(br, "resolve_chain_id", lambda: "test-chain")
     monkeypatch.setenv("BLOCKCHAIN_RPC_URL", "http://test-rpc")
+    # #5010: build refuses while the withdraw lane is off — this harness
+    # exercises the lane-on nonce paths.
+    monkeypatch.setenv("BRIDGE_ENABLED", "true")
+    monkeypatch.setenv("BRIDGE_WITHDRAW_ENABLED", "true")
 
     async def fake_estimate(ait_amount):
         return {

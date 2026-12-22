@@ -408,6 +408,27 @@ def get_bridge_status() -> dict[str, Any]:
     }
 
 
+def _withdraw_lane_enabled() -> bool:
+    """The withdraw lane's live enablement — the same conjunction the
+    monitor polls on (BRIDGE_ENABLED and BRIDGE_WITHDRAW_ENABLED, #3339).
+    Read per request, not cached at import: the routes process shares its
+    env with the service, and tests flip the flags per case."""
+    bridge_on = os.getenv("BRIDGE_ENABLED", "false").lower() == "true"
+    withdraw_on = os.getenv("BRIDGE_WITHDRAW_ENABLED", "false").lower() in ("1", "true", "yes")
+    return bridge_on and withdraw_on
+
+
+def _require_withdraw_lane() -> None:
+    """#5010: refuse every withdraw write path while the lane is off.
+
+    The monitor answers "bridge/withdraw not enabled" and neither records
+    nor services rows in that posture — so an accepted submission burns the
+    user's AIT on chain with no payout and no ledger row. The routes must
+    fail closed before any validation, rate lookup, or chain relay."""
+    if not _withdraw_lane_enabled():
+        raise HTTPException(status_code=503, detail="Bridge withdrawals are disabled")
+
+
 @bridge_router.get("/status")
 def get_bridge_v1_status() -> dict[str, Any]:
     """Get bridge service status."""
@@ -419,6 +440,9 @@ def get_bridge_v1_status() -> dict[str, Any]:
         "message": ("Bridge deposits are enabled." if enabled else "Bridge deposits are disabled (BRIDGE_ENABLED=false)."),
         "deposit_address": os.getenv("ETH_WALLET_ADDRESS", ""),
         "enabled": enabled,
+        # #5010: the withdraw lane's state is part of the service posture —
+        # a client can now tell its burn would be refused before trying.
+        "withdraw_enabled": _withdraw_lane_enabled(),
         "network": os.getenv("ETH_NETWORK", "sepolia"),
         "rpc_url": _public_rpc_url(),
         "poll_interval": int(os.getenv("BRIDGE_POLL_INTERVAL", "30")),
@@ -713,6 +737,7 @@ def _reject_over_per_tx_cap(amount_eth: Decimal) -> None:
 @bridge_router.post("/withdraw/estimate")
 async def bridge_withdraw_estimate(body: dict[str, Any]) -> dict[str, Any]:
     """Estimate the ETH amount for a given AIT withdrawal."""
+    _require_withdraw_lane()
     ait_amount = _positive_decimal_field(body, "ait_amount")
 
     eth_address = body.get("eth_address") or ""
@@ -787,6 +812,7 @@ async def _resolve_withdraw_nonce(from_address: str, blockchain_rpc_url: str) ->
 @bridge_router.post("/withdraw/build")
 async def bridge_withdraw_build(body: dict[str, Any]) -> dict[str, Any]:
     """Build an unsigned BRIDGE_WITHDRAW transaction for the caller to sign."""
+    _require_withdraw_lane()
     ait_amount = _positive_decimal_field(body, "ait_amount")
 
     eth_address = body.get("eth_address") or ""
@@ -861,6 +887,7 @@ async def bridge_withdraw_build(body: dict[str, Any]) -> dict[str, Any]:
 @rate_limit(rate=10, per=60)
 async def bridge_withdraw_submit(request: Request, body: dict[str, Any]) -> dict[str, Any]:
     """Relay a signed BRIDGE_WITHDRAW transaction to the AITBC blockchain."""
+    _require_withdraw_lane()
     signed_tx = body.get("signed_tx")
     if not signed_tx or not isinstance(signed_tx, dict):
         raise HTTPException(status_code=400, detail="signed_tx is required")
