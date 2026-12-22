@@ -489,6 +489,18 @@ class MarketJobSweeper(VerdictMirrorMixin):
             )
             .where(col(MarketJob.state).in_({"QUEUED", "RUNNING", "COMPLETED", "FAILED", "CANCELED", "EXPIRED"}))
             .where(_settleable_job_clause())
+            # #5081: token_only rows (#3968) can never adopt, dead-end or
+            # mirror a verdict — they are permanent scan-set inhabitants.
+            # The in-loop early return keeps them correct but they still
+            # consume batch slots every sweep (the limit applies before the
+            # loop), and the auditor showed the slots can be filled
+            # deliberately with nothing but a user-tier API key. Excluding
+            # them in the query is the only fix that removes both the slot
+            # occupancy and the re-processing cost. The clause must be
+            # value-sensitive — ``is_not(True)`` keeps rows missing the key
+            # and rows carrying an explicit false; ``is_(False)`` would
+            # silently drop every ordinary row (NULL IS FALSE is false).
+            .where(col(MarketJob.payload)["token_only"].as_boolean().is_not(True))
         )
         # Batch-starvation-safe scan, same shape as the #4558 r3 verdict
         # scan: expired rows whose escrow stays genuinely absent never leave
