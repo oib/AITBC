@@ -58,6 +58,7 @@ from .state_transition import (
     _is_zero_value_tx_type,
     _payload_auth_binds_transfer,
     _refund_lock_record,
+    _sealed_release_credit_hash,
     _tx_type,
     _v13_shadow_observe,
     _validate_stake_release_locks,
@@ -468,6 +469,40 @@ class _ValidationMixin(_ValidationGpuMixin):
                 if reason:
                     return (False, reason)
         return (True, "Pre-registered credit transaction validated")
+
+    def _vt_bridge_release_dedup(self, ctx: _TxValidationCtx) -> tuple[bool, str] | None:
+        """v41 (#5074, AUDIT-BN-RELEASE-DEDUP-1): a second credit for one
+        transfer_id refuses. The creation path is closed since #4430
+        (clockless deterministic hash + the service-level
+        ``_release_credit_admitted`` dedup), but consensus itself had no
+        refusal rule — two confirms racing a second boundary under the old
+        clock-salted hash credited 1.0 AIT twice on bc-2-island-1
+        (h27007/h27009). Only sealed confirmed rows count: rejected/failed
+        writebacks moved no value, the row under validation excludes itself
+        so replay re-validates, and unsealed pre-registered rows are not
+        credits yet — the first to seal wins, the loser refuses wherever it
+        then appears. A release without a transfer_id stays lenient (nothing
+        to dedup by); the authority can still double-mint deliberately —
+        this rule is defence in depth against races and accidents, not a
+        bound on the key holder.
+
+        Chain position: this check must sit BEFORE ``_vt_bridge_credit`` —
+        that check returns a terminal success verdict for every well-formed
+        credit, and the chain stops at the first non-None verdict.
+        """
+        if ctx.block_version < 41 or ctx.tx_type != "BRIDGE_RELEASE":
+            return None
+        payload = ctx.tx_data.get("payload")
+        transfer_id = (payload.get("transfer_id") if isinstance(payload, dict) else None) or ctx.tx_data.get("transfer_id")
+        if not transfer_id:
+            return None
+        existing = _sealed_release_credit_hash(ctx.session, ctx.chain_id, str(transfer_id), exclude_tx_hash=ctx.tx_hash)
+        if not existing:
+            return None
+        return (
+            False,
+            f"BRIDGE_RELEASE duplicates the sealed credit {existing} for transfer_id {transfer_id}",
+        )
 
     def _vt_bridge_lock_sig(self, ctx: _TxValidationCtx) -> tuple[bool, str] | None:
         if ctx.tx_type != "BRIDGE_LOCK":

@@ -95,6 +95,7 @@ from .state_transition_escrow import (
     _EscrowContextParams as _EscrowContextParams,
     build_escrow_context as build_escrow_context,
     _refund_lock_record as _refund_lock_record,
+    _sealed_release_credit_hash as _sealed_release_credit_hash,
     build_bridge_lock_context as build_bridge_lock_context,
 )
 
@@ -349,6 +350,7 @@ class StateTransition(_ValidationMixin, _ApplyMixin, _HandlerMixin):
             self._vt_protocol_auth_replay,
             self._vt_bounty_invariants,
             self._vt_liquidity,
+            self._vt_bridge_release_dedup,
             self._vt_bridge_credit,
             self._vt_bridge_lock_sig,
             self._vt_bridge_lock_account,

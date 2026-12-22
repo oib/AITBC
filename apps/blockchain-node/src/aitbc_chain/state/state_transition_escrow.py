@@ -478,6 +478,34 @@ def _refund_lock_record(session: Session, chain_id: str, lock_hash: str, exclude
     }
 
 
+def _sealed_release_credit_hash(session: Session, chain_id: str, transfer_id: str, exclude_tx_hash: str = "") -> str | None:
+    """#5074 (AUDIT-BN-RELEASE-DEDUP-1): the ``tx_hash`` of the sealed confirmed
+    ``BRIDGE_RELEASE`` already crediting ``transfer_id`` on this chain, or
+    ``None``.
+
+    Only ``confirmed`` rows with a height count — a credit exists only once a
+    block sealed it. ``rejected`` rows never count (the apply moved no value
+    and the retry path flips the row back when it seals), unsealed
+    pre-registered rows do not count either (the first credit to seal wins).
+    ``exclude_tx_hash`` removes the row under validation itself so a
+    legitimately sealed credit re-validates on replay. Deterministic tiebreak
+    by hash — the shape only exists on chains already carrying a duplicate,
+    where any stable answer keeps validation deterministic.
+    """
+    tid_col = Transaction.payload["transfer_id"].as_string()
+    rows = session.exec(
+        select(Transaction.tx_hash).where(
+            Transaction.chain_id == chain_id,
+            Transaction.type == "BRIDGE_RELEASE",
+            Transaction.status == "confirmed",
+            Transaction.block_height.is_not(None),  # type: ignore[union-attr]
+            tid_col == transfer_id,
+        )
+    ).all()
+    hashes = sorted(str(h) for h in rows if h != exclude_tx_hash)
+    return hashes[0] if hashes else None
+
+
 def build_bridge_lock_context(
     session: Session, chain_id: str, tx_datas: list[dict[str, Any]]
 ) -> dict[str, dict[str, Any]] | None:

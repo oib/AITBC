@@ -465,15 +465,31 @@ class ChainSettings(ConsensusConfig, InfraConfig, BridgeConfig, SyncConfig, Node
     # which the dormant default exists for. ``None`` keeps the rung dormant:
     # pin fleet-wide only after every validator runs the code.
     state_transition_v40_height: int | None = None
-    # v41 (#5040, AUDIT-IPFS-SUB-ZERO-QUOTA-1): at or above this height
-    # consensus validation refuses IPFS_SUBSCRIPTION envelopes with
-    # quota_bytes == 0. Pre-rung a zero-quota purchase validates and is
-    # charged (value > 0 is enforced) yet the subscription can never serve
-    # a single byte — a strictly useless purchase the chain should never
-    # accept. Replay-safe forward-only: pre-rung history replays under the
-    # old non-negative rule byte-identically. ``None`` (the default) keeps
-    # the rung dormant: pin fleet-wide only after every validator runs the
-    # code.
+    # v41 — a bundled rung carrying two independent consensus refusals;
+    # pinning the height activates BOTH, disclosed deliberately:
+    #
+    # 1. (#5040, AUDIT-IPFS-SUB-ZERO-QUOTA-1) consensus validation refuses
+    #    IPFS_SUBSCRIPTION envelopes with quota_bytes == 0. Pre-rung a
+    #    zero-quota purchase validates and is charged (value > 0 is
+    #    enforced) yet the subscription can never serve a single byte — a
+    #    strictly useless purchase the chain should never accept.
+    # 2. (#5074, AUDIT-BN-RELEASE-DEDUP-1) consensus validation refuses a
+    #    BRIDGE_RELEASE for a transfer_id that already has a sealed
+    #    confirmed credit on this chain — defence in depth behind the #4430
+    #    creation-path fix (clockless deterministic hash + service-level
+    #    dedup). Without it two confirms racing a second boundary under the
+    #    old clock-salted hash credit the recipient twice, which happened
+    #    live: bc-2-island-1 h27007/h27009, transfer a5a7dd9f…, 1.0 AIT
+    #    excess. Rejected rows never count (no value moved; the retry path
+    #    flips them back when they seal), the row under validation excludes
+    #    itself so a sealed credit re-validates for replay, and unsealed
+    #    pre-registered rows do not count — the first credit to seal wins,
+    #    the loser is refused wherever it then appears.
+    #
+    # Replay-safe forward-only for both: pre-rung history replays under the
+    # old rules byte-identically, and the live duplicate pair sits far below
+    # any activation height. ``None`` (the default) keeps the rung dormant:
+    # pin fleet-wide only after every validator runs the code.
     state_transition_v41_height: int | None = None
 
     # #2257: node-local reconciler for stale ``pending`` bridge transfer rows.
