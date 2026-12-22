@@ -69,7 +69,9 @@ def _derive_bounty_from_chain(session: Session, chain_id: str, bounty_id: str) -
     payouts = confirmed_lock_txs(session, chain_id, "BOUNTY_PAYOUT", "bounty_id", bounty_id)
     if payouts:
         status = "completed"
-        first_payout = min(payouts, key=lambda tx: (tx.block_height if tx.block_height is not None else 1 << 62, str(tx.tx_hash or "")))
+        first_payout = min(
+            payouts, key=lambda tx: (tx.block_height if tx.block_height is not None else 1 << 62, str(tx.tx_hash or ""))
+        )
         winner = _to_ait_address(str(first_payout.recipient or "")) or None
     elif outflow_total >= locked_total > 0:
         status = "expired"
@@ -662,6 +664,161 @@ def verify_bounty(request: Request, bounty_id: str, body: dict[str, Any]) -> dic
     return result
 
 
+def _resolve_pay_locked(
+    session: Session,
+    chain_id: str,
+    bounty: Any,
+    bounty_id: str,
+    submission_id: Any,
+    payload: dict[str, Any],
+    signature: Any,
+    now: datetime,
+) -> tuple[dict[str, Any] | None, int, str | None, str | None]:
+    """The ``pay`` branch of the dispute exit: uphold the submission and pay
+    the remaining lock to the submitter exactly as a verify approval does."""
+    if not submission_id:
+        raise HTTPException(status_code=400, detail="submission_id is required to resolve in favour of a submission")
+    submission = session.exec(
+        select(BountySubmissionRecord).where(
+            BountySubmissionRecord.chain_id == chain_id,
+            BountySubmissionRecord.submission_id == str(submission_id),
+            BountySubmissionRecord.bounty_id == str(bounty_id),
+        )
+    ).first()
+    if not submission:
+        raise HTTPException(status_code=404, detail=f"Submission {submission_id} not found on bounty {bounty_id}")
+    _require_funded(session, chain_id, bounty)
+    winner = submission.submitter_address
+    payout = bounty.remaining_amount
+    if payload.get("resolve_only"):
+        return {"success": True, "bounty_id": bounty_id, "resolved": {"to": winner, "amount": payout}}, payout, None, None
+    require_signed_transfer_values(payload, to=winner, amount=payout)
+    tx_hash = _queue_payout_and_complete(
+        chain_id, bounty, submission, bounty_id, submission_id, payload, signature, winner, payout
+    )
+    submission.updated_at = now
+    bounty.updated_at = now
+    session.add(submission)
+    session.add(bounty)
+    session.commit()
+    return None, payout, bounty.status, tx_hash
+
+
+def _resolve_refund_locked(
+    session: Session,
+    chain_id: str,
+    bounty: Any,
+    bounty_id: str,
+    payload: dict[str, Any],
+    signature: Any,
+    now: datetime,
+) -> tuple[dict[str, Any] | None, int, str | None, str | None]:
+    """The ``refund`` branch of the dispute exit: the remaining lock returns
+    to the creator exactly as an expire refund does — the operator's ruling
+    *is* the exit condition, no deadline needed."""
+    recipient = bounty.creator_address
+    refund = bounty.remaining_amount
+    if payload.get("resolve_only"):
+        return (
+            {"success": True, "bounty_id": bounty_id, "resolved": {"to": recipient, "amount": refund}},
+            refund,
+            None,
+            None,
+        )
+    refund_tx_hash: str | None = None
+    if refund:
+        _require_funded(session, chain_id, bounty)
+        require_signed_transfer_values(payload, to=recipient, amount=refund)
+        # queue before the state flip, same ordering as expire (#2637)
+        refund_tx_hash = queue_protocol_transfer(
+            sender=bounty_escrow_address(),
+            recipient=recipient,
+            amount=refund,
+            chain_id=chain_id,
+            tx_type="BOUNTY_REFUND",
+            payload={"bounty_id": str(bounty_id)},
+            auth={"signer": operator_address(), "message": payload, "signature": signature},
+        )
+    bounty.remaining_amount = 0
+    # Terminal vocabulary follows the money, not the path: the lock is back
+    # with the creator exactly as if expired — the heal/idempotence logic
+    # already covers this state. The dispute itself stays visible on the
+    # submission record and in the transfer type.
+    bounty.status = "expired"
+    bounty.updated_at = now
+    session.add(bounty)
+    session.commit()
+    return None, refund, bounty.status, refund_tx_hash
+
+
+def _resolve_bounty_locked(
+    session: Session,
+    chain_id: str,
+    bounty_id: str,
+    resolution: str,
+    submission_id: Any,
+    payload: dict[str, Any],
+    signature: Any,
+) -> tuple[dict[str, Any] | None, int, str | None, str | None]:
+    """Resolve a disputed bounty (#5050) — operator-signed, in the verify/expire shape.
+
+    A dispute freezes the bounty: verify cannot pay, expire cannot refund, and
+    nothing used to lift the freeze, so the lock sat in escrow forever. The
+    operator's resolution is the exit:
+
+    - ``pay`` upholds the submission: the remaining lock pays out to the
+      submitter exactly as a verify approval does, bounty completed.
+    - ``refund`` sides with the creator: the remaining lock returns exactly
+      as an expire refund does, no deadline needed — the operator's ruling
+      *is* the exit condition.
+    """
+    if not protocol_transfers_active(session, chain_id):
+        raise_for_unarmed("Bounty (resolve)")
+    bounty = _get_bounty(session, chain_id, bounty_id)
+    if not bounty:
+        raise HTTPException(status_code=404, detail=f"Bounty {bounty_id} not found")
+    if bounty.status != "disputed":
+        raise HTTPException(
+            status_code=409,
+            detail=f"Bounty {bounty_id} is not disputed — resolve is the dispute exit, not a parallel payout path",
+        )
+    now = datetime.now(UTC)
+    if resolution == "pay":
+        return _resolve_pay_locked(session, chain_id, bounty, bounty_id, submission_id, payload, signature, now)
+    if resolution == "refund":
+        return _resolve_refund_locked(session, chain_id, bounty, bounty_id, payload, signature, now)
+    raise HTTPException(status_code=400, detail='resolution must be "pay" or "refund"')
+
+
+@rate_limit(rate=20, per=60)
+def resolve_bounty(request: Request, bounty_id: str, body: dict[str, Any]) -> dict[str, Any]:
+    payload = require_operator_signature(body)
+    chain_id = get_chain_id(payload.get("chain_id"))
+    try:
+        _require_supported_chain(chain_id)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from None
+    resolution = payload.get("resolution")
+    if resolution not in ("pay", "refund"):
+        raise HTTPException(status_code=400, detail='resolution must be "pay" or "refund"')
+    _signed_bounty_id_matches(payload, bounty_id, required=True)
+    submission_id = payload.get("submission_id")
+    with session_scope() as session:
+        early, amount, status, tx_hash = _resolve_bounty_locked(
+            session, chain_id, bounty_id, resolution, submission_id, payload, body.get("signature")
+        )
+        if early is not None:
+            return early
+
+    result = {"success": True, "bounty_id": bounty_id, "status": status, "resolution": resolution, "amount": amount}
+    if tx_hash:
+        result["transaction_hash"] = tx_hash
+        result["message"] = (
+            "Dispute resolution submitted to mempool; the balance moves when the transaction is included in a block"
+        )
+    return result
+
+
 @rate_limit(rate=20, per=60)
 def dispute_bounty(request: Request, bounty_id: str, body: dict[str, Any]) -> dict[str, Any]:
     payload = require_operator_signature(body)
@@ -689,6 +846,10 @@ def dispute_bounty(request: Request, bounty_id: str, body: dict[str, Any]) -> di
                 select(BountySubmissionRecord).where(
                     BountySubmissionRecord.chain_id == chain_id,
                     BountySubmissionRecord.submission_id == str(submission_id),
+                    # #5050: bind the disputed submission to its bounty — without
+                    # this predicate disputing bounty B dragged a submission made
+                    # to bounty A into the dispute (#2638-class).
+                    BountySubmissionRecord.bounty_id == str(bounty_id),
                 )
             ).first()
             if submission:

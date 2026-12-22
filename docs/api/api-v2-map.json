@@ -1013,6 +1013,13 @@
           ]
         },
         {
+          "public": "/api/v2/chain/rpc/bounty/{bounty_id}/resolve",
+          "upstream": "/rpc/bounty/{bounty_id}/resolve",
+          "methods": [
+            "POST"
+          ]
+        },
+        {
           "public": "/api/v2/chain/rpc/bounty/{bounty_id}/submit",
           "upstream": "/rpc/bounty/{bounty_id}/submit",
           "methods": [
@@ -2459,6 +2466,13 @@
         {
           "public": "/api/v2/chain/v1/bounty/{bounty_id}/expire",
           "upstream": "/v1/bounty/{bounty_id}/expire",
+          "methods": [
+            "POST"
+          ]
+        },
+        {
+          "public": "/api/v2/chain/v1/bounty/{bounty_id}/resolve",
+          "upstream": "/v1/bounty/{bounty_id}/resolve",
           "methods": [
             "POST"
           ]

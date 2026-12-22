@@ -29,7 +29,7 @@
 | mcp-server/aitbc_mcp_cli_tools_generated_blockchain.py | 18 |
 | mcp-server/aitbc_mcp_cli_tools_generated_bond.py | 11 |
 | mcp-server/aitbc_mcp_cli_tools_generated_bootstrap.py | 1 |
-| mcp-server/aitbc_mcp_cli_tools_generated_bounty.py | 6 |
+| mcp-server/aitbc_mcp_cli_tools_generated_bounty.py | 7 |
 | mcp-server/aitbc_mcp_cli_tools_generated_brand.py | 2 |
 | mcp-server/aitbc_mcp_cli_tools_generated_bridge.py | 23 |
 | mcp-server/aitbc_mcp_cli_tools_generated_cluster.py | 3 |
@@ -376,6 +376,7 @@
 | `aitbc_bounty_deploy` | mcp-server/aitbc_mcp_cli_tools_generated_bounty.py | generated | `aitbc bounty deploy` |
 | `aitbc_bounty_dispute` | mcp-server/aitbc_mcp_cli_tools_generated_bounty.py | generated | `aitbc bounty dispute` |
 | `aitbc_bounty_expire` | mcp-server/aitbc_mcp_cli_tools_generated_bounty.py | generated | `aitbc bounty expire` |
+| `aitbc_bounty_resolve` | mcp-server/aitbc_mcp_cli_tools_generated_bounty.py | generated | `aitbc bounty resolve` |
 | `aitbc_bounty_status` | mcp-server/aitbc_mcp_cli_tools_generated_bounty.py | generated | `aitbc bounty status` |
 | `aitbc_bounty_submit` | mcp-server/aitbc_mcp_cli_tools_generated_bounty.py | generated | `aitbc bounty submit` |
 | `aitbc_bounty_verify` | mcp-server/aitbc_mcp_cli_tools_generated_bounty.py | generated | `aitbc bounty verify` |

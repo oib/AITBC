@@ -9126,6 +9126,63 @@
         }
       }
     },
+    "/rpc/bounty/{bounty_id}/resolve": {
+      "post": {
+        "tags": [
+          "rpc",
+          "agent-economy"
+        ],
+        "summary": "Resolve a disputed bounty (#5050)",
+        "operationId": "resolve_bounty_route_rpc_bounty__bounty_id__resolve_post",
+        "parameters": [
+          {
+            "name": "bounty_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Bounty Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": true,
+                "title": "Body"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Resolve Bounty Route Rpc Bounty  Bounty Id  Resolve Post"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/rpc/bounty/{bounty_id}/expire": {
       "post": {
         "tags": [
@@ -23093,6 +23150,63 @@
                   "type": "object",
                   "additionalProperties": true,
                   "title": "Response Dispute Bounty Route V1 Bounty  Bounty Id  Dispute Post"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/bounty/{bounty_id}/resolve": {
+      "post": {
+        "tags": [
+          "v1",
+          "agent-economy"
+        ],
+        "summary": "Resolve a disputed bounty (#5050)",
+        "operationId": "resolve_bounty_route_v1_bounty__bounty_id__resolve_post",
+        "parameters": [
+          {
+            "name": "bounty_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Bounty Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": true,
+                "title": "Body"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Resolve Bounty Route V1 Bounty  Bounty Id  Resolve Post"
                 }
               }
             }

@@ -414,6 +414,7 @@ Inbound markdown links per document (top referrers).
 | [cli/commands/bounty-deploy.md](cli/commands/bounty-deploy.md) | [cli/commands/README.md](cli/commands/README.md), [reference/record-types.md](reference/record-types.md) |
 | [cli/commands/bounty-dispute.md](cli/commands/bounty-dispute.md) | [cli/commands/README.md](cli/commands/README.md), [reference/record-types.md](reference/record-types.md) |
 | [cli/commands/bounty-expire.md](cli/commands/bounty-expire.md) | [cli/commands/README.md](cli/commands/README.md), [reference/record-types.md](reference/record-types.md) |
+| [cli/commands/bounty-resolve.md](cli/commands/bounty-resolve.md) | [cli/commands/README.md](cli/commands/README.md), [reference/record-types.md](reference/record-types.md) |
 | [cli/commands/bounty-status.md](cli/commands/bounty-status.md) | [cli/commands/README.md](cli/commands/README.md), [reference/record-types.md](reference/record-types.md) |
 | [cli/commands/bounty-submit.md](cli/commands/bounty-submit.md) | [cli/commands/README.md](cli/commands/README.md), [reference/record-types.md](reference/record-types.md) |
 | [cli/commands/bounty-verify.md](cli/commands/bounty-verify.md) | [cli/commands/README.md](cli/commands/README.md), [reference/record-types.md](reference/record-types.md) |
@@ -1583,7 +1584,7 @@ Inbound markdown links per document (top referrers).
 | [scenarios/83_stake_options.md](scenarios/83_stake_options.md) | [cli/commands/agent-staking-add.md](cli/commands/agent-staking-add.md), [cli/commands/agent-staking-claim.md](cli/commands/agent-staking-claim.md), [cli/commands/agent-staking-complete.md](cli/commands/agent-staking-complete.md), +15 more |
 | [scenarios/84_last_options.md](scenarios/84_last_options.md) | [scenarios/README.md](scenarios/README.md) |
 | [scenarios/85_secret_forms.md](scenarios/85_secret_forms.md) | [scenarios/README.md](scenarios/README.md) |
-| [scenarios/86_bounty_lifecycle.md](scenarios/86_bounty_lifecycle.md) | [cli/commands/bounty-deploy.md](cli/commands/bounty-deploy.md), [cli/commands/bounty-dispute.md](cli/commands/bounty-dispute.md), [cli/commands/bounty-expire.md](cli/commands/bounty-expire.md), +8 more |
+| [scenarios/86_bounty_lifecycle.md](scenarios/86_bounty_lifecycle.md) | [cli/commands/bounty-deploy.md](cli/commands/bounty-deploy.md), [cli/commands/bounty-dispute.md](cli/commands/bounty-dispute.md), [cli/commands/bounty-expire.md](cli/commands/bounty-expire.md), +9 more |
 | [scenarios/87_agent_staking.md](scenarios/87_agent_staking.md) | [cli/commands/agent-staking-add.md](cli/commands/agent-staking-add.md), [cli/commands/agent-staking-claim.md](cli/commands/agent-staking-claim.md), [cli/commands/agent-staking-complete.md](cli/commands/agent-staking-complete.md), +12 more |
 | [scenarios/88_bridge_island_lock_release.md](scenarios/88_bridge_island_lock_release.md) | [cli/commands/bridge-attest.md](cli/commands/bridge-attest.md), [cli/commands/bridge-balance.md](cli/commands/bridge-balance.md), [cli/commands/bridge-confirm.md](cli/commands/bridge-confirm.md), +33 more |
 | [scenarios/89_coordinator_inflight_cap.md](scenarios/89_coordinator_inflight_cap.md) | [scenarios/07_ai_job_submission.md](scenarios/07_ai_job_submission.md), [scenarios/25_job_payment_failure.md](scenarios/25_job_payment_failure.md), [scenarios/README.md](scenarios/README.md) |

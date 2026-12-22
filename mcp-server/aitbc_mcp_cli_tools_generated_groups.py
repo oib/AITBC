@@ -352,6 +352,7 @@ GENERATED_DESTRUCTIVE_AITBC_PATHS = frozenset(
         "bounty deploy",
         "bounty dispute",
         "bounty expire",
+        "bounty resolve",
         "bounty submit",
         "bounty verify",
         "bridge attest",

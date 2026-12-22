@@ -159,6 +159,7 @@ Regenerate with `scripts/docs/gen_cli_command_docs.py`.
 - [`aitbc bounty deploy`](bounty-deploy.md) — Deploy a bounty lock (queues a BOUNTY_LOCK protocol transfer).
 - [`aitbc bounty dispute`](bounty-dispute.md) — Mark a bounty (and optionally one submission) disputed.
 - [`aitbc bounty expire`](bounty-expire.md) — Expire a bounty and refund the remaining lock to its creator.
+- [`aitbc bounty resolve`](bounty-resolve.md) — Resolve a disputed bounty (#5050): pay the submitter or refund the creator.
 - [`aitbc bounty status`](bounty-status.md) — Show the on-chain lock/payout/refund transfers recorded for a bounty.
 - [`aitbc bounty submit`](bounty-submit.md) — Submit a solution for a bounty (submission record).
 - [`aitbc bounty verify`](bounty-verify.md) — Verify a bounty submission — approval queues the BOUNTY_PAYOUT.

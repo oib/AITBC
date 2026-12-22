@@ -9,7 +9,7 @@ from fastapi import APIRouter, Request
 from aitbc.rate_limiting import rate_limit
 
 from ...logger import get_logger
-from ..bounty import deploy_bounty, dispute_bounty, expire_bounty, submit_bounty, verify_bounty
+from ..bounty import deploy_bounty, dispute_bounty, expire_bounty, resolve_bounty, submit_bounty, verify_bounty
 
 _logger = get_logger(__name__)
 
@@ -39,6 +39,12 @@ def verify_bounty_route(request: Request, bounty_id: str, body: dict[str, Any]) 
 @rate_limit(rate=20, per=60)
 def dispute_bounty_route(request: Request, bounty_id: str, body: dict[str, Any]) -> dict[str, Any]:
     return dispute_bounty(request, bounty_id, body)  # type: ignore[no-any-return]
+
+
+@router.post("/{bounty_id}/resolve", summary="Resolve a disputed bounty (#5050)")
+@rate_limit(rate=20, per=60)
+def resolve_bounty_route(request: Request, bounty_id: str, body: dict[str, Any]) -> dict[str, Any]:
+    return resolve_bounty(request, bounty_id, body)  # type: ignore[no-any-return]
 
 
 @router.post("/{bounty_id}/expire", summary="Expire bounty and refund")

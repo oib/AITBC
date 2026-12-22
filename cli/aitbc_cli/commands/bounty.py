@@ -167,6 +167,41 @@ def dispute(ctx, bounty_id, submission_id, reason, **kw):
 
 
 @bounty.command(
+    epilog="""Examples:
+
+  aitbc bounty resolve --bounty-id bounty-1 --pay --submission-id sub-1 --wallet-name operator
+  aitbc bounty resolve --bounty-id bounty-1 --refund --wallet-name operator"""
+)
+@click.option("--bounty-id", "bounty_id", required=True, help="Disputed bounty identifier")
+@click.option("--pay", "resolution", flag_value="pay", help="Uphold the submission: pay the remaining lock to the submitter")
+@click.option("--refund", "resolution", flag_value="refund", help="Side with the creator: refund the remaining lock")
+@click.option("--submission-id", "submission_id", default=None, help="Submission being upheld (required for --pay)")
+@operator_options
+@click.pass_context
+def resolve(ctx, bounty_id, resolution, submission_id, **kw):
+    """Resolve a disputed bounty (#5050): pay the submitter or refund the creator.
+
+    A dispute freezes the bounty — verify cannot pay and expire cannot refund
+    until the operator rules. The resolution signs and binds the payout values
+    through the same two-phase resolve_only exchange as expire.
+    """
+    if resolution is None:
+        raise click.UsageError("exactly one of --pay or --refund is required")
+    if resolution == "pay" and not submission_id:
+        raise click.UsageError("--pay requires --submission-id")
+    fields: dict[str, object] = {"bounty_id": bounty_id, "resolution": resolution}
+    if submission_id:
+        fields["submission_id"] = submission_id
+    post_signed_resolved(
+        ctx,
+        f"/rpc/bounty/{bounty_id}/resolve",
+        fields,
+        title="Bounty Resolve",
+        **kw,
+    )
+
+
+@bounty.command(
     epilog="""Example:
 
   aitbc bounty expire --bounty-id bounty-1 --wallet-name operator"""
