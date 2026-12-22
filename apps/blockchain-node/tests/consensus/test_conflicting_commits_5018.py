@@ -247,6 +247,50 @@ async def test_no_second_commit_at_a_decided_height(gates, bus, sealed, f3b):
     assert bus.committers(H, rival["hash"]) <= {away}
 
 
+async def test_unsealed_committer_neither_proposes_nor_prepares_a_rival(gates, bus):
+    """drill2 heights 2021 and 2040: a node that committed H, holds its commit
+    certificate and has not sealed it yet gets the turn at H again. Its floor was
+    never raised, so the permit alone would let it vote for its own new block."""
+    for node in bus.nodes.values():
+        node.sync_to_head(H - 1)
+    _away, up, chain, last_view = await _decide_two_heights(bus)
+    who = up[0]
+    view = _view_of(who, H, last_view + 1)
+    ok, rival = await _propose(bus, who, H, view, "0x02", timeout=0.3)
+    assert ok is False
+    for addr in up:
+        state = bus.nodes[addr].state
+        assert f"{H}:{view}" not in state.pre_prepare_messages
+        votes = [m for ms in state.prepared_messages.values() for m in ms if m.block_hash == rival["hash"]]
+        assert votes == []
+    assert bus.committers(H, rival["hash"]) == set()
+
+
+async def test_unsealed_committer_refuses_a_rival_from_a_lagging_proposer(gates, bus):
+    for node in bus.nodes.values():
+        node.sync_to_head(H - 1)
+    away, up, _chain, last_view = await _decide_two_heights(bus)
+    _ok, rival = await _propose(bus, away, H, _view_of(away, H, last_view + 1), "0x02", timeout=0.3)
+    voters = {
+        m.sender
+        for a in MEMBERS
+        for ms in bus.nodes[a].state.prepared_messages.values()
+        for m in ms
+        if m.block_hash == rival["hash"]
+    }
+    assert not voters & set(up)
+
+
+async def test_certified_block_may_still_be_voted_again(gates, bus):
+    """The certificate only bars rivals: the decided block stays votable."""
+    for node in bus.nodes.values():
+        node.sync_to_head(H - 1)
+    _away, up, chain, last_view = await _decide_two_heights(bus)
+    node = bus.nodes[up[0]]
+    assert node._refuse_sealed_rival(H, last_view + 1, chain[H], "prepare") is False
+    assert node._refuse_sealed_rival(H, last_view + 1, vc.HB, "prepare") is True
+
+
 async def test_sealed_height_still_accepts_votes_for_the_sealed_block(gates, bus):
     """Only a rival is refused; the sealed block itself can still be voted on."""
     who = _proposer(H, 0)

@@ -273,6 +273,10 @@ class _VcEngineMixin(_PbftBaseMixin):
         Design §3(a): a voter sends VC(h, v') only when no commit certificate
         for h is known — a decided height never view-changes.
         """
+        return self._certified_hash(sequence) is not None
+
+    def _certified_hash(self, sequence: int) -> str | None:
+        """The block a locally visible commit quorum decided at ``sequence``, if any."""
         for key, commits in self.state.committed_messages.items():
             if _int_key_seq(key) != sequence:
                 continue
@@ -280,8 +284,8 @@ class _VcEngineMixin(_PbftBaseMixin):
             if pp is None:
                 continue
             if self._digest_count(commits, pp.digest) >= self.required_messages:
-                return True
-        return False
+                return pp.block_hash
+        return None
 
     async def _send_view_change(self, sequence: int, view: int) -> bool:
         """Persist the floor, then broadcast VIEW_CHANGE(h, view).

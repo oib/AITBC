@@ -124,6 +124,8 @@ class _PhasesMixin(_PbftBaseMixin):
                         offered=pbft_trace.short_hash(block_hash),
                     )
                 block_hash, block_payload = emitted_hash, emitted_payload
+        if self._refuse_sealed_rival(sequence, view, block_hash, "pre-prepare"):
+            return False
         # #2005 F3-C: while the VIEW_CHANGE gate is armed the pre-prepare
         # MUST carry the full signed block (ruling 2A / Option R) and, once
         # the protocol has engaged for this height, the NEW_VIEW proof.
@@ -527,23 +529,17 @@ class _PhasesMixin(_PbftBaseMixin):
         await self._publish_decided_block(pre_prepare_msg, body)
 
     def _refuse_sealed_rival(self, sequence: int, view: int, block_hash: str, phase: str) -> bool:
-        """True when ``sequence`` is already sealed with another block (#5018).
+        """True when ``sequence`` is already decided with another block (#5018).
 
-        Votes for the sealed block itself stay allowed, so a lagging peer can
-        still complete its certificate. A failing probe refuses: without the
-        chain this node cannot tell whether the vote would be a second one.
+        Decided means sealed on the local chain, or certified by a commit
+        quorum this node holds but has not sealed yet. Votes for the decided
+        block itself stay allowed, so a lagging peer can still complete its
+        certificate. A failing chain probe refuses: without the chain this node
+        cannot tell whether the vote would be a second one.
         """
-        probe = self._sealed_block_conflict
-        if probe is None:
+        reason = self._decided_rival_reason(sequence, block_hash)
+        if reason is None:
             return False
-        try:
-            if not probe(sequence, block_hash):
-                return False
-            reason = "sealed_height_rival"
-        # fail closed on any read error
-        except Exception as exc:  # noqa: BLE001
-            logger.warning("PBFT sealed-chain probe failed at height %s: %s", sequence, exc)
-            reason = "sealed_probe_failed"
         metrics_registry.increment("pbft_sealed_height_rival_refused_total")
         logger.warning(
             "PBFT refusing %s at height %s round %s for %s: %s",
@@ -555,6 +551,27 @@ class _PhasesMixin(_PbftBaseMixin):
         )
         pbft_trace.trace(f"refuse.{phase}", hr=f"{sequence}:{view}", reason=reason, hash=pbft_trace.short_hash(block_hash))
         return True
+
+    def _decided_rival_reason(self, sequence: int, block_hash: str) -> str | None:
+        """Why ``block_hash`` is a rival at an already decided height, else ``None``."""
+        probe = self._sealed_block_conflict
+        if probe is not None:
+            try:
+                if probe(sequence, block_hash):
+                    return "sealed_height_rival"
+            # fail closed on any read error
+            except Exception as exc:  # noqa: BLE001
+                logger.warning("PBFT sealed-chain probe failed at height %s: %s", sequence, exc)
+                return "sealed_probe_failed"
+        # A known certificate suppresses the VIEW_CHANGE, so the floor stays
+        # unset and the permit would free-vote. Only while the gate is armed:
+        # there the committers' locks already deny a rival its commit quorum,
+        # so refusing here cannot cost the height a block it could have had.
+        if view_change_active(sequence):
+            certified = self._certified_hash(sequence)
+            if certified is not None and certified.lower() != block_hash.lower():
+                return "certified_height_rival"
+        return None
 
     def _matching_votes(self, messages: dict[str, list[PBFTMessage]], key: str) -> int:
         """Votes in bucket ``key`` for the block this node holds a pre-prepare for (#5018)."""

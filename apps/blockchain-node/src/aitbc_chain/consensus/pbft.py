@@ -525,6 +525,9 @@ class _PbftBaseMixin:
     def _refuse_sealed_rival(self, sequence: int, view: int, block_hash: str, phase: str) -> bool:
         raise NotImplementedError
 
+    def _certified_hash(self, sequence: int) -> str | None:
+        raise NotImplementedError
+
     async def execute_phase(self, key: str) -> bool:
         raise NotImplementedError
 
