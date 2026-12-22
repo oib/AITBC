@@ -158,7 +158,7 @@ def test_milestone_double_claim_only_one_wins(db_session, db_engine):
     dev_id = _developer(db_session)
     svc = GrantService(db_session)
     grant = _approved_grant(db_session, svc, dev_id, "100")
-    milestone = svc.create_milestone(grant.id, "M1", "first", "60")
+    milestone = svc.create_milestone(grant.id, "M1", "first", "60", caller_sub=dev_id)
     milestone.status = MilestoneStatus.APPROVED
     db_session.add(milestone)
     db_session.commit()
@@ -179,7 +179,7 @@ def test_milestone_disburse_happy_path(db_session):
     dev_id = _developer(db_session)
     svc = GrantService(db_session)
     grant = _approved_grant(db_session, svc, dev_id, "100")
-    milestone = svc.create_milestone(grant.id, "M1", "first", "60")
+    milestone = svc.create_milestone(grant.id, "M1", "first", "60", caller_sub=dev_id)
     milestone.status = MilestoneStatus.APPROVED
     db_session.add(milestone)
     db_session.commit()

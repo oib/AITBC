@@ -147,8 +147,9 @@ async def create_milestone(
     grant_id: str,
     body: GrantMilestoneCreate,
     service: Annotated[GrantService, Depends(get_grant_service)],
+    user: AuthDep,
 ) -> GrantMilestone:
-    """Add a milestone to a grant proposal."""
+    """Add a milestone to a grant proposal (applicant or admin only — #5058)."""
     try:
         return await run_in_threadpool(
             service.create_milestone,
@@ -157,7 +158,11 @@ async def create_milestone(
             description=body.description,
             amount=body.amount,
             due_date=body.due_date,
+            caller_sub=user["sub"],
+            caller_role=user.get("role"),
         )
+    except PermissionError as e:
+        raise HTTPException(status_code=403, detail=str(e)) from e
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e)) from e
     except Exception as e:

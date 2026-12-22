@@ -26,7 +26,7 @@ class GrantMilestoneCreate(BaseModel):
 
     title: str
     description: str = ""
-    amount: Decimal = Decimal("0")
+    amount: Decimal = Field(gt=0)  # zero/negative milestones are meaningless (#5058)
     due_date: datetime | None = None
 
 

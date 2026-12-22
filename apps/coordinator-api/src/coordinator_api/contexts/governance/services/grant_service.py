@@ -128,11 +128,22 @@ class GrantService:
         description: str,
         amount: Decimal | str | float,
         due_date: datetime | None = None,
+        *,
+        caller_sub: str | None = None,
+        caller_role: str | None = None,
     ) -> GrantMilestone:
-        """Add a milestone to a grant."""
+        """Add a milestone to a grant.
+
+        Only the grant applicant or an admin may add milestones (#5058) —
+        pre-fix any client could attach arbitrary milestones (incl. zero or
+        negative amounts) to another applicant's grant."""
         grant = self.get_grant(grant_id)
         if not grant:
             raise ValueError("Grant not found")
+        if caller_role != "admin" and grant.developer_id != caller_sub:
+            raise PermissionError("Only the grant applicant or an admin can add milestones")
+        if _to_decimal(amount) <= 0:
+            raise ValueError("Milestone amount must be above zero")
         milestone = GrantMilestone(
             grant_id=grant_id,
             title=title,
