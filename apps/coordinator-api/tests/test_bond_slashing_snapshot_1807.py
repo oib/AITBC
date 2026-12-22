@@ -9,10 +9,16 @@ from unittest.mock import patch
 import pytest
 from aitbc_shared import JobPayment
 from eth_account import Account
+from sqlmodel import select
 
 from coordinator_api.contexts.infrastructure.domain import Job
 from coordinator_api.contexts.infrastructure.services.jobs import JobService
 from coordinator_api.contexts.infrastructure.services.miners import MinerService
+from coordinator_api.contexts.blockchain.services.blockchain import BlockchainService
+from coordinator_api.contexts.market.domain.pending_bond_slash import (
+    PendingBondSlash,
+    PendingBondSlashStatus,
+)
 from coordinator_api.contexts.market.domain.provider_bond import (
     ProviderBond,
     ProviderBondStatus,
@@ -98,6 +104,25 @@ def _second_bond(db_session, provider_id: str, *, bond_id: str, amount: str) -> 
     return bond
 
 
+async def _confirm_executing(db_session, client) -> dict[str, int]:
+    """#5045: a submit only puts the slash in flight — EXECUTED plus the bond
+    write arrive when the confirmation pass sees the tx sealed with effect."""
+    rows = [r for r in db_session.exec(select(PendingBondSlash)).all() if r.status == PendingBondSlashStatus.EXECUTING.value]
+    assert rows, "no executing slash rows to confirm"
+    client.get_json.return_value = [
+        {
+            "tx_hash": r.submitted_tx_hash,
+            "type": "BOND_SLASH",
+            "status": "confirmed",
+            "block_height": 100,
+            "payload": {"bond_id": r.bond_id, "pending_id": r.id, "amount": 1},
+        }
+        for r in rows
+    ]
+    with patch.object(BlockchainService, "get_bond", lambda self, bond_id: {"bond_id": bond_id}):
+        return await BondSlashingService(db_session).execute_due_pending()
+
+
 @pytest.mark.asyncio
 async def test_slash_updates_named_bond_when_provider_has_two_rows(db_session, slash_env):
     """With two active rows per provider_id, constraints.bond_id picks the target."""
@@ -118,8 +143,14 @@ async def test_slash_updates_named_bond_when_provider_has_two_rows(db_session, s
 
         result = await BondSlashingService(db_session).slash(job, SlashingCondition.BAD_RESULT, "bad")
 
-    assert result["slashed"] is True
-    assert result.get("bond_record_applied") is True
+        # #5045: the submit targets the named bond's row — the write lands at
+        # confirmation, on the TARGET row only.
+        assert result["slashed"] is False
+        rows = db_session.exec(select(PendingBondSlash)).all()
+        assert [r.bond_id for r in rows] == ["bond-target"]
+        counts = await _confirm_executing(db_session, client)
+        assert counts["reconciled"] == 1
+
     db_session.refresh(untouched)
     db_session.refresh(target)
     assert untouched.amount == Decimal("20")
@@ -171,7 +202,13 @@ def test_apply_bond_slash_cas_rejects_stale_amount(db_session):
 
 @pytest.mark.asyncio
 async def test_on_chain_slash_with_stale_snapshot_skips_blind_write(db_session, slash_env):
-    """A concurrent top-up between snapshot and CAS must not apply a blind write."""
+    """A concurrent top-up mid-flight must not produce a blind write.
+
+    #5045 moved the write to confirmation time, where the bond is read
+    FRESH — the detection-time snapshot the inline CAS raced against no
+    longer exists. The pin inverts: instead of skipping the write, the
+    confirmation must compute it against the topped-up amount (12 - 3 = 9),
+    never the stale detection snapshot (10 - 3 = 7)."""
     miner = _miner(db_session)
     job = _bonded_job(db_session)
     job.assigned_miner_id = miner.id
@@ -195,8 +232,11 @@ async def test_on_chain_slash_with_stale_snapshot_skips_blind_write(db_session, 
 
         result = await BondSlashingService(db_session).slash(job, SlashingCondition.BAD_RESULT, "bad")
 
-    assert result["slashed"] is True
-    assert result.get("bond_record_applied") is False
+        assert result["slashed"] is False  # in flight, not executed
+        counts = await _confirm_executing(db_session, client)
+        assert counts["reconciled"] == 1
+
     row = db_session.get(ProviderBond, bond.id)
-    assert row is not None and row.amount == Decimal("12")
-    assert row.meta.get("slash_condition") is None
+    # slash amount 3 (30% of the detection-time 10) applied to the fresh 12
+    assert row is not None and row.amount == Decimal("9")
+    assert row.meta.get("slash_condition") == "bad_result"

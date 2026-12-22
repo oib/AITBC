@@ -27,6 +27,11 @@ from coordinator_api.contexts.infrastructure.services.jobs import (
     bond_required_for_job,
 )
 from coordinator_api.contexts.infrastructure.services.miners import MinerService
+from coordinator_api.contexts.blockchain.services.blockchain import BlockchainService
+from coordinator_api.contexts.market.domain.pending_bond_slash import (
+    PendingBondSlash,
+    PendingBondSlashStatus,
+)
 from coordinator_api.contexts.market.domain.provider_bond import (
     ProviderBond,
     ProviderBondStatus,
@@ -141,6 +146,25 @@ def test_payment_row_amount_drives_threshold(db_session):
     assert bond_required_for_job(db_session, job)
 
 
+async def _confirm_executing(db_session, client) -> dict[str, int]:
+    """#5045: a submit only puts the slash in flight — EXECUTED plus the bond
+    write arrive when the confirmation pass sees the tx sealed with effect."""
+    rows = [r for r in db_session.exec(select(PendingBondSlash)).all() if r.status == PendingBondSlashStatus.EXECUTING.value]
+    assert rows, "no executing slash rows to confirm"
+    client.get_json.return_value = [
+        {
+            "tx_hash": r.submitted_tx_hash,
+            "type": "BOND_SLASH",
+            "status": "confirmed",
+            "block_height": 100,
+            "payload": {"bond_id": r.bond_id, "pending_id": r.id, "amount": 1},
+        }
+        for r in rows
+    ]
+    with patch.object(BlockchainService, "get_bond", lambda self, bond_id: {"bond_id": bond_id}):
+        return await BondSlashingService(db_session).execute_due_pending()
+
+
 @pytest.mark.asyncio
 async def test_threshold_forced_fraud_is_slashable(db_session, slash_env):
     """Decisive pin: a threshold-forced job with no constraint flag must
@@ -160,8 +184,18 @@ async def test_threshold_forced_fraud_is_slashable(db_session, slash_env):
 
         result = await BondSlashingService(db_session).slash(job, SlashingCondition.FRAUD, "fraud")
 
-    assert result["slashed"] is True
-    assert result["tx_hash"] == "0xfraud"
+        # #5045: the gate passing means the tx is submitted — the burn books
+        # when the confirmation pass sees it sealed.
+        assert result["slashed"] is False
+        assert "submitted" in result["reason"]
+        db_session.refresh(bond)
+        assert bond.amount == Decimal("10")
+        counts = await _confirm_executing(db_session, client)
+        assert counts["reconciled"] == 1
+
+    rows = db_session.exec(select(PendingBondSlash)).all()
+    assert rows[0].submitted_tx_hash == "0xfraud"
+    assert rows[0].status == PendingBondSlashStatus.EXECUTED.value
     db_session.refresh(bond)
     assert bond.amount == Decimal("5")  # 50% FRAUD rate on 10
 

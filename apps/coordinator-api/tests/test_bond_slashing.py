@@ -31,6 +31,10 @@ from coordinator_api.contexts.market.domain.provider_bond import (
 from coordinator_api.contexts.payments.provider_binding import miner_wallet_address
 from sqlmodel import select
 from coordinator_api.contexts.market.services.bond_slash_sweeper import BondSlashSweeper
+from coordinator_api.contexts.market.domain.pending_bond_slash import (
+    PendingBondSlash,
+    PendingBondSlashStatus,
+)
 from coordinator_api.contexts.market.services.bond_slashing import (
     SlashingCondition,
     BondSlashingService,
@@ -150,6 +154,27 @@ def slash_env(monkeypatch):
     monkeypatch.setenv("BOND_BURN_ADDRESS", "0x3333333333333333333333333333333333333333")
 
 
+async def _confirm_executing(db_session, client) -> None:
+    """#5045: a submit only puts the slash in flight — EXECUTED plus the bond
+    write arrive when the confirmation pass sees the tx sealed with effect.
+    Drive that pass for every executing row by putting its own tagged
+    BOND_SLASH, confirmed at a height, into the authority scan."""
+    rows = [r for r in db_session.exec(select(PendingBondSlash)).all() if r.status == PendingBondSlashStatus.EXECUTING.value]
+    assert rows, "no executing slash rows to confirm"
+    client.get_json.return_value = [
+        {
+            "tx_hash": r.submitted_tx_hash,
+            "type": "BOND_SLASH",
+            "status": "confirmed",
+            "block_height": 100,
+            "payload": {"bond_id": r.bond_id, "pending_id": r.id, "amount": 1},
+        }
+        for r in rows
+    ]
+    with patch.object(BlockchainService, "get_bond", lambda self, bond_id: {"bond_id": bond_id}):
+        await BondSlashingService(db_session).execute_due_pending()
+
+
 @pytest.mark.asyncio
 async def test_slash_happens_for_bonded_bad_result(db_session, slash_env):
     miner = _miner(db_session)
@@ -166,13 +191,18 @@ async def test_slash_happens_for_bonded_bad_result(db_session, slash_env):
 
         result = await BondSlashingService(db_session).slash(job, SlashingCondition.BAD_RESULT, "bad output")
 
-    assert result["slashed"] is True
-    assert result["amount"] == 3
-    assert result["tx_hash"] == "0xdeadbeef"
+        # #5045: submit is not execution — the bond write lands when the
+        # confirmation pass sees the tx sealed with effect.
+        assert result["slashed"] is False
+        db_session.refresh(bond)
+        assert bond.amount == Decimal("10")
+        await _confirm_executing(db_session, client)
+
     db_session.refresh(bond)
     assert bond.amount == Decimal("7")
     assert bond.status == ProviderBondStatus.ACTIVE.value  # 7 >= required 5
     assert bond.meta["slash_condition"] == "bad_result"
+    assert bond.meta["slash_tx_hash"] == "0xdeadbeef"
 
 
 @pytest.mark.asyncio
@@ -192,10 +222,11 @@ async def test_slash_marks_shortfall_when_remaining_below_required(db_session, s
 
         result = await BondSlashingService(db_session).slash(job, SlashingCondition.BAD_RESULT, "bad output")
 
-    assert result["slashed"] is True
-    assert result["amount"] == 2  # 30% of 6 rounded up
+        assert result["slashed"] is False  # #5045: in flight, not executed
+        await _confirm_executing(db_session, client)
+
     db_session.refresh(bond)
-    assert bond.amount == Decimal("4")
+    assert bond.amount == Decimal("4")  # 30% of 6 rounded up = 2 slashed
     assert bond.status == ProviderBondStatus.SHORTFALL.value  # 4 < required 5
 
 
@@ -215,9 +246,11 @@ async def test_slash_liquidates_bond_when_full(db_session, slash_env):
 
         result = await BondSlashingService(db_session).slash(job, SlashingCondition.FRAUD, "fraud")
 
-    assert result["slashed"] is True
-    assert result["amount"] == 1
+        assert result["slashed"] is False  # #5045: in flight, not executed
+        await _confirm_executing(db_session, client)
+
     db_session.refresh(bond)
+    assert bond.amount == Decimal("0")
     assert bond.status == ProviderBondStatus.LIQUIDATED.value
 
 
@@ -470,7 +503,11 @@ async def test_operator_ruling_for_refund_slashes_the_bond(db_session, slash_env
             user={"sub": "admin1"},
         )
 
-    assert result["payment_status"] == "refunded"
+        assert result["payment_status"] == "refunded"
+        db_session.refresh(bond)
+        assert bond.amount == Decimal("10")  # #5045: submitted, not yet executed
+        await _confirm_executing(db_session, client)
+
     db_session.refresh(bond)
     assert bond.amount == Decimal("5")
     assert bond.meta["slash_condition"] == "fraud"
@@ -621,7 +658,10 @@ async def test_two_workers_sign_distinct_nonces_via_mempool(db_session, slash_en
         monkeypatch.setattr(bond_slashing_module, "_slash_nonce", None)  # worker 2's fresh process counter
         r2 = await BondSlashingService(db_session).slash(job2, SlashingCondition.BAD_RESULT, "bad")
 
-    assert r1["slashed"] and r2["slashed"]
+    # #5045: both slashes are in flight, not executed — the nonce sequence
+    # this test pins is unchanged.
+    assert r1["slashed"] is False and r2["slashed"] is False
+    assert "submitted" in r1["reason"] and "submitted" in r2["reason"]
     assert submitted == [5, 6]
 
 
@@ -666,8 +706,10 @@ async def test_nonce_refusal_resubmits_once_then_succeeds(db_session, slash_env,
         client.post.side_effect = _post
         result = await BondSlashingService(db_session).slash(job, SlashingCondition.BAD_RESULT, "bad")
 
-    assert result["slashed"] is True
-    assert result["tx_hash"] == "0xretry"
+    assert result["slashed"] is False  # #5045: in flight, not executed
+    assert "submitted" in result["reason"]
+    rows = db_session.exec(select(PendingBondSlash)).all()
+    assert [r.submitted_tx_hash for r in rows] == ["0xretry"]
     assert posts == [5, 6]
 
 
@@ -774,7 +816,8 @@ async def test_nonce_account_fail_uses_mempool_pending(db_session, slash_env, mo
         client.post.side_effect = _post
         result = await BondSlashingService(db_session).slash(job, SlashingCondition.BAD_RESULT, "bad")
 
-    assert result["slashed"] is True
+    assert result["slashed"] is False  # #5045: in flight, not executed
+    assert "submitted" in result["reason"]
     assert posts == [8]  # max(pending 7) + 1
 
 
@@ -813,7 +856,8 @@ async def test_nonce_account_ok_ignores_mempool_failure(db_session, slash_env, m
         client.post.side_effect = _post
         result = await BondSlashingService(db_session).slash(job, SlashingCondition.BAD_RESULT, "bad")
 
-    assert result["slashed"] is True
+    assert result["slashed"] is False  # #5045: in flight, not executed
+    assert "submitted" in result["reason"]
     assert posts == [5]
 
 
@@ -882,7 +926,8 @@ async def test_nonce_account_explicit_zero_proceeds(db_session, slash_env, monke
         client.post.side_effect = _post
         result = await BondSlashingService(db_session).slash(job, SlashingCondition.BAD_RESULT, "bad")
 
-    assert result["slashed"] is True
+    assert result["slashed"] is False  # #5045: in flight, not executed
+    assert "submitted" in result["reason"]
     assert posts == [0]
 
 
@@ -921,7 +966,8 @@ async def test_nonce_account_malformed_uses_mempool_pending(db_session, slash_en
         client.post.side_effect = _post
         result = await BondSlashingService(db_session).slash(job, SlashingCondition.BAD_RESULT, "bad")
 
-    assert result["slashed"] is True
+    assert result["slashed"] is False  # #5045: in flight, not executed
+    assert "submitted" in result["reason"]
     assert posts == [8]  # max(pending 7) + 1
 
 
@@ -986,7 +1032,7 @@ async def test_slash_binds_proven_bond_wallet_not_live_capabilities(db_session, 
         client.post.side_effect = _post
         result = await BondSlashingService(db_session).slash(job, SlashingCondition.BAD_RESULT, "bad")
 
-    assert result["slashed"] is True
+    assert result["slashed"] is False  # #5045: in flight, not executed
     providers = [p["payload"]["provider"] for p in posted]
     assert providers == [proven]
     assert drifted not in providers
@@ -1015,7 +1061,7 @@ async def test_slash_legacy_bond_falls_back_to_capabilities_wallet(db_session, s
         client.post.side_effect = _post
         result = await BondSlashingService(db_session).slash(job, SlashingCondition.BAD_RESULT, "bad")
 
-    assert result["slashed"] is True
+    assert result["slashed"] is False  # #5045: in flight, not executed
     assert [p["payload"]["provider"] for p in posted] == [PROVIDER_WALLET]
 
 

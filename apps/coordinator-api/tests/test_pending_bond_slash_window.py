@@ -164,6 +164,46 @@ def _wire_submit(mock_client, tx_hash: str = "0xpending") -> None:
     client.post.return_value = {"transaction_hash": tx_hash}
 
 
+async def _confirm_executing(db_session, client) -> None:
+    """#5045: a submit only puts the slash in flight — EXECUTED plus the bond
+    write arrive when the confirmation pass sees the tx sealed with effect.
+    Drive that pass for every executing row by putting its own tagged
+    BOND_SLASH, confirmed at a height, into the authority scan."""
+    rows = [r for r in db_session.exec(select(PendingBondSlash)).all() if r.status == PendingBondSlashStatus.EXECUTING.value]
+    assert rows, "no executing slash rows to confirm"
+    client.get_json.return_value = [
+        {
+            "tx_hash": r.submitted_tx_hash,
+            "type": "BOND_SLASH",
+            "status": "confirmed",
+            "block_height": 100,
+            "payload": {"bond_id": r.bond_id, "pending_id": r.id, "amount": 1},
+        }
+        for r in rows
+    ]
+    with patch.object(BlockchainService, "get_bond", lambda self, bond_id: {"bond_id": bond_id}):
+        await BondSlashingService(db_session).execute_due_pending()
+
+
+async def _confirm_counts(db_session, client) -> dict[str, int]:
+    """#5045: as ``_confirm_executing`` but returns the pass counts so a test
+    can pin the reconciliation itself."""
+    rows = [r for r in db_session.exec(select(PendingBondSlash)).all() if r.status == PendingBondSlashStatus.EXECUTING.value]
+    assert rows, "no executing slash rows to confirm"
+    client.get_json.return_value = [
+        {
+            "tx_hash": r.submitted_tx_hash,
+            "type": "BOND_SLASH",
+            "status": "confirmed",
+            "block_height": 100,
+            "payload": {"bond_id": r.bond_id, "pending_id": r.id, "amount": 1},
+        }
+        for r in rows
+    ]
+    with patch.object(BlockchainService, "get_bond", lambda self, bond_id: {"bond_id": bond_id}):
+        return await BondSlashingService(db_session).execute_due_pending()
+
+
 # ---------------------------------------------------------------------------
 # Window policy
 # ---------------------------------------------------------------------------
@@ -296,12 +336,21 @@ async def test_fraud_executes_immediately_no_pending_row(db_session, slash_env):
         _wire_submit(mock_client, "0xfraud")
         result = await BondSlashingService(db_session).slash(job, SlashingCondition.FRAUD, "fraud")
 
-    assert result["slashed"] is True
-    # #4429: the immediate path still submits inline but leaves the durable
-    # EXECUTED marker row — the ambiguous-submit reconcile record.
+        # #5045: the fraud path still SUBMITS immediately — no appeal window —
+        # but mempool admission is not execution: the row is EXECUTING and the
+        # bond is whole until the confirmation pass sees the sealed effect.
+        assert result["slashed"] is False
+        rows = _pending_rows(db_session)
+        assert [r.status for r in rows] == [PendingBondSlashStatus.EXECUTING.value]
+        assert result["pending_id"] == rows[0].id
+        assert rows[0].submitted_tx_hash == "0xfraud"
+        db_session.refresh(bond)
+        assert bond.amount == Decimal("10")
+
+        await _confirm_executing(db_session, mock_client.return_value)
+
     rows = _pending_rows(db_session)
     assert [r.status for r in rows] == [PendingBondSlashStatus.EXECUTED.value]
-    assert result["pending_id"] == rows[0].id
     db_session.refresh(bond)
     assert bond.amount == Decimal("5")
 
@@ -320,7 +369,11 @@ async def test_kill_switch_restores_immediate_execution(db_session, slash_env, m
         _wire_submit(mock_client, "0xnow")
         result = await BondSlashingService(db_session).slash(job, SlashingCondition.DOWNTIME, "silent")
 
-    assert result["slashed"] is True
+        assert result["slashed"] is False  # #5045: submitted, not yet executed
+        rows = _pending_rows(db_session)
+        assert [r.status for r in rows] == [PendingBondSlashStatus.EXECUTING.value]
+        await _confirm_executing(db_session, mock_client.return_value)
+
     rows = _pending_rows(db_session)
     assert [r.status for r in rows] == [PendingBondSlashStatus.EXECUTED.value]
 
@@ -339,7 +392,11 @@ async def test_zero_window_executes_immediately(db_session, slash_env, monkeypat
         _wire_submit(mock_client, "0xnow")
         result = await BondSlashingService(db_session).slash(job, SlashingCondition.BAD_RESULT, "bad")
 
-    assert result["slashed"] is True
+        assert result["slashed"] is False  # #5045: submitted, not yet executed
+        rows = _pending_rows(db_session)
+        assert [r.status for r in rows] == [PendingBondSlashStatus.EXECUTING.value]
+        await _confirm_executing(db_session, mock_client.return_value)
+
     rows = _pending_rows(db_session)
     assert [r.status for r in rows] == [PendingBondSlashStatus.EXECUTED.value]
 
@@ -365,16 +422,28 @@ async def test_executor_waits_for_window_then_submits_once(db_session, slash_env
     with patch(f"{SLASH_MODULE}.AITBCHTTPClient") as mock_client:
         counts = await BondSlashingService(db_session).execute_due_pending()
         mock_client.assert_not_called()
-    assert counts["executed"] == 0
+    assert all(v == 0 for v in counts.values())
     assert _pending_rows(db_session)[0].status == PendingBondSlashStatus.PENDING.value
 
-    # Window expires: executor submits BOND_SLASH once and finalizes.
+    # Window expires: executor submits BOND_SLASH once — #5045: submission
+    # only puts the tx in flight; EXECUTED + the bond write + the suspension
+    # lift all arrive at chain confirmation.
     _expire_window(db_session, _pending_rows(db_session)[0])
     with patch(f"{SLASH_MODULE}.AITBCHTTPClient") as mock_client:
         _wire_submit(mock_client)
         counts = await BondSlashingService(db_session).execute_due_pending()
-        assert counts["executed"] == 1
+        assert counts["submitted"] == 1
         assert mock_client.return_value.post.call_count == 1
+
+        pending = _pending_rows(db_session)[0]
+        assert pending.status == PendingBondSlashStatus.EXECUTING.value
+        assert pending.submitted_tx_hash == "0xpending"
+        db_session.refresh(bond)
+        assert bond.amount == Decimal("10")  # nothing burned yet
+        assert suspension_event_id(bond) is not None
+
+        counts = await _confirm_counts(db_session, mock_client.return_value)
+        assert counts["reconciled"] == 1
 
     pending = _pending_rows(db_session)[0]
     assert pending.status == PendingBondSlashStatus.EXECUTED.value
@@ -387,10 +456,10 @@ async def test_executor_waits_for_window_then_submits_once(db_session, slash_env
     assert suspension_event_id(bond) is None
     assert is_provider_eligible(db_session, miner.id) is True
 
-    # A second pass is a no-op — the row is terminal.
+    # A further pass is a no-op — the row is terminal.
     with patch(f"{SLASH_MODULE}.AITBCHTTPClient") as mock_client2:
         counts = await BondSlashingService(db_session).execute_due_pending()
-        assert counts["executed"] == 0
+        assert all(v == 0 for v in counts.values())
         mock_client2.assert_not_called()
 
 
@@ -417,15 +486,19 @@ async def test_executor_keeps_suspension_until_last_compound_row(db_session, sla
         downtime = next(r for r in rows if r.condition == "downtime")
         _expire_window(db_session, downtime)
         counts = await BondSlashingService(db_session).execute_due_pending()
-        assert counts["executed"] == 1
+        assert counts["submitted"] == 1  # #5045: in flight — confirm it
+        counts = await _confirm_counts(db_session, mock_client.return_value)
+        assert counts["reconciled"] == 1
         db_session.refresh(bond)
         assert suspension_event_id(bond) is not None  # bad_result row still open
 
-        # Now expire the second: executes, suspension lifts.
+        # Now expire the second: submits, confirms, suspension lifts.
         bad = next(r for r in rows if r.condition == "bad_result")
         _expire_window(db_session, bad)
         counts = await BondSlashingService(db_session).execute_due_pending()
-        assert counts["executed"] == 1
+        assert counts["submitted"] == 1
+        counts = await _confirm_counts(db_session, mock_client.return_value)
+        assert counts["reconciled"] == 1
         db_session.refresh(bond)
         assert suspension_event_id(bond) is None
 
@@ -455,8 +528,10 @@ async def test_executor_never_lifts_operator_suspension(db_session, slash_env):
     with patch(f"{SLASH_MODULE}.AITBCHTTPClient") as mock_client:
         _wire_submit(mock_client)
         counts = await BondSlashingService(db_session).execute_due_pending()
+        assert counts["submitted"] == 1
+        counts = await _confirm_counts(db_session, mock_client.return_value)
 
-    assert counts["executed"] == 1
+    assert counts["reconciled"] == 1
     db_session.refresh(bond)
     assert suspension_event_id(bond) == "bs_operator"
     assert (bond.meta or {}).get("suspended_by") == "admin-1"
@@ -487,8 +562,10 @@ async def test_executor_closes_bound_appeals_as_rejected(db_session, slash_env):
     with patch(f"{SLASH_MODULE}.AITBCHTTPClient") as mock_client:
         _wire_submit(mock_client)
         counts = await BondSlashingService(db_session).execute_due_pending()
+        assert counts["submitted"] == 1
+        counts = await _confirm_counts(db_session, mock_client.return_value)
 
-    assert counts["executed"] == 1
+    assert counts["reconciled"] == 1
     db_session.refresh(appeal)
     assert appeal.status == SlashAppealStatus.REJECTED.value
     assert "window expired" in appeal.reviewer_notes
@@ -549,7 +626,7 @@ async def test_cas_claim_only_one_executor_submits(db_session, slash_env):
     with patch(f"{SLASH_MODULE}.AITBCHTTPClient") as mock_client:
         counts = await svc_b.execute_due_pending()
         mock_client.assert_not_called()
-    assert counts["executed"] == 0
+    assert all(v == 0 for v in counts.values())
 
 
 @pytest.mark.asyncio
@@ -713,7 +790,7 @@ async def test_accepted_appeal_cancels_pending_and_lifts_suspension_atomically(d
     with patch(f"{SLASH_MODULE}.AITBCHTTPClient") as mock_client:
         counts = await BondSlashingService(db_session).execute_due_pending()
         mock_client.assert_not_called()
-    assert counts["executed"] == 0
+    assert all(v == 0 for v in counts.values())
 
 
 @pytest.mark.asyncio

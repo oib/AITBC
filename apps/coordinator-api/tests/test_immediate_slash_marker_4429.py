@@ -267,6 +267,27 @@ async def test_fraud_rerun_while_executing_does_not_resubmit(db_session, slash_e
 # ---------------------------------------------------------------------------
 
 
+async def _confirm_executing(db_session, client) -> dict[str, int]:
+    """#5045: a submit only puts the slash in flight — EXECUTED plus the bond
+    write arrive when the confirmation pass sees the tx sealed with effect.
+    Drive that pass for every executing row by putting its own tagged
+    BOND_SLASH, confirmed at a height, into the authority scan."""
+    rows = [r for r in db_session.exec(select(PendingBondSlash)).all() if r.status == PendingBondSlashStatus.EXECUTING.value]
+    assert rows, "no executing slash rows to confirm"
+    client.get_json.return_value = [
+        {
+            "tx_hash": r.submitted_tx_hash,
+            "type": "BOND_SLASH",
+            "status": "confirmed",
+            "block_height": 100,
+            "payload": {"bond_id": r.bond_id, "pending_id": r.id, "amount": 1},
+        }
+        for r in rows
+    ]
+    with patch.object(BlockchainService, "get_bond", lambda self, bond_id: {"bond_id": bond_id}):
+        return await BondSlashingService(db_session).execute_due_pending()
+
+
 @pytest.mark.asyncio
 async def test_immediate_marker_payload_and_no_suspension(db_session, slash_env):
     """A successful immediate slash leaves an EXECUTED marker whose id rode
@@ -280,14 +301,21 @@ async def test_immediate_marker_payload_and_no_suspension(db_session, slash_env)
         client.post.return_value = {"transaction_hash": "0xfraud"}
         result = await BondSlashingService(db_session).slash(job, SlashingCondition.FRAUD, "fraud")
 
-    assert result["slashed"] is True
-    assert result["pending_id"]
-    submitted = client.post.call_args.kwargs["json"]
+        # #5045: success is an in-flight submit — EXECUTED arrives at chain
+        # confirmation; the marker identity pinning is unchanged.
+        assert result["slashed"] is False
+        assert result["pending_id"]
+        submitted = client.post.call_args.kwargs["json"]
+        rows = _pending_rows(db_session)
+        assert len(rows) == 1
+        assert rows[0].id == result["pending_id"]
+        assert rows[0].status == PendingBondSlashStatus.EXECUTING.value
+        assert submitted["payload"]["pending_id"] == rows[0].id
+        counts = await _confirm_executing(db_session, client)
+        assert counts["reconciled"] == 1
+
     rows = _pending_rows(db_session)
-    assert len(rows) == 1
-    assert rows[0].id == result["pending_id"]
     assert rows[0].status == PendingBondSlashStatus.EXECUTED.value
-    assert submitted["payload"]["pending_id"] == rows[0].id
     db_session.refresh(bond)
     assert suspension_event_id(bond) is None
     assert (bond.meta or {}).get("suspended_by") != "bond-slash-window"
@@ -316,13 +344,18 @@ async def test_kill_switch_definite_failure_retries_via_sweeper(db_session, slas
     assert "connection refused" in row.last_error
 
     # The sweeper picks the due row up (window_ends_at == detection time) and
-    # the retry lands the slash — recorded, exactly once.
+    # the retry submits the slash — #5045: EXECUTED arrives at confirmation.
     with patch(f"{SLASH_MODULE}.AITBCHTTPClient") as mock_client2:
         client2 = mock_client2.return_value
         _wire_nonce_get(mock_client2)
         client2.post.return_value = {"transaction_hash": "0xretry"}
         counts = await service.execute_due_pending()
-    assert counts["executed"] == 1
+        assert counts["submitted"] == 1
+        row = _pending_rows(db_session)[0]
+        assert row.status == PendingBondSlashStatus.EXECUTING.value
+        assert row.submitted_tx_hash == "0xretry"
+        counts = await _confirm_executing(db_session, client2)
+    assert counts["reconciled"] == 1
     row = _pending_rows(db_session)[0]
     assert row.status == PendingBondSlashStatus.EXECUTED.value
     assert row.submitted_tx_hash == "0xretry"
@@ -348,7 +381,9 @@ async def test_crash_between_record_and_claim_self_heals(db_session, slash_env):
         _wire_nonce_get(mock_client)
         client.post.return_value = {"transaction_hash": "0xhealed"}
         counts = await service.execute_due_pending()
-    assert counts["executed"] == 1
+        assert counts["submitted"] == 1  # #5045: in flight — confirm it
+        counts = await _confirm_executing(db_session, client)
+    assert counts["reconciled"] == 1
     row = _pending_rows(db_session)[0]
     assert row.status == PendingBondSlashStatus.EXECUTED.value
     assert row.submitted_tx_hash == "0xhealed"

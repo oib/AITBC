@@ -165,6 +165,12 @@ def grant_env_5054(monkeypatch):
     return account
 
 
+def _rows(db_session):
+    from coordinator_api.contexts.market.domain.pending_bond_slash import PendingBondSlash
+
+    return list(db_session.exec(_sa_select(PendingBondSlash)).all())
+
+
 def _chain_get(signer, submitted_nonces, account_nonce=5):
     def _get(url, params=None, **_kw):
         if "/rpc/account/" in url:
@@ -233,7 +239,10 @@ async def test_slash_failed_submit_drops_cached_nonce(db_session, slash_env_5054
         assert r1["slashed"] is False  # the refusal itself
         r2 = await BondSlashingService(db_session).slash(job2, SlashingCondition.BAD_RESULT, "bad")
 
-    assert r2["slashed"] is True
+    # #5045: a successful submit reports in-flight, not slashed — the nonce
+    # sequence is the pin here.
+    assert r2["slashed"] is False
+    assert "submitted" in r2["reason"]
     # the failed first submit consumed no chain slot — the retry must reuse 5
     assert posts == [5, 5], f"nonce gap opened: {posts}"
 
@@ -262,8 +271,12 @@ async def test_slash_stale_nonce_refusal_triggers_retry(db_session, slash_env_50
         client.post.side_effect = _post
         result = await BondSlashingService(db_session).slash(job, SlashingCondition.BAD_RESULT, "bad")
 
-    assert result["slashed"] is True, f"stale-nonce refusal never retried: {result}"
-    assert result["tx_hash"] == "0xretried"
+    # #5045: success after the retry is an in-flight submit — the retry
+    # itself (two posts) and the recorded hash are the pin.
+    assert result["slashed"] is False, f"stale-nonce refusal never retried: {result}"
+    assert "submitted" in result["reason"]
+    rows = [r for r in _rows(db_session) if r.submitted_tx_hash == "0xretried"]
+    assert len(rows) == 1
     assert len(posts) == 2
 
 
@@ -292,7 +305,8 @@ async def test_slash_nonce_too_far_ahead_refusal_triggers_retry(db_session, slas
         client.post.side_effect = _post
         result = await BondSlashingService(db_session).slash(job, SlashingCondition.BAD_RESULT, "bad")
 
-    assert result["slashed"] is True, f"too-far-ahead refusal never retried: {result}"
+    assert result["slashed"] is False, f"too-far-ahead refusal never retried: {result}"
+    assert "submitted" in result["reason"]
     assert len(posts) == 2
 
 

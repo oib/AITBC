@@ -145,12 +145,7 @@ def _is_nonce_refusal(exc: Exception) -> bool:
     same wall. 'invalid nonce' stays as a legacy match for mixed-fleet
     nodes that still emit it."""
     s = str(exc).lower()
-    return (
-        "nonce slot" in s
-        or "invalid nonce" in s
-        or "stale nonce" in s
-        or "nonce too far ahead" in s
-    )
+    return "nonce slot" in s or "invalid nonce" in s or "stale nonce" in s or "nonce too far ahead" in s
 
 
 async def _drop_cached_slash_nonce() -> None:
@@ -437,8 +432,15 @@ class BondSlashingService:
         if row is None:
             return {"slashed": False, "reason": "slash marker unavailable"}
         outcome, recorded = await self._execute_pending_row(row)
-        if outcome == "executed" and recorded is not None:
-            return {**recorded, "pending_id": row.id}
+        if outcome == "submitted":
+            # #5045: the tx is in flight — nothing is slashed yet. The
+            # confirmation pass books the bond write and the EXECUTED marker
+            # once the chain shows the effect.
+            return {
+                "slashed": False,
+                "reason": "slash submitted — awaiting chain confirmation",
+                "pending_id": row.id,
+            }
         if outcome == "ambiguous":
             return {
                 "slashed": False,
@@ -708,91 +710,6 @@ class BondSlashingService:
         await run_in_threadpool(self.session.refresh, bond)
         return slash_amount, provider, bond_id, bond.amount, bond.updated_at, bond.id
 
-    def _record_slash_result(
-        self,
-        job_id: str,
-        bond: ProviderBond,
-        condition: SlashingCondition,
-        evidence: str,
-        bond_id: str,
-        slash_amount: int,
-        result: dict[str, Any],
-        *,
-        expected_amount: Decimal,
-        expected_updated_at: Any,
-        bond_pk: Any,
-    ) -> dict[str, Any]:
-        """Apply the confirmed on-chain slash to the bond row via CAS and build
-        the audit result."""
-        tx_hash = result.get("transaction_hash") or result.get("tx_hash") or "unknown"
-        new_amount = bond.amount - Decimal(slash_amount)
-        if new_amount <= 0:
-            status = ProviderBondStatus.LIQUIDATED
-        else:
-            floor = _default_bond_min_amount()
-            required = bond.required_amount if bond.required_amount and bond.required_amount > 0 else floor
-            status = ProviderBondStatus.ACTIVE if new_amount >= required else ProviderBondStatus.SHORTFALL
-
-        slash_meta: dict[str, Any] = {
-            "slash_condition": condition.value,
-            "slash_evidence": evidence,
-            "slash_amount": str(slash_amount),
-            "slash_tx_hash": tx_hash,
-            "slash_job_id": job_id,
-            "slashed_at": datetime.now(UTC).isoformat(),
-        }
-        if condition == SlashingCondition.DOWNTIME:
-            slash_meta["last_downtime_slash_at"] = slash_meta["slashed_at"]
-            slash_meta["last_downtime_slash_job_id"] = job_id
-        merged_meta = {
-            **(bond.meta or {}),
-            **slash_meta,
-        }
-
-        applied = apply_bond_slash_cas(
-            self.session,
-            bond_pk,
-            expected_amount=expected_amount,
-            expected_updated_at=expected_updated_at,
-            new_amount=new_amount,
-            status=status,
-            meta=merged_meta,
-        )
-        if applied is None:
-            logger.error(
-                "BOND_SLASH tx %s for job %s succeeded on chain but the bond row %s "
-                "changed before the CAS write; off-chain record not updated",
-                tx_hash,
-                job_id,
-                bond_pk,
-            )
-            return {
-                "slashed": True,
-                "bond_id": bond_id,
-                "amount": slash_amount,
-                "tx_hash": tx_hash,
-                "status": status.value,
-                "bond_record_applied": False,
-                "reason": "bond snapshot stale after on-chain slash",
-            }
-
-        logger.info(
-            "Bond %s slashed for %s: amount=%s tx=%s job=%s",
-            bond_id,
-            condition,
-            slash_amount,
-            tx_hash,
-            job_id,
-        )
-        return {
-            "slashed": True,
-            "bond_id": bond_id,
-            "amount": slash_amount,
-            "tx_hash": tx_hash,
-            "status": status.value,
-            "bond_record_applied": True,
-        }
-
     def _build_slash_tx(self, bond_id: str, provider: str, slash_amount: int, *, pending_id: str = "") -> dict[str, Any]:
         payload: dict[str, Any] = {
             "bond_id": bond_id,
@@ -967,7 +884,7 @@ class BondSlashingService:
         """
         counts = {
             "reconciled": 0,
-            "executed": 0,
+            "submitted": 0,
             "retried": 0,
             "failed": 0,
             "moot": 0,
@@ -977,6 +894,22 @@ class BondSlashingService:
         if not (self.slash_authority and self.slash_private_key and self.bond_burn_address):
             return counts
         now = utcnow()
+        # #5045: rows whose submit finished carry a hash and a cleared
+        # claimed_at — the confirmation pass scans them every sweep, so a
+        # sealing slash is booked within one interval instead of the stale
+        # horizon, and a tx that never lands returns to PENDING for a fresh
+        # submit. The scan is the same chain-truth read the crash reclaim
+        # uses; executing rows are rare, so the pass costs a few point reads.
+        confirm_rows = list(
+            self.session.exec(
+                select(PendingBondSlash)
+                .where(col(PendingBondSlash.status) == PendingBondSlashStatus.EXECUTING.value)
+                .where(col(PendingBondSlash.claimed_at).is_(None))
+                .where(col(PendingBondSlash.submitted_tx_hash) != "")
+            ).all()
+        )
+        for row in confirm_rows:
+            counts[await self._reclaim_stale_executing(row)] += 1
         stale_cutoff = now - timedelta(seconds=_STALE_EXECUTING_SECONDS)
         stale_rows = list(
             self.session.exec(
@@ -1053,9 +986,10 @@ class BondSlashingService:
     async def _execute_pending_row(self, row: PendingBondSlash) -> tuple[str, dict[str, Any] | None]:
         """Claim and execute one due row.
 
-        Returns ``(outcome bucket, recorded slash result)`` — the recorded
-        dict is populated only on ``"executed"`` so the #4429 immediate path
-        can hand the caller the same result shape the inline path returned.
+        Returns ``(outcome bucket, recorded slash result)`` — the second
+        element is a #4429-era remnant and always ``None`` since #5045:
+        nothing is executed at submit time, so there is no inline result
+        to hand back.
         """
         if not self._claim_pending(row):
             return "skipped", None
@@ -1112,33 +1046,39 @@ class BondSlashingService:
         if not provider:
             return self._record_attempt_failure(row, RuntimeError("miner has no wallet")), None
 
-        expected_amount, expected_updated_at, bond_pk = bond.amount, bond.updated_at, bond.id
         bond_id = bond.bond_id or row.bond_id
-        condition = SlashingCondition(row.condition)
 
         tx = self._build_slash_tx(bond_id, provider, slash_amount, pending_id=row.id)
         result = await self._submit_slash_tx(tx, row.job_id or row.id)
         if result is None:
             return self._record_attempt_failure(row, RuntimeError("nonce refused twice")), None
 
-        recorded = self._record_slash_result(
-            row.job_id,
-            bond,
-            condition,
-            row.evidence,
-            bond_id,
-            slash_amount,
-            result,
-            expected_amount=expected_amount,
-            expected_updated_at=expected_updated_at,
-            bond_pk=bond_pk,
-        )
-        tx_hash = recorded.get("tx_hash") or ""
-        self._finish_pending(row, PendingBondSlashStatus.EXECUTED, submitted_tx_hash=tx_hash)
+        # #5045: mempool acceptance is not the slash. The tx hash only proves
+        # admission — eviction, expiry or an apply rejection still burns
+        # nothing, and a nonce gap strands the tx unsealed behind a slot that
+        # may never fill. The row therefore stays EXECUTING with the hash
+        # recorded, and the sweeper's confirmation pass — the same
+        # pending_id scan the crash reclaim uses, whose tx_sealed_for_money
+        # bar already excludes apply-failed rows — decides EXECUTED only
+        # once the chain shows the effect. The bond book is decremented at
+        # that point, never before.
+        tx_hash = str(result.get("transaction_hash") or result.get("tx_hash") or "")
+        self._mark_submitted(row, tx_hash)
         # sync Session (sqlmodel)
         self.session.commit()  # ratchet: unawaited-async
-        self._post_execute_pending(row)
-        return "executed", recorded
+        return "submitted", None
+
+    def _mark_submitted(self, row: PendingBondSlash, tx_hash: str) -> None:
+        """#5045: the submit is in flight with a known hash — the row stays
+        EXECUTING (never EXECUTED) until the confirmation pass sees the chain
+        effect. ``claimed_at`` clears so the sweeper can tell a finished
+        submit apart from a crashed one; the hash rides the row so a crash
+        after this commit loses nothing the scan could not recover anyway
+        (the payload's pending_id is the scan's identity, not this copy)."""
+        row.submitted_tx_hash = tx_hash
+        row.claimed_at = None
+        row.updated_at = utcnow()
+        self.session.add(row)
 
     def _finish_pending(
         self,
@@ -1243,11 +1183,86 @@ class BondSlashingService:
             row.bond_id,
         )
 
+    def _apply_confirmed_bond_write(self, row: PendingBondSlash, tx_hash: str) -> bool:
+        """#5045: decrement the off-chain bond book for a chain-confirmed slash.
+
+        Runs at confirmation time — never at submit — so the book only ever
+        mirrors burns the chain actually applied. Reads the bond fresh and
+        compare-and-swaps against that snapshot with a bounded retry: the
+        detection-time snapshot the inline path used is meaningless minutes
+        later, and compound siblings may legitimately have moved the row in
+        between (each confirmation decrements its own amount). A write that
+        still fails is logged loudly and the row executes anyway — the chain
+        is authoritative; the book catching up is bookkeeping, not a reason
+        to deny a confirmed burn."""
+        condition = SlashingCondition(row.condition)
+        for _attempt in range(3):
+            bond = self._bond_for_pending(row)
+            if bond is None:
+                logger.error(
+                    "Chain-confirmed slash %s for job %s has no local bond row %s; book not updated",
+                    tx_hash,
+                    row.job_id,
+                    row.bond_id,
+                )
+                return False
+            slash_amount = min(row.slash_amount_units, int(bond.amount))
+            new_amount = bond.amount - Decimal(slash_amount)
+            if new_amount <= 0:
+                status = ProviderBondStatus.LIQUIDATED
+            else:
+                floor = _default_bond_min_amount()
+                required = bond.required_amount if bond.required_amount and bond.required_amount > 0 else floor
+                status = ProviderBondStatus.ACTIVE if new_amount >= required else ProviderBondStatus.SHORTFALL
+            slash_meta: dict[str, Any] = {
+                "slash_condition": condition.value,
+                "slash_evidence": row.evidence,
+                "slash_amount": str(slash_amount),
+                "slash_tx_hash": tx_hash,
+                "slash_job_id": row.job_id,
+                "slashed_at": datetime.now(UTC).isoformat(),
+            }
+            if condition == SlashingCondition.DOWNTIME:
+                slash_meta["last_downtime_slash_at"] = slash_meta["slashed_at"]
+                slash_meta["last_downtime_slash_job_id"] = row.job_id
+            merged_meta = {**(bond.meta or {}), **slash_meta}
+            applied = apply_bond_slash_cas(
+                self.session,
+                bond.id,
+                expected_amount=bond.amount,
+                expected_updated_at=bond.updated_at,
+                new_amount=new_amount,
+                status=status,
+                meta=merged_meta,
+            )
+            if applied is not None:
+                logger.info(
+                    "Bond %s slash booked for chain-confirmed tx %s: amount=%s job=%s",
+                    row.bond_id,
+                    tx_hash,
+                    slash_amount,
+                    row.job_id,
+                )
+                return True
+            # sync Session (sqlmodel)
+            self.session.expire(bond)  # ratchet: unawaited-async — drop the stale snapshot before the retry re-reads
+        logger.error(
+            "Chain-confirmed slash %s for job %s could not update the bond book %s after retries; "
+            "the chain burn is real and the local row is stale — operator reconciliation needed",
+            tx_hash,
+            row.job_id,
+            row.bond_id,
+        )
+        return False
+
     async def _reclaim_stale_executing(self, row: PendingBondSlash) -> str:
-        """Recover a row claimed >_STALE_EXECUTING_SECONDS ago (crash between
-        submit and record). Point-reads the chain: if the slash landed, mark
-        EXECUTED with the observed hash and run post-steps; otherwise return
-        the row to PENDING for a fresh submit."""
+        """Confirm or recover an executing row from chain truth. Serves both
+        halves of the row's life: the #5045 confirmation pass (submit finished,
+        hash recorded — EXECUTED only once the chain shows the effect) and the
+        crash reclaim (claimed stale mid-flight). Point-reads the chain: if
+        the slash landed, book the bond write and mark EXECUTED with the
+        observed hash; otherwise return the row to PENDING for a fresh
+        submit."""
         from ...blockchain.services.blockchain import BlockchainService
 
         try:
@@ -1293,6 +1308,10 @@ class BondSlashingService:
                 return "skipped"
             # sync Session (sqlmodel)
             self.session.refresh(row)  # ratchet: unawaited-async
+            # #5045: the bond book moves only here — at chain-confirmed
+            # execution — never at submit. Failure is loud but not blocking:
+            # the chain burn is authoritative either way.
+            self._apply_confirmed_bond_write(row, observed or row.submitted_tx_hash)
             # sync Session (sqlmodel)
             self.session.commit()  # ratchet: unawaited-async
             self._post_execute_pending(row)
