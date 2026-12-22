@@ -218,7 +218,8 @@ _ORDERS_SCHEMA = """
         backing_tx_hash TEXT,
         locked_ticks INTEGER CHECK(locked_ticks >= 0),
         seller_eth_address TEXT,
-        funded_at TIMESTAMP
+        funded_at TIMESTAMP,
+        lock_resolved_at TIMESTAMP
     )
 """
 
@@ -658,6 +659,11 @@ def init_db():
             "locked_ticks INTEGER CHECK(locked_ticks >= 0)",
             "seller_eth_address TEXT",
             "funded_at TIMESTAMP",
+            # #5015: the wallet scan's write-back — the order's lock is
+            # fully accounted for (remainder refunded / dust / nothing
+            # owed). NULL means the retention purge must keep the row:
+            # the refund scan and the trade lane still read it.
+            "lock_resolved_at TIMESTAMP",
         ],
     )
 
@@ -791,21 +797,38 @@ def purge_terminal_records(
     continues where this one stopped. ``created_at`` is CURRENT_TIMESTAMP
     ('YYYY-MM-DD HH:MM:SS' UTC), so the lexical cutoff compare is exact.
     Returns per-table deleted counts.
+
+    #5015 lock-accounting gates — a row is only purged once the wallet
+    bridge can never need it again:
+
+    - A SELL order carrying lock backing (``backing_tx_hash``) is held
+      until ``lock_resolved_at`` is set — the scan's write-back that the
+      lock is fully accounted for (remainder refunded, dust, or nothing
+      owed). Purging earlier strands the remainder refund (the scan reads
+      the order's trades for the draw sum) and the trade lane's lock hash
+      (``_ensure_trade_rows`` denormalizes it off the order).
+    - A trade is held while its sell order exists — the draw sum is read
+      off the trades at cancel/expire time, so a trade purged out from
+      under a live order inflates the refund by exactly its draw. Once
+      the order is gone the trade is an orphan nothing reads.
     """
     now = datetime.now(UTC)
     order_cutoff = (now - timedelta(days=order_retention_days)).strftime("%Y-%m-%d %H:%M:%S")
     trade_cutoff = (now - timedelta(days=trade_retention_days)).strftime("%Y-%m-%d %H:%M:%S")
-    order_statuses = ", ".join(f"'{s}'" for s in _TERMINAL_ORDER_STATUSES)
-    trade_states = ", ".join(f"'{s}'" for s in _SETTLED_TRADE_STATES)
+    # #5015: the predicates are fully static literals — interpolating the
+    # status tuples into the same string as the orphan-check SELECT is what
+    # bandit B608 flags, and a dead nosec fails the gate as hard as a
+    # finding. test_retention_indexes_3895 pins the literals against the
+    # constants so they cannot drift apart.
     sweeps = (
         (
             "orders",
-            f"status IN ({order_statuses})",
+            "status IN ('filled', 'cancelled', 'expired') AND (backing_tx_hash IS NULL OR lock_resolved_at IS NOT NULL)",
             order_cutoff,
         ),
         (
             "trades",
-            f"(settlement_state IS NULL OR settlement_state IN ({trade_states}))",
+            "(settlement_state IS NULL OR settlement_state IN ('settled', 'refunded', 'failed')) AND (sell_order_id IS NULL OR sell_order_id NOT IN (SELECT id FROM orders))",
             trade_cutoff,
         ),
     )

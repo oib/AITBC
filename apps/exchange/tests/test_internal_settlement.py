@@ -93,6 +93,7 @@ def _handler():
         "_event_prepaid_credit",
         "_event_order_funded",
         "_event_order_backing_expired",
+        "_event_order_lock_resolved",
         "_event_debit_refund",
         "_event_trade_state",
         "_internal_txn",
@@ -847,3 +848,30 @@ def test_server_runs_uvicorn_without_proxy_headers(monkeypatch):
 
     assert len(calls) == 1
     assert calls[0].get("proxy_headers") is False
+
+
+def test_order_lock_resolved_dispatches_end_to_end(exchange_db, settlement_on):
+    """#5015: the retention write-back must reach the orders row through the
+    real internal-settlement dispatch — the wallet pins drive the handler
+    directly, so only this test catches a missing dispatch-table entry."""
+    from apps.exchange.simple_exchange.db import connect_db
+
+    h = _handler()
+    # seed a terminal order row directly — the event does not care about
+    # the order's lifecycle, only that it exists
+    conn = connect_db(exchange_db)
+    conn.execute(
+        "INSERT INTO orders (order_type, amount, price, total, remaining, status) VALUES ('SELL', '1', '1', '1', '0', 'cancelled')"
+    )
+    conn.commit()
+    oid = conn.execute("SELECT last_insert_rowid()").fetchone()[0]
+    conn.close()
+
+    _post(h, exchange_db, {"event": "order_lock_resolved", "order_id": oid})
+    body = _last_json(h)
+    assert body.get("ok") is True, f"dispatch refused: {body}"
+    assert _row(exchange_db, "SELECT lock_resolved_at FROM orders WHERE id = ?", (oid,))[0] is not None
+
+    # idempotent repost through the same path
+    _post(h, exchange_db, {"event": "order_lock_resolved", "order_id": oid})
+    assert _last_json(h).get("ok") is True

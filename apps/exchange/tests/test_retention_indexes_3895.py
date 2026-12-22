@@ -55,6 +55,21 @@ def _insert_trade(conn, *, created_at: str, settlement_state: str | None) -> int
 
 
 class TestIndexes:
+    def test_purge_predicates_match_status_constants(self) -> None:
+        """#5015: the purge predicates are static literals (interpolating
+        the tuples into the same string as the orphan-check SELECT trips
+        bandit B608, and a dead nosec fails the gate). They must never
+        drift from the status constants they mirror."""
+        import inspect
+
+        import apps.exchange.simple_exchange.db as db_mod
+
+        fn_src = inspect.getsource(db_mod.purge_terminal_records)
+        for status in db_mod._TERMINAL_ORDER_STATUSES:
+            assert f"'{status}'" in fn_src
+        for state in db_mod._SETTLED_TRADE_STATES:
+            assert f"'{state}'" in fn_src
+
     def test_hot_path_indexes_exist(self, exchange_file_db) -> None:
         _db_path, conn = exchange_file_db
         names = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='index'")}

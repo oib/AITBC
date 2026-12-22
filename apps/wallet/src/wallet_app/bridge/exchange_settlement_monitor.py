@@ -1036,6 +1036,63 @@ def _straylock_resolved_orders() -> set[int]:
     return resolved
 
 
+async def _post_lock_resolved(cfg: ExchangeCfg, order_id: int) -> bool:
+    """#5015 write-back: tell the exchange this order's lock is fully
+    accounted for, so the retention purge may delete the row. Returns True
+    only on a clean 200 — anything else (transient refusal, endpoint
+    error) means the resolution was NOT recorded and the caller must not
+    treat the order as written-back. The scan posts BEFORE writing its
+    terminal straylock mark: a marked order is never rescanned, so a mark
+    without the write-back would pin the order in the exchange forever."""
+    try:
+        status_code, _body = await _post_event(cfg, {"event": "order_lock_resolved", "order_id": order_id})
+    # transport failure means the resolution was NOT recorded — caller must not treat it as written
+    except Exception as e:  # noqa: BLE001
+        logger.error("order_lock_resolved post failed for order %s: %s", order_id, e)
+        return False
+    if status_code != 200:
+        logger.warning("order_lock_resolved for order %s refused with %s — retried next poll", order_id, status_code)
+        return False
+    return True
+
+
+async def _mark_straylock(cfg: ExchangeCfg, order_id: int, outcome: str, already_written_back: bool) -> None:
+    """Write the terminal straylock determination — but only once the
+    resolution is recorded exchange-side (#5015). The write-back comes
+    first: a marked order is never rescanned, so marking without the
+    write-back would pin the order in the exchange retention forever.
+    When the write-back fails transiently the order stays unmarked and
+    the whole determination is retried next poll — idempotent because
+    the refund-row insert dedupes on its UNIQUE(kind,ref_id) key."""
+    if not already_written_back and not await _post_lock_resolved(cfg, order_id):
+        return
+    insert_monitor_mark(f"straylock:{order_id}", outcome=outcome)
+
+
+def _lock_remainder_ait(cfg: ExchangeCfg, order_id: int, locked_ticks: int) -> Decimal | None:
+    """The order's unspent lock remainder in AIT — locked minus the sum of
+    every trade's amount+fee draw — or None while any trade is still live
+    (a live settlement owes its draw, so no remainder is final yet)."""
+    # Trade amounts are TEXT decimals — sum in Python for exactness.
+    draws_rows = _ro_all(
+        cfg,
+        "SELECT amount, fee_ait FROM trades WHERE sell_order_id = ?",
+        (order_id,),
+    )
+    draw_ait = Decimal(0)
+    for d in draws_rows:
+        draw_ait += Decimal(str(d["amount"])) + Decimal(str(d["fee_ait"] or "0"))
+    live = _ro_one(
+        cfg,
+        "SELECT COUNT(*) FROM trades WHERE sell_order_id = ? AND "
+        "settlement_state IS NOT NULL AND settlement_state NOT IN ('settled', 'refunded', 'failed')",
+        (order_id,),
+    )
+    if live and int(live[0]):
+        return None  # live settlements still owe their draw from the lock
+    return Decimal(locked_ticks) / Decimal(_TICKS_PER_UNIT) - draw_ait
+
+
 async def _refund_stranded_locks(cfg: ExchangeCfg, stats: dict[str, int]) -> None:
     """Funded SELL orders that closed without spending their whole lock. The
     remainder is locked_ait − Σ(trade draws); every trade consumes exactly
@@ -1050,41 +1107,33 @@ async def _refund_stranded_locks(cfg: ExchangeCfg, stats: dict[str, int]) -> Non
     resolved = _straylock_resolved_orders()
     for row in _ro_all(
         cfg,
-        "SELECT id, user_address, locked_ticks, backing_tx_hash, funded_state, status FROM orders "
+        "SELECT id, user_address, locked_ticks, backing_tx_hash, funded_state, status, lock_resolved_at FROM orders "
         "WHERE backing_tx_hash IS NOT NULL AND locked_ticks IS NOT NULL AND order_type = 'SELL' "
         "AND (status IN ('expired', 'cancelled', 'filled') OR funded_state = 'backing_expired')",
     ):
         order_id = int(row["id"])
+        already_written_back = row["lock_resolved_at"] is not None
         if order_id in resolved:
+            if not already_written_back:
+                # #5015 migration: the mark predates the write-back — the
+                # retention gate cannot see the resolution until it is
+                # posted. Idempotent endpoint; once the exchange records it
+                # the row shows lock_resolved_at and the re-posts stop.
+                await _post_lock_resolved(cfg, order_id)
             continue
         if get_exchange_settlement("order_refund", order_id) is not None:
-            insert_monitor_mark(f"straylock:{order_id}", outcome="already_refunded")
+            await _mark_straylock(cfg, order_id, "already_refunded", already_written_back)
             continue
-        # Trade amounts are TEXT decimals — sum in Python for exactness.
-        draws_rows = _ro_all(
-            cfg,
-            "SELECT amount, fee_ait FROM trades WHERE sell_order_id = ?",
-            (order_id,),
-        )
-        draw_ait = Decimal(0)
-        for d in draws_rows:
-            draw_ait += Decimal(str(d["amount"])) + Decimal(str(d["fee_ait"] or "0"))
-        live = _ro_one(
-            cfg,
-            "SELECT COUNT(*) FROM trades WHERE sell_order_id = ? AND "
-            "settlement_state IS NOT NULL AND settlement_state NOT IN ('settled', 'refunded', 'failed')",
-            (order_id,),
-        )
-        if live and int(live[0]):
+        remaining_ait = _lock_remainder_ait(cfg, order_id, int(row["locked_ticks"]))
+        if remaining_ait is None:
             continue  # live settlements still owe their draw from the lock
-        remaining_ait = Decimal(int(row["locked_ticks"])) / Decimal(_TICKS_PER_UNIT) - draw_ait
         if remaining_ait <= 0:
-            insert_monitor_mark(f"straylock:{order_id}", outcome="no_remainder")
+            await _mark_straylock(cfg, order_id, "no_remainder", already_written_back)
             continue
         if remaining_ait <= _sweep_fee_ait():
             # Dust: cumulative-difference fees can leave a remainder that
             # costs more in sweep fee than it returns — leave it in escrow.
-            insert_monitor_mark(f"straylock:{order_id}", outcome="dust")
+            await _mark_straylock(cfg, order_id, "dust", already_written_back)
             logger.info(
                 "Order %s lock remainder %s AIT is at/below the %s AIT sweep fee — no order_refund",
                 row["id"],
@@ -1103,7 +1152,7 @@ async def _refund_stranded_locks(cfg: ExchangeCfg, stats: dict[str, int]) -> Non
             # row keys on a lock-derived ref_id the order_refund probe
             # above cannot see, so without the mark these orders rescan
             # (and re-park-dedupe) forever.
-            insert_monitor_mark(f"straylock:{order_id}", outcome=outcome)
+            await _mark_straylock(cfg, order_id, outcome, already_written_back)
         if outcome == "refunding":
             stats["refunds"] += 1
 

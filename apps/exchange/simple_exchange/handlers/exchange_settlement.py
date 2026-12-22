@@ -296,6 +296,7 @@ class ExchangeSettlementMixin:
             "prepaid_credit": self._event_prepaid_credit,
             "order_funded": self._event_order_funded,
             "order_backing_expired": self._event_order_backing_expired,
+            "order_lock_resolved": self._event_order_lock_resolved,
             "debit_refund": self._event_debit_refund,
             "trade_state": self._event_trade_state,
         }
@@ -455,6 +456,32 @@ class ExchangeSettlementMixin:
                 head_height=head_height,
                 match_orders=self._match_orders_in_txn,
             )
+
+        self._internal_txn(work)
+
+    def _event_order_lock_resolved(self, data: dict) -> None:
+        """The wallet scan's write-back (#5015): this order's lock is fully
+        accounted for — the remainder was refunded, left as dust, or never
+        existed — so the retention purge may delete the row.
+
+        Idempotent first-wins: a repost after a crash is a 200 no-op, and
+        the first resolution timestamp stands. Without the write-back the
+        purge cannot distinguish an accounted lock from one the scan still
+        owes, so unwritten orders are retained — the safe direction."""
+        order_id = data.get("order_id")
+        if not isinstance(order_id, int) or isinstance(order_id, bool):
+            self.send_error(400, "order_lock_resolved requires integer order_id")  # type: ignore[attr-defined]
+            return
+
+        def work(cursor):
+            row = cursor.execute("SELECT id FROM orders WHERE id = ?", (order_id,)).fetchone()
+            if row is None:
+                return 404, {"error": "Order not found"}
+            cursor.execute(
+                "UPDATE orders SET lock_resolved_at = CURRENT_TIMESTAMP WHERE id = ? AND lock_resolved_at IS NULL",
+                (order_id,),
+            )
+            return {"ok": True, "order_id": order_id, "lock_resolved": True}
 
         self._internal_txn(work)
 
