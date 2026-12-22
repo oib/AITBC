@@ -19,10 +19,13 @@ from ..logger import get_logger
 from ..mempool import get_mempool
 from ..models import Account, AgentIdentity, Block, GovernanceProposal, GovernanceVote, Stake
 from ..protocol_escrow import (
+    LockSelectionRefusal,
     confirmed_lock_txs,
     protocol_transfer_pending,
     protocol_transfers_active,
     queue_protocol_transfer,
+    release_consumes_locks,
+    select_row_locks,
     stake_escrow_address,
 )
 from ..state.state_transition import _STAKE_LOCK_BLOCKS_PER_DAY
@@ -185,6 +188,57 @@ def _verified_governance_actor(
     return chain_id, address
 
 
+def _record_lock_hash_best_effort(stake_id: Any, tx_hash: str) -> None:
+    """#5069: record the lock's hash on the row so the release names exactly it.
+
+    Best-effort and never fatal — the lock is already queued, so a failed
+    write must not error the stake; the row simply stays legacy and falls
+    back to exact-sum disambiguation at unstake time.
+    """
+    try:
+        with session_scope() as record_session:
+            row = record_session.get(Stake, stake_id)
+            if row is not None:
+                row.lock_tx_hashes = [tx_hash]
+                record_session.add(row)
+                record_session.commit()
+    except Exception:  # noqa: BLE001
+        _logger.warning("Stake %s lock hash not recorded; row falls back to exact-sum selection", stake_id)
+
+
+def _assert_no_live_release(
+    session: Session, chain_id: str, stake: Stake, stake_id: Any, address: str, own_hashes: set[str] | None
+) -> None:
+    """The status/release-state half of ``_withdrawable_stake`` (#2629/#5069).
+
+    A withdrawn row is retryable while no release for it is sealed or
+    pending; an active row whose release is already sealed heals to
+    withdrawn (the payout happened) and either state refuses a duplicate.
+    """
+    if stake.status != "active":
+        # #2629: a stake marked withdrawn before its release queued (the
+        # pre-fix order) is retryable while no STAKE_RELEASE for it is
+        # sealed or pending — the row flip used to strand it forever.
+        retryable = (
+            stake.status == "withdrawn"
+            and _stake_release_state(session, chain_id, stake_id, address, own_hashes=own_hashes) is None
+        )
+        if not retryable:
+            raise HTTPException(status_code=400, detail=f"Stake is not active: {stake.status}")
+        return
+    release_state = _stake_release_state(session, chain_id, stake_id, address, own_hashes=own_hashes)
+    if release_state is not None:
+        # #2629: queue-before-commit means a failed row commit can leave
+        # an *active* stake whose release is already sealed or pending —
+        # never emit a second one. A sealed release means the payout
+        # already happened, so heal the row; a pending one is coming.
+        if release_state == "sealed":
+            stake.status = "withdrawn"
+            session.add(stake)
+            session.commit()
+        raise HTTPException(status_code=409, detail=f"Stake {stake_id} release is already {release_state}")
+
+
 def _withdrawable_stake(session: Session, chain_id: str, address: str, stake_id: Any) -> tuple[Stake, list[str]]:
     """Return the active, matured stake row and its confirmed lock tx hashes.
 
@@ -200,66 +254,61 @@ def _withdrawable_stake(session: Session, chain_id: str, address: str, stake_id:
     # spelling — compare canonically so either storage form authorizes.
     if _to_ait_address(stake.address) != address:
         raise HTTPException(status_code=403, detail="Not authorized to unstake")
-    if stake.status != "active":
-        # #2629: a stake marked withdrawn before its release queued (the
-        # pre-fix order) is retryable while no STAKE_RELEASE for it is
-        # sealed or pending — the row flip used to strand it forever.
-        retryable = stake.status == "withdrawn" and _stake_release_state(session, chain_id, stake_id, address) is None
-        if not retryable:
-            raise HTTPException(status_code=400, detail=f"Stake is not active: {stake.status}")
-    else:
-        release_state = _stake_release_state(session, chain_id, stake_id, address)
-        if release_state is not None:
-            # #2629: queue-before-commit means a failed row commit can leave
-            # an *active* stake whose release is already sealed or pending —
-            # never emit a second one. A sealed release means the payout
-            # already happened, so heal the row; a pending one is coming.
-            if release_state == "sealed":
-                stake.status = "withdrawn"
-                session.add(stake)
-                session.commit()
-            raise HTTPException(status_code=409, detail=f"Stake {stake_id} release is already {release_state}")
+    # #5069: resolve the row's own locks up front — the release-state checks
+    # below are scoped by them, because a sealed release under the same
+    # number that consumed OTHER locks (a re-used per-node id) is not this
+    # row's payout. The selection refusal is held back and raised after the
+    # release-state logic so a sealed own-release still heals/409s first.
+    # Recorded hashes are known even when selection refuses, so the scoping
+    # stays exact for them either way.
+    owner_address = _to_ait_address(stake.address)
+    selection_error: LockSelectionRefusal | None = None
+    own_hashes: set[str] | None
+    try:
+        selected = select_row_locks(
+            session,
+            chain_id,
+            "stake_id",
+            stake_id,
+            sender=owner_address,
+            amount=int(stake.amount),
+            recorded_hashes=list(stake.lock_tx_hashes) if stake.lock_tx_hashes else None,
+        )
+        own_hashes = {tx.tx_hash for tx in selected}
+    except LockSelectionRefusal as exc:
+        selected = []
+        selection_error = exc
+        own_hashes = {str(h) for h in stake.lock_tx_hashes or ()} or None
+    _assert_no_live_release(session, chain_id, stake, stake_id, address, own_hashes)
     now = datetime.now(UTC)
     locked_until = stake.locked_until
     if locked_until and locked_until.tzinfo is None:
         locked_until = locked_until.replace(tzinfo=UTC)
     if locked_until and now < locked_until:
         raise HTTPException(status_code=400, detail=f"Lock period not expired. Locked until: {stake.locked_until.isoformat()}")
-    # Never release against a lock that has not landed. The escrow is
-    # shared, so paying out an unfunded stake would spend another staker's
-    # principal.
-    lock_txs = confirmed_lock_txs(session, chain_id, "STAKE_LOCK", "stake_id", stake_id)
-    # #3000: ``stake_id`` is a per-node sqlite PK, not a global identifier —
-    # two stakers on different nodes can both hold stake "5", so the
-    # payload-only match above also returns *foreign* locks. Consensus
-    # resolves the release against the claimed hashes and requires every
-    # lock's sender to be the payee (``_load_claimed_locks``), so a foreign
-    # lock in ``lock_tx_hashes`` gets the release rejected at block time —
-    # after this row already flipped ``withdrawn``. Scope the claim set to
-    # locks this stake's owner actually sent; the 403 check above proved
-    # ``_to_ait_address(stake.address) == address``. Top-up locks share the
-    # same sender and stake_id, so they stay claimed.
-    owner_address = _to_ait_address(stake.address)
-    lock_txs = [tx for tx in lock_txs if _to_ait_address(str(tx.sender or "")) == owner_address]
-    if not lock_txs:
-        raise HTTPException(
-            status_code=409,
-            detail=f"Stake {stake_id} lock is not yet confirmed on-chain; retry once it is included in a block",
-        )
+    # Never release against a lock that has not landed, is ambiguous, or
+    # overshoots the row. The escrow is shared, so paying out an unfunded
+    # or mis-selected stake would spend another staker's principal — and
+    # from v36 anything but the exact-sum set dies at consensus after the
+    # row already flipped (#5069).
+    if selection_error is not None:
+        raise HTTPException(status_code=409, detail=f"Stake {stake_id} {selection_error.detail}")
     # v4 consensus resolves the release against these replicated lock
     # records — they are server-derived (the client signed before they
     # were gathered) so they ride in the payload, not the signed message.
-    lock_tx_hashes = [tx.tx_hash for tx in lock_txs]
+    lock_tx_hashes = [tx.tx_hash for tx in selected]
     # Mirror the v4 maturity window (height + lock_days*1440) so a
     # release that consensus would reject fails here with a clear 400 —
     # otherwise the stake row below is already marked withdrawn while
     # the release dies silently at block time when wall-clock
     # locked_until has expired but block-height maturity has not.
-    _assert_v4_maturity(session, chain_id, lock_txs)
+    _assert_v4_maturity(session, chain_id, selected)
     return stake, lock_tx_hashes
 
 
-def _stake_release_state(session: Session, chain_id: str, stake_id: Any, address: str) -> str | None:
+def _stake_release_state(
+    session: Session, chain_id: str, stake_id: Any, address: str, own_hashes: set[str] | None = None
+) -> str | None:
     """``"sealed"``/``"pending"``/``None`` for this stake's STAKE_RELEASE (#2629).
 
     ``stake_id`` is a per-node sqlite PK (#3000): a foreign staker's release
@@ -272,7 +321,15 @@ def _stake_release_state(session: Session, chain_id: str, stake_id: Any, address
     """
     owner = _to_ait_address(str(address))
     releases = confirmed_lock_txs(session, chain_id, "STAKE_RELEASE", "stake_id", stake_id)
-    if any(_to_ait_address(str(tx.recipient or "")) == owner for tx in releases):
+    own = [tx for tx in releases if _to_ait_address(str(tx.recipient or "")) == owner]
+    if own_hashes is not None:
+        # #5069: a release under this number is only THIS row's when it spent
+        # (part of) the row's own lock set — one owner can legitimately hold
+        # two stakes under one per-node number, and the other row's payout
+        # must not heal or block this one. Releases too old to carry
+        # lock_tx_hashes cannot be disproven, so they still count.
+        own = [tx for tx in own if release_consumes_locks(tx, own_hashes)]
+    if own:
         return "sealed"
     if protocol_transfer_pending(
         chain_id,
@@ -390,6 +447,7 @@ def stake_tokens(request: Request, stake_data: dict[str, Any]) -> dict[str, Any]
                 cleanup.delete(orphan)
                 cleanup.commit()
         raise
+    _record_lock_hash_best_effort(stake_id, tx_hash)
     _logger.info("Stake lock queued: %s staking %s on %s (tx %s)", address, amount, chain_id, tx_hash)
     return {
         "success": True,

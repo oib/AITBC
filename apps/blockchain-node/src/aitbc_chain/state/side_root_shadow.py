@@ -172,7 +172,14 @@ CANONICAL_EXCLUDED_COLUMNS: dict[str, frozenset[str]] = {
     # any rung. Real divergence in them still surfaces one step later through
     # the committed ``account`` balances the payouts land in.
     "liquidity_stake": frozenset({"fixed_rewards_realized", "fixed_rewards_pending"}),
-
+    # #5069: ``lock_tx_hashes`` is node-local queue-time bookkeeping — the
+    # association between a local stake row and its lock transaction. The
+    # digest hashes kept column *names*, so an unversioned addition would
+    # fork the frozen v14/v15-era ``stake`` digests the moment the schema
+    # migration lands, splitting mixed-binary fleets on deploy exactly like
+    # the #5032 hazard above. ``stake`` leaves the committed set at v18
+    # regardless, and no apply path ever reads the column.
+    "stake": frozenset({"lock_tx_hashes"}),
 }
 
 # Canonical rules 2/3: 0x-prefixed identifiers are EVM-style addresses whose

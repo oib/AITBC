@@ -383,6 +383,179 @@ def confirmed_lock_total(
     )
 
 
+def release_consumes_locks(release_tx: Any, own_hashes: set[str]) -> bool:
+    """#5069: True when a sealed STAKE_RELEASE spent any of the row's own locks.
+
+    Both release producers scope their "is this row already released" reads
+    by lock consumption, because the id the read keys on is not globally
+    unique — a colliding row's payout must not heal or block this one. A
+    release too old to carry ``payload.lock_tx_hashes`` cannot be disproven,
+    so it still counts (legacy semantics).
+    """
+    claimed = (release_tx.payload or {}).get("lock_tx_hashes")
+    if not isinstance(claimed, list) or not claimed:
+        return True
+    return any(str(h) in own_hashes for h in claimed)
+
+
+class LockSelectionRefusal(Exception):
+    """#5069: a release must not be built for this row right now.
+
+    ``retryable`` marks the cases that clear on their own — a lock still
+    waiting for inclusion — versus an inconsistent or ambiguous lock set
+    that only an operator can untangle.
+    """
+
+    def __init__(self, detail: str, *, retryable: bool) -> None:
+        super().__init__(detail)
+        self.detail = detail
+        self.retryable = retryable
+
+
+def _exact_sum_subsets(candidates: list[Any], amount: int) -> list[list[Any]]:
+    """Every subset of candidates whose values sum exactly to ``amount``.
+
+    Only called when the full set overshoots, so proper subsets are the
+    interesting ones. Lock counts in this pathological territory are tiny
+    in practice; the caller caps the candidate count before enumerating.
+    """
+    from itertools import combinations
+
+    matches: list[list[Any]] = []
+    for r in range(1, len(candidates) + 1):
+        for combo in combinations(candidates, r):
+            if sum(int(tx.value or 0) for tx in combo) == amount:
+                matches.append(list(combo))
+    return matches
+
+
+def select_row_locks(
+    session: Any,
+    chain_id: str,
+    payload_key: str,
+    payload_value: Any,
+    *,
+    sender: str,
+    amount: int,
+    recorded_hashes: list[str] | None = None,
+) -> list[Any]:
+    """#5069: the exact STAKE_LOCK transactions this row's release must name.
+
+    ``stake_id``/``agent_stake_id`` is not globally unique, so one owner can
+    hold two stakes under one number on two nodes. Naming every owner lock
+    carrying the number — the pre-fix behaviour — burned the other stake's
+    principal below v36 and dies at consensus exact-sum from v36, either way
+    after the row already flipped.
+
+    With ``recorded_hashes`` the selection is exactly that set: every hash
+    must resolve to a confirmed lock the owner sent, and their sum must
+    equal the row amount. Without it (legacy rows) the owner-scoped
+    candidates are disambiguated by exact sum — a unique matching subset
+    wins, zero or several is a refusal. Raises ``LockSelectionRefusal`` in
+    every case where building the release would strand value.
+    """
+    if recorded_hashes:
+        return _recorded_row_locks(session, chain_id, recorded_hashes, sender=sender, amount=amount)
+    return _legacy_row_locks(session, chain_id, payload_key, payload_value, sender=sender, amount=amount)
+
+
+def _recorded_row_locks(
+    session: Any,
+    chain_id: str,
+    recorded_hashes: list[str],
+    *,
+    sender: str,
+    amount: int,
+) -> list[Any]:
+    """The recorded half of ``select_row_locks``: exactly the named hashes,
+    each confirmed, owner-sent, and summing exactly to the row amount."""
+    from sqlmodel import select
+
+    from .models import Transaction
+
+    locks: list[Any] = []
+    missing: list[str] = []
+    for h in recorded_hashes:
+        lock = session.exec(
+            select(Transaction).where(
+                Transaction.chain_id == chain_id,
+                Transaction.tx_hash == h,
+                Transaction.type == "STAKE_LOCK",
+                Transaction.block_height.is_not(None),  # type: ignore[union-attr]
+            )
+        ).first()
+        if lock is None:
+            missing.append(h)
+        else:
+            locks.append(lock)
+    if missing:
+        raise LockSelectionRefusal(
+            f"lock transaction{'s' if len(missing) != 1 else ''} not yet confirmed on-chain; "
+            "retry once the lock is included in a block",
+            retryable=True,
+        )
+    owner = _to_ait_address(str(sender))
+    if any(_to_ait_address(str(tx.sender or "")) != owner for tx in locks):
+        raise LockSelectionRefusal(
+            "recorded lock set does not belong to this stake's owner; operator review required",
+            retryable=False,
+        )
+    total = sum(int(tx.value or 0) for tx in locks)
+    if total != amount:
+        raise LockSelectionRefusal(
+            f"recorded lock total {total} does not equal the stake amount {amount}; operator review required",
+            retryable=False,
+        )
+    return locks
+
+
+def _legacy_row_locks(
+    session: Any,
+    chain_id: str,
+    payload_key: str,
+    payload_value: Any,
+    *,
+    sender: str,
+    amount: int,
+) -> list[Any]:
+    """The legacy half of ``select_row_locks``: exact-sum disambiguation over
+    the owner-scoped candidates, refusing when the set cannot be proven."""
+    candidates = confirmed_lock_txs(session, chain_id, "STAKE_LOCK", payload_key, payload_value, sender=sender)
+    if not candidates:
+        raise LockSelectionRefusal(
+            "lock is not yet confirmed on-chain; retry once it is included in a block",
+            retryable=True,
+        )
+    total = sum(int(tx.value or 0) for tx in candidates)
+    if total == amount:
+        # Positive values make the full set the unique exact subset — the
+        # normal single-lock and clean top-up shapes land here.
+        return candidates
+    if total < amount:
+        raise LockSelectionRefusal(
+            f"stake is not fully confirmed on-chain ({total} of {amount} locked); "
+            "retry once the lock transactions are in a block",
+            retryable=True,
+        )
+    if len(candidates) > 16:
+        raise LockSelectionRefusal(
+            f"{len(candidates)} locks share this stake number; too many to disambiguate safely — operator review required",
+            retryable=False,
+        )
+    matches = _exact_sum_subsets(candidates, amount)
+    if len(matches) == 1:
+        return matches[0]
+    if not matches:
+        raise LockSelectionRefusal(
+            f"no combination of the confirmed locks sums exactly to the stake amount {amount}; operator review required",
+            retryable=False,
+        )
+    raise LockSelectionRefusal(
+        f"several lock combinations sum exactly to the stake amount {amount}; refusing to guess — operator review required",
+        retryable=False,
+    )
+
+
 def tx_auth_signature(tx_data: dict[str, Any]) -> str | None:
     """The ``payload.auth.signature`` of an envelope, if any.
 

@@ -16,10 +16,13 @@ from ..database import session_scope
 from ..logger import get_logger
 from ..models import Account, Block
 from ..protocol_escrow import (
+    LockSelectionRefusal,
     confirmed_lock_txs,
     protocol_transfer_pending,
     protocol_transfers_active,
     queue_protocol_transfer,
+    release_consumes_locks,
+    select_row_locks,
     stake_escrow_address,
 )
 from ..state.state_transition import _STAKE_LOCK_BLOCKS_PER_DAY
@@ -69,7 +72,9 @@ def _get_stake(session: Session, chain_id: str, stake_id: str) -> AgentStakeReco
     ).first()
 
 
-def _canonical_status(session: Session, chain_id: str, stake_id: str, owner: str | None = None) -> tuple[str | None, str]:
+def _canonical_status(
+    session: Session, chain_id: str, stake_id: str, owner: str | None = None, own_locks: list[str] | None = None
+) -> tuple[str | None, str]:
     """Status derived from sealed history first, the local row second (#719).
 
     Sealed protocol transfers outrank the node-local ``agent_stake`` row —
@@ -85,7 +90,15 @@ def _canonical_status(session: Session, chain_id: str, stake_id: str, owner: str
     effect is the unbonding transition, which unbond/complete still gate on
     staker_address + maturity).
     """
-    if confirmed_lock_txs(session, chain_id, "STAKE_RELEASE", "agent_stake_id", stake_id, recipient=owner):
+    releases = confirmed_lock_txs(session, chain_id, "STAKE_RELEASE", "agent_stake_id", stake_id, recipient=owner)
+    if own_locks:
+        # #5069: a release under this caller-chosen id is only THIS row's
+        # completion when it spent the row's own locks — a reused id can
+        # carry a second live stake whose payout never happened, and the
+        # first release must not squash it.
+        own = set(str(h) for h in own_locks)
+        releases = [tx for tx in releases if release_consumes_locks(tx, own)]
+    if releases:
         return "completed", "chain"
     if confirmed_lock_txs(session, chain_id, "STAKE_UNBOND", "agent_stake_id", stake_id):
         return "unbonding", "chain"
@@ -163,12 +176,13 @@ def _canonical_guard(
     Returns None to proceed when the local row agrees with history.
     ``owner`` scopes the sealed-marker reads to this staker (#3025).
     """
-    status, source = _canonical_status(session, chain_id, stake_id, owner=owner)
+    record = _get_stake(session, chain_id, stake_id)
+    own_locks = list(record.lock_tx_hashes) if record is not None and record.lock_tx_hashes else None
+    status, source = _canonical_status(session, chain_id, stake_id, owner=owner, own_locks=own_locks)
     if source != "chain":
         return None
     expected = {"unbond": "unbonding", "complete": "completed"}.get(action)
     if status is not None and status == expected:
-        record = _get_stake(session, chain_id, stake_id)
         if record is not None:
             _heal_row_to_canonical(session, chain_id, record, status)
         return {"success": True, "idempotent": True, "stake_id": stake_id, "status": status, "source": source}
@@ -177,7 +191,6 @@ def _canonical_guard(
     # STAKE_UNBOND must reach the normal path so a height-mature
     # STAKE_RELEASE can emit (#2336).
     if status == {"complete": "unbonding"}.get(action):
-        record = _get_stake(session, chain_id, stake_id)
         if record is not None:
             if record.status == "completed":
                 # Local is ahead of sealed history: either the STAKE_RELEASE
@@ -368,6 +381,10 @@ def create_agent_stake(request: Request, body: dict[str, Any]) -> dict[str, Any]
             lock_period=lock_period,
             locked_until=locked_until,
             status="active",
+            # #5069: the release must name exactly this lock — the id is only
+            # unique per node, so gathering by id at completion time can
+            # overclaim a colliding second stake's lock.
+            lock_tx_hashes=[tx_hash],
         )
         session.add(record)
         session.commit()
@@ -469,6 +486,12 @@ def _apply_agent_topup(
         auth={"signer": operator_address(), "message": payload, "signature": signature},
     )
     record.amount += additional
+    # #5069: the recorded set must stay COMPLETE or be NULL — the top-up
+    # lock joins the row's obligations in the same commit as the amount, so
+    # the set the release may name grows atomically with it. A legacy
+    # (NULL) row stays legacy and disambiguates by exact sum.
+    if record.lock_tx_hashes is not None:
+        record.lock_tx_hashes = list(record.lock_tx_hashes) + [tx_hash]
     record.updated_at = datetime.now(UTC)
     session.add(record)
     if request_id is not None:
@@ -608,6 +631,17 @@ def _reconcile_agent_topup(
         already = True
     elif record.amount == applied_state - additional:
         record.amount += additional
+        # #5069: keep the recorded lock set COMPLETE or NULL. A sealed match
+        # carries its hash and joins the set; a pending match's hash is not
+        # knowable here, so the row drops to legacy NULL and disambiguates
+        # by exact sum at completion — never a partial set, which would
+        # refuse the release forever.
+        if record.lock_tx_hashes is not None:
+            if match_pending:
+                record.lock_tx_hashes = None
+            else:
+                sealed = [str(tx.tx_hash) for tx in lock_txs if _topup_lock_matches(tx)]
+                record.lock_tx_hashes = list(dict.fromkeys(list(record.lock_tx_hashes) + sealed))
         record.updated_at = datetime.now(UTC)
         session.add(record)
         session.commit()
@@ -762,22 +796,25 @@ def _complete_stake_prechecks(
     if now < locked_until:
         raise HTTPException(status_code=400, detail="Lock period not expired")
     # The escrow is shared across all stakers, so the full principal must
-    # be provably in it before any of it is released back. #3025:
-    # agent_stake_id collides across nodes — claim only locks this staker
-    # sent, or a foreign lock lands in lock_tx_hashes and consensus rejects
-    # the release (every claimed lock's sender must be the payee).
-    lock_txs = confirmed_lock_txs(
-        session, chain_id, "STAKE_LOCK", "agent_stake_id", record.stake_id, sender=record.staker_address
-    )
-    funded = sum(int(tx.value or 0) for tx in lock_txs)
-    if funded < record.amount:
-        raise HTTPException(
-            status_code=409,
-            detail=(
-                f"Stake {record.stake_id} is not fully confirmed on-chain "
-                f"({funded} of {record.amount} locked); retry once the lock transactions are in a block"
-            ),
+    # be provably in it before any of it is released back — and it must be
+    # exactly THIS row's principal. #5069: the id is only unique per node,
+    # so one staker can hold two stakes under it; naming every lock carrying
+    # the id burned the other stake's principal below v36 and dies at
+    # consensus exact-sum from v36, after the row already flipped. Release
+    # the row's own locks — recorded at queue time, or the unique exact-sum
+    # subset for legacy rows — and refuse when that set cannot be proven.
+    try:
+        lock_txs = select_row_locks(
+            session,
+            chain_id,
+            "agent_stake_id",
+            record.stake_id,
+            sender=record.staker_address,
+            amount=int(record.amount),
+            recorded_hashes=list(record.lock_tx_hashes) if record.lock_tx_hashes else None,
         )
+    except LockSelectionRefusal as exc:
+        raise HTTPException(status_code=409, detail=f"Stake {record.stake_id} {exc.detail}") from None
     return None, lock_txs
 
 

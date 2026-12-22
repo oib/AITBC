@@ -162,6 +162,15 @@ class Stake(ChainBase, table=True):
     created_at: datetime = Field(default_factory=lambda: datetime.now(UTC))
     updated_at: datetime = Field(default_factory=lambda: datetime.now(UTC))
     status: str = Field(default="active", index=True)  # active, withdrawn, slashed
+    # #5069: the STAKE_LOCK transaction hashes this row's release must name.
+    # ``stake_id`` is a per-node sqlite PK, so one owner can hold two stakes
+    # under the same number on two nodes — gathering locks by number+owner
+    # overclaims and burns the other stake's principal. Recorded at queue
+    # time; NULL means legacy/unknown and the release falls back to exact-sum
+    # disambiguation. Either NULL or the COMPLETE set — a partial list would
+    # refuse the row forever, so write paths that cannot maintain completeness
+    # reset it to NULL.
+    lock_tx_hashes: list[str] | None = Field(default=None, sa_column=Column(JSON, nullable=True))
 
 
 class AgentStakeRecord(ChainBase, table=True):
@@ -182,6 +191,10 @@ class AgentStakeRecord(ChainBase, table=True):
     unbonding_at: datetime | None = None
     created_at: datetime = Field(default_factory=lambda: datetime.now(UTC))
     updated_at: datetime = Field(default_factory=lambda: datetime.now(UTC))
+    # #5069: same contract as ``Stake.lock_tx_hashes`` — the complete set of
+    # STAKE_LOCK hashes this record's release may name (creation lock plus
+    # every committed top-up), or NULL for legacy/unknown.
+    lock_tx_hashes: list[str] | None = Field(default=None, sa_column=Column(JSON, nullable=True))
 
 
 class AgentStakeMemo(ChainBase, table=True):
