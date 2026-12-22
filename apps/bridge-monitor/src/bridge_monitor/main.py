@@ -1023,12 +1023,18 @@ class BridgeMonitor(BridgeMonitorRuntime):
         """True when the last RPC rejection was a nonce-slot occupation."""
         return bool(self._last_post_rejection and "nonce" in self._last_post_rejection.lower())
 
-    def _mark_for_retry(self, tx_hash: str, error_message: str, expected_owner: str | None = None) -> None:
+    def _mark_for_retry(self, tx_hash: str, error_message: str, expected_owner: str | None = None) -> bool:
         """Mark a deposit for retry instead of immediate failure.
 
         ``expected_owner`` (#3696) pins the CAS to rows this service owns —
         callers that just created the row pass ``"monitor"`` so a raced
         wallet-owned row is left alone.
+
+        Returns True when a ledger row was actually updated. False means
+        the CAS landed on zero rows — either the row does not exist yet
+        (#5009: the processing error fired before ``create_deposit``, so
+        without the caller holding the block cursor the inflow would never
+        be scanned again) or it no longer sits in a retryable state.
         """
         from datetime import UTC, datetime, timedelta
 
@@ -1044,7 +1050,7 @@ class BridgeMonitor(BridgeMonitorRuntime):
                 max_retries,
                 error_message,
             )
-            update_deposit(
+            return update_deposit(
                 tx_hash,
                 status=BridgeDepositStatus.FAILED,
                 error_message=error_message,
@@ -1057,20 +1063,11 @@ class BridgeMonitor(BridgeMonitorRuntime):
                 },
                 expected_owner=expected_owner,
             )
-            return
         # Exponential backoff: 30s, 2m, 10m, 1h, 4h
         backoff_seconds = [30, 120, 600, 3600, 14400]
         delay = backoff_seconds[min(retry_count - 1, len(backoff_seconds) - 1)]
         next_retry = (datetime.now(UTC) + timedelta(seconds=delay)).isoformat()
-        logger.warning(
-            "Deposit %s marked PENDING_RETRY (attempt %s/%s, next in %ss): %s",
-            tx_hash,
-            retry_count,
-            max_retries,
-            delay,
-            error_message,
-        )
-        update_deposit(
+        updated = update_deposit(
             tx_hash,
             status=BridgeDepositStatus.PENDING_RETRY,
             error_message=error_message,
@@ -1083,6 +1080,22 @@ class BridgeMonitor(BridgeMonitorRuntime):
             },
             expected_owner=expected_owner,
         )
+        if updated:
+            logger.warning(
+                "Deposit %s marked PENDING_RETRY (attempt %s/%s, next in %ss): %s",
+                tx_hash,
+                retry_count,
+                max_retries,
+                delay,
+                error_message,
+            )
+        else:
+            logger.warning(
+                "Deposit %s retry mark landed on zero rows — no row in a retryable state; "
+                "the caller must not treat the deposit as queued",
+                tx_hash,
+            )
+        return updated
 
     def process_retry_queue(self) -> None:
         """Re-attempt deposits in PENDING_RETRY status whose next_retry_at has passed.

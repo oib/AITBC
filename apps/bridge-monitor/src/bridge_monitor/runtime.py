@@ -691,17 +691,23 @@ class BridgeMonitorRuntime:
     def _safe_process_deposit(
         self, tx_hash: str, from_address: str, eth_amount: Decimal, tx_data: str, block_num: int
     ) -> bool:
-        """process_deposit with retry-queue fallback; False when even the
-        retry mark failed — the caller holds the block cursor."""
+        """process_deposit with retry-queue fallback; False when the deposit
+        is not safely queued — the caller holds the block cursor."""
         try:
             self.process_deposit(tx_hash, from_address, eth_amount, tx_data)
             return True
         except Exception:
             logger.exception("Unexpected error processing deposit %s, marking for retry", tx_hash)
+            marked = False
             try:
-                self._mark_for_retry(tx_hash, "Unexpected error during processing")
+                # #5009: the error can fire before create_deposit, so the
+                # mark's CAS lands on zero rows. That is the same loss as a
+                # raising mark — the deposit has no row and was not queued —
+                # and gets the same answer: hold the cursor and alert.
+                marked = self._mark_for_retry(tx_hash, "Unexpected error during processing")
             except Exception:
                 logger.exception("Failed to mark deposit %s for retry", tx_hash)
+            if not marked:
                 # #1706: throttled per deposit — the cursor
                 # stays held and this re-fires every poll
                 # until the row lands or is resolved.
