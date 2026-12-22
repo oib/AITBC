@@ -132,10 +132,12 @@ from .escrow_settlement_sweeper_scan import (
     _sweep_reconcile_row as _sweep_reconcile_row,
     _sweep_scan as _sweep_scan,
     change_owed_candidates,
+    confirmed_lock_hash_for_candidate,
     fee_sweep_candidates,
     orphan_refund_candidates,
     phantom_void_candidates,
     sweep_once,
+    void_escrow_candidates,
 )
 
 _logger = get_logger(__name__)
@@ -721,20 +723,74 @@ async def _submit_orphan_candidates(
 # was later evicted read funded forever while every settlement gate 425s on
 # a hash that never seals. A row whose ``lock_tx_hash`` resolves neither in
 # the sealed ``transaction`` table nor in the proposer mempool — past the
-# min age — is voided: ``status="void"`` is terminal bookkeeping for "no
-# funds ever moved". The in-memory contract is evicted so GET stops
-# reporting funded. Dry-run and enabled flags mirror the orphan pass; a
-# failed probe skips the candidate (unknown is never "dead").
+# min age — is voided: ``status="void"`` is bookkeeping for "no funds ever
+# moved" until positive confirmed-lock proof says otherwise. The in-memory
+# contract is evicted so GET stops reporting funded. Dry-run and enabled
+# flags mirror the orphan pass; a failed probe skips the candidate
+# (unknown is never "dead").
 # --------------------------------------------------------------------------
 
 
+async def _revive_late_sealed_void_rows(dry_run: bool, stats: dict[str, int]) -> None:
+    """Repair already-void rows for which positive confirmed-lock proof exists."""
+    void_candidates = await run_in_threadpool(_load_void_escrow_candidates)
+    stats["void_scanned"] = len(void_candidates)
+    if not void_candidates:
+        return
+    void_matches = await run_in_threadpool(_confirmed_lock_hashes_by_job, void_candidates)
+    if not void_matches:
+        return
+    if dry_run:
+        stats["would_revive"] = len(void_matches)
+        return
+    revived_ids = await run_in_threadpool(_revive_void_rows, void_candidates, void_matches)
+    stats["revived"] = len(revived_ids)
+    _evict_contracts_for_jobs(revived_ids)
+
+
+async def _repair_late_sealed_locked_rows(
+    unresolved: list[_PhantomVoidCandidate], dry_run: bool, stats: dict[str, int]
+) -> dict[str, str]:
+    """Repair live rows to a same-binding lock sealed under another hash."""
+    confirmed_by_job = await run_in_threadpool(_confirmed_lock_hashes_by_job, unresolved) if unresolved else {}
+    repair_candidates = [c for c in unresolved if c.job_id in confirmed_by_job]
+    if not repair_candidates:
+        return confirmed_by_job
+    if dry_run:
+        stats["would_repair"] = len(repair_candidates)
+        return confirmed_by_job
+    repaired_ids = await run_in_threadpool(_repair_locked_row_hashes, repair_candidates, confirmed_by_job)
+    stats["repaired"] = len(repaired_ids)
+    _evict_contracts_for_jobs(repaired_ids)
+    return confirmed_by_job
+
+
 async def _phantom_void_pass_once(now: datetime | None = None) -> dict[str, int]:
-    """One phantom-lock void pass. Never raises; counted in its own metric."""
-    stats = {"scanned": 0, "alive": 0, "voided": 0, "would_void": 0, "probe_error": 0, "error": 0}
+    """One phantom-lock void/revival pass. Never raises; counted in its own metric."""
+    stats = {
+        "scanned": 0,
+        "alive": 0,
+        "voided": 0,
+        "would_void": 0,
+        "probe_error": 0,
+        "error": 0,
+        "void_scanned": 0,
+        "revived": 0,
+        "would_revive": 0,
+        "repaired": 0,
+        "would_repair": 0,
+    }
     try:
         if not _phantom_void_pass_enabled():
             return stats
         now = now or datetime.now(UTC)
+        dry_run = _phantom_void_pass_dry_run()
+
+        # Positive proof beats the void bookkeeping: a row already marked
+        # void becomes locked again when the chain carries a confirmed lock
+        # with exactly its job/buyer/provider/amount binding.
+        await _revive_late_sealed_void_rows(dry_run, stats)
+
         candidates = await run_in_threadpool(_load_phantom_void_candidates, now)
         stats["scanned"] = len(candidates)
         if not candidates:
@@ -742,20 +798,28 @@ async def _phantom_void_pass_once(now: datetime | None = None) -> dict[str, int]
             return stats
 
         sealed = await run_in_threadpool(_sealed_lock_hashes, candidates)
+        unresolved = [c for c in candidates if c.lock_tx_hash not in sealed]
+        # Before calling the recorded envelope dead, look by job. A late
+        # rebroadcast or an identical-binding retry may have sealed under a
+        # different hash; that transaction is the escrow's funding and the
+        # row's hash is repaired to point at it.
+        confirmed_by_job = await _repair_late_sealed_locked_rows(unresolved, dry_run, stats)
+
         pending = await _proposer_pending_hashes()
         if pending is None:
-            # Mempool truth unavailable — nothing can be proven dead.
-            stats["probe_error"] = len(candidates)
+            # Mempool truth unavailable — nothing can be proven dead. Rows with
+            # positive sealed proof were already repaired/revived above.
+            unproven = [c for c in unresolved if c.job_id not in confirmed_by_job]
+            stats["probe_error"] = len(unproven)
             _count_phantom_void_pass(stats)
             return stats
 
-        dead = [c for c in candidates if c.lock_tx_hash not in sealed and c.lock_tx_hash not in pending]
+        dead = [c for c in unresolved if c.job_id not in confirmed_by_job and c.lock_tx_hash not in pending]
         stats["alive"] = len(candidates) - len(dead)
         if not dead:
             _count_phantom_void_pass(stats)
             return stats
 
-        dry_run = _phantom_void_pass_dry_run()
         if dry_run:
             for cand in dead:
                 _logger.warning(
@@ -784,6 +848,111 @@ def _load_phantom_void_candidates(now: datetime) -> list[_PhantomVoidCandidate]:
             min_age_seconds=settings.escrow_phantom_void_min_age_seconds,
             max_rows=settings.escrow_phantom_void_max_rows,
         )
+
+
+def _load_void_escrow_candidates() -> list[_PhantomVoidCandidate]:
+    with session_scope() as session:
+        return void_escrow_candidates(session, max_rows=settings.escrow_phantom_void_max_rows)
+
+
+def _confirmed_lock_hashes_by_job(candidates: list[_PhantomVoidCandidate]) -> dict[str, str]:
+    """Positive sealed-lock proof by job for the bounded candidate set."""
+    if not candidates:
+        return {}
+    found: dict[str, str] = {}
+    recipient = escrow_routes.get_node_wallet_address()
+    with session_scope() as session:
+        for cand in candidates:
+            tx_hash = confirmed_lock_hash_for_candidate(session, cand, recipient=recipient)
+            if tx_hash:
+                found[cand.job_id] = tx_hash
+    return found
+
+
+def _candidate_row_mismatch(row: Escrow, cand: _PhantomVoidCandidate) -> bool:
+    """True when the row changed away from the scanned binding before the write."""
+    return (
+        row.chain_id != cand.chain_id
+        or row.buyer != cand.buyer
+        or row.provider != cand.provider
+        or int(row.amount or 0) != cand.amount_units
+        or bool(row.protected) != cand.protected
+        or row.energy_quote_id != cand.energy_quote_id
+        or row.energy_quote_digest != cand.energy_quote_digest
+        or row.energy_settlement_route != cand.energy_settlement_route
+        or row.energy_settlement_asset != cand.energy_settlement_asset
+        or row.energy_settlement_unit_scale != cand.energy_settlement_unit_scale
+    )
+
+
+def _repair_locked_row_hashes(candidates: list[_PhantomVoidCandidate], matches: dict[str, str]) -> list[str]:
+    """Point live rows at the confirmed same-binding lock found by job."""
+    repaired: list[str] = []
+    with session_scope() as session:
+        for cand in candidates:
+            confirmed_hash = matches.get(cand.job_id)
+            if not confirmed_hash:
+                continue
+            with escrow_row_lock(session, cand.job_id) as locked:
+                if not locked:
+                    continue
+                row = session.get(Escrow, cand.job_id)
+                if row is not None:
+                    session.refresh(row)
+                if (
+                    row is None
+                    or row.status != "locked"
+                    or row.lock_tx_hash != cand.lock_tx_hash
+                    or row.released_at is not None
+                    or row.refunded_at is not None
+                    or _candidate_row_mismatch(row, cand)
+                ):
+                    continue
+                row.lock_tx_hash = confirmed_hash
+                session.add(row)
+                session.commit()
+                repaired.append(cand.job_id)
+    if repaired:
+        _logger.warning(
+            "ESCROW phantom-void pass repaired %d escrow row(s) to their late-sealed lock",
+            len(repaired),
+        )
+    return repaired
+
+
+def _revive_void_rows(candidates: list[_PhantomVoidCandidate], matches: dict[str, str]) -> list[str]:
+    """Set void rows back to locked only on positive confirmed-lock proof."""
+    revived: list[str] = []
+    with session_scope() as session:
+        for cand in candidates:
+            confirmed_hash = matches.get(cand.job_id)
+            if not confirmed_hash:
+                continue
+            with escrow_row_lock(session, cand.job_id) as locked:
+                if not locked:
+                    continue
+                row = session.get(Escrow, cand.job_id)
+                if row is not None:
+                    session.refresh(row)
+                if (
+                    row is None
+                    or row.status != "void"
+                    or row.released_at is not None
+                    or row.refunded_at is not None
+                    or _candidate_row_mismatch(row, cand)
+                ):
+                    continue
+                row.status = "locked"
+                row.lock_tx_hash = confirmed_hash
+                session.add(row)
+                session.commit()
+                revived.append(cand.job_id)
+    if revived:
+        _logger.warning(
+            "ESCROW phantom-void pass revived %d void escrow row(s) whose lock sealed late",
+            len(revived),
+        )
+    return revived
 
 
 def _sealed_lock_hashes(candidates: list[_PhantomVoidCandidate]) -> set[str]:
@@ -835,21 +1004,26 @@ def _void_phantom_rows(candidates: list[_PhantomVoidCandidate]) -> list[str]:
     return voided
 
 
-def _evict_voided_contracts(voided_job_ids: list[str]) -> None:
-    """Drop the in-memory FUNDED contracts for voided rows so GET /escrow
-    stops reporting funded on the node that holds them."""
+def _evict_contracts_for_jobs(job_ids: list[str]) -> None:
+    """Drop cached contracts whose row truth changed outside the cache."""
     mgr = get_escrow_manager()
     if mgr is None:
         return
-    wanted = set(voided_job_ids)
+    wanted = set(job_ids)
     for cid, contract in list(mgr.escrow_contracts.items()):
         if contract.job_id not in wanted:
             continue
         try:
             mgr.evict_contract(cid)
-        # eviction is best-effort; the row is already void
+        # eviction is best-effort; the row write is already the record
         except Exception as e:  # noqa: BLE001
             _logger.debug("phantom-void contract evict failed for %s: %s", cid, e)
+
+
+def _evict_voided_contracts(voided_job_ids: list[str]) -> None:
+    """Drop the in-memory FUNDED contracts for voided rows so GET /escrow
+    stops reporting funded on the node that holds them."""
+    _evict_contracts_for_jobs(voided_job_ids)
 
 
 async def _sweep_once() -> dict[str, int]:

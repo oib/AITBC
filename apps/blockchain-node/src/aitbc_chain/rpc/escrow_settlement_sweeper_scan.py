@@ -18,7 +18,10 @@ from typing import NamedTuple
 
 from sqlmodel import col, select
 
+from aitbc.crypto.signature_recovery import canonical_address
 from aitbc.network import SharedHttpClient
+
+from .escrow_lock_binding import energy_terms_match_row
 
 from ..contracts.escrow import DEFAULT_FEE_BPS, recompute_release_proofs, row_state_for
 from ..contracts.escrow_txn import escrow_row_lock
@@ -1052,9 +1055,10 @@ def _count_orphan_refund_pass(stats: dict[str, int]) -> None:
 #
 # This pass voids rows whose recorded ``lock_tx_hash`` resolves nowhere:
 # not in the sealed ``transaction`` table and not in the proposer mempool,
-# past a min age. ``status="void"`` is terminal bookkeeping — no funds ever
-# moved, so there is nothing to refund or release; the in-memory contract
-# is evicted by the caller so ``GET /escrow`` stops reporting funded.
+# past a min age. ``status="void"`` is bookkeeping for "no funds ever moved";
+# positive confirmed-lock proof reverses it, since then funds did move. The
+# in-memory contract is evicted by the caller so ``GET /escrow`` stops
+# reporting funded.
 #
 # Pure decision layer like the other passes: all DB work goes through
 # ``session``; the sealed/mempool probes and the write live in the sweeper
@@ -1076,6 +1080,15 @@ class _PhantomVoidCandidate(NamedTuple):
     lock_tx_hash: str
     chain_id: str
     created_at: datetime | None
+    buyer: str
+    provider: str
+    amount_units: int
+    protected: bool
+    energy_quote_id: str | None
+    energy_quote_digest: str | None
+    energy_settlement_route: str | None
+    energy_settlement_asset: str | None
+    energy_settlement_unit_scale: int | None
 
 
 def phantom_void_candidates(
@@ -1106,10 +1119,111 @@ def phantom_void_candidates(
             lock_tx_hash=str(row.lock_tx_hash),
             chain_id=str(row.chain_id),
             created_at=row.created_at,
+            buyer=str(row.buyer),
+            provider=str(row.provider),
+            amount_units=int(row.amount or 0),
+            protected=bool(row.protected),
+            energy_quote_id=row.energy_quote_id,
+            energy_quote_digest=row.energy_quote_digest,
+            energy_settlement_route=row.energy_settlement_route,
+            energy_settlement_asset=row.energy_settlement_asset,
+            energy_settlement_unit_scale=row.energy_settlement_unit_scale,
         )
         for row in session.exec(stmt)
         if row.lock_tx_hash
     ]
+
+
+def void_escrow_candidates(session, *, max_rows: int) -> list[_PhantomVoidCandidate]:
+    """Void rows that may still be revived by a late-sealed lock.
+
+    No age gate applies here: ``void`` means "no funds moved", so a positive
+    confirmed-lock proof must repair the row as soon as the node can see it.
+    The same bounded row shape as the phantom candidates keeps the write-side
+    re-check simple.
+    """
+    stmt = (
+        select(Escrow)
+        .where(Escrow.status == "void")
+        .where(Escrow.released_at.is_(None))  # type: ignore[union-attr]
+        .where(Escrow.refunded_at.is_(None))  # type: ignore[union-attr]
+        .order_by(col(Escrow.created_at))
+        .limit(max_rows)
+    )
+    return [
+        _PhantomVoidCandidate(
+            job_id=str(row.job_id),
+            lock_tx_hash=str(row.lock_tx_hash or ""),
+            chain_id=str(row.chain_id),
+            created_at=row.created_at,
+            buyer=str(row.buyer),
+            provider=str(row.provider),
+            amount_units=int(row.amount or 0),
+            protected=bool(row.protected),
+            energy_quote_id=row.energy_quote_id,
+            energy_quote_digest=row.energy_quote_digest,
+            energy_settlement_route=row.energy_settlement_route,
+            energy_settlement_asset=row.energy_settlement_asset,
+            energy_settlement_unit_scale=row.energy_settlement_unit_scale,
+        )
+        for row in session.exec(stmt)
+    ]
+
+
+def _canonical_or_input(value: object) -> str:
+    try:
+        return canonical_address(str(value or ""))
+    except (AttributeError, TypeError, ValueError):
+        return str(value or "")
+
+
+def confirmed_lock_hash_for_candidate(session, cand: _PhantomVoidCandidate, *, recipient: str) -> str | None:
+    """The hash of a confirmed ESCROW_LOCK carrying exactly this row's binding.
+
+    The void pass historically proved only the recorded envelope hash dead.
+    That is the wrong question when a rebroadcast or a same-binding retry seals
+    under another hash: the escrow's identity is job + buyer + provider +
+    amount on its own chain. Anything less specific is not funding for this
+    row and must never suppress the void or revive one. The recipient must be
+    the escrow custody wallet as well: a same-payload transfer elsewhere moved
+    value, but not into the custody account release/refund can spend.
+    """
+    stmt = (
+        _where_money_sealed(select(Transaction).where(Transaction.type == "ESCROW_LOCK"))
+        .where(Transaction.chain_id == cand.chain_id)
+        .where(Transaction.payload["job_id"].as_string() == cand.job_id)
+        .order_by(Transaction.id.desc())  # type: ignore[union-attr]
+    )
+    buyer = _canonical_or_input(cand.buyer)
+    provider = _canonical_or_input(cand.provider)
+    custody = _canonical_or_input(recipient)
+    for tx in session.exec(stmt):
+        payload = tx.payload if isinstance(tx.payload, dict) else {}
+        if payload.get("action") != "escrow_lock" or payload.get("job_id") != cand.job_id:
+            continue
+        if _canonical_or_input(tx.sender) != buyer:
+            continue
+        if not custody or _canonical_or_input(tx.recipient) != custody:
+            continue
+        if _canonical_or_input(payload.get("provider")) != provider:
+            continue
+        if not energy_terms_match_row(
+            payload,
+            protected=cand.protected,
+            energy_quote_id=cand.energy_quote_id,
+            energy_quote_digest=cand.energy_quote_digest,
+            settlement_route=cand.energy_settlement_route,
+            settlement_asset=cand.energy_settlement_asset,
+            settlement_unit_scale=cand.energy_settlement_unit_scale,
+        ):
+            continue
+        try:
+            if int(tx.value or 0) != cand.amount_units:
+                continue
+        except (TypeError, ValueError):
+            continue
+        return str(tx.tx_hash)
+    return None
 
 
 def _count_phantom_void_pass(stats: dict[str, int]) -> None:

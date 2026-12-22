@@ -49,12 +49,13 @@ from ..contracts.escrow import (
     sealed_escrow_lock_from_chain,
     serialise_milestones,
 )
-from ..contracts.escrow_txn import EscrowBusy, EscrowMutation as EscrowMutation, escrow_mutation
+from ..contracts.escrow_txn import EscrowBusy, EscrowMutation as EscrowMutation, escrow_mutation, escrow_row_lock
 from ..database import session_scope
 from ..logger import get_logger
 from ..metrics import escrow_fee_sweep_total as escrow_fee_sweep_total, escrow_settlement_refused_total
 from ..models import Escrow
 
+from .escrow_lock_binding import energy_terms_match_row
 from .utils import _unsigned_tx_fields as _unsigned_tx_fields
 
 _raw_rpc_url = os.getenv("HUB_RPC_URL", BLOCKCHAIN_RPC_URL).rstrip("/")
@@ -236,6 +237,102 @@ def _parse_create_request(body: dict[str, Any]) -> tuple[str, str, str, Decimal,
     return job_id, buyer, provider, amount_dec, buyer_agent_id, provider_agent_id
 
 
+def _sealed_lock_core_payload_create(
+    lock_tx: dict[str, Any], *, job_id: str, buyer: str, amount_units: int, tx_hash: str, provider: str
+) -> dict[str, Any] | None:
+    """The lock payload when the create/row core binding matches, else ``None``."""
+    try:
+        _assert_lock_matches_contract(lock_tx, job_id=job_id, buyer=buyer, amount_units=amount_units, tx_hash=tx_hash)
+    except HTTPException:
+        return None
+    payload = _sealed_lock_payload(lock_tx)
+    if payload is None or payload.get("action") != "escrow_lock":
+        return None
+    if _to_canonical(str(payload.get("provider") or "")) != _to_canonical(provider):
+        return None
+    return payload
+
+
+def _sealed_lock_matches_create(
+    lock_tx: dict[str, Any],
+    *,
+    job_id: str,
+    buyer: str,
+    provider: str,
+    amount_units: int,
+    tx_hash: str,
+    row: Escrow,
+    payload: dict[str, Any] | None = None,
+) -> bool:
+    """True when a sealed lock carries exactly this create/row's escrow binding."""
+    if payload is None:
+        payload = _sealed_lock_core_payload_create(
+            lock_tx, job_id=job_id, buyer=buyer, amount_units=amount_units, tx_hash=tx_hash, provider=provider
+        )
+    if payload is None:
+        return False
+    return energy_terms_match_row(
+        payload,
+        protected=bool(row.protected),
+        energy_quote_id=row.energy_quote_id,
+        energy_quote_digest=row.energy_quote_digest,
+        settlement_route=row.energy_settlement_route,
+        settlement_asset=row.energy_settlement_asset,
+        settlement_unit_scale=row.energy_settlement_unit_scale,
+    )
+
+
+def _revive_void_escrow_row_sync(
+    job_id: str,
+    *,
+    buyer: str,
+    provider: str,
+    amount_units: int,
+    lock_tx_hash: str,
+    lock_payload: dict[str, Any],
+) -> bool:
+    """Set a void row back to locked under its row lock when the binding still matches."""
+    with session_scope() as session:
+        with escrow_row_lock(session, job_id, timeout=2.0) as locked:
+            if not locked:
+                _logger.warning("Could not lock escrow row for void revival: job_id=%s", job_id)
+                return False
+            row = session.get(Escrow, job_id)
+            if row is not None:
+                session.refresh(row)
+            if (
+                row is None
+                or row.status != "void"
+                or row.released_at is not None
+                or row.refunded_at is not None
+                or _to_canonical(row.buyer) != _to_canonical(buyer)
+                or _to_canonical(row.provider) != _to_canonical(provider)
+                or int(row.amount or 0) != amount_units
+                or not energy_terms_match_row(
+                    lock_payload,
+                    protected=bool(row.protected),
+                    energy_quote_id=row.energy_quote_id,
+                    energy_quote_digest=row.energy_quote_digest,
+                    settlement_route=row.energy_settlement_route,
+                    settlement_asset=row.energy_settlement_asset,
+                    settlement_unit_scale=row.energy_settlement_unit_scale,
+                )
+            ):
+                return False
+            row.status = "locked"
+            row.lock_tx_hash = lock_tx_hash
+            session.add(row)
+            session.commit()
+            return True
+
+
+def _evict_cached_contracts_for_job(mgr: Any, job_id: str) -> None:
+    """Forget cached contracts after row truth changed outside the state machine."""
+    for cid, contract in list(mgr.escrow_contracts.items()):
+        if contract.job_id == job_id:
+            mgr.evict_contract(cid)
+
+
 async def _existing_lock_create_result(
     mgr: Any,
     job_id: str,
@@ -265,6 +362,57 @@ async def _existing_lock_create_result(
         ) from None
     if existing_row:
         _check_stored_agent_binding(existing_row, buyer_agent_id, provider_agent_id)
+    if existing_row and existing_row.status == "void":
+        amount_units = ait_to_units(amount_dec)
+        lock_tx = await _find_existing_lock_tx(job_id)
+        confirmed_hash = str((lock_tx or {}).get("tx_hash") or existing_lock_hash)
+        lock_payload = (
+            _sealed_lock_core_payload_create(
+                lock_tx,
+                job_id=job_id,
+                buyer=buyer,
+                amount_units=amount_units,
+                tx_hash=confirmed_hash,
+                provider=provider,
+            )
+            if lock_tx
+            else None
+        )
+        if lock_payload and (existing_row.protected or _lock_payload_is_protected(lock_payload)):
+            # A protected row rebuilt by the pre-#5002 path may not yet carry
+            # the digest it must be matched against. Heal those terms first —
+            # from the supplied operator-signed quote only — so the binding
+            # check below never has to choose between guessing and refusing a
+            # recoverable escrow.
+            healed_before_match = await _heal_protected_escrow_terms(mgr, job_id, quote, existing_row)
+            if healed_before_match is not None:
+                existing_row = healed_before_match
+        if lock_tx and _sealed_lock_matches_create(
+            lock_tx,
+            job_id=job_id,
+            buyer=buyer,
+            provider=provider,
+            amount_units=amount_units,
+            tx_hash=confirmed_hash,
+            row=existing_row,
+            payload=lock_payload,
+        ):
+            revived = await run_in_threadpool(
+                _revive_void_escrow_row_sync,
+                job_id,
+                buyer=buyer,
+                provider=provider,
+                amount_units=amount_units,
+                lock_tx_hash=confirmed_hash,
+                lock_payload=dict(lock_payload or {}),
+            )
+            if revived:
+                # The object read above is detached from its session; mirror the
+                # committed fields for the response and force the contract cache
+                # to reload the revived row rather than the void/dead-hash view.
+                existing_row.status = "locked"
+                existing_row.lock_tx_hash = confirmed_hash
+                _evict_cached_contracts_for_job(mgr, job_id)
     # ``_find_contract_id`` falls back to loading the contract from the DB
     # row and finally to reconstructing row + contract from the on-chain
     # lock, so a create whose response was lost after the lock landed still

@@ -23,8 +23,12 @@ from aitbc_chain.rpc import escrow_settlement_sweeper_scan as scan
 CHAIN = "test-chain"
 JOB = "sw_job_20261120133522_2a4a4675"
 LOCK_HASH = "0xf42a808f1ceaccd10efdb6a33f065d914bbcbc82c9c6250ab2d4e739c9451bad"
+LATE_LOCK_HASH = "0x" + "ab" * 32
 BUYER = "0x08aB801150eF3496344cFA78fe025c3B48Caf435"
 PROVIDER = "0x4A5b3bf95aa06072c568Cfcb7392b4e86608B5D2"
+NODE_WALLET = "0x" + "99" * 20
+QUOTE_ID = "quote-void-late-seal-5004"
+QUOTE_DIGEST = "ab" * 32
 
 NOW = datetime(2026, 11, 21, 12, 0, 0, tzinfo=UTC)
 OLD = NOW - timedelta(hours=2)
@@ -49,6 +53,7 @@ def wire_session(session, monkeypatch):
         yield session
 
     monkeypatch.setattr(ess, "session_scope", _scope)
+    monkeypatch.setattr(ess.escrow_routes, "_NODE_WALLET", NODE_WALLET)
     monkeypatch.setattr(ess.settings, "escrow_phantom_void_min_age_seconds", MIN_AGE)
     monkeypatch.setattr(ess.settings, "escrow_phantom_void_max_rows", 50)
     monkeypatch.setenv("ESCROW_PHANTOM_VOID_PASS_ENABLED", "true")
@@ -73,22 +78,57 @@ def _escrow_row(session, *, job_id=JOB, status="locked", lock_hash=LOCK_HASH, at
     return row
 
 
-def _sealed_lock_tx(session, tx_hash=LOCK_HASH, chain_id=CHAIN, status="confirmed"):
+def _sealed_lock_tx(
+    session,
+    tx_hash=LOCK_HASH,
+    chain_id=CHAIN,
+    status="confirmed",
+    *,
+    sender=BUYER,
+    provider=PROVIDER,
+    value=360000,
+    recipient=NODE_WALLET,
+    payload_extra=None,
+):
     tx = Transaction(
         chain_id=chain_id,
         tx_hash=tx_hash,
-        sender=BUYER,
-        recipient=PROVIDER,
+        sender=sender,
+        recipient=recipient,
         type="ESCROW_LOCK",
-        value=360000,
+        value=value,
         status=status,
         block_height=33000,
         created_at=OLD,
-        payload={"action": "escrow_lock", "job_id": JOB},
+        payload={"action": "escrow_lock", "job_id": JOB, "provider": provider, **(payload_extra or {})},
     )
     session.add(tx)
     session.commit()
     return tx
+
+
+def _energy_payload(**overrides):
+    payload = {
+        "energy_quote_id": QUOTE_ID,
+        "energy_quote_digest": QUOTE_DIGEST,
+        "settlement_route": "evm",
+        "settlement_asset": "AIT",
+        "settlement_unit_scale": 36_000_000,
+    }
+    payload.update(overrides)
+    return payload
+
+
+def _protected_row(session):
+    return _escrow_row(
+        session,
+        protected=True,
+        energy_quote_id=QUOTE_ID,
+        energy_quote_digest=QUOTE_DIGEST,
+        energy_settlement_route="evm",
+        energy_settlement_asset="AIT",
+        energy_settlement_unit_scale=36_000_000,
+    )
 
 
 def _candidates(session, **kw):
@@ -228,7 +268,19 @@ async def test_disabled_pass_is_inert(session, monkeypatch):
 
     stats = await ess._phantom_void_pass_once(NOW)
 
-    assert stats == {"scanned": 0, "alive": 0, "voided": 0, "would_void": 0, "probe_error": 0, "error": 0}
+    assert stats == {
+        "scanned": 0,
+        "alive": 0,
+        "voided": 0,
+        "would_void": 0,
+        "probe_error": 0,
+        "error": 0,
+        "void_scanned": 0,
+        "revived": 0,
+        "would_revive": 0,
+        "repaired": 0,
+        "would_repair": 0,
+    }
     assert session.get(Escrow, JOB).status == "locked"
 
 
@@ -243,6 +295,112 @@ async def test_sealed_on_other_chain_does_not_count(wire_session, monkeypatch):
     stats = await ess._phantom_void_pass_once(NOW)
 
     assert stats["voided"] == 1
+    assert session.get(Escrow, JOB).status == "void"
+
+
+@pytest.mark.asyncio
+async def test_sealed_same_binding_under_late_hash_repairs_instead_of_voiding(wire_session, monkeypatch):
+    """A lock that seals late under another envelope hash is the escrow's funding, not a phantom."""
+    session = wire_session
+    _escrow_row(session)
+    _sealed_lock_tx(session, tx_hash=LATE_LOCK_HASH)
+    monkeypatch.setattr(ess, "_proposer_pending_hashes", AsyncMock(return_value=set()))
+
+    stats = await ess._phantom_void_pass_once(NOW)
+
+    row = session.get(Escrow, JOB)
+    assert stats["voided"] == 0
+    assert row.status == "locked"
+    assert row.lock_tx_hash == LATE_LOCK_HASH
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "override",
+    [
+        {"value": 359999},
+        {"sender": "0x" + "11" * 20},
+        {"provider": "0x" + "22" * 20},
+        {"recipient": "0x" + "33" * 20},
+    ],
+    ids=["amount", "buyer", "provider", "custody-recipient"],
+)
+async def test_sealed_lock_with_different_binding_still_voids(wire_session, monkeypatch, override):
+    """The by-job probe is binding-checked; lookalike locks never keep the row alive."""
+    session = wire_session
+    _escrow_row(session)
+    _sealed_lock_tx(session, tx_hash=LATE_LOCK_HASH, **override)
+    monkeypatch.setattr(ess, "_proposer_pending_hashes", AsyncMock(return_value=set()))
+
+    stats = await ess._phantom_void_pass_once(NOW)
+
+    assert stats["voided"] == 1
+    assert session.get(Escrow, JOB).status == "void"
+
+
+@pytest.mark.asyncio
+async def test_protected_lock_with_matching_energy_terms_repairs_instead_of_voiding(wire_session, monkeypatch):
+    """The energy quote digest and settlement fields are part of the escrow binding."""
+    session = wire_session
+    _protected_row(session)
+    _sealed_lock_tx(session, tx_hash=LATE_LOCK_HASH, payload_extra=_energy_payload())
+    monkeypatch.setattr(ess, "_proposer_pending_hashes", AsyncMock(return_value=set()))
+
+    stats = await ess._phantom_void_pass_once(NOW)
+
+    row = session.get(Escrow, JOB)
+    assert stats["voided"] == 0
+    assert row.status == "locked"
+    assert row.lock_tx_hash == LATE_LOCK_HASH
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "override",
+    [
+        {"energy_quote_digest": "cd" * 32},
+        {"settlement_route": "native"},
+        {"settlement_unit_scale": 1},
+    ],
+    ids=["digest", "route", "unit-scale"],
+)
+async def test_protected_lock_with_different_energy_terms_still_voids(wire_session, monkeypatch, override):
+    """A same-job energy lock with different signed terms is not this row's funding."""
+    session = wire_session
+    _protected_row(session)
+    _sealed_lock_tx(session, tx_hash=LATE_LOCK_HASH, payload_extra=_energy_payload(**override))
+    monkeypatch.setattr(ess, "_proposer_pending_hashes", AsyncMock(return_value=set()))
+
+    stats = await ess._phantom_void_pass_once(NOW)
+
+    assert stats["voided"] == 1
+    assert session.get(Escrow, JOB).status == "void"
+
+
+@pytest.mark.asyncio
+async def test_void_row_revives_when_the_late_lock_seals(wire_session, monkeypatch):
+    session = wire_session
+    _escrow_row(session, status="void")
+    _sealed_lock_tx(session, tx_hash=LATE_LOCK_HASH)
+    monkeypatch.setattr(ess, "_proposer_pending_hashes", AsyncMock(return_value=set()))
+
+    stats = await ess._phantom_void_pass_once(NOW)
+
+    assert stats["voided"] == 0
+    row = session.get(Escrow, JOB)
+    assert row.status == "locked"
+    assert row.lock_tx_hash == LATE_LOCK_HASH
+
+
+@pytest.mark.asyncio
+async def test_void_row_without_a_sealed_lock_stays_void(wire_session, monkeypatch):
+    session = wire_session
+    _escrow_row(session, status="void")
+    monkeypatch.setattr(ess, "_proposer_pending_hashes", AsyncMock(return_value=set()))
+
+    stats = await ess._phantom_void_pass_once(NOW)
+
+    assert stats["voided"] == 0
     assert session.get(Escrow, JOB).status == "void"
 
 
