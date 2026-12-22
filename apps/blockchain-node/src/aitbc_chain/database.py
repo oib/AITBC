@@ -11,6 +11,7 @@ from pathlib import Path
 from typing import Any
 
 from sqlalchemy import Column, ColumnDefault, Engine, event, inspect, literal, text
+from sqlalchemy.exc import OperationalError
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import NullPool, QueuePool
@@ -1160,6 +1161,62 @@ def _default_clause(column: Column[Any], engine: Engine) -> str:
     return f" DEFAULT {rendered}"
 
 
+def _add_missing_column(conn, engine: Engine, table_name: str, col, quote) -> None:
+    """Add one missing column to an existing table, tolerating a lost startup race.
+
+    Extracted from `_migrate_existing_columns` (c901); the behavior contract is
+    unchanged, comments included.
+    """
+    coltype = col.type.compile(engine.dialect)
+    default = _default_clause(col, engine)
+    if not default and not col.nullable:
+        # This used to emit `DEFAULT ''` and carry on, on a comment about text
+        # columns. 91 columns in this schema are NOT NULL with no model default,
+        # and they are the ones that matter: `block.height INTEGER DEFAULT ''`,
+        # `escrow.amount INTEGER DEFAULT ''`, `transaction.payload JSON DEFAULT ''`,
+        # `governance_proposal.voting_ends DATETIME DEFAULT ''`. That does not fail
+        # -- it writes a schema whose default is nonsense for the type, and the
+        # first insert that omits the column stores it.
+        #
+        # A NOT NULL column with no default genuinely cannot be back-filled into a
+        # table that has rows; SQLite rejects it too. So say which column, and stop.
+        # Unreachable for a table `create_all` built, since it builds the column.
+        raise RuntimeError(
+            f"{table_name}.{col.name} is NOT NULL with no default that can be "
+            f"rendered as SQL, so it cannot be added to a table that already has "
+            f"rows. It needs a migration under migrations/, not this."
+        )
+    try:
+        conn.execute(text(f"ALTER TABLE {quote(table_name)} ADD COLUMN {quote(col.name)} {coltype}{default}"))
+    except OperationalError as exc:
+        # #5073: node and rpc start together and both run this migration against
+        # the same chain.db. Both inspect the pre-migration schema, both decide
+        # the column is missing, both ALTER -- and the loser hits
+        # "duplicate column name" here even though nothing is wrong. That used
+        # to crash the service on start. A duplicate column is proof the other
+        # process won the race, so verify what landed and continue -- but verify
+        # against a FRESH connection, not this transaction's possibly-stale
+        # snapshot, and compare the type: a present column whose type is not what
+        # this migration would have written is a corrupt schema, not a lost race,
+        # and startup must still fail loudly rather than boot onto it.
+        if "duplicate column" not in str(exc).lower():
+            raise
+        with engine.connect() as fresh:
+            row = fresh.execute(
+                text("SELECT type FROM pragma_table_info(:tbl) WHERE name = :col"),
+                {"tbl": table_name, "col": col.name},
+            ).fetchone()
+        landed = (row[0] or "").strip().upper() if row else ""
+        wanted = coltype.strip().upper()
+        if not row or landed != wanted:
+            raise RuntimeError(
+                f"{table_name}.{col.name} already exists with type {landed or '<missing>'}, "
+                f"not the {wanted} this migration would add — the schema disagrees with "
+                f"the model and this is not a startup race. It needs a migration under "
+                f"migrations/, not this."
+            ) from exc
+
+
 def _migrate_existing_columns(engine: Engine) -> None:
     """Add missing columns to existing SQLite tables.
 
@@ -1193,26 +1250,7 @@ def _migrate_existing_columns(engine: Engine) -> None:
                     continue
                 if not _is_valid_sql_identifier(col.name):
                     continue
-                coltype = col.type.compile(engine.dialect)
-                default = _default_clause(col, engine)
-                if not default and not col.nullable:
-                    # This used to emit `DEFAULT ''` and carry on, on a comment about text
-                    # columns. 91 columns in this schema are NOT NULL with no model default,
-                    # and they are the ones that matter: `block.height INTEGER DEFAULT ''`,
-                    # `escrow.amount INTEGER DEFAULT ''`, `transaction.payload JSON DEFAULT ''`,
-                    # `governance_proposal.voting_ends DATETIME DEFAULT ''`. That does not fail
-                    # -- it writes a schema whose default is nonsense for the type, and the
-                    # first insert that omits the column stores it.
-                    #
-                    # A NOT NULL column with no default genuinely cannot be back-filled into a
-                    # table that has rows; SQLite rejects it too. So say which column, and stop.
-                    # Unreachable for a table `create_all` built, since it builds the column.
-                    raise RuntimeError(
-                        f"{table_name}.{col.name} is NOT NULL with no default that can be "
-                        f"rendered as SQL, so it cannot be added to a table that already has "
-                        f"rows. It needs a migration under migrations/, not this."
-                    )
-                conn.execute(text(f"ALTER TABLE {quote(table_name)} ADD COLUMN {quote(col.name)} {coltype}{default}"))
+                _add_missing_column(conn, engine, table_name, col, quote)
 
 
 def _bond_escrow_address() -> str:
