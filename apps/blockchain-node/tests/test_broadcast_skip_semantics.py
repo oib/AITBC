@@ -11,6 +11,7 @@ from __future__ import annotations
 import asyncio
 import logging
 from datetime import UTC, datetime
+import types
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
@@ -23,11 +24,17 @@ CHAIN = "bc-2-skiptest"
 
 
 def _proposer() -> SimpleNamespace:
-    return SimpleNamespace(
+    ns = SimpleNamespace(
         _config=SimpleNamespace(chain_id=CHAIN),
         _stop_event=asyncio.Event(),
         _logger=logging.getLogger("test"),
     )
+    # #5061: _broadcast_block now delegates to _block_payload/_broadcast_block_payload
+    # (#4999 factored the envelope) — bind the real methods so the publish path
+    # under test stays the production code, not a re-implemented stub.
+    ns._block_payload = types.MethodType(PoAProposer._block_payload, ns)
+    ns._broadcast_block_payload = types.MethodType(PoAProposer._broadcast_block_payload, ns)
+    return ns
 
 
 def _block() -> SimpleNamespace:
