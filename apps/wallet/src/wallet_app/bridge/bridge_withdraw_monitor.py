@@ -40,7 +40,8 @@ from . import bridge_withdraw_config as wcfg
 from .bridge_db import (
     get_awaiting_depth_withdrawals,
     get_pending_release_withdrawals,
-    get_refund_interrupted_withdrawals,
+    get_refund_interrupted_withdrawals as get_refund_interrupted_withdrawals,
+    get_unrefunded_rejected_withdrawals as get_unrefunded_rejected_withdrawals,
     get_resumable_withdrawals,
     get_withdraw_scan_cursor,
     get_withdrawal_by_ait_tx_hash,
@@ -444,6 +445,7 @@ _refund_nonce = _refund_lane._refund_nonce
 _refund_nonce_refusal = _refund_lane._refund_nonce_refusal
 _submit_bridge_refund = _refund_lane._submit_bridge_refund
 _refund_withdrawal = _refund_lane._refund_withdrawal
+_resume_interrupted_refunds = _refund_lane._resume_interrupted_refunds
 
 
 _STATUS_PERSIST_ATTEMPTS = 3
@@ -666,12 +668,20 @@ async def _record_rejected_withdrawal(
     ait_block_height: int | None,
     ait_block_hash: str | None,
 ) -> None:
-    """Ledger a withdrawal that can never be paid, then refund when economical.
+    """Ledger a withdrawal that can never be paid — the refund is the pass's job.
 
-    A rejected row is never silent: the ledger carries the reason and the
-    sender's AIT is refunded when the gross covers the refund fee — below
-    that it can only alert (paying 0.01 to return dust would cost more
-    than the refund itself).
+    A rejected row is never silent: the ledger carries the reason. The
+    refund itself is deliberately NOT sent here (#5027): the scan can
+    discover a burn in the tip block, and a refund sent now would pay out
+    before the WITHDRAW_SEAL_DEPTH gate and the canonical re-check every
+    other release path honors — a reorg that un-seals the burn would leave
+    the user with both the original AIT and the refund. Insert-only also
+    closes #5012's hole as a shape: with no inline refund there is no
+    stop-window between the row and its refund intent — the refund is a
+    proof-gated consequence of the row, driven by the resume pass exactly
+    once the burn is deep in the canonical chain. Dust below the refund
+    fee is a deliberate write-off either way (paying 0.01 to return dust
+    would cost more than the refund itself).
     """
     insert_withdrawal(
         ait_tx_hash=ait_tx_hash,
@@ -687,9 +697,6 @@ async def _record_rejected_withdrawal(
         ait_block_hash=ait_block_hash,
     )
     logger.error("Withdrawal %s rejected: %s", ait_tx_hash, reason)
-    if gross_ait >= _REFUND_FEE_AIT:
-        # The row was just inserted 'rejected' — CAS on that observed status.
-        await _refund_withdrawal(ait_tx_hash, sender, gross_ait, reason, expected_statuses={"rejected"})
 
 
 async def _supersede_orphaned_withdrawal(tx: dict[str, Any]) -> str:
@@ -1544,43 +1551,6 @@ async def _drain_over_cap_row(row: dict[str, Any]) -> str:
     return "still_waiting"
 
 
-async def _resume_interrupted_refunds() -> dict[str, int]:
-    """#5011: finish refunds whose intent persisted but whose completion
-    write never landed.
-
-    The refund lane writes the signed envelope + hash onto the row BEFORE
-    broadcast. A stop in the broadcast window — or a timeout after the
-    node accepted — leaves the row in a pre-refund status carrying that
-    intent. Every row here re-enters ``_refund_withdrawal``, which finishes
-    exactly the recorded envelope (probe-adopt when the chain sealed it,
-    byte-identical re-send otherwise) and never signs a second one; rows
-    whose intent is legacy hash-only, rejected-dead, or unclassifiable are
-    left for the operator's probe-driven refund-retry. Per-row containment:
-    one failed row must not kill the pass for the rows behind it.
-    """
-    resumed = {"finished": 0, "still_waiting": 0}
-    for row in get_refund_interrupted_withdrawals():
-        ait_tx_hash = row["ait_tx_hash"]
-        try:
-            await _refund_withdrawal(
-                ait_tx_hash,
-                row["from_address"],
-                Decimal(str(row["amount_ait"])),
-                row.get("error") or "interrupted refund resumed",
-                expected_statuses={row["status"]},
-            )
-            after = get_withdrawal_by_ait_tx_hash(ait_tx_hash)
-            if after and after["status"] == "refunded":
-                resumed["finished"] += 1
-            else:
-                resumed["still_waiting"] += 1
-        # containment: one failed row must not kill the pass — retried next poll
-        except Exception as e:  # noqa: BLE001
-            resumed["still_waiting"] += 1
-            logger.error("Interrupted-refund resume failed for withdrawal %s: %s", ait_tx_hash, e)
-    return resumed
-
-
 async def _drain_pending_releases() -> dict[str, int]:
     """Re-drive priced 'pending' withdrawals whose release never ran.
 
@@ -1718,7 +1688,7 @@ async def _run_release_drains(head_height: int) -> None:
     # intent belongs to the refund lane, and the pending-release drain
     # below leaves such rows to it.
     try:
-        resumed = await _resume_interrupted_refunds()
+        resumed = await _resume_interrupted_refunds(head_height)
         if any(resumed.values()):
             logger.info("Interrupted-refund resume: %s", resumed)
     # pass containment — logged, retried next poll

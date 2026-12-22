@@ -415,3 +415,106 @@ async def _refund_withdrawal(
             ait_tx_hash, "failed", error=f"refund failed: {e}", expected_statuses=expected_statuses
         ):
             logger.warning("Withdrawal %s 'failed' write lost CAS — row moved on", ait_tx_hash)
+
+
+async def _refund_one_rejected_row(row: dict[str, Any], head_height: int) -> str:
+    """Proof-gate one intent-less 'rejected' row, then refund it (#5012/#5027).
+
+    Returns 'refunded' only when the burn is proven WITHDRAW_SEAL_DEPTH-deep
+    in the canonical chain and the refund invocation has run; otherwise the
+    row keeps waiting. The gate is the same finality posture every release
+    path honors (#1268/#1269): a canonical-confirmed burn, reseal bookkeeping
+    on the canonical position, depth measured from it. A burn the chain no
+    longer seals (or one still pooled) never earns the refund — the reorg
+    un-burned the AIT and refunding would pay the user twice. The row is
+    deliberately NOT transitioned to 'orphaned': the burn can re-seal at any
+    later time, and only positive proof may ever release value.
+    """
+    from . import bridge_withdraw_monitor as wdm
+    from .bridge_withdraw_shared import canonical_recheck_verdict
+
+    ait_tx_hash = row["ait_tx_hash"]
+    canonical = await wdm._fetch_withdraw_tx(ait_tx_hash)
+    verdict, _orphan_reason = canonical_recheck_verdict(canonical)
+    if verdict != "confirmed":
+        return "still_waiting"
+    canon_height = canonical.get("block_height") if canonical else None
+    canon_hash = canonical.get("block_hash") if canonical else None
+    if canon_height is None:
+        return "still_waiting"
+    if int(canon_height) != row["ait_block_height"] or (
+        canon_hash and row["ait_block_hash"] and canon_hash != row["ait_block_hash"]
+    ):
+        # Same bookkeeping the awaiting-depth drain keeps: the depth wait
+        # rides on the canonical seal, not the position the scan first saw.
+        wdm.update_withdrawal_block(ait_tx_hash, int(canon_height), canon_hash)
+    if head_height - int(canon_height) < wdm.WITHDRAW_SEAL_DEPTH:
+        return "still_waiting"
+    await wdm._refund_withdrawal(
+        ait_tx_hash,
+        row["from_address"],
+        Decimal(str(row["amount_ait"])),
+        row.get("error") or "rejected withdrawal refund",
+        expected_statuses={"rejected"},
+    )
+    after = wdm.get_withdrawal_by_ait_tx_hash(ait_tx_hash)
+    if after and after["status"] == "refunded":
+        return "refunded"
+    return "still_waiting"
+
+
+async def _resume_interrupted_refunds(head_height: int) -> dict[str, int]:
+    """#5011: finish refunds whose intent persisted but whose completion
+    write never landed. #5012/#5027: drive 'rejected' rows whose refund
+    never started to exactly one proof-gated refund.
+
+    The refund lane writes the signed envelope + hash onto the row BEFORE
+    broadcast. A stop in the broadcast window — or a timeout after the
+    node accepted — leaves the row in a pre-refund status carrying that
+    intent. Every row here re-enters ``_refund_withdrawal``, which finishes
+    exactly the recorded envelope (probe-adopt when the chain sealed it,
+    byte-identical re-send otherwise) and never signs a second one; rows
+    whose intent is legacy hash-only, rejected-dead, or unclassifiable are
+    left for the operator's probe-driven refund-retry. Per-row containment:
+    one failed row must not kill the pass for the rows behind it.
+
+    The second part covers the complement: a 'rejected' row with NO intent
+    was never inside the broadcast window at all (the decision is encoded
+    in the row itself — a rejection above the dust floor is always owed
+    its refund), so signing fresh is safe once the burn is proven deep in
+    the canonical chain. Dust rows are deliberate write-offs and never
+    enter the refund lane.
+    """
+    from . import bridge_withdraw_monitor as wdm
+
+    resumed = {"finished": 0, "refunded": 0, "still_waiting": 0}
+    for row in wdm.get_refund_interrupted_withdrawals():
+        ait_tx_hash = row["ait_tx_hash"]
+        try:
+            await wdm._refund_withdrawal(
+                ait_tx_hash,
+                row["from_address"],
+                Decimal(str(row["amount_ait"])),
+                row.get("error") or "interrupted refund resumed",
+                expected_statuses={row["status"]},
+            )
+            after = wdm.get_withdrawal_by_ait_tx_hash(ait_tx_hash)
+            if after and after["status"] == "refunded":
+                resumed["finished"] += 1
+            else:
+                resumed["still_waiting"] += 1
+        # containment: one failed row must not kill the pass — retried next poll
+        except Exception as e:  # noqa: BLE001
+            resumed["still_waiting"] += 1
+            logger.error("Interrupted-refund resume failed for withdrawal %s: %s", ait_tx_hash, e)
+    for row in wdm.get_unrefunded_rejected_withdrawals():
+        if Decimal(str(row["amount_ait"])) < wdm._REFUND_FEE_AIT:
+            # deliberate write-off — refunding dust costs more than the refund
+            continue
+        try:
+            resumed[await _refund_one_rejected_row(row, head_height)] += 1
+        # containment: one failed row must not kill the pass — retried next poll
+        except Exception as e:  # noqa: BLE001
+            resumed["still_waiting"] += 1
+            logger.error("Rejected-refund drive failed for withdrawal %s: %s", row["ait_tx_hash"], e)
+    return resumed

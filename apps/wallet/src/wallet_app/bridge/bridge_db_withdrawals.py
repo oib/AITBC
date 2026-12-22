@@ -598,6 +598,33 @@ def set_withdrawal_refund_intent(
 _REFUND_RESUMABLE_STATUSES = ("pending", "insufficient_reserve", "failed", "rejected")
 
 
+def get_unrefunded_rejected_withdrawals() -> list[dict[str, Any]]:
+    """'rejected' rows carrying no refund intent at all — the refund never
+    started (#5012/#5027).
+
+    Selection is the exact complement of the resume pass's intent-carrying
+    set: the row was ledgered rejected (the refund decision is encoded in
+    the row itself — rejection refunds are unconditional above the dust
+    floor) but no intent write ever landed, so the broadcast window was
+    never entered and finishing can never double-pay. The pass owes these
+    rows the depth+canonical proof before anything is signed.
+    """
+    conn = _connect_db()
+    cursor = conn.cursor()
+    cursor.execute(
+        f"""
+        SELECT {_WITHDRAWAL_SELECT_COLS}
+        FROM eth_withdrawals
+        WHERE status = 'rejected'
+          AND (refund_tx_hash IS NULL OR refund_tx_hash = '')
+        ORDER BY created_at ASC
+        """,  # nosec
+    )
+    rows = cursor.fetchall()
+    conn.close()
+    return [dict(zip(_WITHDRAWAL_KEYS, row, strict=False)) for row in rows]
+
+
 def get_refund_interrupted_withdrawals() -> list[dict[str, Any]]:
     """Rows carrying a recorded refund intent (hash or envelope) whose
     refund never completed — the resume-pass selection (#5011).

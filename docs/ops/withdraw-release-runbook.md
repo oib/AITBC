@@ -9,7 +9,7 @@
 |---|---|---|
 | `awaiting_depth` | recorded from a `BRIDGE_WITHDRAW` tx that has not yet sealed `BRIDGE_WITHDRAW_SEAL_DEPTH` blocks deep | drain every poll: sealed+deep → priced `pending`; vanished/reorged → `orphaned`; still shallow → stays |
 | `orphaned` | the AIT leg is gone from the canonical chain (reorg un-burned it) or its apply status failed — no ETH sent, no refund owed | terminal (a re-seen tx hash supersedes it back to `awaiting_depth`) |
-| `rejected` | the withdraw can never be paid (bad `eth_address`, below `MIN_AIT_WITHDRAW`, non-canonical apply) — ledgered with the reason; AIT refunded when the gross covers the refund fee | refund path when economical; dust rows stay `rejected` with the AIT burned (alert-only) |
+| `rejected` | the withdraw can never be paid (bad `eth_address`, below `MIN_AIT_WITHDRAW`, non-canonical apply) — ledgered with the reason; the AIT refund is owed when the gross covers the refund fee | the resume pass refunds it **only once the burn is proven `BRIDGE_WITHDRAW_SEAL_DEPTH` deep in the canonical chain** (#5027 — never from the tip block, never inline at insert); dust rows stay `rejected` with the AIT burned (alert-only) |
 | `pending` | priced and ledgered, release not attempted yet (also the landing spot after a pre-intent failure or `ReserveUnknownError`) | pending-release drain every poll |
 | `insufficient_reserve` | release attempt found the ETH float short — parked, reserve-counted | pending-release drain retries once the float recovers |
 | `releasing` | intent persisted (nonce + deterministic `eth_tx_hash`), broadcast attempted | resume pass every poll: proven `sent` → `completed`; proven `not_sent` → `failed` + AIT refund; `unknown` → stays |
@@ -139,6 +139,16 @@ legacy hash-only intents (pre-#5011), chain-`rejected` (dead) envelopes —
 unclassifiable. A `pending`/`insufficient_reserve` row carrying a refund
 intent is refund-owned: the pending-release drain never re-drives its
 release.
+
+The same pass drives `rejected` rows whose refund never started (#5012 —
+a stop between the row insert and the refund used to lose it for good;
+#5027 — the refund was previously sent inline from the tip block, before
+the depth and canonical checks). Because the burn is what pays for the
+refund, the pass sends nothing until the burn is proven
+`BRIDGE_WITHDRAW_SEAL_DEPTH` deep in the canonical chain — a reorged-out
+burn never earns one, and a re-sealed burn restarts its depth wait at the
+canonical position. Rows below the refund fee are deliberate write-offs
+and are never driven.
 
 Eligibility, enforced in the same run before any send: `completed` rows
 whose recorded release proves failed, and `needs_review_release` rows.

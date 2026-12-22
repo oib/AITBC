@@ -167,7 +167,7 @@ async def test_p1_stop_after_post_resends_same_envelope(monitor_env, node, st):
     assert mid["refund_tx_hash"]  # the intent landed before the POST (#3330)
 
     # production restart leg: the resume pass runs before the drains
-    out = await monitor_env._resume_interrupted_refunds()
+    out = await monitor_env._resume_interrupted_refunds(1000)
     await monitor_env._drain_pending_releases()
     row = get(HASH)
     all_posts = list(node.mempool.values())
@@ -194,7 +194,7 @@ async def test_p2_sealed_during_stop_is_adopted_without_repost(monitor_env, node
     node.seal_all()
     posts_before = len(node.sealed)
 
-    await monitor_env._resume_interrupted_refunds()
+    await monitor_env._resume_interrupted_refunds(1000)
     await monitor_env._drain_pending_releases()
     row = get(HASH)
     assert row["status"] == "refunded"
@@ -236,7 +236,7 @@ async def test_p3_timeout_park_is_resumed_with_same_envelope(monitor_env, node):
     assert parked["refund_tx_hash"]  # intent landed before the POST
 
     # the node accepts again — the resume pass finishes the same envelope
-    await monitor_env._resume_interrupted_refunds()
+    await monitor_env._resume_interrupted_refunds(1000)
     row = get(HASH)
     posts = list(node.mempool.values())
     nonces = {p["nonce"] for p in posts}
@@ -252,7 +252,7 @@ async def test_p3b_failed_row_without_intent_is_never_redriven(monitor_env, node
     unresolved release outcome — the resume pass must never use it as
     license to sign a refund."""
     _withdrawal(OVER_CAP_ETH, status="failed")
-    await monitor_env._resume_interrupted_refunds()
+    await monitor_env._resume_interrupted_refunds(1000)
     row = get(HASH)
     assert row["status"] == "failed"
     assert list(node.mempool.values()) == []
@@ -268,13 +268,13 @@ async def test_p4_legacy_hash_only_row_is_never_resigned(monitor_env, node):
     bridge_db.update_withdrawal_status(HASH, "failed", refund_tx_hash="0x" + "42" * 32, expected_statuses={"failed"})
 
     # absent on chain: no re-sign, no POST, row untouched
-    await monitor_env._resume_interrupted_refunds()
+    await monitor_env._resume_interrupted_refunds(1000)
     assert list(node.mempool.values()) == []
     assert get(HASH)["status"] == "failed"
 
     # sealed on chain: adopt without any POST
     node.sealed["0x" + "42" * 32] = {}
-    await monitor_env._resume_interrupted_refunds()
+    await monitor_env._resume_interrupted_refunds(1000)
     row = get(HASH)
     assert row["status"] == "refunded"
     assert list(node.mempool.values()) == []

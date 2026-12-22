@@ -1990,7 +1990,9 @@ class TestWithdrawPaginationAndRejects:
 
     @pytest.mark.asyncio
     async def test_bad_address_produces_rejected_row_and_refund(self, monitor_env, monkeypatch):
-        """An invalid eth_address is ledgered 'rejected' and the AIT refunded."""
+        """An invalid eth_address is ledgered 'rejected' and the AIT refunded —
+        #5027: through the proof-gated pass once the burn is deep+canonical,
+        never inline inside the scan that first sees it."""
         self._wire_poll(monitor_env, monkeypatch, head=1000)
         tx = TestWithdrawSealDepth()._tx(1, 500, eth_address="not-an-address")
 
@@ -2005,17 +2007,32 @@ class TestWithdrawPaginationAndRejects:
 
             update_withdrawal_status(h, "refunded", refund_tx_hash="0x" + "dd" * 32, error=reason)
 
+        async def _canonical(h):
+            return {"block_height": 500, "block_hash": "0x" + "ab" * 32, "status": "confirmed"}
+
         monkeypatch.setattr(monitor_env, "get_bridge_withdraw_transactions", _fetch)
         monkeypatch.setattr(monitor_env, "_refund_withdrawal", _refund)
+        monkeypatch.setattr(monitor_env, "_fetch_withdraw_tx", _canonical)
 
         summary = await monitor_env.poll_withdrawals_once()
         assert summary["rejected"] == 1
         row = get_withdrawal_by_ait_tx_hash(tx["tx_hash"])
-        assert row["status"] == "refunded"
+        assert row["status"] == "rejected"
         assert "invalid eth_address" in row["error"]
-        from aitbc.utils import units_to_ait
+        assert refunded == [], "the scan itself never refunds — the pass owns it"
 
-        assert len(refunded) == 1 and refunded[0][2] == units_to_ait(tx["value"])
+        # The next poll's pass proves the deep canonical burn and refunds once.
+        ledgered = row["amount_ait"]
+        await monitor_env.poll_withdrawals_once()
+        row = get_withdrawal_by_ait_tx_hash(tx["tx_hash"])
+        assert row["status"] == "refunded"
+        from decimal import Decimal
+
+        # The pass refunds exactly the ledgered amount — the row is the
+        # decision record; amount_ait round-trips the REAL column the same
+        # way every other lane's pricing does (#5011 accepted the same
+        # posture for the refund finish path).
+        assert len(refunded) == 1 and refunded[0][2] == Decimal(str(ledgered))
 
     @pytest.mark.asyncio
     async def test_below_minimum_rejected_no_silent_drop(self, monitor_env, monkeypatch):
