@@ -39,8 +39,9 @@ from aitbc.market import BlockchainRPCClient
 from aitbc.utils.tx_status import tx_sealed_for_money
 
 from ..config import settings
-from ..domain.market import IpfsRentalToken, MarketJob
+from ..domain.market import IpfsRentalToken, MarketJob, MarketJobPayment
 from ..storage import get_session_context
+from .market_service.shared import resolve_escrow_key
 
 logger = get_logger(__name__)
 
@@ -232,6 +233,26 @@ class IpfsRentalSweeper:
         delivered = bool(job is not None and (job.payload or {}).get("provider_confirmed"))
         dispute_open = job is not None and job.disputed_at is not None and job.dispute_cleared_at is None
 
+        # #5078: settle the key the escrow was actually locked under. On the
+        # default `market host` path the escrow lives under the coordinator
+        # job id and the market job claims it in payload["escrow_job_id"]
+        # (#2737) — keying the settle on the market job id hits a 404
+        # forever, the token never settles, and the job sweeper ends up
+        # refunding the buyer for a delivered rental. An explicit
+        # escrow_contract_id stays authoritative (#815 ownership binding);
+        # only the derived path resolves through the job.
+        settle_key = job_id
+        if job is not None and not token.escrow_contract_id:
+            settle_key = resolve_escrow_key(job)
+
+        # #5079: an adjudicated payment state binds the rental rail. A
+        # dispute resolved for the buyer leaves the payment refund_pending —
+        # releasing to the provider here would override the adjudication.
+        pay = None
+        if job is not None and job.payment_id:
+            pay = await session.get(MarketJobPayment, job.payment_id)
+        adjudicated_refund = pay is not None and pay.status == "refund_pending"
+
         # Mark the rental as expired first so concurrent access-key checks stop.
         token.status = "expired"
         token.updated_at = datetime.now(UTC)
@@ -244,27 +265,27 @@ class IpfsRentalSweeper:
             logger.info("Rental %s under open dispute; escrow settlement deferred", job_id)
             return False, False
 
-        should_refund = refund_flagged or not token.pinned or not delivered
+        should_refund = refund_flagged or adjudicated_refund or not token.pinned or not delivered
 
         if should_refund:
-            outcome = await self._refund_escrow(job_id)
+            outcome = await self._refund_escrow(settle_key)
             if outcome is not None:
                 tx_hash, verdict = outcome
                 token.status = "refunded" if verdict == "refunded" else "released"
                 token.tx_hash = tx_hash
                 token.settle_deferral_first_at = None
                 return verdict == "released", verdict == "refunded"
-            await self._settle_deferred(token, job_id, "refund")
+            await self._settle_deferred(token, settle_key, "refund")
             return False, False
 
-        outcome = await self._release_escrow(job_id)
+        outcome = await self._release_escrow(settle_key)
         if outcome is not None:
             tx_hash, verdict = outcome
             token.status = "released" if verdict == "released" else "refunded"
             token.tx_hash = tx_hash
             token.settle_deferral_first_at = None
             return verdict == "released", verdict == "refunded"
-        await self._settle_deferred(token, job_id, "release")
+        await self._settle_deferred(token, settle_key, "release")
         return False, False
 
     async def _settle_deferred(self, token: IpfsRentalToken, job_id: str, direction: str) -> None:

@@ -1072,10 +1072,23 @@ async def test_expired_job_with_rental_token_keeps_escrow(sweeper) -> None:
         assert job.state == "EXPIRED"
         assert payment.status == "escrowed"
 
-    # Once the token leaves 'active' the normal refund path resumes.
+    # #5080: an expired-but-unsettled token still covers — the rental rail
+    # is mid-settlement, so the refund stays exempted.
+    async with get_session_context() as session:
+        token = await session.get(IpfsRentalToken, "ak-test-2348")
+        token.status = "expired"
+        session.add(token)
+        await session.commit()
+    await _age_job(job_id)
+    counts = await sw.sweep_once()
+    assert job_id not in rpc.refunded
+
+    # Only once the settlement has landed (or been given up) does the
+    # normal refund path resume.
     async with get_session_context() as session:
         token = await session.get(IpfsRentalToken, "ak-test-2348")
         token.status = "released"
+        token.tx_hash = "0xsettled"
         session.add(token)
         await session.commit()
     await _age_job(job_id)

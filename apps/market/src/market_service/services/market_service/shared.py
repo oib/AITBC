@@ -17,7 +17,7 @@ from typing import Any
 from urllib.parse import urlparse
 
 import httpx
-from sqlalchemy import or_
+from sqlalchemy import and_, or_
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlmodel import col, select
@@ -845,7 +845,22 @@ async def active_rental_token_covers(session: Any, job_id: str) -> bool:
                 col(IpfsRentalToken.rental_id) == job_id,
                 col(IpfsRentalToken.escrow_contract_id) == job_id,
             ),
-            col(IpfsRentalToken.status) == "active",
+            # #5080: coverage holds until the settlement has landed or been
+            # given up — not merely while the token reads active. The rental
+            # sweeper flips the token to expired before the settle call, so
+            # one failed settle (node unreachable, 425 not-sealed) would
+            # otherwise lapse the exemption on the spot and the job sweeper
+            # would refund the buyer out from under a settlement the rental
+            # rail is still retrying. An expired token with no settlement
+            # hash is exactly the sweeper's retry scan set; terminal rows
+            # (released/refunded with a hash, settlement_failed) never cover.
+            or_(
+                col(IpfsRentalToken.status) == "active",
+                and_(
+                    col(IpfsRentalToken.status) == "expired",
+                    col(IpfsRentalToken.tx_hash).is_(None),
+                ),
+            ),
         )
         .limit(1)
     )
