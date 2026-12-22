@@ -340,6 +340,31 @@ async def _submit_fee_sweep_tx(job_id: str, contract_id: str, residue_units: int
                 existing,
             )
             return existing
+        # #5085: the sealed scan alone is not enough — a sweep still pending
+        # in the mempool is invisible to it, so a release replay (or the
+        # sweeper pass re-driving) before the first seals signs a SECOND
+        # sweep and the residue moves twice. Match the in-flight entry
+        # exactly like the release/refund legs do (#2376). Strict: a probe
+        # that cannot tell (full window, unreachable) is uncertainty over
+        # money — skip the sweep, it re-drives on the next settlement pass;
+        # never sign into an unknowable window.
+        try:
+            in_flight = await _er._find_pending_escrow_tx(job_id, "ESCROW_FEE_SWEEP", strict=True)
+        except Exception as pend_exc:  # noqa: BLE001 — probe-uncertain: skip, never sign
+            _er._logger.warning(
+                "ESCROW_FEE_SWEEP skipped for job_id=%s: pending-probe cannot tell whether one is in flight (%s)",
+                job_id,
+                pend_exc,
+            )
+            _er.escrow_fee_sweep_total.labels(result="skipped").inc()
+            return None
+        if in_flight:
+            _er._logger.info(
+                "ESCROW_FEE_SWEEP already in flight for job_id=%s (%s); not signing a second",
+                job_id,
+                in_flight,
+            )
+            return in_flight
         recipient = _er._fee_sweep_recipient()
         if not recipient:
             _er._logger.warning(
