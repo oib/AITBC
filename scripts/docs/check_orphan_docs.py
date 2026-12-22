@@ -18,6 +18,7 @@ Usage:
 """
 
 import re
+import subprocess
 import sys
 from pathlib import Path
 
@@ -144,17 +145,65 @@ def _report(orphans: list[str]) -> int:
     return rc
 
 
-def main() -> int:
-    files = sorted(f for f in ROOT.rglob("*.md") if not _is_vendored(f.relative_to(ROOT)))
+def _git_index_files(root: Path) -> list[Path] | None:
+    """The repo's .md files as git sees them — tracked plus staged, never
+    gitignored — or None outside a git repository.
+
+    #5005: the index is the project boundary. rglob walks the whole working
+    tree, so scratch copies, vendored checkouts and agent workspaces — all
+    gitignored by definition — minted false orphans that blocked landings,
+    and the _PRUNED_PARTS heuristic could never enumerate every shape a
+    local tree takes. In the pre-commit position the index is exactly the
+    commit content: a doc staged for this commit is already project
+    structure and scans; ignored local content never does."""
+    try:
+        top = subprocess.run(
+            ["git", "-C", str(root), "rev-parse", "--show-toplevel"],
+            capture_output=True,
+            timeout=30,
+        )
+        if top.returncode != 0:
+            return None
+        base = Path(top.stdout.decode().strip())
+        out = subprocess.run(
+            ["git", "-C", str(root), "ls-files", "-z", "--full-name"],
+            capture_output=True,
+            timeout=30,
+        )
+    # no git binary at all: fall back to the tree scan
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if out.returncode != 0:
+        return None
+    return [base / p for p in out.stdout.decode().split("\0") if p]
+
+
+def collect_files(root: Path) -> list[Path]:
+    """The .md files the orphan check scans — the git index where one
+    governs the tree, the full tree scan as the non-git fallback."""
+    tracked = _git_index_files(root)
+    if tracked is not None:
+        files = sorted(f for f in tracked if f.suffix == ".md" and f.is_file() and not _is_vendored(f.relative_to(root)))
+    else:
+        files = sorted(f for f in root.rglob("*.md") if not _is_vendored(f.relative_to(root)))
+    return files
+
+
+def scan(root: Path) -> list[str]:
+    """The sorted orphan list for the tree at root (the seam #5005 tests
+    drive): collect, resolve inbound links, drop allow-listed prefixes."""
+    files = collect_files(root)
     inbound = _collect_inbound(files)
 
-    orphans = sorted(
-        f.relative_to(ROOT).as_posix()
+    return sorted(
+        f.relative_to(root).as_posix()
         for f in files
-        if f.resolve() not in inbound and not f.relative_to(ROOT).as_posix().startswith(ALLOWED_PREFIXES)
+        if f.resolve() not in inbound and not f.relative_to(root).as_posix().startswith(ALLOWED_PREFIXES)
     )
 
-    return _report(orphans)
+
+def main() -> int:
+    return _report(scan(ROOT))
 
 
 if __name__ == "__main__":
