@@ -189,3 +189,22 @@ separate decision.
   `deployed` and `gates1`), **30 version-only** (same verdict, same
   reason, different resolved version), **21 verdict flips**,
   **4 state-only**. No unexpected diff exists.
+
+## Corpus re-recording log
+
+- **#5043 (AUDIT-IPFS-SUB-EXPIRY-HEIGHT-SOURCE-1, 22 Dec 2026):** subscription
+  expiry now derives from the applied block's height (`(height - 1) +
+  duration_blocks`) instead of `max(Block.height)` at apply time. In-order
+  contiguous apply is byte-identical — the row read deterministically yielded
+  `height - 1` there — so no version rung is needed and real chain history
+  replays exactly. The stream corpus is a *non-contiguous sample* (the vector
+  before 5469 sits at 2951), so the old recording captured the sampling
+  artifact `2951 + duration` rather than any value a contiguous chain ever
+  computed; post-fix the recording carries the deterministic correct value.
+  Re-recorded all three profiles: every diff is a fingerprint-only rewrite
+  (296 deployed vectors, one line each) — zero verdict, balance, or state-root
+  changes. Pre-existing orthogonal drift on main at the time: the synthetic
+  `aux-root-v14-block` plain-TRANSFER vector mismatched on unmodified main
+  (2 diffs, reproduced in isolation) yet its recording needed no update here —
+  mechanism unexplained, but demonstrably unrelated to this change (a plain
+  TRANSFER cannot reach the expiry write path). Left as-is.

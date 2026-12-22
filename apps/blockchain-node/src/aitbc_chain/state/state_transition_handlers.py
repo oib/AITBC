@@ -56,6 +56,7 @@ class _HandlerMixin:
         tx_data: dict[str, Any],
         tx_hash: str,
         sender_addr: str,
+        block_height: int | None = None,
     ) -> None:
         """Record or extend an on-chain IPFS subscription for an island member."""
         payload = tx_data.get("payload", {}) or {}
@@ -78,7 +79,20 @@ class _HandlerMixin:
             logger.warning("IPFS_SUBSCRIPTION tx %s has invalid payload: %s", tx_hash, payload)
             return
 
-        current_height = session.exec(select(func.max(Block.height)).where(Block.chain_id == chain_id)).first() or 0
+        if block_height is not None:
+            # #5043 (AUDIT-IPFS-SUB-EXPIRY-HEIGHT-SOURCE-1): the expiry must
+            # derive from the block being applied, not from the newest stored
+            # row. Normal in-order apply of height N runs before the block row
+            # is inserted, so max(Block.height) deterministically yields N-1 —
+            # (block_height - 1) reproduces that value exactly, while the
+            # parent-repair path (whose stored tip already includes the parent)
+            # and any other non-in-order application now compute the identical
+            # row instead of diverging the aux state root one block higher.
+            current_height = block_height - 1
+        else:
+            # Legacy fallback for callers that genuinely do not know the height
+            # (simulation, tests) — every production apply path threads it.
+            current_height = session.exec(select(func.max(Block.height)).where(Block.chain_id == chain_id)).first() or 0
         expires_at_block = current_height + duration_blocks
 
         existing = session.exec(

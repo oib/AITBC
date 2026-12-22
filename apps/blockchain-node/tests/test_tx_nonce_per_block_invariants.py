@@ -407,7 +407,7 @@ def test_t7_handler_exception_rolls_back_cleanly(fixture_db, monkeypatch):
     engine, _factory = fixture_db
     st = StateTransition()
 
-    def _boom(self, session, chain_id, tx_data, tx_hash, sender_addr):
+    def _boom(self, session, chain_id, tx_data, tx_hash, sender_addr, block_height=None):
         raise RuntimeError("t7 injected handler failure")
 
     monkeypatch.setattr(StateTransition, "_handle_ipfs_subscription", _boom)
