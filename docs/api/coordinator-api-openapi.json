@@ -24109,7 +24109,7 @@
           "grants"
         ],
         "summary": "Create Milestone",
-        "description": "Add a milestone to a grant proposal.",
+        "description": "Add a milestone to a grant proposal (applicant or admin only \u2014 #5058).",
         "operationId": "create_milestone_v1_grants__grant_id__milestones_post",
         "parameters": [
           {
@@ -24119,6 +24119,22 @@
             "schema": {
               "type": "string",
               "title": "Grant Id"
+            }
+          },
+          {
+            "name": "Authorization",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
             }
           }
         ],
@@ -24155,6 +24171,16 @@
           },
           "400": {
             "description": "Bad Request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden",
             "content": {
               "application/json": {
                 "schema": {
@@ -24450,6 +24476,16 @@
           },
           "400": {
             "description": "voter has no voting power \u2014 DAO weight comes from the voter's governance profile, which an admin sets (`aitbc governance profile power --profile-id <id> --voting-power N`; profile id via `aitbc governance profile show --user-id <sub>`) or a powered profile delegates to (`aitbc governance profile delegate`); `aitbc governance stake` counts only for on-chain governance, not coordinator votes",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden",
             "content": {
               "application/json": {
                 "schema": {
@@ -41767,15 +41803,15 @@
           "amount": {
             "anyOf": [
               {
-                "type": "number"
+                "type": "number",
+                "exclusiveMinimum": 0.0
               },
               {
                 "type": "string",
                 "pattern": "^(?!^[-+.]*$)[+-]?0*\\d*\\.?\\d*$"
               }
             ],
-            "title": "Amount",
-            "default": "0"
+            "title": "Amount"
           },
           "due_date": {
             "anyOf": [
@@ -41792,7 +41828,8 @@
         },
         "type": "object",
         "required": [
-          "title"
+          "title",
+          "amount"
         ],
         "title": "GrantMilestoneCreate",
         "description": "Payload for adding a milestone to a grant."
