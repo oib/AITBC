@@ -672,9 +672,68 @@ def update_sell_lock_status(
     ``clear_escrow_intent`` NULLs ``escrow_out_nonce``/``escrow_out_tx``
     (same shape as the exchange lane's clear_escrow_intent, #3365).
     """
+    conn = _connect_db()
+    try:
+        rows_affected = _apply_sell_lock_update(
+            conn,
+            ait_tx_hash,
+            status,
+            quote_id=quote_id,
+            shop_eth_address=shop_eth_address,
+            eth_amount=eth_amount,
+            requoted=requoted,
+            eth_tx_hash=eth_tx_hash,
+            release_nonce=release_nonce,
+            settle_tx_hash=settle_tx_hash,
+            refund_tx_hash=refund_tx_hash,
+            escrow_out_nonce=escrow_out_nonce,
+            escrow_out_tx=escrow_out_tx,
+            resolved_by=resolved_by,
+            resolved_at=resolved_at,
+            operator_note=operator_note,
+            sweep_rebroadcasts=sweep_rebroadcasts,
+            sweep_last_height=sweep_last_height,
+            error=error,
+            expected_statuses=expected_statuses,
+            clear_error=clear_error,
+            clear_escrow_intent=clear_escrow_intent,
+        )
+        conn.commit()
+        return rows_affected > 0
+    finally:
+        conn.close()
+
+
+def _apply_sell_lock_update(
+    conn: Any,
+    ait_tx_hash: str,
+    status: str,
+    *,
+    quote_id: str | None = None,
+    shop_eth_address: str | None = None,
+    eth_amount: Decimal | None = None,
+    requoted: int | None = None,
+    eth_tx_hash: str | None = None,
+    release_nonce: int | None = None,
+    settle_tx_hash: str | None = None,
+    refund_tx_hash: str | None = None,
+    escrow_out_nonce: int | None = None,
+    escrow_out_tx: str | None = None,
+    resolved_by: str | None = None,
+    resolved_at: str | None = None,
+    operator_note: str | None = None,
+    sweep_rebroadcasts: int | None = None,
+    sweep_last_height: int | None = None,
+    error: str | None = None,
+    expected_statuses: Collection[str] | None = None,
+    clear_error: bool = False,
+    clear_escrow_intent: bool = False,
+) -> int:
+    """The UPDATE body of ``update_sell_lock_status`` on a caller-owned
+    connection — no commit — so a guarded write can run the check and the
+    CAS in one transaction (#5017). Returns rows affected."""
     if status not in _SELL_LOCK_STATUSES:
         raise ValueError(f"unknown sell lock status {status!r} — not in _SELL_LOCK_STATUSES")
-    conn = _connect_db()
     cursor = conn.cursor()
 
     timestamp_field = None
@@ -743,10 +802,52 @@ def update_sell_lock_status(
         query += f" AND status IN ({', '.join('?' for _ in expected)})"
         params.extend(expected)
     cursor.execute(query, params)
-    conn.commit()
-    rows_affected = cursor.rowcount
-    conn.close()
-    return rows_affected > 0
+    return int(cursor.rowcount)
+
+
+def update_sell_lock_status_inflight_guarded(
+    ait_tx_hash: str,
+    status: str,
+    *,
+    expected_statuses: Collection[str],
+    **fields: Any,
+) -> tuple[str, dict[str, Any] | None]:
+    """Atomic write into an in-flight sweep status (#5017).
+
+    Both lanes pay escrow outflows from the same account, one sweep at a
+    time — the monitor serializes on the two-table union, but a check
+    OUTSIDE the write races cross-process: ``sweep-now`` signs in its own
+    process, so the asyncio sweep lock means nothing against the running
+    service. ``BEGIN IMMEDIATE`` serializes every bridge.db writer, so the
+    union check and the CAS write cannot interleave with a sweep starting
+    on either lane — same discipline as the exchange lane's
+    ``resolve_exchange_settlement_guarded`` (#3371).
+
+    Returns ``("ok", None)`` on write, ``("inflight", blocker)`` when
+    another sweep holds the lane (blocker carries lane/id/status),
+    ``("cas_lost", None)`` when the row moved."""
+    if not expected_statuses:
+        raise ValueError("expected_statuses must be non-empty — an empty set would disable the CAS")
+    from .bridge_db_settlement import _escrow_inflight_blocker
+
+    conn = _connect_db()
+    try:
+        conn.execute("BEGIN IMMEDIATE")
+        blocker = _escrow_inflight_blocker(conn)
+        if blocker is not None:
+            conn.rollback()
+            return "inflight", blocker
+        rows_affected = _apply_sell_lock_update(conn, ait_tx_hash, status, expected_statuses=expected_statuses, **fields)
+        if rows_affected == 0:
+            conn.rollback()
+            return "cas_lost", None
+        conn.commit()
+        return "ok", None
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        conn.close()
 
 
 def update_sell_lock_block(ait_tx_hash: str, locked_height: int, lock_block_hash: str | None) -> bool:

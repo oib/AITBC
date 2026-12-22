@@ -782,6 +782,46 @@ def exchange_escrow_inflight_blocker(exclude_settlement_id: str | None = None) -
         conn.close()
 
 
+def update_exchange_settlement_inflight_guarded(
+    settlement_id: str,
+    status: str,
+    *,
+    expected_statuses: Collection[str],
+    **fields: Any,
+) -> tuple[str, dict[str, Any] | None]:
+    """Atomic write into an in-flight sweep status for the exchange lane
+    (#5017) — the service-facing twin of ``resolve_exchange_settlement_guarded``
+    (#3371, the operator path): same ``BEGIN IMMEDIATE`` serialization, same
+    two-table union check inside the write, no operator audit fields.
+
+    Returns ``("ok", None)`` on write, ``("inflight", blocker)`` when
+    another sweep holds the lane, ``("cas_lost", None)`` when the row moved."""
+    if status not in _EXCHANGE_SETTLEMENT_STATUSES:
+        raise ValueError(f"unknown settlement status: {status!r}")
+    if not expected_statuses:
+        raise ValueError("expected_statuses must be non-empty — an empty set would disable the CAS")
+    conn = _connect_db()
+    try:
+        conn.execute("BEGIN IMMEDIATE")
+        blocker = _escrow_inflight_blocker(conn, settlement_id)
+        if blocker is not None:
+            conn.rollback()
+            return "inflight", blocker
+        rows_affected = _apply_exchange_settlement_update(
+            conn, settlement_id, status, expected_statuses=expected_statuses, **fields
+        )
+        if rows_affected == 0:
+            conn.rollback()
+            return "cas_lost", None
+        conn.commit()
+        return "ok", None
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        conn.close()
+
+
 def resolve_exchange_settlement_guarded(
     settlement_id: str,
     status: str,

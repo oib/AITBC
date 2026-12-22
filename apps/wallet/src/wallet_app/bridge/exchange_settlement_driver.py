@@ -44,6 +44,7 @@ from .bridge_db import (
     insert_monitor_mark,
     monitor_mark,
     update_exchange_settlement,
+    update_exchange_settlement_inflight_guarded,
     upsert_monitor_mark,
 )
 
@@ -229,6 +230,69 @@ def _ensure_trade_rows(cfg: ExchangeCfg) -> dict[str, int]:
             created += 1
             logger.info("Recorded exchange settlement %s for trade %s", row_id, trade_id)
     return {"created": created, "no_payout_skipped": no_payout_skipped}
+
+
+async def _persist_fresh_intent(
+    row_id: str, intent_status: str, prior_status: str, nonce: int, signed_tx: dict[str, Any]
+) -> str | None:
+    """Store a fresh sweep intent through the inflight-guarded write (#5017)
+    — None on persist, the refusal verdict otherwise. The atomic guard
+    inside the write closes the cross-process race the asyncio lock cannot
+    (manual sweep acceleration signs in its own process); a CAS loss means
+    the row moved on since the snapshot and broadcasting would send an
+    outflow no ledger state owns."""
+    verdict, blocker = await _write_intent_guarded(
+        row_id,
+        intent_status,
+        escrow_out_nonce=nonce,
+        escrow_out_tx=json.dumps(signed_tx),
+        # A fresh intent starts a fresh re-broadcast budget (#3043)
+        # and a fresh height baseline (#3355).
+        sweep_rebroadcasts=0,
+        sweep_last_height=0,
+        expected_statuses={prior_status},
+    )
+    if blocker is not None:  # verdict "inflight" — the only blocker-carrying outcome
+        logger.info(
+            "Settlement %s: sweep intent write refused — %s sweep %s in flight (%s); not broadcasting",
+            row_id,
+            blocker["lane"],
+            blocker["id"],
+            blocker["status"],
+        )
+        return verdict
+    if verdict != "ok":
+        logger.warning(
+            "Settlement %s: sweep intent write lost CAS (was %s) — row moved on; not broadcasting",
+            row_id,
+            prior_status,
+        )
+        return verdict
+    return None
+
+
+async def _write_intent_guarded(row_id: str, status: str, **fields: Any) -> tuple[str, dict[str, Any] | None]:
+    """``update_exchange_settlement_inflight_guarded`` with the ETH-9 retry
+    discipline on store failure — verdicts are terminal, only exceptions
+    retry (#5017)."""
+    last_exc: Exception | None = None
+    for attempt in range(wdm._STATUS_PERSIST_ATTEMPTS):
+        try:
+            return update_exchange_settlement_inflight_guarded(row_id, status, **fields)
+        # persist retry — any store failure alike
+        except Exception as e:  # noqa: BLE001
+            last_exc = e
+            logger.error(
+                "Failed to persist settlement %s guarded intent %s (attempt %d/%d): %s",
+                row_id,
+                status,
+                attempt + 1,
+                wdm._STATUS_PERSIST_ATTEMPTS,
+                e,
+            )
+            if attempt < wdm._STATUS_PERSIST_ATTEMPTS - 1:
+                await asyncio.sleep(wdm._STATUS_PERSIST_DELAYS[attempt])
+    raise RuntimeError(f"could not persist settlement {row_id} guarded intent {status}: {last_exc}")
 
 
 async def _update_with_retry(row_id: str, status: str, **fields: Any) -> bool:
@@ -851,25 +915,8 @@ async def _escrow_sweep(
         signed_tx = await sellmon._sign_escrow_transfer(
             cfg.escrow, to_address, amount_ait, {"exs_ref": exs_ref, "reason": row["status"]}, nonce
         )
-        persisted = await _update_with_retry(
-            str(row["id"]),
-            intent_status,
-            escrow_out_nonce=nonce,
-            escrow_out_tx=json.dumps(signed_tx),
-            # A fresh intent starts a fresh re-broadcast budget (#3043)
-            # and a fresh height baseline (#3355).
-            sweep_rebroadcasts=0,
-            sweep_last_height=0,
-            expected_statuses={prior_status},
-        )
-        if not persisted:
-            # CAS lost (#1918): the row moved on since the snapshot — broadcasting
-            # now would send an outflow no ledger state owns.
-            logger.warning(
-                "Settlement %s: sweep intent write lost CAS (was %s) — row moved on; not broadcasting",
-                row["id"],
-                prior_status,
-            )
+        refusal = await _persist_fresh_intent(str(row["id"]), intent_status, prior_status, nonce, signed_tx)
+        if refusal is not None:
             return "deferred"
         tx_hash = await sellmon._broadcast_ait_tx(signed_tx)
         logger.info(
@@ -1071,7 +1118,7 @@ async def _handle_sealed_sweep(cfg: ExchangeCfg, row: dict[str, Any], outflow: d
             signed2 = await sellmon._sign_escrow_transfer(
                 cfg.escrow, to2, leg2_ait, {"exs_ref": ref2, "reason": "settle_fee"}, nonce2
             )
-            persisted = await _update_with_retry(
+            verdict2, blocker2 = await _write_intent_guarded(
                 row_id,
                 "settling",
                 settle_ait_tx_hash=sealed_hash,
@@ -1083,13 +1130,16 @@ async def _handle_sealed_sweep(cfg: ExchangeCfg, row: dict[str, Any], outflow: d
                 sweep_last_height=0,
                 expected_statuses={status},
             )
-            if not persisted:
-                # CAS lost (#1918): the row moved on since the snapshot — leg 2
-                # must not broadcast for a state nobody owns.
+            if verdict2 != "ok":
+                # CAS lost (#1918) — or, #5017, another lane's sweep entered
+                # flight since leg 1: the guarded write's union check (this
+                # row self-excluded) is what closes the cross-process race.
+                # Either way leg 2 must not broadcast for a state nobody owns.
                 logger.warning(
-                    "Settlement %s: fee-leg intent lost CAS (was %s) — row moved on; not broadcasting",
+                    "Settlement %s: fee-leg intent write refused (%s%s) — not broadcasting",
                     row_id,
-                    status,
+                    verdict2,
+                    f", {blocker2['lane']} sweep {blocker2['id']} in flight" if blocker2 else "",
                 )
                 return
             tx_hash2 = await sellmon._broadcast_ait_tx(signed2)

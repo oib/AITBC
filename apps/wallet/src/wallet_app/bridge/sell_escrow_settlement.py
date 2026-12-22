@@ -42,6 +42,7 @@ from .bridge_db import (
     get_sell_lock_bound_to_quote,
     get_sell_quote,
     update_sell_lock_block,
+    update_sell_lock_status_inflight_guarded,
     update_sell_quote_status,
 )
 from .price_api import apply_bridge_fee, calculate_eth_amount
@@ -323,6 +324,31 @@ async def _sign_escrow_transfer(
     return tx_payload
 
 
+async def _write_sell_intent_guarded(ait_tx_hash: str, status: str, **fields: Any) -> tuple[str, dict[str, Any] | None]:
+    """``update_sell_lock_status_inflight_guarded`` with the ETH-9 retry
+    discipline on STORE FAILURE — verdicts are terminal, only exceptions
+    retry; a write that errors ambiguously must never fall through to a
+    second send."""
+    last_exc: Exception | None = None
+    for attempt in range(wdm._STATUS_PERSIST_ATTEMPTS):
+        try:
+            return update_sell_lock_status_inflight_guarded(ait_tx_hash, status, **fields)
+        # persist retry — any store failure alike
+        except Exception as e:  # noqa: BLE001
+            last_exc = e
+            logger.error(
+                "Failed to persist sell lock %s guarded intent %s (attempt %d/%d): %s",
+                ait_tx_hash,
+                status,
+                attempt + 1,
+                wdm._STATUS_PERSIST_ATTEMPTS,
+                e,
+            )
+            if attempt < wdm._STATUS_PERSIST_ATTEMPTS - 1:
+                await asyncio.sleep(wdm._STATUS_PERSIST_DELAYS[attempt])
+    raise RuntimeError(f"could not persist sell lock {ait_tx_hash} guarded intent {status}: {last_exc}")
+
+
 async def _update_lock_status_with_retry(ait_tx_hash: str, status: str, **fields: Any) -> bool:
     """Persist a sell-lock status with the ETH-9 retry discipline: a write
     that fails after a broadcast must never fall through to a second send."""
@@ -587,7 +613,7 @@ async def _escrow_sweep(
 
         payload_extra = {"sell_ref": row["ait_tx_hash"], "reason": _signed_sweep_reason(reason)}
         signed_tx = await _sign_escrow_transfer(cfg, to_address, amount_ait, payload_extra, nonce)
-        persisted = await _update_lock_status_with_retry(
+        verdict, blocker = await _write_sell_intent_guarded(
             row["ait_tx_hash"],
             intent_status,
             escrow_out_nonce=nonce,
@@ -598,7 +624,20 @@ async def _escrow_sweep(
             sweep_last_height=0,
             expected_statuses={row["status"]},
         )
-        if not persisted:
+        if blocker is not None:  # verdict "inflight" — the only blocker-carrying outcome
+            # #5017: a sweep on EITHER lane entered flight between the
+            # read-side check and this write — the atomic guard inside the
+            # write is what closes the cross-process race (sweep-now signs
+            # in its own process; the asyncio lock means nothing there).
+            logger.info(
+                "Sell lock %s: sweep intent write refused — %s sweep %s in flight (%s); not broadcasting",
+                row["ait_tx_hash"],
+                blocker["lane"],
+                blocker["id"],
+                blocker["status"],
+            )
+            return "deferred"
+        if verdict != "ok":
             # CAS lost (#1918): the row moved on since the snapshot — broadcasting
             # now would send an outflow no ledger state owns.
             logger.warning(

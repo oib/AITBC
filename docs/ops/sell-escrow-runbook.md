@@ -236,8 +236,13 @@ nothing is stranded by a disabled monitor except time.
   **terminal for the monitor** — it is never auto-processed, never
   re-swept, and the row only moves by an explicit operator action via
   `sell_admin` (see "Operator command" below).
-- Escrow sweeps are **serialized**: at most one `settling`/`refunding`
-  row is in flight at a time. A row leaves that state only when its
+- Escrow sweeps are **serialized** across BOTH lanes sharing the escrow
+  account — sell and exchange (#5017): at most one `settling`/`refunding`
+  row in either table is in flight at a time, and the union check is
+  enforced atomically inside the database write that stores the signed
+  intent, so it holds across processes (a manual `sweep-now` signs in its
+  own process — the monitor's asyncio lock cannot serialize that). A row
+  leaves that state only when its
   outflow is found *sealed* — matched on nonce + recipient + amount +
   `payload.sell_ref`, so a foreign transaction at the same nonce can
   never be credited — or resolved to `needs_review_sweep` (e.g. the nonce

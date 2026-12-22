@@ -296,14 +296,18 @@ def _require_note(args: argparse.Namespace) -> str | None:
 
 
 def _inflight_refusal(db: Any) -> dict[str, Any] | None:
-    """The in-flight sweep blocking a manual action, or None."""
-    other: dict[str, Any] | None = db.get_sell_inflight_sweep()
-    if other:
+    """The in-flight sweep blocking a manual action, or None — the
+    TWO-TABLE union (#5017): both lanes draw escrow nonces from the same
+    account, so an exchange settling/refunding row blocks exactly like a
+    sell one. This read is the early operator-facing refusal; the atomic
+    guard inside the write is the mechanism that closes the race."""
+    blocker: dict[str, Any] | None = db.exchange_escrow_inflight_blocker()
+    if blocker:
         click.echo(
-            f"refusing: sweep already in flight ({other['ait_tx_hash']} status={other['status']}) "
-            "— sweep serialization holds across manual actions"
+            f"refusing: {blocker['lane']} sweep already in flight ({blocker['id']} status={blocker['status']}) "
+            "— sweep serialization holds across manual actions and across both lanes"
         )
-    return other
+    return blocker
 
 
 def _load_sell_config(sellmon: Any) -> Any | None:
@@ -494,7 +498,7 @@ async def _cmd_requeue(db: Any, sellmon: Any, args: argparse.Namespace) -> int:
     note = _require_note(args)
     if note is None:
         return 2
-    ok = db.update_sell_lock_status(
+    verdict, blocker = db.update_sell_lock_status_inflight_guarded(
         ait_tx_hash,
         target,
         # Fresh bounded re-broadcast budget for the stored blob — an
@@ -510,7 +514,16 @@ async def _cmd_requeue(db: Any, sellmon: Any, args: argparse.Namespace) -> int:
         expected_statuses={row["status"]},
         **_audit_fields(args),
     )
-    if not ok:
+    if verdict == "inflight":
+        # #5017: a sweep on either lane entered flight after the read-side
+        # check — the guard inside the write is the mechanism that closes
+        # the cross-process race; this refusal is its verdict.
+        click.echo(
+            f"refusing: {blocker['lane']} sweep entered flight ({blocker['id']} status={blocker['status']}) "
+            "between check and write — nothing requeued"
+        )
+        return 1
+    if verdict != "ok":
         click.echo("refusing: ledger write touched no row")
         return 1
     click.echo(f"row → {target}; the monitor re-drives the stored sweep intent at its next poll")
