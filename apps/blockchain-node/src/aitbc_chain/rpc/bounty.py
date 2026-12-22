@@ -16,6 +16,7 @@ from ..logger import get_logger
 from ..models import Account, Block
 from ..protocol_escrow import (
     bounty_escrow_address,
+    bounty_flow_state,
     confirmed_lock_total,
     confirmed_lock_txs,
     protocol_transfers_active,
@@ -40,10 +41,87 @@ def _account(session: Session, chain_id: str, address: str) -> Account:
     return account
 
 
+def _derive_bounty_from_chain(session: Session, chain_id: str, bounty_id: str) -> BountyContract | None:
+    """#5051: reconstruct the bounty record from replicated money flow.
+
+    ``BountyContract`` rows are node-local — only the RPC node that handled
+    the deploy writes one — while the ``BOUNTY_LOCK`` replicates to every
+    node. Sealed history is authoritative (#719): when no local record
+    exists, everything the record carries is derivable from the replicated
+    rows — the lock sender is the creator, the payload carries the
+    deadline, locked minus outflow is the remaining amount, a sealed payout
+    means completed and a fully-refunded lock means expired. ``disputed``
+    and ``submitted`` carry no chain signal and cannot derive (the dispute
+    freeze stays safe in practice because submissions are node-local too —
+    a cross-node verify 404s on the submission before any payout).
+
+    Multiple sealed locks per id exist only in the pathological pre-fix
+    double-deploy shape; the first by (height, hash) is the deploy of
+    record and ``reward_amount`` its value, while ``remaining_amount``
+    always reflects the full locked-minus-outflow truth.
+    """
+    locks = confirmed_lock_txs(session, chain_id, "BOUNTY_LOCK", "bounty_id", bounty_id, recipient=bounty_escrow_address())
+    if not locks:
+        return None
+    first = min(locks, key=lambda tx: (tx.block_height if tx.block_height is not None else 1 << 62, str(tx.tx_hash or "")))
+    locked_total, outflow_total, _subs = bounty_flow_state(session, chain_id, bounty_id, only_escrow_locks=True)
+    remaining = max(locked_total - outflow_total, 0)
+    payouts = confirmed_lock_txs(session, chain_id, "BOUNTY_PAYOUT", "bounty_id", bounty_id)
+    if payouts:
+        status = "completed"
+        first_payout = min(payouts, key=lambda tx: (tx.block_height if tx.block_height is not None else 1 << 62, str(tx.tx_hash or "")))
+        winner = _to_ait_address(str(first_payout.recipient or "")) or None
+    elif outflow_total >= locked_total > 0:
+        status = "expired"
+        winner = None
+    else:
+        status = "active"
+        winner = None
+    payload = first.payload if isinstance(first.payload, dict) else {}
+    deadline = payload.get("deadline_height")
+    try:
+        deadline_height = int(deadline) if deadline is not None else None
+    except (TypeError, ValueError):
+        deadline_height = None
+    return BountyContract(
+        chain_id=chain_id,
+        bounty_id=str(bounty_id),
+        creator_address=_to_ait_address(str(first.sender or "")),
+        reward_amount=int(first.value or 0),
+        remaining_amount=remaining,
+        status=status,
+        winner_address=winner,
+        deadline_height=deadline_height,
+    )
+
+
 def _get_bounty(session: Session, chain_id: str, bounty_id: str) -> BountyContract | None:
-    return session.exec(
+    record = session.exec(
         select(BountyContract).where(BountyContract.chain_id == chain_id, BountyContract.bounty_id == bounty_id)
     ).first()
+    if record is not None:
+        return record
+    derived = _derive_bounty_from_chain(session, chain_id, bounty_id)
+    if derived is None:
+        return None
+    # Materialize the derived row so every write path mutates a real record
+    # unchanged — self-healing replication: the node that never saw the
+    # deploy rebuilds its copy from chain truth on first touch. Committed
+    # immediately so the repair survives a later refusal in the same
+    # request (the #719 resync precedent); callers invoke this before any
+    # mutation of their own. A concurrent materialization on this node
+    # loses the unique constraint race and re-reads the winner's row.
+    session.add(derived)
+    from sqlalchemy.exc import IntegrityError
+
+    try:
+        session.commit()
+    except IntegrityError:
+        session.rollback()
+        return session.exec(
+            select(BountyContract).where(BountyContract.chain_id == chain_id, BountyContract.bounty_id == bounty_id)
+        ).first()
+    return derived
 
 
 def _signed_bounty_id_matches(payload: dict[str, Any], bounty_id: str, *, required: bool = False) -> None:
