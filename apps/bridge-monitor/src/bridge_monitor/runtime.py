@@ -189,7 +189,13 @@ class BridgeMonitorRuntime:
             logger.warning("payout balance fetch failed: %s", e)
         return None
 
-    def _exceeds_payout_cap(self, ait_amount: Decimal, *, exclude_tx_hash: str | None = None) -> tuple[str, str]:
+    def _exceeds_payout_cap(
+        self,
+        ait_amount: Decimal,
+        *,
+        exclude_tx_hash: str | None = None,
+        row_position: tuple[str, str] | None = None,
+    ) -> tuple[str, str]:
         """Payout-cap verdict for one deposit: ``("exceeds", why)``,
         ``("unknown", why)`` or ``("ok", "")``.
 
@@ -234,7 +240,11 @@ class BridgeMonitorRuntime:
                 return "ok", ""
             return "unknown", "balance unknown — fraction cap unevaluated, no absolute cap set"
         committed_units = ait_to_units(
-            sum_committed_ait(exclude_tx_hash=exclude_tx_hash, shared_mint_account=self.shared_mint_account)
+            sum_committed_ait(
+                exclude_tx_hash=exclude_tx_hash,
+                shared_mint_account=self.shared_mint_account,
+                row_position=row_position,
+            )
         )
         available = max(0, balance - committed_units - DEFAULT_TX_FEE_UNITS)
         cap = Decimal(available) * self.max_payout_fraction

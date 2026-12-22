@@ -769,7 +769,12 @@ def get_deposits_for_retry(now_iso: str | None = None) -> list[dict[str, Any]]:
         return [dict(row) for row in rows]
 
 
-def sum_committed_ait(exclude_tx_hash: str | None = None, *, shared_mint_account: bool = False) -> Decimal:
+def sum_committed_ait(
+    exclude_tx_hash: str | None = None,
+    *,
+    shared_mint_account: bool = False,
+    row_position: tuple[str, str] | None = None,
+) -> Decimal:
     """AIT still owed by every non-terminal row *against the payout account*.
 
     The committed set is aligned with actual payout-account exposure
@@ -787,6 +792,18 @@ def sum_committed_ait(exclude_tx_hash: str | None = None, *, shared_mint_account
     ``exclude_tx_hash`` drops one row from the sum: the payout cap evaluates
     a deposit that is itself a non-terminal row, and counting its own
     amount_ait would double-subtract it (#2828).
+
+    ``row_position`` is the ``(created_at, tx_hash)`` of the row being
+    evaluated, for the retry-path FIFO rule (#5024): a ``pending_retry``
+    row counts only when it *precedes* the evaluated row in the queue.
+    The retry pass runs oldest-first, so a younger row's amount is not
+    scarce float yet — it re-evaluates after the older one resolves, and
+    counting it here used to fail the older row terminally on the strength
+    of deposits that arrived after it. ``submitted``/``processing`` rows
+    count regardless of position — a broadcast envelope is real exposure
+    however young — and so do wallet-side rows, which the monitor's FIFO
+    does not order. First-sight evaluation passes no position: everything
+    in the queue precedes a row being born, so the sum is unchanged.
     """
     pipeline = [
         BridgeDepositStatus.PROCESSING.value,
@@ -797,9 +814,9 @@ def sum_committed_ait(exclude_tx_hash: str | None = None, *, shared_mint_account
         # Wallet-side mint rows pay from the same account: 'pending' awaits
         # its mint, 'verified' has the TRANSFER in flight.
         pipeline += [BridgeDepositStatus.PENDING.value, "verified"]
-        sql = "SELECT amount_ait FROM eth_deposits WHERE status IN (?, ?, ?, ?, ?)"
+        sql = "SELECT amount_ait, status, created_at, tx_hash FROM eth_deposits WHERE status IN (?, ?, ?, ?, ?)"
     else:
-        sql = "SELECT amount_ait FROM eth_deposits WHERE status IN (?, ?, ?)"
+        sql = "SELECT amount_ait, status, created_at, tx_hash FROM eth_deposits WHERE status IN (?, ?, ?)"
     params: list[object] = pipeline
     if exclude_tx_hash is not None:
         sql += " AND lower(tx_hash) NOT IN (?, ?)"
@@ -808,7 +825,18 @@ def sum_committed_ait(exclude_tx_hash: str | None = None, *, shared_mint_account
         cursor = conn.cursor()
         cursor.execute(sql, params)
         total = Decimal(0)
-        for (amt,) in cursor.fetchall():
+        for amt, row_status, row_created, row_hash in cursor.fetchall():
+            if (
+                row_position is not None
+                and row_status == BridgeDepositStatus.PENDING_RETRY.value
+                and (str(row_created or ""), str(row_hash or "")) >= row_position
+            ):
+                # #5024: a queued row that is not strictly older than the
+                # evaluated one is behind it in the FIFO line — not scarce
+                # float yet. (The tuple compare covers same-timestamp ties
+                # deterministically; the evaluated row itself is excluded
+                # either way because it is not strictly older than itself.)
+                continue
             try:
                 total += Decimal(str(amt or "0"))
             except ArithmeticError:

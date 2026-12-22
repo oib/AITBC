@@ -918,7 +918,7 @@ class BridgeMonitor(BridgeMonitorRuntime):
             return True
         return False
 
-    def _retry_cap_gate(self, tx_hash: str, ait_amount: Decimal) -> bool:
+    def _retry_cap_gate(self, tx_hash: str, ait_amount: Decimal, row_position: tuple[str, str] | None = None) -> bool:
         """Retry-path payout-cap gate — same verdicts as
         ``_first_sight_cap_gate``; "exceeds" fails the PENDING_RETRY row,
         "unknown" defers it without spending retry budget (#4381).
@@ -928,10 +928,16 @@ class BridgeMonitor(BridgeMonitorRuntime):
         so re-applying the cap after an abandon fails the very row the
         operator issued to beat it. Uncapped is not unbacked — the float
         must still cover the amount, and an unreadable or short float
-        defers (never fails) the operator's deliberate payout."""
+        defers (never fails) the operator's deliberate payout.
+
+        ``row_position`` makes the committed sum FIFO-aware (#5024): rows
+        younger than the one being retried are behind it in line and must
+        not fail it — without this a deposit that already passed the cap
+        at first sight could be killed terminally by later arrivals while
+        the float covers them all."""
         if tx_hash.startswith("manual-"):
             return self._manual_retry_balance_gate(tx_hash, ait_amount)
-        verdict, why = self._exceeds_payout_cap(ait_amount, exclude_tx_hash=tx_hash)
+        verdict, why = self._exceeds_payout_cap(ait_amount, exclude_tx_hash=tx_hash, row_position=row_position)
         if verdict == "exceeds":
             logger.critical(
                 "ALERT: retry deposit %s payout exceeds per-deposit cap: %s — top up the float and manual-payout, or refund",
@@ -1203,7 +1209,7 @@ class BridgeMonitor(BridgeMonitorRuntime):
             ):
                 logger.warning("Retry deposit %s not flipped to SUBMITTED — row moved on", tx_hash)
             return
-        if self._retry_cap_gate(tx_hash, ait_amount):
+        if self._retry_cap_gate(tx_hash, ait_amount, row_position=(str(d.get("created_at") or ""), tx_hash)):
             return
         # Same admin-lock serialization as first-sight payouts: the
         # in-flight probe → signed SUBMITTED row sequence below is
