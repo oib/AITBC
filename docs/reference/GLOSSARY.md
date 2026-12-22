@@ -1,7 +1,7 @@
 # AITBC Master Glossary
 
-**Last Updated:** 2026-05-28
-**Version:** 1.0
+**Last Updated:** 2026-12-22
+**Version:** 1.1
 **Purpose:** Comprehensive glossary of AITBC-specific terms, acronyms, and concepts
 
 ---
@@ -24,7 +24,7 @@
 
 ## C
 
-- **CLI**: Command Line Interface - The `aitbc` tool for interacting with the AITBC blockchain and services
+- **CLI**: Command Line Interface — `aitbc` (`python -m aitbc_cli.core.main`, package version **2026.0.0** on current fleet) for blockchain and services
 - **Consensus**: The mechanism by which blockchain nodes agree on the state of the blockchain
 - **Coordinator API**: REST API service (`apps/coordinator-api`) for jobs, market, escrow, and failover — see SERVICE_PORTS.md for the bind port
 - **Cross-Chain**: Operations involving multiple blockchain networks or islands
@@ -59,7 +59,7 @@
 ## H
 
 - **Hermes**: The one-shot market agent runtime — buyers send a prompt, the shop runs `hermes -z` and returns the response (`apps/hermes_agent`)
-- **HTLC**: Hashed Time-Locked Contract - Smart contract mechanism for atomic cross-chain swaps
+- **HTLC**: Hashed Time-Locked Contract — atomic-swap mechanism. The Solidity `CrossChainBridge` contract remains in the repo; **native node settlement** (`/rpc/bridge/settlement/*` writes) is retired (#2385).
 - **Health Check**: Status verification for services and system components
 
 ## I

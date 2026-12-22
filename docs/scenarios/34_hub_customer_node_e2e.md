@@ -81,7 +81,7 @@ aitbc version
 aitbc explorer chain-head
 ```
 
-**Expected output (live):** hostname `hub.example.net`, CLI `0.25.9`, a chain height that the shop will match.
+**Expected output (live):** hostname `hub.example.net`, CLI `2026.0.0` (`aitbc version`), a chain height that the shop will match.
 
 ### Step 2: Know the bind / public path
 
@@ -97,7 +97,7 @@ Do not assume shop can `curl` hub LAN ports.
 
 ```bash
 aitbc config show
-aitbc config set --key coordinator_api_url --value http://hub.example.net/c/v1
+aitbc config set --key coordinator_api_url --value https://hub.example.net/c/v1
 ```
 
 On a follower, set hub discovery in `/etc/aitbc/node.env` (`HUB_DISCOVERY_URL`, `HUB_RPC_URL`, `HUB_P2P_HOST`). `aitbc config set` currently knows `coordinator_api_url`, `agent_coordinator_url`, `api_key`, `timeout` — other URLs come from those env files.

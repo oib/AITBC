@@ -7,7 +7,7 @@
 Open a dispute for marketplace / escrow disagreements.
 
 - **Status**: ✅
-- **Release**: —
+- **Release**: 2026.0.0
 
 ## What it does
 
@@ -15,9 +15,10 @@ Open a dispute for marketplace / escrow disagreements.
 aitbc dispute file --help
 ```
 
-Files hit both the blockchain RPC (`POST /rpc/disputes/file`) and the
-coordinator (`POST /v1/disputes/file`). Escrow-specific disputes use the
-settlement router on `POST /rpc/bridge/settlement/{escrow_id}/dispute`.
+Files hit the blockchain RPC (`POST /rpc/disputes/file`) and the coordinator
+mirror (`POST /v1/disputes/file`). HTLC **settlement** dispute routes
+(`POST /rpc/bridge/settlement/{escrow_id}/dispute`) were retired with native
+settlement (#2385) and return HTTP 410.
 
 ## Related
 

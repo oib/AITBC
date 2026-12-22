@@ -1,8 +1,15 @@
 # Quick Start
 
-This guide provides the fastest way to install AITBC on a new host. For the
-full setup narrative (profiles, upgrades, permissions), see
-[SETUP.md](../SETUP.md).
+**Last updated:** 2026-12-22
+
+Four fleet steps (detail in [SETUP.md](../SETUP.md)):
+
+1. Pick a node profile (`hub` / `follower` × `customer` / `shop`).
+2. Clone to `/opt/aitbc` and run `scripts/deployment/setup.sh` (or `--open-island https://hub.example.net` for a follower).
+3. Confirm `aitbc-blockchain-node` / `aitbc-blockchain-rpc` are active and height advances.
+4. Read the role path in [Getting Started README](../README.md) (client, shop, or hub).
+
+This page expands the installer; it is not a substitute for [SETUP.md](../SETUP.md).
 
 ## Python environments
 
@@ -28,7 +35,7 @@ bash <(curl -sSL https://raw.githubusercontent.com/oib/AITBC/main/scripts/deploy
 Or clone and run manually:
 
 ```bash
-git clone https://github.com/oib/aitbc.git /opt/aitbc
+git clone https://github.com/oib/AITBC.git /opt/aitbc
 cd /opt/aitbc
 chmod +x scripts/deployment/setup.sh
 ./scripts/deployment/setup.sh
@@ -77,17 +84,16 @@ chmod +x scripts/deployment/setup.sh
 
 ## Post-Installation
 
-After running the setup script:
+After running the setup script, start only the units your profile installed
+(see [Service selection](../setup-service-selection.md)) — a follower customer
+node typically needs `aitbc-blockchain-node` only; a hub enables the full
+coordinator / market / exchange stack.
 
 ```bash
-# Check service health
 /opt/aitbc/scripts/monitoring/health_check.sh
-
-# Service status / start all
 systemctl status 'aitbc-*'
-systemctl start aitbc-coordinator-api aitbc-blockchain-rpc aitbc-blockchain-p2p aitbc-exchange aitbc-market aitbc-trading aitbc-wallet
-
-# View logs (journald)
+systemctl is-active aitbc-blockchain-node aitbc-blockchain-rpc
+aitbc blockchain height
 journalctl -f -u 'aitbc-*'
 ```
 

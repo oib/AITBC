@@ -1,7 +1,7 @@
 # AITBC Setup - Reference
 
-**Last Updated**: 2026-06-30
-**Version**: 1.0
+**Last Updated**: 2026-12-22
+**Version**: 1.1
 
 ## Essential Links
 
@@ -109,9 +109,9 @@ curl -s https://hub.example.net/rpc/head | jq .height
 # Check service health
 /opt/aitbc/scripts/monitoring/health_check.sh
 
-# Service status / start all (systemd is the control path)
+# Service status (start only units your profile installed — see setup-service-selection.md)
 systemctl status 'aitbc-*'
-systemctl start aitbc-coordinator-api aitbc-blockchain-rpc aitbc-blockchain-p2p aitbc-exchange aitbc-market aitbc-trading aitbc-wallet
+# Hub example: systemctl start aitbc-blockchain-node aitbc-blockchain-rpc aitbc-coordinator-api
 
 # View logs (journald)
 journalctl -f -u 'aitbc-*'

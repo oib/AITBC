@@ -1,7 +1,7 @@
 # AITBC Setup - Subscription System
 
-**Last Updated**: 2026-06-30
-**Version**: 1.0
+**Last Updated**: 2026-12-22
+**Version**: 1.1
 
 ## Lease-Based Subscription System
 
@@ -22,7 +22,7 @@ Set `BLOCKCHAIN_MODE=follower` on follower nodes to enable:
 
 - Subscription client connects to hub's RPC URL (`default_peer_rpc_url`)
 - Registers a lease via `POST /rpc/subscribe`
-- Receives blocks via WebSocket on `ws://hub.example.net/rpc/subscribe/ws`
+- Receives blocks via WebSocket on `wss://hub.example.net/rpc/subscribe/ws`
 - Automatic lease renewal via heartbeat (`POST /rpc/heartbeat`)
 - Falls back to periodic pull sync if subscription fails
 
@@ -32,7 +32,7 @@ Configure in `/etc/aitbc/blockchain.env`:
 
 ```bash
 # Required: Hub RPC URL for follower subscription
-default_peer_rpc_url=http://hub.example.net
+default_peer_rpc_url=https://hub.example.net
 # (bare base URL, no /rpc suffix — the client appends /rpc/subscribe etc. itself; https, not http)
 
 # Lease-based subscription settings (followers)
@@ -54,8 +54,8 @@ Hub nodes provide these endpoints (proxied through nginx):
 
 **WebSocket endpoints** (via nginx with upgrade headers):
 
-- `ws://hub.example.net/rpc/subscribe/ws` - Real-time block push to subscribed followers
-- `ws://hub.example.net/rpc/gossip/ws` - Gossip WebSocket (validators/peers)
+- `wss://hub.example.net/rpc/subscribe/ws` - Real-time block push to subscribed followers
+- `wss://hub.example.net/rpc/gossip/ws` - Gossip WebSocket (validators/peers)
 
 (There are no `/rpc/blocks` or `/rpc/transactions` WebSocket routes — the
 chain RPC exposes only `/rpc/subscribe/ws` and `/rpc/gossip/ws`.)
@@ -89,7 +89,7 @@ The blockchain node supports two synchronization modes for block propagation:
   ```bash
   subscription_enabled=true
   subscription_transport=websocket
-  default_peer_rpc_url=http://hub.example.net
+  default_peer_rpc_url=https://hub.example.net
 # (bare base URL, no /rpc suffix — the client appends /rpc/subscribe etc. itself; https, not http)
   ```
 

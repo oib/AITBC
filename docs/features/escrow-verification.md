@@ -8,7 +8,7 @@
 Verify escrow / payment state before serving a paid job.
 
 - **Status**: ✅
-- **Release**: v0.10.1
+- **Release**: 2026.0.0
 
 ## What it does
 
@@ -20,8 +20,10 @@ aitbc market escrow status --job-id <job_id>
 aitbc ai status --job-id <job_id>
 ```
 
-RPC paths include `POST /rpc/escrow/create` and job payment reads on the
-coordinator (`GET /v1/jobs/{job_id}/payment`).
+Job-payment escrow uses `POST /rpc/escrow/create` (when enabled) plus
+coordinator reads (`GET /v1/jobs/{job_id}/payment`). The retired native HTLC
+settlement surface (`/rpc/bridge/settlement/*` mutations) is not part of this
+path — see [2-bridge-cross-chain](./2-bridge-cross-chain.md).
 
 ## Related
 

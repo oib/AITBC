@@ -1,7 +1,7 @@
 # AITBC Setup - Security
 
-**Last Updated**: 2026-06-30
-**Version**: 1.0
+**Last Updated**: 2026-12-22
+**Version**: 1.1
 
 ## Service User Security
 

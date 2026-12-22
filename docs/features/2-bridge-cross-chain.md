@@ -10,7 +10,15 @@ The bridge code includes multi-signature verification, Merkle-proof inclusion ve
 - `bridge_multisig_enabled` defaults to `False`
 - `bridge_require_merkle_proof` defaults to `False`
 
-Therefore the live bridge currently operates as a **trusted-custodian bridge**: the node operator that runs the bridge service can release funds once a `confirm` request is accepted. To move to a trust-minimized bridge, an operator must:
+On the **RPC island bridge** (`aitbc-blockchain-rpc`), releases stay fenced
+until Merkle proof and multisig are enabled. The **Sepolia ETH custodian** stack
+(`aitbc-exchange`) is always trusted-custodian — see
+[bridge custodian model](../security/bridge-custodian.md) for deposit/payout env
+(`BRIDGE_ETH_ADDRESS`, `BRIDGE_PAYOUT_*`, `BRIDGE_MULTISIG_THRESHOLD`,
+`BRIDGE_SIGNERS`; **`BRIDGE_CUSTODIAN_MODE` / `BRIDGE_MULTISIG_ENABLED` removed
+#3078**).
+
+To move the island bridge toward trust-minimized releases, an operator must:
 
 1. Register a bridge validator set (`POST /bridge/validators/register`).
 2. Store source-chain block headers (`POST /bridge/block-headers`).
@@ -76,7 +84,7 @@ simple; the fleet sets them explicitly in `/etc/aitbc/blockchain.env` on
 |---|---|---|---|
 | `BRIDGE_LOCKS_PAUSED` | `false` | `false` | intake fence; matches code default. |
 | `BRIDGE_MAX_LOCK_AMOUNT` | `0` (unlimited) | `36000000000` | **fail-closed** in production when unset; fresh-node configs carry the fleet value. |
-| `BRIDGE_RELEASE_ENABLED` | `false` | `true` | release fence; stays `false` until proofs/multisig are configured. |
+| `BRIDGE_RELEASE_ENABLED` | `false` | `true` | release fence; fleet enables only with Merkle + multisig configured. |
 | `BRIDGE_REQUIRE_MERKLE_PROOF` | `false` | `true` | rejects proof-less releases; set `true` wherever releases move real value. |
 | `BRIDGE_MULTISIG_ENABLED` | `false` | `true` | M-of-N validator signatures for confirm. |
 | `BRIDGE_MULTISIG_THRESHOLD` | `3` | `2` | M: signatures required per confirm. |

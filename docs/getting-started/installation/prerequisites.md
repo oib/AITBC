@@ -1,5 +1,7 @@
 # Prerequisites
 
+**Last updated:** 2026-12-22
+
 This guide covers the system and software requirements for installing AITBC.
 For the supported install path (fleet venv at `/opt/aitbc/venv`, profile-based
 dependencies via `scripts/deployment/setup.sh`), start with
@@ -8,34 +10,31 @@ use `poetry install` at the repo root — see [CONTRIBUTING.md](../../CONTRIBUTI
 
 ## System Requirements
 
-- **Operating System**: Ubuntu Linux (20.04 LTS or later recommended)
-- **Python**: 3.13.5 or higher
-- **pip3**: Latest version
-- **git**: Latest version
-- **systemd**: For service management
-- **Root privileges**: Required for installation
+- **Operating System**: Linux with **systemd** (Debian/Ubuntu recommended for fleet installs)
+- **Python**: 3.13.5 or higher on fleet nodes (`/opt/aitbc/venv`); local contributors use Poetry 3.13 — [CONTRIBUTING.md](../../CONTRIBUTING.md)
+- **pip3**, **git**
+- **Root privileges** (or `sudo`) for `setup.sh`
 
 ## Hardware Requirements
 
-### Minimum (Development)
+Profiles differ; numbers below align with [SETUP.md](../SETUP.md).
 
-- CPU: 4 cores
-- RAM: 8 GB
-- Storage: 100 GB SSD
-- GPU: Not required for development
+### Follower / customer (join an island)
 
-### Recommended (Production)
+- CPU: 2+ cores
+- RAM: **2 GB** minimum (~10 GB disk)
+- GPU: optional (detected by `setup.sh`)
 
-- CPU: 8+ cores
-- RAM: 16+ GB
-- Storage: 500 GB NVMe SSD
-- GPU: NVIDIA RTX 3090 or better (for mining)
+### Hub or shop (produce blocks and/or sell compute)
 
-### Multi-Node
+- CPU: 8+ cores recommended
+- RAM: 16+ GB recommended
+- Storage: 100+ GB SSD (NVMe for heavy shop / DB workloads)
+- GPU shop: NVIDIA GPU with CUDA (see [miner quick start](../mining/miner-quick-start.md))
 
-- Each node: 8+ cores, 16+ GB RAM, 100+ GB SSD
-- GPU nodes: NVIDIA RTX 3090 or better
-- Network: 10 Gbps interconnect
+### Multi-node fleets
+
+- Scale hub and shop nodes independently; GPU shops need stable outbound HTTPS to the hub.
 
 ## Software Dependencies
 

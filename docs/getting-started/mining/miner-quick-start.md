@@ -1,28 +1,35 @@
 # Miner Quick Start
 
-**5 minutes** — Register your GPU on the **shop / marketplace path**: publish inference offers, run the **`aitbc-miner`** service (Ollama job polling), and earn from paid jobs.
+**5 minutes** — Register your GPU on the **shop / marketplace path**: publish inference offers, run the **`aitbc-miner`** service (Ollama job polling on the shop node), and earn from paid jobs.
 
-This is not the same as **PoA block mining** (`aitbc mining start`), which participates in the consensus mining loop on a node that produces blocks. Most GPU providers only need shop services + `aitbc-miner`; skip `aitbc mining start` unless you operate a block producer.
+This is not **PoA block mining** (`aitbc mining start`), which participates in the consensus mining loop on a block producer. Most GPU providers only need shop services + `aitbc-miner`.
+
+**Last updated:** 2026-12-22
 
 ## Prerequisites
 
-- NVIDIA GPU with 16GB+ VRAM (V100, A100, RTX 3090+)
-- Python 3.13+, CUDA drivers installed
-- 50GB+ storage, stable internet
+- NVIDIA GPU with 16GB+ VRAM (or fleet-equivalent)
+- Fleet shop: Linux + systemd, Python **3.13.5+** via `/opt/aitbc/venv` ([SETUP.md](../SETUP.md), `MARKET_ROLE=shop`)
+- CUDA drivers on the shop host
+- Stable HTTPS reachability to the hub for discovery (local coordinator API on the shop binds **127.0.0.1:8203**)
 
-## 1. Install & Configure
+## 1. Install & configure (fleet shop)
 
 ```bash
-pip install -e .                                        # from monorepo root
-aitbc config set --key coordinator_url --value http://localhost:8203
-export AITBC_API_KEY=your-key
+# After setup.sh with MARKET_ROLE=shop on this host:
+aitbc --version                    # expect 2026.0.0 on current fleet
+sudo systemctl enable --now aitbc-miner aitbc-gpu
 
-# Verify installation
-aitbc --version
-aitbc --debug
+# CLI on the shop node talks to the local coordinator API (loopback)
+aitbc config set --key coordinator_api_url --value http://127.0.0.1:8203
+aitbc auth login --wallet my-miner-wallet   # or export AITBC_API_KEY from node env
 ```
 
-## 2. Register & Start
+For **local Poetry development** (not fleet), from the repo root: `poetry install`,
+`source .venv/bin/activate`, then the same `coordinator_api_url` pointed at
+whatever coordinator you started on port 8203 — see [CONTRIBUTING.md](../../CONTRIBUTING.md).
+
+## 2. Register & start
 
 ```bash
 # Register your GPU on-chain (creates a provider resource record)
@@ -35,32 +42,28 @@ aitbc gpu-onchain register \
   --price-per-hour 0.05 \
   --wallet my-miner-wallet
 
-# Optional — PoA block mining only (block producers / pool participants; not required for shop GPU work)
-# aitbc mining start --wallet-name my-miner-wallet --threads 4
-
-# Shop path: GPU inference miner (Ollama job polling) — this is what earns from marketplace jobs
+# Shop path: GPU inference miner (Ollama job polling)
 sudo systemctl start aitbc-miner
+
+# Optional — PoA block mining only (block producers; not required for shop GPU work)
+# aitbc mining start --wallet-name my-miner-wallet --threads 4
 ```
 
-## 3. Verify & Monitor
+## 3. Verify & monitor
 
 ```bash
-# Shop GPU / wallet status (PoA mining status only if you started `aitbc mining start`)
 aitbc mining status
-aitbc gpu list-gpus                                      # local GPU inventory
-aitbc gpu-onchain query --gpu-id my-gpu-0                # on-chain record
-aitbc wallet balance                                     # check token balance
-aitbc monitor dashboard                                  # real-time monitoring
+aitbc gpu list-gpus
+aitbc gpu-onchain query --gpu-id my-gpu-0
+aitbc wallet balance
+aitbc monitor dashboard
 ```
 
-## 4. Advanced Features
+## 4. Advanced features
 
 ```bash
-# Track earnings through your wallet transaction history
 aitbc wallet transactions --limit 50
 
-# Market integration — publish a GPU-backed inference offer
-# (verifies the model exists on the local Ollama at :11434 first)
 aitbc market offer \
   --service-type ollama \
   --model-or-variant llama3.2:3b \
@@ -71,16 +74,12 @@ aitbc market offer \
   --description "RTX-4090 Ollama inference"
 ```
 
-## 5. Configuration Management
+## 5. Configuration management
 
 ```bash
-# Configuration profiles (save the current config under a name, reload later)
 aitbc config profiles save --name mining
 aitbc config profiles load --name mining
-
-# Performance monitoring
 aitbc monitor metrics --period 1h
-aitbc monitor alerts add --name gpu-miner-offline --type miner_offline --threshold 90
 ```
 
 ## Next
@@ -88,3 +87,4 @@ aitbc monitor alerts add --name gpu-miner-offline --type miner_offline --thresho
 - [2_registration.md](../../mining/2_registration.md) — Advanced registration options
 - [3_job-management.md](../../mining/3_job-management.md) — Job acceptance and completion
 - [5_gpu-setup.md](../../mining/5_gpu-setup.md) — GPU driver and CUDA setup
+- [Scenario 34 — hub↔customer E2E](../../scenarios/34_hub_customer_node_e2e.md) — paid job path

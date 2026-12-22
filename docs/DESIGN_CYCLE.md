@@ -1,6 +1,6 @@
 # AITBC closed design cycle — current state, gaps, wish list
 
-**Date:** 2026-08-24
+**Date:** 2026-12-22 (snapshot refreshed; fleet behavior unchanged unless noted in `releases/STATUS.md`)
 **Scope:** live five-node network (`<hub-node>` hub + `<node2>` shop/miner + `<customer-node>` customer + two additional followers incl. `<replica-node>`) on gitea `main`
 **CLI:** `aitbc` 2026.0.0 (`python -m aitbc_cli.core.main`; package `cli/aitbc_cli`)
 **Unit system:** 1 AIT = 36_000_000 compute-units
@@ -36,7 +36,7 @@ That is the cycle the software design should close. Everything else (bridge, exc
 
 ---
 
-## 2. What works today (snapshot: Aug–Sep 2026, five-host fleet; see `releases/STATUS.md` for current state)
+## 2. What works today (snapshot: Dec 2026, five-host fleet; see [STATUS.md](releases/STATUS.md) for live flags)
 
 Proven on the fleet (see the IDE-local `LIVE_VALIDATION_SUMMARY.md` and scenario 34):
 

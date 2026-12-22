@@ -1,6 +1,10 @@
 # Getting Started with AITBC
 
-Welcome to the AITBC getting started guide. This directory contains the fastest paths to install, configure, and use the AITBC platform.
+**Last updated:** 2026-12-22
+
+Welcome to the AITBC getting started guide. Start with **[SETUP.md](SETUP.md)** for
+the canonical install narrative (Python 3.13.5+, fleet venv at `/opt/aitbc/venv`,
+HTTPS hub URLs). This directory links role-specific paths below.
 
 ## Three ways to participate
 

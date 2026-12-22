@@ -1,14 +1,25 @@
 # AITBC Setup - Configuration
 
-**Last Updated**: 2026-06-30
-**Version**: 1.0
+**Last Updated**: 2026-12-22
+**Version**: 1.1
 
-## Development Mode
+## Fleet runtime (default)
+
+Production and test nodes run `aitbc-*` units via systemd with env files under
+`/etc/aitbc/`. The CLI uses `/opt/aitbc/venv` (`aitbc` on PATH). Local
+contributors use Poetry (`.venv`) per [CONTRIBUTING.md](../CONTRIBUTING.md) — not
+per-app venvs under `apps/`.
+
+## Development Mode (single service only)
+
+Use this only when hacking one app outside systemd. Coordinator API binds
+`127.0.0.1:8203` on hub/shop nodes in fleet configs — match that port locally:
 
 ```bash
 cd /opt/aitbc
-source venv/bin/activate   # the single shared venv — no per-app .venv exists
-python -m uvicorn coordinator_api.main:app --host 0.0.0.0 --port 8203     --app-dir apps/coordinator-api/src
+source venv/bin/activate   # fleet: /opt/aitbc/venv — or `poetry shell` locally
+python -m uvicorn coordinator_api.main:app --host 127.0.0.1 --port 8203 \
+  --app-dir apps/coordinator-api/src
 ```
 
 ## Runtime Directories
