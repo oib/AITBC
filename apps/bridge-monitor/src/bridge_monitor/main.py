@@ -297,10 +297,8 @@ class BridgeMonitor(BridgeMonitorRuntime):
         self._recon_active = False
         self._recon_uncertain = False
         self._recon_start_balance: int | None = None
-        self._recon_start_block = 0
-        self._recon_inflow_wei = 0
-        self._recon_outflow_wei = 0
-        self._recon_gas_wei = 0
+        self._recon_since_block = 0
+        self._recon_txs: dict = {}
         # Last submit/rebroadcast rejection text — lets callers distinguish a
         # nonce-slot occupation (alert now, auto-abandon proof owns recovery)
         # from an ordinary transport failure.

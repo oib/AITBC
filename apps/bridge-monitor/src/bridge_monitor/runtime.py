@@ -5,6 +5,7 @@ methods below are byte-identical moves; ``BridgeMonitor`` inherits them.
 """
 
 import asyncio
+import json
 import os
 import sys
 import time
@@ -26,6 +27,7 @@ from .storage import (
     create_deposit,
     fail_stale_manual_pending,
     get_cursor,
+    get_monitor_state,
     get_stranded_deposits,
     get_submitted_deposits,
     match_outbound_refund,
@@ -342,6 +344,10 @@ class BridgeMonitorRuntime:
         # reconcile pass uncertain — it cannot account a leg it never saw.
         except Exception as e:  # noqa: BLE001
             self._recon_uncertain = True
+            if self._recon_active:
+                # #5026: the degraded flag rides the carry — a crash or an
+                # aborted scan must not silently un-degrade the window
+                self._recon_persist()
             key = tx_hash or f"block{block_num}"
             self._float_alert(
                 f"outbound_record:{key}",
@@ -356,11 +362,13 @@ class BridgeMonitorRuntime:
         value_wei = int(tx.get("value", 0) or 0)
         gas_wei: int | None = None
         note: str | None = None
+        moved: bool | None = None
         try:
             receipt = w3.eth.get_transaction_receipt(tx.hash)
             if receipt is not None:
                 gas_wei = int(receipt["gasUsed"]) * int(receipt["effectiveGasPrice"])
-                if int(receipt.get("status", 1)) == 0:
+                moved = int(receipt.get("status", 1)) != 0
+                if not moved:
                     note = f"tx failed — gas burned, intended {value_wei} wei not moved"
                     value_wei = 0  # a reverted send moves no value; only gas is outbound
         # receipt probe: an unreadable receipt must not blank the row
@@ -386,27 +394,27 @@ class BridgeMonitorRuntime:
             tx_hash, to_address, value_wei, block_num, kind, gas_wei, matched_deposit_tx=matched, note=note
         )
         _warn_unidentified_send(kind, written, tx_hash, to_address)
-        self._recon_add_outbound(kind, value_wei, gas_wei)
+        self._recon_add_outbound(tx_hash, kind, value_wei, gas_wei, moved)
         if written:
             logger.info("Outbound %s recorded: %s -> %s", kind, tx_hash, to_address)
 
-    def _recon_add_outbound(self, kind: str, value_wei: int, gas_wei: int | None) -> None:
-        """Account one outbound send for the range reconcile (#3702).
+    def _recon_add_outbound(self, tx_hash: str, kind: str, value_wei: int, gas_wei: int | None, moved: bool | None) -> None:
+        """Account one outbound send for the range reconcile (#3702, #5026).
 
         Uses the post-receipt values: a reverted send moved no value
-        (``value_wei`` is already zeroed by the caller), a self-send's
-        value returns so only its gas is outbound. An unreadable receipt
-        (``gas_wei`` None) marks the pass uncertain — the gas leg cannot
-        be accounted, so the reconcile must skip rather than guess.
+        (``moved`` False), a self-send's value returns so only its gas is
+        outbound. An unreadable receipt (``gas_wei``/``moved`` None) leaves
+        the entry pending — retried at the next reconcile attempt rather
+        than guessing. Entries key on the tx hash: rescans are idempotent.
         """
         if not self._recon_active:
             return
-        if gas_wei is None:
-            self._recon_uncertain = True
-        else:
-            self._recon_gas_wei += gas_wei
-        if kind != "self_send":
-            self._recon_outflow_wei += value_wei
+        h = canon_tx_hash(tx_hash)
+        entry = self._recon_txs.get(h)
+        if entry is not None and entry.get("moved") is not None and entry.get("gas") is not None:
+            return  # fully accounted — idempotent rescan skip
+        self._recon_txs[h] = {"dir": "out", "value": int(value_wei), "kind": kind, "gas": gas_wei, "moved": moved}
+        self._recon_persist()
 
     def _eth_balance_at(self, w3: Any, block_num: int) -> int | None:
         """Bridge ETH balance (wei) as of ``block_num``, or None on failure."""
@@ -420,93 +428,224 @@ class BridgeMonitorRuntime:
             logger.warning("ETH balance-at-block %s read failed: %s", block_num, e)
             return None
 
-    def _recon_begin(self, w3: Any, start_block: int) -> None:
-        """Arm the per-range balance-delta reconcile (#3702).
+    _RECON_CARRY_KEY = "eth_recon_carry_v1"
 
-        The window is [start_block-1, latest_block]: the balance delta
-        across it must equal the value the scan accounted for. Any
-        surplus is ETH that arrived without a top-level transaction —
-        an internal transfer from a contract wallet the scan cannot see.
-        Disarms silently when the range has no prior state (start_block
-        == 0) or the endpoint cannot serve state at height.
+    def _recon_load_carry(self) -> dict | None:
+        """Read the persisted reconcile window (#5026), or None when absent
+        or unreadable. Corruption is logged and treated as absent — the
+        window simply re-arms, no worse than the pre-#5026 per-poll shape."""
+        raw = get_monitor_state(self._RECON_CARRY_KEY)
+        if not raw:
+            return None
+        try:
+            carry = json.loads(raw)
+            if not isinstance(carry, dict) or not isinstance(carry.get("since_block"), int):
+                raise ValueError("carry shape")
+            carry.setdefault("txs", {})
+            carry.setdefault("uncertain", False)
+            return carry
+        except Exception as e:  # noqa: BLE001
+            logger.warning("recon carry unreadable (%s) — re-arming the window fresh", e)
+            return None
+
+    def _recon_persist(self) -> None:
+        """Persist the in-memory reconcile window. Runs at arm time, after
+        every accounting change and at every reconcile decision point, so a
+        crash can lose at most the cursor advance — rescanning re-accounts
+        idempotently (#5026)."""
+        carry = {
+            "since_block": self._recon_since_block,
+            "start_balance_wei": self._recon_start_balance,
+            "txs": self._recon_txs,
+            "uncertain": bool(self._recon_uncertain),
+        }
+        try:
+            set_monitor_state(self._RECON_CARRY_KEY, json.dumps(carry))
+        # persistence failure must not break the scan
+        except Exception as e:  # noqa: BLE001
+            logger.warning("recon carry persist failed: %s", e)
+
+    def _recon_begin(self, w3: Any, start_block: int) -> None:
+        """Arm or resume the balance-delta reconcile window (#3702, #5026).
+
+        The window [since_block-1, end]: the balance delta across it must
+        equal the value the scan accounted for. Any surplus is ETH that
+        arrived without a top-level transaction — an internal transfer
+        from a contract wallet the scan cannot see.
+
+        #5026: the window is a persistent carry, not a per-poll affair —
+        it survives incomplete scans and failed probe reads until it was
+        REALLY checked, because the next window's starting balance would
+        already contain the unexplained ETH and hide it for good. A
+        carried window resumes exactly where it was; only with no carry
+        does a fresh window arm at start_block.
         """
         self._recon_active = False
         self._recon_uncertain = False
-        self._recon_inflow_wei = 0
-        self._recon_outflow_wei = 0
-        self._recon_gas_wei = 0
+        self._recon_txs = {}
+        self._recon_start_balance = None
+        self._recon_since_block = start_block
+        carry = self._recon_load_carry()
+        if carry is not None:
+            self._recon_since_block = carry["since_block"]
+            self._recon_start_balance = carry.get("start_balance_wei")
+            self._recon_txs = dict(carry.get("txs") or {})
+            self._recon_uncertain = bool(carry.get("uncertain"))
+            self._recon_active = True
+            return
         if start_block <= 0:
-            return
-        bal = self._eth_balance_at(w3, start_block - 1)
-        if bal is None:
-            return
-        self._recon_start_balance = bal
-        self._recon_start_block = start_block
+            return  # no prior state at genesis — same as pre-#5026
+        self._recon_start_balance = self._eth_balance_at(w3, start_block - 1)
+        # the start read may have failed — arm anyway: the read is retried
+        # at every reconcile attempt (state at height is historical), and
+        # dropping the window is exactly the blindness #5026 fixes
         self._recon_active = True
+        self._recon_persist()
 
     def _recon_add_inflow(self, w3: Any, tx: Any, value_wei: int) -> None:
         """Account one top-level inflow to the bridge for the reconcile.
 
         Only successful receipts count — a reverted deposit tx moves no
-        value. An unreadable receipt marks the pass uncertain so the
-        reconcile skips rather than alert on a guess.
+        value. Entries key on the tx hash so a rescanned block never
+        double-counts (#5026): an already-resolved entry is skipped, an
+        unresolved one retries its receipt here and at reconcile time —
+        receipts are immutable chain state, a hiccup always resolves.
         """
         if not self._recon_active:
             return
+        tx_hash = canon_tx_hash(tx.hash.hex())
+        entry = self._recon_txs.get(tx_hash)
+        if entry is not None and entry.get("moved") is not None:
+            return  # fully accounted — idempotent rescan skip
+        if entry is None:
+            entry = {"dir": "in", "value": int(value_wei), "kind": None, "gas": None, "moved": None}
+            self._recon_txs[tx_hash] = entry
         try:
             receipt = w3.eth.get_transaction_receipt(tx.hash)
-        # uncertain, not zero
+        # unresolved, not zero — retried at the next reconcile attempt
         except Exception:  # noqa: BLE001
-            self._recon_uncertain = True
+            self._recon_persist()
             return
         if receipt is None:
-            self._recon_uncertain = True
+            self._recon_persist()
             return
-        if int(receipt.get("status", 1)) == 0:
-            return  # reverted — no value moved
-        self._recon_inflow_wei += value_wei
+        entry["moved"] = int(receipt.get("status", 1)) != 0
+        self._recon_persist()
+
+    def _recon_retry_pending(self, w3: Any) -> None:
+        """Re-read receipts for entries whose first read failed (#5026).
+
+        Receipts are immutable chain state — a hiccup always resolves on a
+        later attempt, which is exactly what makes a one-off RPC failure
+        recoverable instead of permanently blinding the window."""
+        changed = False
+        for h, entry in self._recon_txs.items():
+            resolved = entry.get("moved") is not None and (entry.get("dir") == "in" or entry.get("gas") is not None)
+            if resolved:
+                continue
+            try:
+                receipt = w3.eth.get_transaction_receipt(h)
+            # still unreadable; stays pending
+            except Exception:  # noqa: BLE001
+                continue
+            if receipt is None:
+                continue
+            entry["moved"] = int(receipt.get("status", 1)) != 0
+            if entry.get("dir") == "out":
+                entry["gas"] = int(receipt["gasUsed"]) * int(receipt["effectiveGasPrice"])
+                if not entry["moved"]:
+                    entry["value"] = 0  # reverted — nothing moved, only gas burned
+            changed = True
+        if changed:
+            self._recon_persist()
 
     def _reconcile_eth_range(self, w3: Any, end_block: int) -> None:
-        """Compare the bridge balance delta over the scanned range with
+        """Compare the bridge balance delta over the carried window with
         what the scan accounted for; alert on unexplained surplus (#3702).
+
+        #5026: the window carries forward until it was REALLY checked. Any
+        incomplete input — start or end balance unreadable, receipts still
+        pending — persists the carry and returns in silence: the next
+        completed scan retries everything (state at height and receipts
+        are historical, so hiccups always resolve). Only a fully clean
+        check alerts and checkpoints the next window fresh, so every
+        distinct surplus is reported — no single-key throttle can collapse
+        consecutive findings into the first one.
 
         ``actual_delta - expected`` > 0 means value arrived that no
         top-level transaction explains — an internal transfer (Safe,
         ERC-4337, batch sender) the block scan is blind to. A deficit is
-        logged only: it can also be gas-estimation noise on outbound legs
-        whose receipt was unreadable (those already mark the pass
-        uncertain and skip the check entirely).
+        logged only: unaccounted outbound gas estimation noise. A window
+        degraded by an outbound-ledgering containment failure (#5023)
+        still reconciles best-effort: missing outbound legs skew the
+        result toward deficit, never toward a phantom surplus, and the
+        containment already fired its own alert.
         """
         try:
-            if not self._recon_active or self._recon_uncertain:
+            if not self._recon_active:
                 return
+            if self._recon_start_balance is None:
+                bal = self._eth_balance_at(w3, self._recon_since_block - 1)
+                if bal is not None:
+                    self._recon_start_balance = bal
+                    self._recon_persist()
+            self._recon_retry_pending(w3)
             bal_end = self._eth_balance_at(w3, end_block)
-            if bal_end is None or self._recon_start_balance is None:
+            pending = any(
+                e.get("moved") is None or (e.get("dir") == "out" and e.get("gas") is None) for e in self._recon_txs.values()
+            )
+            if self._recon_start_balance is None or bal_end is None or pending:
+                # window not really checked — carry it forward unchecked
+                # rather than re-arming over the unexplained ETH (#5026)
+                self._recon_persist()
                 return
-            expected = self._recon_inflow_wei - self._recon_outflow_wei - self._recon_gas_wei
+            inflow = sum(e["value"] for e in self._recon_txs.values() if e.get("dir") == "in" and e.get("moved"))
+            outflow = sum(
+                e["value"] for e in self._recon_txs.values() if e.get("dir") == "out" and e.get("kind") != "self_send"
+            )
+            gas = sum(e["gas"] or 0 for e in self._recon_txs.values() if e.get("dir") == "out")
+            expected = inflow - outflow - gas
             unexplained = (bal_end - self._recon_start_balance) - expected
+            degraded_note = (
+                " (window degraded by an outbound-ledgering failure — true surplus may be larger)"
+                if self._recon_uncertain
+                else ""
+            )
             if unexplained > 0:
-                self._float_alert(
-                    "eth_reconcile_surplus",
-                    f"ALERT: bridge ETH balance grew {unexplained} wei over blocks "
-                    f"{self._recon_start_block - 1}..{end_block} beyond every scanned "
+                # no throttle key: the checkpoint below absorbs this surplus
+                # into the next window's starting balance, so it can never
+                # alert twice — and two transfers in consecutive ranges both
+                # report (#5026)
+                logger.critical(
+                    "ALERT: bridge ETH balance grew %s wei over blocks %s..%s beyond every scanned "
                     "top-level transaction — an internal/contract-wallet transfer "
                     "reached the bridge invisibly (#3702); reconcile the deposit "
-                    "by hand (trace the range or inspect the balance delta)",
+                    "by hand (trace the range or inspect the balance delta)%s",
+                    unexplained,
+                    self._recon_since_block - 1,
+                    end_block,
+                    degraded_note,
                 )
-            else:
-                self._float_alert_last.pop("eth_reconcile_surplus", None)
-            if unexplained < 0:
+            elif unexplained < 0:
                 logger.warning(
                     "bridge ETH reconcile deficit %s wei over blocks %s..%s "
-                    "(in=%s out=%s gas=%s) — unledgered outbound or accounting gap",
+                    "(in=%s out=%s gas=%s) — unledgered outbound or accounting gap%s",
                     -unexplained,
-                    self._recon_start_block - 1,
+                    self._recon_since_block - 1,
                     end_block,
-                    self._recon_inflow_wei,
-                    self._recon_outflow_wei,
-                    self._recon_gas_wei,
+                    inflow,
+                    outflow,
+                    gas,
+                    degraded_note,
                 )
+            # checkpoint: the window is REALLY checked — the next one starts
+            # fresh right after end_block with the balance just read, so the
+            # unexplained ETH can never hide inside a later starting balance
+            self._recon_since_block = end_block + 1
+            self._recon_start_balance = bal_end
+            self._recon_txs = {}
+            self._recon_uncertain = False
+            self._recon_persist()
         # reconcile containment — never break the poll
         except Exception as e:  # noqa: BLE001
             logger.warning("ETH range reconcile failed: %s", e)
@@ -644,8 +783,11 @@ class BridgeMonitorRuntime:
         if scan_completed:
             self._reconcile_eth_range(w3, latest_block)
         else:
-            # Held cursor → the range will be rescanned; partial
-            # accumulators would double-count on the retry.
+            # Held cursor → the remainder rescans next poll. The carried
+            # window persists with everything accounted so far (#5026):
+            # entries key on tx hashes, so the rescan is idempotent and
+            # nothing double-counts. The in-memory mirror simply reloads
+            # from the carry at the next _recon_begin.
             self._recon_active = False
 
     def _handle_block_tx(self, w3: Any, tx: Any, block_num: int) -> bool:
