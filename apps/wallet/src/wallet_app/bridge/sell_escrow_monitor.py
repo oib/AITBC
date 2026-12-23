@@ -49,10 +49,12 @@ from aitbc.crypto.signature_recovery import canonical_address
 
 from . import bridge_withdraw_monitor as wdm
 from .bridge_db import (
+    escrow_inbox_backlog,
     get_escrow_inbox_pending,
     get_open_sell_locks,
     get_sell_lock_by_ait_tx_hash,
     mark_escrow_inbox_done,
+    record_escrow_inbox_attempt,
     upsert_escrow_scan_inbox,
     get_sell_pending_eth_reserve,
     get_sell_quote,
@@ -817,6 +819,11 @@ def _funding_sources() -> set[str]:
     return {a.strip().lower() for a in raw.split(",") if a.strip()}
 
 
+# sqlite rowids are signed int64 — a positive integer beyond this can never
+# be an order id, and binding it in a query raises OverflowError (#5149).
+_SQLITE_INT64_MAX = 9223372036854775807
+
+
 def exchange_order_id(payload_value: Any) -> int | None:
     """The exchange order id a ``payload.sell_quote`` value names — a
     *positive* int or an all-digit string parsing > 0 — else None.
@@ -834,10 +841,19 @@ def exchange_order_id(payload_value: Any) -> int | None:
     if isinstance(payload_value, bool):
         return None
     if isinstance(payload_value, int):
-        return payload_value if payload_value > 0 else None
+        return payload_value if 0 < payload_value <= _SQLITE_INT64_MAX else None
     if isinstance(payload_value, str) and payload_value.isdigit():
-        parsed = int(payload_value)
-        return parsed if parsed > 0 else None
+        # #5149: sender-controlled content must never raise here — str.isdigit
+        # accepts unicode digits int() rejects ("²" passes isdigit, raises in
+        # int), and an unbounded integer overflows sqlite's int64 rowid
+        # downstream. Either shape is simply not an order id: the value falls
+        # through to the sell lane's ordinary unmatched-lock handling and the
+        # inbox row completes in one pass instead of retrying forever.
+        try:
+            parsed = int(payload_value)
+        except ValueError:
+            return None
+        return parsed if 0 < parsed <= _SQLITE_INT64_MAX else None
     return None
 
 
@@ -863,6 +879,50 @@ def _exchange_lock_lane(quote_value: Any, ait_tx_hash: str | None = None) -> boo
     return ait_tx_hash is not None and monitor_mark(f"lock:{ait_tx_hash}") is not None
 
 
+def _inbox_alert_depth() -> int:
+    """Backlog depth at which the inbox alert fires — env-tunable, default
+    100: far below the 500-row consumption window, far above ordinary
+    one-pass churn."""
+    try:
+        return max(1, int(os.getenv("ESCROW_INBOX_ALERT_DEPTH", "100")))
+    except ValueError:
+        return 100
+
+
+def alert_escrow_inbox_backlog(lane: str) -> None:
+    """#5149: surface a piling inbox before it becomes the auditor's
+    starvation shape. Depth over the threshold or an oldest-undone row
+    older than an hour both mean rows are persistently unhandleable — the
+    backoff keeps newer locks flowing, but the backlog itself needs an
+    operator eye. Fires once per poll while the condition holds; the log
+    line carries the lane, the depth, and the oldest row's age.
+    """
+    try:
+        depth, age_seconds = escrow_inbox_backlog(lane)
+    except Exception as e:  # noqa: BLE001
+        logger.warning("escrow inbox backlog probe failed for %s lane: %s", lane, e)
+        return
+    threshold = _inbox_alert_depth()
+    if depth >= threshold:
+        logger.critical(
+            "ESCROW-INBOX-BACKLOG: %s lane holds %s undone rows (threshold %s, oldest age %ss) — "
+            "persistently unhandleable rows are piling up; newer locks still flow through the backoff "
+            "window, but the backlog itself needs operator review",
+            lane,
+            depth,
+            threshold,
+            int(age_seconds) if age_seconds is not None else "unknown",
+        )
+    elif age_seconds is not None and age_seconds >= 3600:
+        logger.warning(
+            "escrow inbox %s lane: oldest undone row is %ss old across %s rows — rows are failing "
+            "persistently; check the scan error lines",
+            lane,
+            int(age_seconds),
+            depth,
+        )
+
+
 async def _scan_escrow_locks(cfg: SellConfig) -> dict[str, int]:
     """Record confirmed TRANSFERs to the escrow address as sell locks.
 
@@ -879,8 +939,13 @@ async def _scan_escrow_locks(cfg: SellConfig) -> dict[str, int]:
     funding = _funding_sources()
     scanned = 0
     recorded = 0
+    alert_escrow_inbox_backlog("sell")
     for tx in get_escrow_inbox_pending("sell"):
         tx_hash = tx.get("tx_hash") or tx.get("hash") or ""
+        if tx_hash:
+            # the attempt lands BEFORE handling — a crash-poison row must
+            # still advance its backoff instead of hot-looping every poll
+            record_escrow_inbox_attempt("sell", tx_hash)
         try:
             candidate, did_record = await _handle_escrow_lock_tx(cfg, tx, funding)
         # row containment — one bad tx must not strand the scan tail; the

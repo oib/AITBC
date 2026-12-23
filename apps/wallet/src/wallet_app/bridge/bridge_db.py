@@ -83,8 +83,10 @@ if TYPE_CHECKING:
         get_open_exchange_settlements,
         delete_monitor_mark,
         exchange_escrow_inflight_blocker,
+        escrow_inbox_backlog,
         get_escrow_inbox_pending,
         mark_escrow_inbox_done,
+        record_escrow_inbox_attempt,
         upsert_escrow_scan_inbox,
         insert_exchange_settlement,
         insert_monitor_mark,
@@ -774,6 +776,15 @@ def init_db() -> None:
         )
     """)
 
+    # #5149: per-lane retry state for the inbox backoff — a persistently
+    # failing row must age out of the consumption window instead of
+    # blocking newer locks forever. last_attempt is sqlite datetime('now')
+    # format so the due-selection can compare in SQL.
+    _add_column_if_not_exists(conn, "escrow_scan_inbox", "sell_attempts", "INTEGER NOT NULL DEFAULT 0")
+    _add_column_if_not_exists(conn, "escrow_scan_inbox", "sell_last_attempt", "TEXT")
+    _add_column_if_not_exists(conn, "escrow_scan_inbox", "exchange_attempts", "INTEGER NOT NULL DEFAULT 0")
+    _add_column_if_not_exists(conn, "escrow_scan_inbox", "exchange_last_attempt", "TEXT")
+
     # B13/BR-6: the outbound-ETH ledger lives in this shared file too — the
     # monitor writes it, either service may bootstrap it first. Same DDL as
     # bridge_monitor/storage.py.
@@ -1028,7 +1039,9 @@ _NAME_TO_MODULE = {
     "get_exchange_eth_committed_since": "bridge_db_settlement",
     "list_exchange_settlements": "bridge_db_settlement",
     "update_exchange_settlement": "bridge_db_settlement",
+    "escrow_inbox_backlog": "bridge_db_settlement",
     "get_escrow_inbox_pending": "bridge_db_settlement",
+    "record_escrow_inbox_attempt": "bridge_db_settlement",
     "insert_monitor_mark": "bridge_db_settlement",
     "update_exchange_settlement_inflight_guarded": "bridge_db_settlement",
     "update_sell_lock_status_inflight_guarded": "bridge_db_sell",
@@ -1122,7 +1135,9 @@ __all__ = [
     "get_exchange_eth_committed_since",
     "list_exchange_settlements",
     "update_exchange_settlement",
+    "escrow_inbox_backlog",
     "get_escrow_inbox_pending",
+    "record_escrow_inbox_attempt",
     "insert_monitor_mark",
     "update_exchange_settlement_inflight_guarded",
     "update_sell_lock_status_inflight_guarded",

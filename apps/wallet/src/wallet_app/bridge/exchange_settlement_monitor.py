@@ -75,6 +75,7 @@ from .bridge_db import (
     insert_monitor_mark,
     insert_order_refund_with_lock_mark,
     mark_escrow_inbox_done,
+    record_escrow_inbox_attempt,
     monitor_mark,
     monitor_marks_with_prefix,
 )
@@ -455,9 +456,13 @@ async def _scan_order_locks(cfg: ExchangeCfg, head: int | None) -> dict[str, int
     is still consumed."""
     await sellmon._fetch_transfers_scan(cfg.escrow.escrow_address)
     stats = {"scanned": 0, "funded": 0, "refunds": 0, "http_refused": 0}
+    sellmon.alert_escrow_inbox_backlog("exchange")
     for tx in get_escrow_inbox_pending("exchange"):
-        done = await _scan_order_lock_tx(cfg, tx, head, stats)
         tx_hash = tx.get("tx_hash") or tx.get("hash") or ""
+        if tx_hash:
+            # before handling — a crash-poison row must still back off
+            record_escrow_inbox_attempt("exchange", tx_hash)
+        done = await _scan_order_lock_tx(cfg, tx, head, stats)
         if done and tx_hash:
             mark_escrow_inbox_done("exchange", tx_hash)
     return stats

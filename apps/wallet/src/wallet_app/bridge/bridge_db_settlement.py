@@ -980,15 +980,30 @@ def upsert_escrow_scan_inbox(entries: list[tuple[str, str, int | None]]) -> int:
 def get_escrow_inbox_pending(lane: str, limit: int = 500) -> list[dict[str, Any]]:
     """#5019: unhandled inbox rows for one lane ('sell'/'exchange'),
     oldest-first. A row leaves the pending set only when the lane marks
-    its own done flag — the scan cursor's position is irrelevant."""
+    its own done flag — the scan cursor's position is irrelevant.
+
+    #5149: the window is the oldest-first insertion order over the rows
+    DUE for retry. Insertion order is the fairness contract: every due
+    row eventually reaches the front, so neither a flood of fresh rows
+    nor a backlog of retries can crowd the other out — crowds-out is
+    what backoff removes, not ordering. The first three attempts stay
+    due immediately — a genuinely transient refusal (a recovering
+    endpoint) must retry at poll cadence. Persistence is what backs
+    off: from the fourth attempt the delay grows quadratically
+    ((attempts−3)² × 15s, capped at one hour), so a never-handleable
+    row leaves the due set instead of occupying a window slot forever —
+    the pre-fix permanent-starvation defect. Rows are never dropped:
+    the backoff caps, it never expires — a lock that becomes
+    handleable again is always retried eventually.
+    """
     import json as _json
 
     # Fully static per-lane SQL — interpolating even a dict-keyed column
     # literal is a bandit B608 medium, and a dead nosec is a push-hook
     # failure; two spelled-out statements are the honest shape.
     sql = {
-        "sell": "SELECT tx_hash, tx_json, first_seen_id FROM escrow_scan_inbox WHERE sell_done = 0 ORDER BY first_seen_id ASC, tx_hash ASC LIMIT ?",
-        "exchange": "SELECT tx_hash, tx_json, first_seen_id FROM escrow_scan_inbox WHERE exchange_done = 0 ORDER BY first_seen_id ASC, tx_hash ASC LIMIT ?",
+        "sell": "SELECT tx_hash, tx_json, first_seen_id FROM escrow_scan_inbox WHERE sell_done = 0 AND (sell_last_attempt IS NULL OR strftime('%s','now') - strftime('%s', sell_last_attempt) >= MIN(MAX(sell_attempts - 3, 0) * MAX(sell_attempts - 3, 0) * 15, 3600)) ORDER BY first_seen_id ASC, tx_hash ASC LIMIT ?",
+        "exchange": "SELECT tx_hash, tx_json, first_seen_id FROM escrow_scan_inbox WHERE exchange_done = 0 AND (exchange_last_attempt IS NULL OR strftime('%s','now') - strftime('%s', exchange_last_attempt) >= MIN(MAX(exchange_attempts - 3, 0) * MAX(exchange_attempts - 3, 0) * 15, 3600)) ORDER BY first_seen_id ASC, tx_hash ASC LIMIT ?",
     }[lane]
     conn = _connect_db()
     conn.row_factory = sqlite3.Row
@@ -1004,6 +1019,44 @@ def get_escrow_inbox_pending(lane: str, limit: int = 500) -> list[dict[str, Any]
             continue
         out.append(tx)
     return out
+
+
+def record_escrow_inbox_attempt(lane: str, tx_hash: str) -> None:
+    """#5149: count one handling attempt for the lane's backoff clock.
+    Recorded BEFORE the handler runs — a crash mid-handling must still
+    advance the backoff, or a crash-poison row would hot-loop every poll.
+    """
+    sql = {
+        "sell": "UPDATE escrow_scan_inbox SET sell_attempts = sell_attempts + 1, sell_last_attempt = datetime('now') WHERE tx_hash = ?",
+        "exchange": "UPDATE escrow_scan_inbox SET exchange_attempts = exchange_attempts + 1, exchange_last_attempt = datetime('now') WHERE tx_hash = ?",
+    }[lane]
+    conn = _connect_db()
+    try:
+        conn.execute(sql, (tx_hash,))
+        conn.commit()
+    finally:
+        conn.close()
+
+
+def escrow_inbox_backlog(lane: str) -> tuple[int, float | None]:
+    """#5149: (undone row count, oldest undone age in seconds) for one lane —
+    the backlog-alert input. Rows in backoff count: they are still owed
+    handling, just not due this poll. The age is computed in SQL because
+    created_at is sqlite CURRENT_TIMESTAMP (UTC) while ``parse_stored``
+    reads naive stamps as host-local — a python-side subtraction mis-ages
+    every row by the host's UTC offset.
+    """
+    sql = {
+        "sell": "SELECT COUNT(*), strftime('%s','now') - strftime('%s', MIN(created_at)) FROM escrow_scan_inbox WHERE sell_done = 0",
+        "exchange": "SELECT COUNT(*), strftime('%s','now') - strftime('%s', MIN(created_at)) FROM escrow_scan_inbox WHERE exchange_done = 0",
+    }[lane]
+    conn = _connect_db()
+    try:
+        row = conn.execute(sql).fetchone()
+    finally:
+        conn.close()
+    age = float(row[1]) if row[1] is not None else None
+    return (int(row[0] or 0), age)
 
 
 def mark_escrow_inbox_done(lane: str, tx_hash: str) -> None:
