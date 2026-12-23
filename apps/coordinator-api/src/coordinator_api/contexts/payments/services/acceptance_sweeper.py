@@ -125,11 +125,48 @@ class AcceptanceSweeper:
                 return out
             offset += self.batch_size
 
+    async def _finish_refund_decision(self, session: Any, job: Job, payment: Any, decision: dict[str, Any]) -> str:
+        """Re-drive a decided refund; returns the counts key for the outcome.
+
+        True means the refund is recorded (settled or adopted); the
+        RefundInflight sentinel and a definitive refusal both leave the row
+        held — the money moving nowhere is the correct error side, and the
+        next pass tries again."""
+        from .payments import PaymentService
+        from .payments_refund import RefundInflight
+
+        try:
+            refunded = await PaymentService(session).refund_payment(
+                job.client_id,
+                job.id,
+                payment.id,
+                str(decision.get("reason") or "refund decided"),
+                is_admin=True,
+            )
+        except _OPS_ERRORS as e:
+            logger.error("Acceptance sweep refund re-drive raised for job %s: %s", job.id, e)
+            return "failed"
+        if refunded is True:
+            counts_note = "refunded"
+        elif isinstance(refunded, RefundInflight):
+            counts_note = "deferred"
+        else:
+            counts_note = "failed"
+        if counts_note == "refunded":
+            logger.info("Acceptance sweep finished the decided refund for job %s", job.id)
+        else:
+            logger.warning(
+                "Acceptance sweep could not finish the decided refund for job %s (%s); retrying next sweep",
+                job.id,
+                counts_note,
+            )
+        return counts_note
+
     async def run_once(self) -> dict[str, int]:
         """One sweep. Returns counts for logging and tests."""
         from .payments import PaymentService
 
-        counts = {"held": 0, "expired": 0, "released": 0, "failed": 0, "opened": 0}
+        counts = {"held": 0, "expired": 0, "released": 0, "failed": 0, "opened": 0, "refunded": 0, "deferred": 0}
         with self._session_factory() as session:
             for job in self._find_held(session):
                 counts["held"] += 1
@@ -160,6 +197,16 @@ class AcceptanceSweeper:
                     )
                     continue
                 counts["expired"] += 1
+                # #5160: a stored refund decision owns the row — finish the
+                # refund, never release. The decision was recorded before the
+                # send, so a dropped leg or a crash mid-answer leaves exactly
+                # this evidence; the re-drive is idempotent (chain-dedup
+                # adopts a late seal, a dropped leg is re-sent) and carries
+                # admin authority because the decision did.
+                decision = (payment.meta_data or {}).get("refund_decision")
+                if isinstance(decision, dict):
+                    counts[await self._finish_refund_decision(session, job, payment, decision)] += 1
+                    continue
                 try:
                     released = await PaymentService(session).release_payment(
                         job.client_id, job.id, job.payment_id, reason="Acceptance window expired"

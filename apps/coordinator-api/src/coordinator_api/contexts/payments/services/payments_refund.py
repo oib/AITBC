@@ -391,6 +391,27 @@ class PaymentRefundMixin(PaymentCoreMixin):
             logger.error("Failed to submit refund transaction: %s", e)
             raise
 
+    def _record_refund_decision(self, payment: JobPayment, reason: str, client_id: str, is_admin: bool) -> None:
+        """#5160: stamp the refund decision into the payment meta before the
+        chain send. First write wins — a re-drive repeats the same decision
+        and the original timestamp is the evidence. deepcopy: a shallow copy
+        shares the nested dict with the ORM's loaded value and the plain JSON
+        column never flags dirty."""
+        import copy as _copy
+
+        meta = _copy.deepcopy(payment.meta_data or {})
+        if isinstance(meta.get("refund_decision"), dict):
+            return
+        meta["refund_decision"] = {
+            "reason": reason,
+            "decided_at": datetime.now(UTC).isoformat(),
+            "decided_by": client_id,
+            "is_admin": is_admin,
+        }
+        payment.meta_data = meta
+        self.session.add(payment)
+        self.session.commit()  # ratchet: unawaited-async
+
     async def refund_payment(
         self, client_id: str, job_id: str, payment_id: str, reason: str, *, is_admin: bool = False
     ) -> bool | RefundInflight:
@@ -463,6 +484,12 @@ class PaymentRefundMixin(PaymentCoreMixin):
             # of reconcile also 403'd already-refunded rows whose job had
             # delivered output (#3084).
             await run_in_threadpool(self._cancel_live_job_for_refund, job, allow_completed=is_admin)
+            # #5160: record the DECISION before the send — the same
+            # durability order resolve_dispute runs with operator_ruling.
+            # An admitted-but-dropped leg otherwise leaves no trace, and the
+            # acceptance sweeper would release the escrow to the provider
+            # once the window ends, as if nobody had acted.
+            await run_in_threadpool(self._record_refund_decision, payment, reason, client_id, is_admin)
             return await self._submit_refund(client, payment, job, payment_id, job_id, reason)
         except _ops_error_types() as e:
             logger.error("Error refunding payment: %s", e)
