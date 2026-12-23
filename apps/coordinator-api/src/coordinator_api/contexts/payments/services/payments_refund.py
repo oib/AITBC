@@ -103,16 +103,34 @@ def _result_is_delivered(job: Job) -> bool:
     return job.state == JobState.completed
 
 
-def _is_market_host_rail(job: Job) -> bool:
-    """#2970: whether the job row is a market-host escrow rail.
+def _is_market_host_rail(job: Job, payment: JobPayment | None = None) -> bool:
+    """#2970/#5137: whether the job row is a market-host escrow rail.
 
     Hosted IPFS rentals register a coordinator row carrying
     ``payload.source == "market_host"`` purely as the accounting mirror of
     the escrow lock; the row is excluded from miner dispatch, so it never
     carries a result and the delivery gate can never fire for it.
+
+    #5137: the informal ``source`` marker is client-shaped and can simply
+    be left out — the recognition that cannot be omitted is the
+    ``market_job_id`` binding. The funding validation refuses a
+    ``payment_data.market_job_id`` the job payload does not declare, and
+    the server-side lock rebuild binds the buyer signature to the same
+    field, so a coordinator-funded rental escrow exists only with the
+    binding present in the job payload AND the payment meta. A lock
+    submitted outside the funding flow creates no payment row at all, so
+    every row reachable here carries the evidence when the rental is real.
     """
     payload = job.payload or {}
-    return isinstance(payload, dict) and payload.get("source") == "market_host"
+    if payload.get("source") == "market_host":
+        return True
+    if payload.get("market_job_id"):
+        return True
+    if payment is not None:
+        meta = payment.meta_data
+        if isinstance(meta, dict) and meta.get("market_job_id"):
+            return True
+    return False
 
 
 def _guard_self_serve_refund(job: Job, payment: JobPayment, *, is_admin: bool) -> None:
@@ -125,7 +143,7 @@ def _guard_self_serve_refund(job: Job, payment: JobPayment, *, is_admin: bool) -
     is an arbiter call). The already-refunded reconcile pass moves no money
     and stays open for both, as does the operator admin path.
     """
-    if not is_admin and payment.status != "refunded" and _is_market_host_rail(job):
+    if not is_admin and payment.status != "refunded" and _is_market_host_rail(job, payment):
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail=(

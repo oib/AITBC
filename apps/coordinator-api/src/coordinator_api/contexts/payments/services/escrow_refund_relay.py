@@ -243,7 +243,58 @@ class EscrowRefundRelayService(EscrowRelayService):
                 detail=f"escrow for job_id={job_id} is still within its hire window (expires {raw_expiry}); a live hire is not refundable",
             )
 
-    def _check_job_refundable(self, client_id: str, is_admin: bool, job_id: str, escrow: dict[str, Any] | None = None) -> None:
+    async def _enforce_job_refundable(
+        self, client: AsyncAITBCHTTPClient, canonical_client_id: str, is_admin: bool, job_id: str, escrow: dict[str, Any]
+    ) -> None:
+        """The binding read plus the job-state gate. #5137: the rental
+        recognition reads the signed lock's market_job_id — chain evidence
+        the buyer cannot omit. Operators keep the break-glass; the
+        buyer-facing path enforces the hire window unconditionally of the
+        mirror job's state."""
+        market_bound = False
+        if not is_admin:
+            market_bound = await self._escrow_lock_market_bound(client, job_id, escrow)
+        await run_in_threadpool(self._check_job_refundable, canonical_client_id, is_admin, job_id, escrow, market_bound)
+
+    async def _escrow_lock_market_bound(self, client: AsyncAITBCHTTPClient, job_id: str, escrow: dict[str, Any]) -> bool:
+        """#5137: whether the chain escrow's signed ESCROW_LOCK binds a market job.
+
+        This is the recognition the client cannot leave out: the market
+        links the rental through ``market_job_id`` in the signed lock
+        (``alias_lock_binds_market_job``), so every real rental carries it
+        immutably — whatever the coordinator job payload says, and even
+        when no local rows carry any marker. The informal ``source`` mirror
+        text is client-shaped and the buyer simply omits it. A lookup
+        failure is a refusal, not a pass: the check cannot be skipped by
+        knocking out the query. Legacy escrows whose record carries no
+        ``lock_tx_hash`` predate the binding and cannot be rentals.
+        """
+        lock_tx_hash = (escrow or {}).get("lock_tx_hash")
+        if not lock_tx_hash:
+            return False
+        try:
+            tx = await client.get(f"{self.blockchain_rpc_url}/rpc/transaction/{lock_tx_hash}")
+        except HTTPException:
+            raise
+        except Exception as exc:
+            code, detail = _chain_detail(exc, "the escrow lock lookup failed")
+            logger.warning(
+                "Escrow refund refused: lock-tx lookup failed for job_id=%s (chain status=%s)",
+                job_id,
+                code,
+            )
+            if code is not None and 400 <= code < 500:
+                raise HTTPException(status_code=code, detail=detail) from exc
+            raise HTTPException(
+                status_code=status.HTTP_502_BAD_GATEWAY,
+                detail="the escrow refund relay could not verify the escrow lock binding; the request can be retried",
+            ) from exc
+        payload = (tx or {}).get("payload") if isinstance(tx, dict) else None
+        return bool(isinstance(payload, dict) and payload.get("market_job_id"))
+
+    def _check_job_refundable(
+        self, client_id: str, is_admin: bool, job_id: str, escrow: dict[str, Any] | None = None, market_bound: bool = False
+    ) -> None:
         """The coordinator job-state gate — phase-1 scope enforcement.
 
         A missing ``job`` row means the escrow was minted market-side; the
@@ -297,12 +348,13 @@ class EscrowRefundRelayService(EscrowRelayService):
                 status_code=status.HTTP_409_CONFLICT,
                 detail=f"job_id={job_id} is COMPLETED; a completed job is released, not refunded",
             )
+        expires_at = _to_utc(job.expires_at)
+        within_window = expires_at is None or expires_at > datetime.now(UTC)
         if job.state not in _TERMINAL_UNPAID_STATES:
             # QUEUED/RUNNING (or an unrecognised state): refundable only once
             # the job's own expiry has passed — the same bound the
             # agent-coordinator sweeper refunds on.
-            expires_at = _to_utc(job.expires_at)
-            if expires_at is None or expires_at > datetime.now(UTC):
+            if within_window:
                 logger.warning(
                     "Escrow refund refused: job_id=%s is %s and not past expires_at (client_id=%s)",
                     job_id,
@@ -313,6 +365,28 @@ class EscrowRefundRelayService(EscrowRelayService):
                     status_code=status.HTTP_409_CONFLICT,
                     detail=f"job_id={job_id} is {job.state} and has not expired",
                 )
+        elif market_bound and within_window:
+            # #5137: a terminal mirror row does not open a market rental.
+            # The buyer's cancel-first attack reaches exactly here —
+            # CANCELED is terminal-unpaid, so the window check above never
+            # runs — yet the hire is still live. The chain-signed
+            # market_job_id binding is the recognition the client cannot
+            # omit; while the hire window runs, the job row's state is
+            # buyer-shaped noise. Past the window the custody-safe expiry
+            # refund stays open, as designed.
+            logger.warning(
+                "Escrow refund refused: job_id=%s is %s but market-bound within its hire window (expires %s)",
+                job_id,
+                job.state,
+                expires_at,
+            )
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail=(
+                    f"job_id={job_id} binds a market rental still within its hire window; "
+                    "rentals settle through the market — cancel the market job or open a dispute there"
+                ),
+            )
 
     def _canonical_client_id(self, client_id: str) -> str:
         """Resolve the caller ref to the canonical ``users.id``.
@@ -456,7 +530,11 @@ class EscrowRefundRelayService(EscrowRelayService):
 
         # Phase-1 gate: coordinator job must exist and be terminal-unpaid;
         # secondary payment evidence; then the on-chain conflict check.
-        await run_in_threadpool(self._check_job_refundable, canonical_client_id, is_admin, job_id, escrow)
+        # #5137: the rental recognition reads the signed lock's market_job_id
+        # — chain evidence the buyer cannot omit. Operators keep the
+        # break-glass; the buyer-facing path enforces the hire window
+        # unconditionally of the mirror job's state.
+        await self._enforce_job_refundable(client, canonical_client_id, is_admin, job_id, escrow)
         await self._check_no_completed_job_record(client, job_id)
 
         # #3067: share refund_payment's transition discipline — cancel a live

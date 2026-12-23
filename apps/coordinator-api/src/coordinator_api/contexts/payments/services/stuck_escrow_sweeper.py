@@ -52,7 +52,7 @@ from .payments import (
     _lookup_escrow_record,
 )
 from .payments_helpers import _chain_settlement_inflight
-from .payments_refund import _result_is_delivered
+from .payments_refund import _is_market_host_rail, _result_is_delivered
 
 logger = get_logger(__name__)
 
@@ -227,6 +227,17 @@ class StuckEscrowSweeper:
             # designed operator-timeout fallback.)
             if _result_is_delivered(job):
                 return False, ""
+            # #5137: a market rental's settlement is market-owned end-to-end
+            # — the sweeper must never AUTO-refund it, whatever the mirror
+            # job's state. The buyer's cancel-first attack exists precisely
+            # because cancellation makes the row a candidate here.
+            # Recognition is the market_job_id binding the client cannot
+            # omit (the funding validation forces it onto coordinator-funded
+            # rows), not the informal source marker alone. Deliberate
+            # operator rulings are exempt — they re-drive below, since a
+            # recorded ruling IS the resolution, not an automatic guess.
+            if _is_market_host_rail(job, payment):
+                return False, ""
             updated_at = _to_utc(payment.updated_at)
             if updated_at and updated_at < now - timedelta(seconds=self.min_age_seconds):
                 return True, f"job {job.state.lower()} and escrow not released"
@@ -244,6 +255,11 @@ class StuckEscrowSweeper:
             if ruling in ("release", "refund"):
                 return True, f"operator ruled {ruling}; re-driving the ruled direction"
             if ruling is not None:
+                return False, ""
+            # #5137: the 24h operator-timeout fallback is automatic — it
+            # must not fire on a market rental either. A written ruling
+            # above is deliberate and stays exempt.
+            if _is_market_host_rail(job, payment):
                 return False, ""
             disputed_at = _to_utc(_disputed_at(payment.meta_data)) or _to_utc(payment.updated_at)
             if disputed_at and disputed_at < now - timedelta(seconds=self.disputed_min_age_seconds):
