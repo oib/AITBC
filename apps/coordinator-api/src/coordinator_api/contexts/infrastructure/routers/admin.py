@@ -817,6 +817,19 @@ async def retry_release(
             detail=f"job has no terminally blocked release (payment_status={payment.status if payment else job.payment_status})",
         )
     meta = dict(payment.meta_data or {})
+    # #5185: a stored refund ruling owns the row — re-arming the release
+    # would pay the provider against the operator's recorded decision.
+    # Refuse and name the refund command; a 'release' ruling (or none) is
+    # exactly the case this route exists for.
+    from ...payments.services.stuck_escrow_sweeper import _operator_ruling
+
+    ruling = _operator_ruling(meta)
+    if ruling == "refund":
+        raise HTTPException(
+            status_code=409,
+            detail="stored operator ruling is a refund — use POST /v1/payments/{payment_id}/refund "
+            "(the operator refund command); a release would pay the provider against the ruling",
+        )
     attempts = int(meta.pop(META_RELEASE_ATTEMPTS, 0) or 0)
     meta.pop(META_RELEASE_BLOCKED_AT, None)
     payment.meta_data = meta

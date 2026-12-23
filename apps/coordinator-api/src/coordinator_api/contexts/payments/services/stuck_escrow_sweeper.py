@@ -210,9 +210,40 @@ class StuckEscrowSweeper:
         self.dry_run = os.getenv("COORDINATOR_STUCK_ESCROW_SWEEP_DRY_RUN", "").strip().lower() in ("1", "true", "yes", "on")
         self._session_factory = session_factory or (lambda: Session(get_engine()))
 
+    @staticmethod
+    def _ruled_settlement_failed_verdict(payment: JobPayment) -> tuple[bool, str] | None:
+        """The #5185 ruling read for a settlement_failed row.
+
+        (True, reason) when a valid ruling makes the row a candidate — the
+        ruled direction re-drives; (False, "") for a corrupt ruling, which
+        skips loudly because guessing which side to pay is worse than
+        stranding; None when no ruling is stored at all, leaving the row to
+        the legacy state-based logic.
+        """
+        ruling = _operator_ruling(payment.meta_data)
+        if ruling in ("release", "refund"):
+            return True, f"operator ruled {ruling}; finishing the ruled direction from settlement_failed"
+        if ruling is not None:
+            return False, ""
+        return None
+
     def _is_stuck(self, job: Job, payment: JobPayment) -> tuple[bool, str]:
         """Return (True, reason) if this held payment should be auto-refunded."""
         now = datetime.now(UTC)
+
+        # #5185: a stored ruling owns the row in settlement_failed exactly as
+        # it does in dispute — the ruling IS the resolution, not the job
+        # state. Read before every state-based branch: a ruled direction is
+        # never overridden by what the job happens to look like, and a
+        # COMPLETED job's stranded ruling (the refund envelope dropped after
+        # the ruling was stored) becomes a candidate here instead of sitting
+        # settlement_failed forever. No ruling at all falls through to the
+        # legacy state logic unchanged: settlement_failed stays operator
+        # territory.
+        if payment.status == SETTLEMENT_FAILED:
+            verdict = self._ruled_settlement_failed_verdict(payment)
+            if verdict is not None:
+                return verdict
 
         # Terminal non-completable job states.
         if job.state in {"CANCELED", "FAILED", "EXPIRED"}:
@@ -291,10 +322,13 @@ class StuckEscrowSweeper:
             offset += self.batch_size
 
         # Disputed payments may keep state==COMPLETED, so query them separately.
+        # #5185: settlement_failed rows on COMPLETED jobs ride along — the
+        # ruling read in _is_stuck admits only rows with a stored ruling;
+        # everything else is filtered out there exactly as before.
         dispute_stmt = (
             select(Job, JobPayment)
             .join(JobPayment, col(Job.payment_id) == JobPayment.id)
-            .where(JobPayment.status == DISPUTED)
+            .where(col(JobPayment.status).in_((DISPUTED, SETTLEMENT_FAILED)))
             .where(col(JobPayment.escrowed_at).is_not(None))
             .where(col(Job.payment_id).is_not(None))
             .where(col(Job.state) == "COMPLETED")
@@ -400,7 +434,7 @@ class StuckEscrowSweeper:
                 # re-issues the envelope) and carries its own attempt cap, so
                 # re-driving every sweep is safe; a ruled refund falls through
                 # to the refund path the sweep was already taking.
-                ruling = _operator_ruling(_payment.meta_data) if _payment.status == DISPUTED else None
+                ruling = _operator_ruling(_payment.meta_data) if _payment.status in (DISPUTED, SETTLEMENT_FAILED) else None
                 if ruling == "release":
                     counts[await self._redrive_ruled_release(session, job)] += 1
                     continue

@@ -1833,7 +1833,7 @@
             }
           },
           "409": {
-            "description": "job has no terminally blocked release (payment_status={payment.status if payment else job.payment_status})",
+            "description": "job has no terminally blocked release (payment_status={payment.status if payment else job.payment_status}) / stored operator ruling is a refund \u2014 use POST /v1/payments/{payment_id}/refund (the operator refund command); a release would pay the provider against the ruling",
             "content": {
               "application/json": {
                 "schema": {
