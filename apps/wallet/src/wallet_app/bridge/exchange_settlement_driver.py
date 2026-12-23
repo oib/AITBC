@@ -758,6 +758,127 @@ async def _find_escrow_outflow(cfg: ExchangeCfg, nonce: int, to_address: str, am
     return _match_exchange_outflow(deep, cfg.escrow.escrow_address, nonce, to_address, amount_units, exs_ref)
 
 
+def _outflow_ref_verdict_exchange(tx: dict[str, Any], escrow_address: str, lock_tx_hash: str, row_id: str) -> str:
+    """Reference verdict for one scan row (#5092): 'exact' when the payload
+    carries this lock's ``exs_lock`` (hash-unique, adopt-capable), 'legacy'
+    when it carries only this row's ``exs_ref`` (row ids can collide across
+    a restore boundary — hold-only evidence), 'inconclusive' when a
+    reference-carrying outflow is not yet sealed, else 'foreign'.
+    """
+    payload = tx.get("payload") or {}
+    carries_ref = payload.get("exs_lock") == lock_tx_hash or payload.get("exs_ref") == row_id
+    if not carries_ref:
+        return "foreign"
+    sender = (tx.get("sender") or tx.get("from") or "").lower()
+    if sender != escrow_address.lower():
+        return "foreign"
+    if not wdm.tx_sealed_confirmed(tx):
+        return "inconclusive"
+    if payload.get("exs_lock") == lock_tx_hash:
+        return "exact"
+    return "legacy"
+
+
+async def _scan_exchange_outflows_by_ref(cfg: ExchangeCfg, lock_tx_hash: str, row_id: str) -> dict[str, list[dict[str, Any]]]:
+    """Reference-primary scan for ALL sealed escrow outflows tied to this
+    settlement (#5092). ``_find_escrow_outflow`` answers "did THIS intent
+    land" for rows that still have one; a restored row has none — the
+    reference alone is the evidence. Returns {"exact": [...], "legacy":
+    [...]} — exact = payload.exs_lock matches the lock hash (adopt-capable),
+    legacy = only payload.exs_ref matches the row id (hold-only, ids can
+    collide across a restore). RAISES when the scan cannot prove absence —
+    transport failure or an unsealed reference-carrier — the caller must
+    fail closed, never sign.
+    """
+    exact: list[dict[str, Any]] = []
+    legacy: list[dict[str, Any]] = []
+
+    def _classify_rows(rows: list[dict[str, Any]]) -> None:
+        for tx in rows:
+            verdict = _outflow_ref_verdict_exchange(tx, cfg.escrow.escrow_address, lock_tx_hash, row_id)
+            if verdict == "exact":
+                exact.append(tx)
+            elif verdict == "legacy":
+                legacy.append(tx)
+            elif verdict == "inconclusive":
+                raise RuntimeError(f"reference-carrying tx {tx.get('tx_hash')} unsealed — scan inconclusive")
+
+    try:
+        txs = await sellmon._fetch_transfers_scan(cfg.escrow.escrow_address)
+    # any fetch failure is inconclusive — broad catch deliberate
+    except Exception as e:  # noqa: BLE001
+        raise RuntimeError(f"exchange outflow reference scan window failed: {e}") from e
+    _classify_rows(txs)
+    floor = sellmon._escrow_window_floor(txs)
+    if floor is None:
+        return {"exact": exact, "legacy": legacy}
+    try:
+        deep = await sellmon._fetch_escrow_below(cfg.escrow.escrow_address, floor)
+    except Exception as e:  # noqa: BLE001
+        raise RuntimeError(f"exchange outflow reference scan deep walk failed: {e}") from e
+    _classify_rows(deep)
+    return {"exact": exact, "legacy": legacy}
+
+
+def _tx_recipient(tx: dict[str, Any]) -> str:
+    return (tx.get("recipient") or tx.get("to") or "").lower()
+
+
+def _leg_shapes(cfg: ExchangeCfg, row: dict[str, Any]) -> dict[str, tuple[str, int]]:
+    """The (recipient, amount_units) each possible outflow leg of this row
+    would take — leg1 amount→buyer, leg2 fee→treasury, refund amount+fee→
+    seller. Leg-shape identity lets the prior-outflow classifier tell a
+    conflict from the expected prerequisite (a leg-1 outflow is neutral
+    context when the leg-2 sweep is due)."""
+    leg1 = _expected_sweep(cfg, {**row, "settle_ait_tx_hash": None, "status": "settling"})
+    leg2 = _expected_sweep(cfg, {**row, "settle_ait_tx_hash": "0xpad", "status": "settling"})
+    refund = _expected_sweep(cfg, {**row, "status": "refunding"})
+    return {
+        "leg1": (str(leg1[0]).lower(), int(leg1[1])),
+        "leg2": (str(leg2[0]).lower(), int(leg2[1])),
+        "refund": (str(refund[0]).lower(), int(refund[1])),
+    }
+
+
+def _matches_leg(tx: dict[str, Any], shape: tuple[str, int]) -> bool:
+    return _tx_recipient(tx) == shape[0] and int(tx.get("value") or 0) == shape[1]
+
+
+def _classify_prior_outflows(
+    exact: list[dict[str, Any]],
+    legacy: list[dict[str, Any]],
+    intent_leg: str,
+    shapes: dict[str, tuple[str, int]],
+) -> tuple[str, dict[str, Any] | None]:
+    """#5092: what the sealed chain evidence means for this sweep intent.
+
+    Returns ('proceed'|'adopt'|'hold', outflow?). Exact reference evidence:
+    a current-leg match adopts (chain truth, never pay again); a neutral
+    prerequisite leg-1 shape under a leg-2 intent neither adopts nor
+    conflicts; anything else holds — the lock's value already moved some
+    other way. Legacy row-id evidence never adopts — a fresh post-restore
+    row can collide with a lost row's id — it only ever holds.
+    """
+    expected = shapes[intent_leg]
+    for tx in exact:
+        if _matches_leg(tx, expected):
+            return "adopt", tx
+    for tx in exact:
+        if intent_leg == "leg2" and _matches_leg(tx, shapes["leg1"]):
+            continue  # the expected prerequisite, not evidence against this leg
+        return "hold", tx
+    for tx in legacy:
+        if intent_leg == "leg2" and _matches_leg(tx, shapes["leg1"]):
+            # Same neutrality for legacy leg-1 evidence: the inline re-check
+            # only asks whether leg 2 is already sealed — the leg-1 outflow
+            # that brought the row here (already nonce-matched by the
+            # resolver) is its prerequisite, never a conflict. Without this
+            # every in-flight upgrade-transition settle would park forever.
+            continue
+        return "hold", tx
+    return "proceed", None
+
+
 def _match_exchange_outflow(
     txs: list[dict[str, Any]],
     escrow_address: str,
@@ -820,6 +941,151 @@ async def _refund_release_recheck(cfg: ExchangeCfg, row: dict[str, Any], intent_
     return True
 
 
+async def _inbound_lock_sweep_verdict(cfg: ExchangeCfg, row: dict[str, Any], prior_status: str) -> str | None:
+    """#2888/#3379: the inbound-lock canonical verdict gating any escrow
+    outflow — None when the sweep may proceed, the sweep's outcome
+    otherwise. Never build an escrow outflow on an inbound lock the
+    canonical chain no longer seals — that pays out AIT that never
+    arrived (settle legs) or "refunds" AIT that was never escrowed.
+    """
+    lock_tx_hash = row.get("lock_tx_hash")
+    if not lock_tx_hash and not _legacy_anchorless(row):
+        # #3379: anchor-less non-legacy row — same fail-closed park as
+        # a reorged lock. No escrow outflow without proof the inbound
+        # lock is canonical and deep enough.
+        await _set_status_and_mirror(
+            cfg,
+            row,
+            "needs_review_sweep",
+            error="settlement row has no lock_tx_hash anchor — refusing unverified escrow outflow",
+            expected_statuses={prior_status},
+        )
+        logger.error("Settlement %s: no lock anchor — escrow sweep refused", row["id"])
+        return "reorged"
+    if lock_tx_hash:
+        state, _canonical_tx = await _inbound_lock_state(str(lock_tx_hash))
+        if state == "reorged":
+            await _set_status_and_mirror(
+                cfg,
+                row,
+                "needs_review_sweep",
+                error=f"inbound lock {lock_tx_hash} no longer canonically sealed — refusing unbacked escrow outflow",
+                expected_statuses={prior_status},
+            )
+            logger.error(
+                "Settlement %s: inbound lock %s vanished from the canonical chain — sweep refused",
+                row["id"],
+                lock_tx_hash,
+            )
+            return "reorged"
+        if state == "wait":
+            return "deferred"
+    return None
+
+
+def _intent_leg(row: dict[str, Any], intent_status: str) -> str:
+    """Which outflow leg this sweep intent would sign (#5092)."""
+    if intent_status == "refunding":
+        return "refund"
+    return "leg2" if row.get("settle_ait_tx_hash") else "leg1"
+
+
+async def _adopt_prior_outflow(
+    cfg: ExchangeCfg, row: dict[str, Any], prior: dict[str, Any], intent_leg: str, prior_status: str
+) -> str:
+    """#5092: chain truth adopted for the current leg — the value already
+    moved exactly as this sweep intended, so the row advances to the
+    post-leg state WITHOUT a fresh signature. Adoption never chains the
+    inline leg-2 signing: later legs start through the gated sweep path on
+    the next pass, so an already-sealed legacy leg can never be re-signed.
+    The adoption alert is the restore detector.
+    """
+    sealed_hash = str(prior.get("tx_hash") or prior.get("hash") or "")
+    row_id = str(row["id"])
+    if intent_leg == "refund":
+        await _set_status_and_mirror(cfg, row, "refunded", refund_tx_hash=sealed_hash, expected_statuses={prior_status})
+    elif intent_leg == "leg1":
+        await _update_with_retry(
+            row_id,
+            str(row["status"]),
+            settle_ait_tx_hash=sealed_hash,
+            error=f"leg-1 outflow adopted from chain ({sealed_hash}) — ledger restore suspected; leg 2 re-evaluates next pass",
+            expected_statuses={prior_status},
+        )
+    else:
+        # When the caller already proved leg 1 (the inline re-check path
+        # passes the patched row carrying it), keep both hashes on the row.
+        extra: dict[str, Any] = {}
+        if row.get("settle_ait_tx_hash"):
+            extra["settle_ait_tx_hash"] = str(row["settle_ait_tx_hash"])
+        await _set_status_and_mirror(
+            cfg, row, "settled", settle_fee_tx_hash=sealed_hash, expected_statuses={prior_status}, **extra
+        )
+    logger.critical(
+        "ALERT: settlement %s already has a sealed escrow outflow %s for this leg — adopted instead of "
+        "sweeping again; the ledger was restored from before the sweep. Hold and reconcile per the "
+        "restore runbook",
+        row_id,
+        sealed_hash,
+    )
+    return "adopted"
+
+
+async def _prior_outflow_gate_exchange(
+    cfg: ExchangeCfg, row: dict[str, Any], intent_status: str, prior_status: str
+) -> str | None:
+    """#5092: chain truth before any escrow sweep signature. Returns the
+    sweep's outcome when the gate decides ('deferred'/'adopted'/'held'),
+    None when no prior outflow exists and signing may proceed.
+
+    An intent-less row is not proof this lock's value never moved — a
+    restored ledger is exactly that shape with the sweep already sealed on
+    chain. Exact lock-reference evidence adopts same-direction movement and
+    holds cross-direction; legacy row-id evidence only ever holds (row ids
+    can collide across a restore boundary); an inconclusive scan defers —
+    fail closed, never guess.
+    """
+    lock_tx_hash = row.get("lock_tx_hash")
+    if not lock_tx_hash:
+        return None  # the anchorless-refusal path above already parked this row
+    leg = _intent_leg(row, intent_status)
+    try:
+        found = await _scan_exchange_outflows_by_ref(cfg, str(lock_tx_hash), str(row["id"]))
+    except RuntimeError as e:
+        logger.error("Settlement %s: outflow reference scan inconclusive — sweep deferred: %s", row["id"], e)
+        return "deferred"
+    if not found["exact"] and not found["legacy"]:
+        return None
+    verdict, evidence = _classify_prior_outflows(found["exact"], found["legacy"], leg, _leg_shapes(cfg, row))
+    if verdict == "proceed":
+        return None
+    if evidence is None:
+        # A classifier contract violation must never sign either — defer.
+        logger.error("Settlement %s: outflow classifier returned %s without evidence — deferred", row["id"], verdict)
+        return "deferred"
+    if verdict == "adopt":
+        return await _adopt_prior_outflow(cfg, row, evidence, leg, prior_status)
+    ev_hash = str(evidence.get("tx_hash") or evidence.get("hash") or "")
+    await _set_status_and_mirror(
+        cfg,
+        row,
+        "needs_review_sweep",
+        error=(
+            f"conflicting sealed escrow outflow {ev_hash} exists for this lock — held for operator "
+            f"reconciliation; restore suspected"
+        ),
+        expected_statuses={prior_status},
+    )
+    logger.critical(
+        "ALERT: settlement %s sweep refused — a sealed outflow %s already moved this lock's value the "
+        "OTHER way (or carries only weak legacy row-id evidence); held needs_review_sweep. Restore "
+        "suspected — reconcile per the restore runbook",
+        row["id"],
+        ev_hash,
+    )
+    return "held"
+
+
 async def _escrow_sweep(
     cfg: ExchangeCfg,
     row: dict[str, Any],
@@ -850,40 +1116,16 @@ async def _escrow_sweep(
         if await _refund_release_recheck(cfg, row, intent_status, prior_status):
             return "release_outcome_blocked"
         # #2888: never build an escrow outflow on an inbound lock the
-        # canonical chain no longer seals — that pays out AIT that never
-        # arrived (settle legs) or "refunds" AIT that was never escrowed.
-        lock_tx_hash = row.get("lock_tx_hash")
-        if not lock_tx_hash and not _legacy_anchorless(row):
-            # #3379: anchor-less non-legacy row — same fail-closed park as
-            # a reorged lock. No escrow outflow without proof the inbound
-            # lock is canonical and deep enough.
-            await _set_status_and_mirror(
-                cfg,
-                row,
-                "needs_review_sweep",
-                error="settlement row has no lock_tx_hash anchor — refusing unverified escrow outflow",
-                expected_statuses={prior_status},
-            )
-            logger.error("Settlement %s: no lock anchor — escrow sweep refused", row["id"])
-            return "reorged"
-        if lock_tx_hash:
-            state, _canonical_tx = await _inbound_lock_state(str(lock_tx_hash))
-            if state == "reorged":
-                await _set_status_and_mirror(
-                    cfg,
-                    row,
-                    "needs_review_sweep",
-                    error=f"inbound lock {lock_tx_hash} no longer canonically sealed — refusing unbacked escrow outflow",
-                    expected_statuses={prior_status},
-                )
-                logger.error(
-                    "Settlement %s: inbound lock %s vanished from the canonical chain — sweep refused",
-                    row["id"],
-                    lock_tx_hash,
-                )
-                return "reorged"
-            if state == "wait":
-                return "deferred"
+        # canonical chain no longer seals — extracted cluster, see
+        # _inbound_lock_sweep_verdict.
+        lock_verdict = await _inbound_lock_sweep_verdict(cfg, row, prior_status)
+        if lock_verdict is not None:
+            return lock_verdict
+        # #5092: chain truth before any fresh signature — a restored row
+        # has no intent, so the absence of one proves nothing.
+        gated = await _prior_outflow_gate_exchange(cfg, row, intent_status, prior_status)
+        if gated is not None:
+            return gated
         to_address, amount_units, exs_ref = _expected_sweep(cfg, row)
         try:
             # #3374: strict parse — the lenient canonical_address lets
@@ -912,9 +1154,13 @@ async def _escrow_sweep(
                 expected_statuses={prior_status},
             )
             return "fee_parked"
-        signed_tx = await sellmon._sign_escrow_transfer(
-            cfg.escrow, to_address, amount_ait, {"exs_ref": exs_ref, "reason": row["status"]}, nonce
-        )
+        sweep_payload = {"exs_ref": exs_ref, "reason": row["status"]}
+        if row.get("lock_tx_hash"):
+            # #5092: the lock-reference is the restore-decidable evidence —
+            # hash-unique, never colliding across a restore boundary the
+            # way row ids can.
+            sweep_payload["exs_lock"] = str(row["lock_tx_hash"])
+        signed_tx = await sellmon._sign_escrow_transfer(cfg.escrow, to_address, amount_ait, sweep_payload, nonce)
         refusal = await _persist_fresh_intent(str(row["id"]), intent_status, prior_status, nonce, signed_tx)
         if refusal is not None:
             return "deferred"
@@ -1115,9 +1361,18 @@ async def _handle_sealed_sweep(cfg: ExchangeCfg, row: dict[str, Any], outflow: d
                     expected_statuses={status},
                 )
                 return
-            signed2 = await sellmon._sign_escrow_transfer(
-                cfg.escrow, to2, leg2_ait, {"exs_ref": ref2, "reason": "settle_fee"}, nonce2
+            # #5092: the restore shape reaches here too — a backup carrying
+            # leg 1's intent while the chain already sealed BOTH legs would
+            # inline-sign leg 2 a second time. Chain truth first.
+            gated2 = await _prior_outflow_gate_exchange(
+                cfg, {**row, "settle_ait_tx_hash": sealed_hash}, "settling", str(row["status"])
             )
+            if gated2 is not None:
+                return
+            leg2_payload = {"exs_ref": ref2, "reason": "settle_fee"}
+            if row.get("lock_tx_hash"):
+                leg2_payload["exs_lock"] = str(row["lock_tx_hash"])
+            signed2 = await sellmon._sign_escrow_transfer(cfg.escrow, to2, leg2_ait, leg2_payload, nonce2)
             verdict2, blocker2 = await _write_intent_guarded(
                 row_id,
                 "settling",
