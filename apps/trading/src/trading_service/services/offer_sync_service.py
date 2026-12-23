@@ -27,6 +27,7 @@ from sqlmodel import select
 from aitbc.market.blockchain_rpc import BlockchainRPCClient
 from aitbc.trading.offer_cache import OfferCache, get_offer_cache
 from aitbc.trading.offer_types import (
+    _STATUS_ALIASES,
     OfferDiscoveryRequest,
     OfferDiscoveryResult,
     OfferSyncStatus,
@@ -135,8 +136,13 @@ class OfferSyncService:
         session: AsyncSession,
         cache: OfferCache | None = None,
         blockchain_client: BlockchainRPCClient | None = None,
+        event_callback: Any | None = None,
     ) -> None:
         self.session = session
+        # #5173: sync-observed offer changes are announced through this
+        # callback (wired to the notification pipeline at the construction
+        # sites) — whichever way a change is found, subscribers hear it.
+        self.event_callback = event_callback
         # #3834: per-request instances must share one OfferCache — a fresh
         # OfferCache() per request leaked a redis client/pool/socket each
         # time (never closed). Explicit ``cache`` args still win.
@@ -233,6 +239,55 @@ class OfferSyncService:
         async with lock:
             return await self._sync_chain_once(chain_id)
 
+    async def _emit_offer_event(self, event_type: str, chain_id: str, offer: SyncedOffer | None, offer_id: str) -> None:
+        """Announce one sync-observed offer change through the injected
+        callback (#5173). Fire-and-contain: a broken callback must never
+        break the sync itself — the cache write is already the truth."""
+        if self.event_callback is None:
+            return
+        try:
+            from aitbc.trading.subscription_types import OfferEvent
+
+            event = OfferEvent(
+                event_type=event_type,
+                offer_id=offer_id,
+                chain_id=chain_id,
+                offer=offer,
+                timestamp=datetime.now(UTC).isoformat(),
+                source="offer-sync",
+            )
+            result = self.event_callback(event)
+            if asyncio.iscoroutine(result):
+                await result
+        except _OPS_ERRORS as e:
+            logger.warning("offer event emission failed for %s on %s: %s", offer_id, chain_id, e)
+
+    @staticmethod
+    def _content_changed(cached: SyncedOffer, fresh: SyncedOffer) -> bool:
+        """The subscriber-meaningful content fields — price, quantity,
+        status. ``last_synced``/sync metadata move every sync and must not
+        count, or every sync would spam updated events for nothing."""
+        return cached.price != fresh.price or cached.quantity != fresh.quantity or cached.status != fresh.status
+
+    async def _reconcile_sync_kind(self, chain_id: str, seen_ids: set[str]) -> int:
+        """Deletion reconciliation for one sync pass (#5173 extracted for the
+        complexity ratchet). Removes only offers of the kind this sync reads —
+        gpu_market. Event-sourced market listings (any other service_type) are
+        a different chain surface the GPU query never speaks for; deleting
+        them here was the auditor's cache-loss repro. For the gpu_market kind
+        the chain query IS the authority, however the entry was learned.
+        """
+        deleted_count = 0
+        for cached in self._cache.list_offers_by_chain(chain_id):
+            if cached.service_type != "gpu_market":
+                continue
+            if cached.offer_id not in seen_ids:
+                self._cache.delete_offer(cached.offer_id, chain_id)
+                self._unindex_offer_for_search(cached.offer_id, chain_id)
+                deleted_count += 1
+                await self._emit_offer_event("deleted", chain_id, None, cached.offer_id)
+        return deleted_count
+
     async def _sync_chain_once(self, chain_id: str) -> dict[str, Any]:
         """Sync offers from a single chain.
 
@@ -289,7 +344,7 @@ class OfferSyncService:
                     service_type="gpu_market",
                     price=price,
                     quantity=mapped["quantity"],
-                    status=mapped["status"],
+                    status=_STATUS_ALIASES.get(mapped["status"], mapped["status"]),
                     attributes={
                         k: v
                         for k, v in offer_data.items()
@@ -300,9 +355,18 @@ class OfferSyncService:
                     sync_status=OfferSyncStatus.FRESH.value,
                     sync_confidence=1.0,
                 )
+                prior = self._cache.get_offer(offer_id, chain_id)
                 self._cache.set_offer(synced, ttl=settings.offer_cache_ttl_seconds)
                 self._index_offer_for_search(synced)
                 synced_count += 1
+                # #5173: announce what the sync observed — created when the
+                # cache did not know the offer, updated when the content
+                # moved. Silent syncs are how subscribers end up offering
+                # stale quotes.
+                if prior is None:
+                    await self._emit_offer_event("created", chain_id, synced, offer_id)
+                elif self._content_changed(prior, synced):
+                    await self._emit_offer_event("updated", chain_id, synced, offer_id)
 
             # Deletion reconciliation (#1567): an offer the chain no longer
             # reports is gone — drop it instead of letting it linger until
@@ -314,11 +378,7 @@ class OfferSyncService:
                 # chain still reports must never look absent.
                 seen_ids = {str(o.get("gpu_id", o.get("id", ""))) for o in offers}
                 seen_ids.discard("")
-                for cached in self._cache.list_offers_by_chain(chain_id):
-                    if cached.offer_id not in seen_ids:
-                        self._cache.delete_offer(cached.offer_id, chain_id)
-                        self._unindex_offer_for_search(cached.offer_id, chain_id)
-                        deleted_count += 1
+                deleted_count = await self._reconcile_sync_kind(chain_id, seen_ids)
 
             # Update sync metadata
             self._cache.set_sync_metadata(

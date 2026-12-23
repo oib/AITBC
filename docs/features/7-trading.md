@@ -38,6 +38,16 @@
 | Offer Cache | Get cached offers — `get_cached_offers` | [docs/releases/v0.8/v0.8.2_change.log](../releases/2026/README.md#v082) | ✅ | v0.8.2 |
 | Search Offers | Search offers with filters — `search_offers` | [docs/releases/v0.8/v0.8.2_change.log](../releases/2026/README.md#v082) | ✅ | v0.8.2 |
 
+> **How offers reach the cache and subscribers (#5173):** market listings
+> created through the node's market API publish gossip offer events in real
+> time. Offers registered directly on chain (`GPU_MARKET` / `GPU_REGISTER`
+> transactions) publish **no** events — they are found by the offer sync
+> (on-demand when cached offers are stale, or the polling fallback when a
+> gossip subscription is silent). Either way, changes are announced to
+> subscribers: the sync emits created/updated/deleted events for what it
+> observes, and its deletion reconciliation touches only offers of the kind
+> it reads (`gpu_market`), never event-sourced listings.
+
 ### Offer Subscription
 
 | Feature | Description | Documentation | Status | Release |

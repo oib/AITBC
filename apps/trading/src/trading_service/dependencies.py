@@ -59,7 +59,11 @@ async def get_offer_sync_service(
     session: Annotated[AsyncSession, Depends(get_session_dep)],
 ) -> OfferSyncService:
     """Get offer sync service instance."""
-    return OfferSyncService(session)
+    # #5173: lazy import — state.py already depends on this module's session
+    # surface; the forwarder wiring must not create a construction-time cycle.
+    from .state import _forward_events_to_notifications
+
+    return OfferSyncService(session, event_callback=_forward_events_to_notifications)
 
 
 require_trading_api_key = APIKeyAuthenticator(

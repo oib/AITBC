@@ -80,7 +80,9 @@ class _PollingSyncWrapper:
 
     async def sync_chain(self, chain_id: str) -> dict[str, Any]:
         async with get_session() as session:
-            svc = OfferSyncService(session)
+            # #5173: sync-observed changes must reach subscribers — wire the
+            # same forwarder the gossip-event path uses.
+            svc = OfferSyncService(session, event_callback=_forward_events_to_notifications)
             return await svc.sync_chain(chain_id)
 
 
