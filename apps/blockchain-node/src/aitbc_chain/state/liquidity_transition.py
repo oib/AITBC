@@ -22,6 +22,7 @@ from ..v24_rules import v24_rules_is_active
 from .authoritative_reads import read_current_account
 from .liquidity import (
     LIQUIDITY_APY_DELTA_RUNG,
+    LIQUIDITY_FORFEIT_STRICT_RUNG,
     _ensure_pool_accounts,
     _fixed_apy_lifetime_units,
     _generate_stake_id,
@@ -483,7 +484,17 @@ def apply_liquidity_withdraw(
     # covers, remainder abandoned on purpose. Nothing changes below the
     # rung: legacy semantics never move the watermark on a shortfall, so
     # nothing there is permanently forfeited and replay is byte-identical.
-    if (block_version is None or block_version >= LIQUIDITY_APY_DELTA_RUNG) and not payload.get("forfeit_fixed_apy"):
+    # v43 (#5133): consent exists only when the value IS the boolean True —
+    # pre-rung truthiness counted "false"/"0"/1/"true" as consent, so a
+    # type-confused signature forfeited against the reader's intent. Below the
+    # rung the loose evaluation replays byte-identically. ``block_version=None``
+    # (non-consensus estimate) evaluates strict — the safe direction, and what a
+    # claim would pay once the rung arms.
+    if block_version is None or block_version >= LIQUIDITY_FORFEIT_STRICT_RUNG:
+        _forfeit_consent = payload.get("forfeit_fixed_apy") is True
+    else:
+        _forfeit_consent = bool(payload.get("forfeit_fixed_apy"))
+    if (block_version is None or block_version >= LIQUIDITY_APY_DELTA_RUNG) and not _forfeit_consent:
         delta_owed = _fixed_apy_lifetime_units(stake, now) - stake.fixed_rewards_realized
         if delta_owed > 0:
             emission_balance = _ensure_pool_accounts(session, chain_id)[pool_emission_address()].balance

@@ -58,6 +58,12 @@ LIQUIDITY_APY_DELTA_RUNG = 35
 # staker's earned yield. Below the rung the pool-split replays identically.
 # (Renumbered from v37 after the #5039 collision; v38 is #5048's.)
 LIQUIDITY_APY_PER_STAKE_RUNG = 39
+# v43 (#5133, AUDIT-BN-FORFEIT-FLAG-TRUTHY-1): at or above this state-transition
+# version the withdraw consent ``payload.forfeit_fixed_apy`` counts only when it
+# is exactly the boolean ``True`` — pre-rung truthiness accepted the string
+# "false" (and "0", 1, "true") as consent, so a type-confused or social-engineered
+# signature burned the staker's remaining fixed APY against its reader's intent.
+LIQUIDITY_FORFEIT_STRICT_RUNG = 43
 
 
 def _tier_apy(lock_days: int) -> Decimal:

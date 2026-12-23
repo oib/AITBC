@@ -520,6 +520,19 @@ class ChainSettings(ConsensusConfig, InfraConfig, BridgeConfig, SyncConfig, Node
     # byte-identically. ``None`` (the default) keeps the rung dormant: pin
     # fleet-wide only after every validator runs the code.
     state_transition_v42_height: int | None = None
+    # v43 (#5133, AUDIT-BN-FORFEIT-FLAG-TRUTHY-1): at or above this height the
+    # liquidity-withdraw consent ``payload.forfeit_fixed_apy`` counts only when
+    # it is exactly the boolean ``true`` — pre-rung truthiness counted the
+    # string "false" (and "0", 1, "true") as consent, so a type-confused or
+    # social-engineered signature forfeited the staker's remaining fixed APY
+    # against the reader's intent. The failure direction post-rung is safe:
+    # a type-confused client sees its withdraw refused, never its consent
+    # invented. Rung-gated rather than strict-in-v35 because the strictness
+    # changes consensus verdicts — a validator deploying after activation
+    # would fork on replay of any interim truthy-string withdraw, while the
+    # dormant rung makes deployment timing irrelevant to safety. Pre-rung
+    # replay byte-identical. ``None`` (the default) keeps the rung dormant.
+    state_transition_v43_height: int | None = None
 
     # #2257: node-local reconciler for stale ``pending`` bridge transfer rows.
     # Bookkeeping only (no tx, no consensus effect). Off by default; with
