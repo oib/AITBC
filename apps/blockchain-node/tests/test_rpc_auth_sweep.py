@@ -772,6 +772,7 @@ _CALL_RE = re.compile(r"\b([A-Za-z_]\w*)\s*\(")
 _KEY_GATED_ROUTES = frozenset(
     {
         "POST /rpc/bridge/ledger/outbox/dead-letter/{dead_id}/requeue",
+        "POST /rpc/bridge/ledger/{transfer_id}/claim",
         "POST /rpc/bridge/ledger/outbox/dead-letter/{dead_id}/resolve",
         "POST /rpc/bridge/ledger/reconcile",
         "POST /rpc/bridge/ledger/register",
@@ -818,6 +819,7 @@ _KEY_GATED_ROUTES = frozenset(
         "POST /rpc/islands/leave",
         "DELETE /rpc/lease/{node_id}",
         "POST /rpc/mempool/requeue/dead-letter/requeue",
+        "POST /rpc/mempool/requeue/outbox/seed",
         "POST /rpc/subscribe",
     }
 )
@@ -1030,7 +1032,7 @@ class TestRpcAuthCoverageRatchet:
         contain a known X-API-Key-family verifier."""
         offenders = []
         for key, route in live_routes.items():
-            if decisions[key] != "key-gated":
+            if decisions.get(key) != "key-gated":  # undeclared: the coverage test owns that report — do not mask the rest
                 continue
             deps = _dependency_call_names(route)
             if not deps & _KEY_GATE_DEPENDENCIES:
@@ -1042,7 +1044,7 @@ class TestRpcAuthCoverageRatchet:
         does, it belongs in _KEY_GATED_ROUTES instead."""
         offenders = []
         for key, route in live_routes.items():
-            if decisions[key] != "public":
+            if decisions.get(key) != "public":  # undeclared: the coverage test owns that report — do not mask the rest
                 continue
             deps = _dependency_call_names(route)
             if deps & _KEY_GATE_DEPENDENCIES:
@@ -1058,7 +1060,7 @@ class TestRpcAuthCoverageRatchet:
         hops down) must reference a known signature verifier."""
         offenders = []
         for key, route in live_routes.items():
-            if decisions[key] != "signed-payload":
+            if decisions.get(key) != "signed-payload":  # undeclared: the coverage test owns that report — do not mask the rest
                 continue
             closure = _callable_source_closure(route.endpoint)  # type: ignore[attr-defined]
             if not any(token in closure for token in _SIGNATURE_TOKENS):
@@ -1071,7 +1073,7 @@ class TestRpcAuthCoverageRatchet:
     def test_admin_auth_routes_require_wallet_identity(self, live_routes, decisions):
         offenders = []
         for key, route in live_routes.items():
-            if decisions[key] != "admin-auth":
+            if decisions.get(key) != "admin-auth":  # undeclared: the coverage test owns that report — do not mask the rest
                 continue
             closure = _callable_source_closure(route.endpoint)  # type: ignore[attr-defined]
             if not any(token in closure for token in _ADMIN_AUTH_TOKENS):

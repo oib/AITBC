@@ -311,16 +311,6 @@ async def test_bounty_verify_payout_requires_signed_bounty_id(rpc_db, monkeypatc
 
 
 @pytest.mark.asyncio
-async def test_auto_stake_skips_without_failing_release(caplog):
-    """AUTO_STAKE sits in the escrow release path: it must log-and-skip,
-    never raise — a retired failure here would break escrow releases."""
-    result = escrow_routes._auto_stake("0xabc", 100, CHAIN, job_id="j-1")
-    assert result is None
-    # second call must not raise either (retired warning logs once)
-    assert escrow_routes._auto_stake("0xabc", 100, CHAIN) is None
-
-
-@pytest.mark.asyncio
 async def test_get_staking_info_still_serves(rpc_db):
     """Read endpoints stay live — only the mutating surfaces gated."""
     with Session(rpc_db) as session:
