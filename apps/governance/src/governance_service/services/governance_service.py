@@ -1051,6 +1051,47 @@ class GovernanceService(_VotesMixin, _ExecutionMixin):
                 "'parameter_change' — a chain parameter change must be shown as one (#5119)"
             )
 
+    @staticmethod
+    def _validate_parameter_change_single_change(proposal_data: dict[str, Any]) -> None:
+        """#5159: a parameter_change carries exactly one change.
+
+        The service-side setting lives in ``proposal_value``
+        (``parameter_name``/``new_value``), the chain-side change in the
+        execution payload (``parameter``/``value``) — and both are
+        applied: the target service applies the record, the chain applies
+        the payload. Nothing in #5119's type-consistency check compared
+        the two for a ``parameter_change`` itself, so one proposal could
+        show a market setting to the voter while rewriting a chain
+        parameter underneath. When both fields name a parameter or a
+        value, they must agree — pairwise. A side that stays silent names
+        nothing and cannot conflict: the resolution derives the payload's
+        keys from the record, which is one change by construction, and a
+        payload that names no parameter carries no chain change at all.
+        """
+        if proposal_data.get("proposal_type") != "parameter_change":
+            return
+        payload = proposal_data.get("execution_payload")
+        value = proposal_data.get("proposal_value")
+        if not isinstance(payload, dict) or not isinstance(value, dict):
+            return
+        ep_param, pv_param = payload.get("parameter"), value.get("parameter_name")
+        if ep_param is not None and pv_param is not None and str(ep_param) != str(pv_param):
+            raise ValueError(
+                f"execution_payload names another parameter ({ep_param!r}) than proposal_value "
+                f"({pv_param!r}) — a parameter_change carries exactly one change (#5159)"
+            )
+        if "value" in payload and "new_value" in value:
+            ep_value, pv_value = payload["value"], value["new_value"]
+            if isinstance(ep_value, (int, float, Decimal)) and isinstance(pv_value, (int, float, Decimal)):
+                mismatch = Decimal(str(ep_value)) != Decimal(str(pv_value))
+            else:
+                mismatch = ep_value != pv_value
+            if mismatch:
+                raise ValueError(
+                    f"execution_payload value does not match proposal_value.new_value "
+                    f"({ep_value!r} vs {pv_value!r}) — a parameter_change carries exactly one change (#5159)"
+                )
+
     async def create_proposal(self, proposal_data: dict[str, Any]) -> Proposal:
         """Create a new proposal.
 
@@ -1076,6 +1117,7 @@ class GovernanceService(_VotesMixin, _ExecutionMixin):
         proposal_data = {k: v for k, v in proposal_data.items() if k in _PROPOSAL_CALLER_FIELDS}
         self._validate_parameter_change_target(proposal_data)
         self._validate_execution_payload_type_consistency(proposal_data)
+        self._validate_parameter_change_single_change(proposal_data)
         # #3246: remember whether the caller chose the voting window — only
         # then is it bounded; server-derived windows are trusted by
         # construction. Captured before setdefault fills the missing side.

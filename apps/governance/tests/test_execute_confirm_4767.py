@@ -276,16 +276,18 @@ async def test_service_signed_propose_preserves_explicit_payload(_exec_env):
                 "proposal_value": {"target_service": "market", "parameter_name": "p", "new_value": "v"},
                 "execution_payload": {
                     "action": "parameter_change",
-                    "parameter": "governance_executors",
-                    "value": "0xabc",
+                    "parameter": "p",
+                    "value": "v",
                 },
             }
         )
 
     assert len(chain.submitted) == 1
     payload = chain.submitted[0]["payload"]
+    # #5159: one change only — the payload names the record's own parameter;
+    # verbatim pass-through of the consistent explicit shape is unchanged.
     assert payload["execution_payload"] == {
         "action": "parameter_change",
-        "parameter": "governance_executors",
-        "value": "0xabc",
+        "parameter": "p",
+        "value": "v",
     }

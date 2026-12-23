@@ -281,7 +281,11 @@ class TestRecordTimeCanonicalization:
         payload verbatim in the record."""
         chain = StubBlockchain()
         svc = GovernanceService(session=session, blockchain_client=chain)  # type: ignore[arg-type]
-        explicit = {"action": "parameter_change", "parameter": "governance_executors", "value": "0xabc"}
+        # #5159: the explicit shape must name the SAME change as the record —
+        # the governance_executors/fee split this control used before is the
+        # exact two-change shape #5159 refuses. Verbatim pass-through of a
+        # consistent explicit payload is the surviving intent.
+        explicit = {"action": "parameter_change", "parameter": "fee", "value": "0xabc"}
         proposal = await svc.create_proposal(
             {
                 "title": "t",
