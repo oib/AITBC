@@ -1375,14 +1375,18 @@ class BondSlashingService:
             return "retried"
         return "skipped"
 
-    async def _reclaim_stale_executing(self, row: PendingBondSlash) -> str:
-        """Confirm or recover an executing row from chain truth. Serves both
-        halves of the row's life: the #5045 confirmation pass (submit finished,
-        hash recorded — EXECUTED only once the chain shows the effect) and the
-        crash reclaim (claimed stale mid-flight). Point-reads the chain: if
-        the slash landed, book the bond write and mark EXECUTED with the
-        observed hash; otherwise return the row to PENDING for a fresh
-        submit."""
+    async def _evaluate_slash_scan(self, row: PendingBondSlash, scan: dict[str, Any]) -> str | None:
+        """Evaluate one sealed-scan result; ``None`` when nothing in it
+        settles the row and the caller continues the recovery sequence.
+
+        The chain bond point-read happens HERE — after the scan that found
+        the tx — never at the top of the reclaim: a read taken before the
+        scan can predate the sealing block, show no burn, and false-moot a
+        slash that really burned (#5140 staleness race)."""
+        scan_own = str(scan.get("own_hash") or "")
+        untagged = bool(scan.get("untagged_for_bond"))
+        if not scan_own and not untagged:
+            return None
         from ...blockchain.services.blockchain import BlockchainService
 
         try:
@@ -1390,13 +1394,37 @@ class BondSlashingService:
         except _OPS_ERRORS as e:
             logger.warning("Chain point-read failed reconciling pending slash %s: %s", row.id, e)
             return "skipped"
+        if scan_own:
+            verdict = self._sealed_own_verdict(chain, row, scan_own)
+            if verdict == "skipped":
+                return "skipped"
+            if verdict == "moot":
+                return self._finish_moot_reclaim(row, scan_own)
+            return self._finish_executed_reclaim(row, scan_own)
         # #4447: the bond-level heuristics in _chain_shows_slash (amount
         # drop, recorded slash hash) are satisfied by ANY slash on the bond —
         # a 10% downtime sibling landing after this row's ambiguous 50%
         # fraud submit used to mark the fraud row EXECUTED though its own
-        # tx never reached the chain. Match this row's own sealed BOND_SLASH
-        # by payload pending_id first (sender+type query); the heuristic
-        # survives only when an UNTAGGED legacy tx could be this row's.
+        # tx never reached the chain. The heuristic survives only when an
+        # UNTAGGED legacy tx could be this row's.
+        if self._chain_shows_slash(chain, row):
+            observed = str(chain.get("slashed_tx_hash") or "") if isinstance(chain, dict) else ""
+            return self._finish_executed_reclaim(row, observed)
+        return None
+
+    async def _reclaim_stale_executing(self, row: PendingBondSlash) -> str:
+        """Confirm or recover an executing row from chain truth. Serves both
+        halves of the row's life: the #5045 confirmation pass (submit finished,
+        hash recorded — EXECUTED only once the chain shows the effect) and the
+        crash reclaim (claimed stale mid-flight).
+
+        #5140: the recovery order is scan → mempool → scan again. A block
+        stored between the first scan and the mempool read otherwise hides
+        the tx from both, the row returns to PENDING, and the same pass
+        sends the same slash again — the chain does not dedupe on
+        ``pending_id``, so both burns apply. No resubmit happens while the
+        first send may be sealed: the second scan after the empty mempool
+        is what proves it never landed."""
         scan = await run_in_threadpool(self._sealed_slash_scan, row)
         if scan is None:
             logger.info(
@@ -1404,33 +1432,33 @@ class BondSlashingService:
                 row.id,
             )
             return "skipped"
-        scan_own = str(scan.get("own_hash") or "")
-        observed = scan_own
-        landed = False
-        if scan_own:
-            verdict = self._sealed_own_verdict(chain, row, scan_own)
-            if verdict == "skipped":
-                return "skipped"
-            if verdict == "moot":
-                return self._finish_moot_reclaim(row, scan_own)
-            landed = True
-        elif scan.get("untagged_for_bond") and self._chain_shows_slash(chain, row):
-            landed = True
-            if isinstance(chain, dict):
-                observed = str(chain.get("slashed_tx_hash") or "")
-        if landed:
-            return self._finish_executed_reclaim(row, observed)
-        # The chain shows no slash — but an ambiguous submit's tx may still
-        # sit in the mempool and land later. The payload's pending_id is the
-        # per-violation identity: only THIS row's in-flight tx keeps the row
-        # executing (#4207); anything else is safe to resubmit.
+        outcome = await self._evaluate_slash_scan(row, scan)
+        if outcome is not None:
+            return outcome
+        # The scan shows nothing sealed — but an ambiguous submit's tx may
+        # still sit in the mempool and land later. The payload's pending_id
+        # is the per-violation identity: only THIS row's in-flight tx keeps
+        # the row executing (#4207); anything else is safe to resubmit.
         if await run_in_threadpool(self._mempool_shows_pending_slash, row):
             logger.info(
                 "Pending slash %s still in mempool unsealed; staying executing for the next reclaim",
                 row.id,
             )
             return "skipped"
-        # The submit never landed — safe to resubmit.
+        # #5140: scan once more before any resubmit — the sealing block may
+        # have been stored between the first scan and the mempool read, and
+        # a second send of the same slash burns twice.
+        scan2 = await run_in_threadpool(self._sealed_slash_scan, row)
+        if scan2 is None:
+            logger.info(
+                "Pending slash %s sealed-tx rescan inconclusive; staying executing for the next reclaim",
+                row.id,
+            )
+            return "skipped"
+        outcome = await self._evaluate_slash_scan(row, scan2)
+        if outcome is not None:
+            return outcome
+        # The submit provably never landed — safe to resubmit.
         return self._return_reclaim_to_pending(row)
 
     def _sealed_slash_scan(self, row: PendingBondSlash) -> dict[str, Any] | None:
