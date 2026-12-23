@@ -206,6 +206,39 @@ class GrantPayoutService:
             return str(row.get("tx_hash") or row.get("transaction_hash") or "") or None
         return None
 
+    @staticmethod
+    def _classify_sealed_row(row: Any, *, milestone_id: str, units: int) -> tuple[str, str, int | None] | None:
+        """#5204: classify a matching history row — the node keeps refused
+        transactions in the same list, and matching on payload alone read a
+        REJECTED payout as paid (the milestone went PAID, the applicant got
+        nothing, and a paid milestone cannot be disbursed again).
+
+        Returns ``(class, tx_hash, nonce)`` where class is:
+
+        - ``"confirmed"`` — status confirmed AND a block height: the only
+          shape that counts as paid (the auditor's exact bar);
+        - ``"anomalous"`` — confirmed without a block height: never payment
+          evidence, but possibly the payout mid-indexing — blocks release;
+        - ``"refused"`` — any other terminal status carrying a nonce: never
+          payment; may allow release once the nonce slot is provably dead.
+
+        ``None`` — the row is not this milestone's payout at all.
+        """
+        if not isinstance(row, dict):
+            return None
+        payload = row.get("payload") or {}
+        if not (isinstance(payload, dict) and payload.get("milestone_id") == milestone_id and payload.get("amount") == units):
+            return None
+        tx_hash = str(row.get("tx_hash") or row.get("transaction_hash") or "") or None
+        if tx_hash is None:
+            return None
+        nonce = row.get("nonce") if isinstance(row.get("nonce"), int) else None
+        if row.get("status") == "confirmed":
+            if row.get("block_height") is not None:
+                return ("confirmed", tx_hash, nonce)
+            return ("anomalous", tx_hash, nonce)
+        return ("refused", tx_hash, nonce)
+
     async def find_submitted_transfer(
         self,
         *,
@@ -287,6 +320,32 @@ class GrantPayoutService:
             return "unknown", None
         return "absent", None
 
+    def _collect_page_matches(
+        self,
+        rows: list[Any],
+        *,
+        milestone_id: str,
+        units: int,
+        refused: list[tuple[str, int | None]],
+    ) -> tuple[str | None, bool]:
+        """Classify one page's rows: returns ``(confirmed_hash_or_none,
+        anomalous_seen)`` and appends refused envelopes to ``refused``.
+        Extracted for the complexity ratchet, behavior unchanged."""
+        found: str | None = None
+        anomalous = False
+        for row in rows:
+            classified = self._classify_sealed_row(row, milestone_id=milestone_id, units=units)
+            if classified is None:
+                continue
+            cls, tx_hash, nonce = classified
+            if cls == "confirmed" and found is None:
+                found = tx_hash
+            elif cls == "anomalous":
+                anomalous = True
+            elif cls == "refused":
+                refused.append((tx_hash, nonce))
+        return found, anomalous
+
     async def _sealed_transfer_state(self, *, recipient: str, units: int, milestone_id: str) -> tuple[str, str | None]:
         """``("found", hash)`` / ``("absent")`` / ``("unknown")`` for the sealed probe.
 
@@ -299,6 +358,9 @@ class GrantPayoutService:
         """
         client = AITBCHTTPClient(timeout=5.0)
         before_id: int | None = None
+        refused: list[tuple[str, int | None]] = []
+        anomalous_seen = False
+        history_exhausted = False
         for _ in range(_SEALED_SCAN_MAX_PAGES):
             params: dict[str, Any] = {
                 "transaction_type": "TRANSFER",
@@ -316,21 +378,108 @@ class GrantPayoutService:
                 return "unknown", None
             if not isinstance(rows, list):
                 return "unknown", None
-            for row in rows:
-                found = self._transfer_row_matches(row, milestone_id=milestone_id, units=units)
-                if found:
-                    return "found", found
+            found, page_anomalous = self._collect_page_matches(rows, milestone_id=milestone_id, units=units, refused=refused)
+            if found is not None:
+                return "found", found
+            anomalous_seen = anomalous_seen or page_anomalous
             if len(rows) < _SEALED_SCAN_PAGE_SIZE:
-                return "absent", None
+                history_exhausted = True
+                break
             ids = [tid for r in rows if isinstance(r, dict) and isinstance((tid := r.get("transaction_id")), int)]
             if not ids:
                 # A full page we cannot cursor past can never prove the
                 # payout absent — older history may hold it.
                 return "unknown", None
             before_id = min(ids)
-        # Every page was full and the cap stopped the walk — absence is
-        # unproven, so the reservation must be kept.
-        return "unknown", None
+        if not history_exhausted:
+            # Every page was full and the cap stopped the walk — absence is
+            # unproven, so the reservation must be kept.
+            return "unknown", None
+        return await self._exhausted_scan_outcome(refused, anomalous_seen=anomalous_seen, recipient=recipient)
+
+    async def _exhausted_scan_outcome(
+        self,
+        refused: list[tuple[str, int | None]],
+        *,
+        anomalous_seen: bool,
+        recipient: str,
+    ) -> tuple[str, str | None]:
+        """What a fully-paged scan with no confirmed match means — extracted
+        for the complexity ratchet, behavior unchanged."""
+        if anomalous_seen:
+            # A confirmed-but-heightless row may be the payout mid-indexing
+            # — never release on it, never paid either.
+            return "unknown", None
+        if refused:
+            return await self._refused_payout_outcome(refused, recipient=recipient)
+        return "absent", None
+
+    async def _refused_payout_outcome(
+        self, refused: list[tuple[str, int | None]], *, recipient: str
+    ) -> tuple[str, str | None]:
+        """#5204: the scan found only refused rows for the milestone. Release
+        is safe exactly when every refused envelope's nonce slot is provably
+        dead — a DIFFERENT confirmed treasury transfer occupies the same
+        nonce. That witness is monotonic (once sealed it never un-seals), so
+        it is race-free; the auditor's "once its nonce is used up". While any
+        slot is unresolved the reservation stays, because a content-identical
+        resubmission can still flip the row to confirmed (#2745) — releasing
+        there is the double payment.
+        """
+        for tx_hash, nonce in refused:
+            if nonce is None:
+                # A refused row without a readable nonce can never be
+                # proven dead — the reservation stays.
+                return "unknown", None
+            occupied = await self._nonce_slot_occupied_by_other(nonce, exclude_hash=tx_hash)
+            if occupied is not True:
+                return "unknown", None
+        return "absent", None
+
+    async def _nonce_slot_occupied_by_other(self, nonce: int, *, exclude_hash: str) -> bool | None:
+        """True — a confirmed treasury TRANSFER at exactly ``nonce`` with a
+        different hash is visible (the slot is dead for the excluded
+        envelope). False — the sender history is exhausted with no such
+        occupant. None — the scan could not prove either (probe failure,
+        uncursorable page, cap hit).
+        """
+        client = AITBCHTTPClient(timeout=5.0)
+        before_id: int | None = None
+        for _ in range(_SEALED_SCAN_MAX_PAGES):
+            params: dict[str, Any] = {
+                "transaction_type": "TRANSFER",
+                "sender": self.treasury_address,
+                "limit": str(_SEALED_SCAN_PAGE_SIZE),
+                "chain_id": self.chain_id,
+            }
+            if before_id is not None:
+                params["before_id"] = str(before_id)
+            try:
+                rows = client.get_json(f"{self.blockchain_rpc_url}/rpc/transactions", params=params)
+            except (AITBCError, TypeError, ValueError) as exc:
+                logger.warning("Grant payout nonce-witness probe failed: %s", exc)
+                return None
+            if not isinstance(rows, list):
+                return None
+            for row in rows:
+                if not isinstance(row, dict):
+                    continue
+                row_hash = str(row.get("tx_hash") or row.get("transaction_hash") or "")
+                if (
+                    row.get("status") == "confirmed"
+                    and row.get("block_height") is not None
+                    and row.get("nonce") == nonce
+                    and row_hash
+                    and row_hash != exclude_hash
+                ):
+                    return True
+            if len(rows) < _SEALED_SCAN_PAGE_SIZE:
+                return False
+            ids = [tid for r in rows if isinstance(r, dict) and isinstance((tid := r.get("transaction_id")), int)]
+            if not ids:
+                return None
+            before_id = min(ids)
+        return None
 
     def _pending_transfer_probe(self, *, recipient: str, units: int, milestone_id: str) -> tuple[str, str | None]:
         """``("found", hash_or_none)`` / ``("absent")`` / ``("unknown")`` for

@@ -441,7 +441,16 @@ def _units() -> int:
 
 
 def _sealed_row(tx_hash: str = "0xsealed1") -> dict[str, Any]:
-    return {"tx_hash": tx_hash, "payload": {"milestone_id": RECONCILE_MILESTONE, "amount": _units()}}
+    # #5204: rows must carry the shape the chain actually serves — status,
+    # block height, nonce — because the scan now reads them; a status-less
+    # row was only ever a harness artifact and post-fix classifies refused.
+    return {
+        "tx_hash": tx_hash,
+        "status": "confirmed",
+        "block_height": 500,
+        "nonce": 7,
+        "payload": {"milestone_id": RECONCILE_MILESTONE, "amount": _units()},
+    }
 
 
 def _mempool_row(tx_hash: str = "0xpending1") -> dict[str, Any]:
