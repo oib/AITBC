@@ -422,6 +422,62 @@ def _escrow_window_floor(txs: list[dict[str, Any]]) -> int | None:
     return _sem._escrow_window_floor(txs)
 
 
+def _outflow_ref_verdict(tx: dict[str, Any], escrow_address: str, sell_ref: str) -> str:
+    """What one escrow-chain row means for the reference scan (#5092):
+    'match' (sealed-confirmed outflow carrying this lock's reference),
+    'inconclusive' (reference-carrying but not sealed — may still land),
+    'skip' otherwise. Sealed-failed carriers moved no value — skip.
+    """
+    payload = tx.get("payload") or {}
+    if payload.get("sell_ref") != sell_ref:
+        return "skip"
+    sender = (tx.get("sender") or tx.get("from") or "").lower()
+    if sender != escrow_address.lower():
+        return "skip"  # a foreign reference carrier is never this lock's sweep
+    if tx.get("block_height") is None or str(tx.get("status") or "").lower() in ("pending", ""):
+        return "inconclusive"
+    if str(tx.get("status") or "").lower() == "confirmed":
+        return "match"
+    return "skip"  # sealed-failed — no value moved
+
+
+async def _scan_outflow_by_ref(cfg: SellConfig, sell_ref: str) -> dict[str, Any] | None:
+    """Reference-primary scan for ANY sealed escrow outflow carrying this
+    lock's ``sell_ref`` (#5092). ``_find_escrow_outflow`` answers "did THIS
+    intent land" for rows that still have one; a restored row has none —
+    the reference alone is the evidence. Returns the matched outflow (its
+    recipient says which way the value moved: treasury = settled, shop =
+    refunded). RAISES when the scan cannot prove absence — transport
+    failure, an unsealed reference-carrier, or window machinery that
+    cannot complete — the caller must fail closed, never sign.
+    """
+    try:
+        txs = await _fetch_transfers_scan(cfg.escrow_address)
+    # any fetch failure is inconclusive — broad catch deliberate
+    except Exception as e:  # noqa: BLE001
+        raise RuntimeError(f"outflow reference scan window failed: {e}") from e
+    for tx in txs:
+        verdict = _outflow_ref_verdict(tx, cfg.escrow_address, sell_ref)
+        if verdict == "match":
+            return tx
+        if verdict == "inconclusive":
+            raise RuntimeError(f"reference-carrying tx {tx.get('tx_hash')} unsealed — scan inconclusive")
+    floor = _escrow_window_floor(txs)
+    if floor is None:
+        return None
+    try:
+        deep = await _fetch_escrow_below(cfg.escrow_address, floor)
+    except Exception as e:  # noqa: BLE001
+        raise RuntimeError(f"outflow reference scan deep walk failed: {e}") from e
+    for tx in deep:
+        verdict = _outflow_ref_verdict(tx, cfg.escrow_address, sell_ref)
+        if verdict == "match":
+            return tx
+        if verdict == "inconclusive":
+            raise RuntimeError(f"reference-carrying tx {tx.get('tx_hash')} unsealed — scan inconclusive")
+    return None
+
+
 def _match_escrow_outflow(
     txs: list[dict[str, Any]],
     escrow_address: str,
@@ -498,6 +554,110 @@ async def _check_inbound_lock(row: dict[str, Any]) -> tuple[str, dict[str, Any] 
     # un-sealed it and it may re-seal — wait; a failed-sealed canonical tx
     # means the AIT leg never applied — terminal.
     return ("wait", tx) if tx.get("block_height") is None else ("reorged", tx)
+
+
+def _park_on_float_shortfall(
+    row: dict[str, Any], amount_ait: Decimal, balance: Decimal, fee_park_status: str, reason: str
+) -> bool:
+    """Park the row when the escrow cannot cover amount + sweep fee —
+    never an exception, never a failed sign. True when parked."""
+    required = amount_ait + _sweep_fee_ait()
+    if balance >= required:
+        return False
+    deficit = required - balance
+    update_sell_lock_status(
+        row["ait_tx_hash"],
+        fee_park_status,
+        error=f"{reason}{_FEE_FLOAT_DEFICIT_MARK} {deficit} AIT (need {required} AIT, have {balance})",
+        expected_statuses={row["status"]},
+    )
+    warn_key = (str(row["ait_tx_hash"]), str(deficit), fee_park_status)
+    if warn_key not in _fee_float_warned:
+        _fee_float_warned.add(warn_key)
+        logger.warning(
+            "Sell lock %s: escrow fee float short %s AIT (balance %s, need %s) — parked %s",
+            row["ait_tx_hash"],
+            deficit,
+            balance,
+            required,
+            fee_park_status,
+        )
+    return True
+
+
+async def _prior_outflow_gate(
+    cfg: SellConfig, row: dict[str, Any], to_address: str, intent_status: str, reason: str
+) -> str | None:
+    """#5092: chain truth before any sweep signature. Returns the sweep's
+    outcome when the gate decides ('deferred'/'adopted'/'held'), None when
+    no prior outflow exists and signing may proceed.
+
+    An intent-less row is not proof this lock's value never moved — a
+    restored ledger is exactly that shape with the sweep already sealed on
+    chain. The reference is exact (payload.sell_ref is the lock's own tx
+    hash): same-direction match → adopt, never pay again;
+    opposite-direction match → hold for review — the other lane's payment
+    state is operator territory; scan inconclusive → defer (fail closed).
+    """
+    try:
+        prior = await _scan_outflow_by_ref(cfg, str(row["ait_tx_hash"]))
+    except RuntimeError as e:
+        logger.error("Sell lock %s: outflow reference scan inconclusive — sweep deferred: %s", row["ait_tx_hash"], e)
+        return "deferred"
+    if prior is None:
+        return None
+    return _adopt_or_hold_prior_outflow(cfg, row, prior, to_address, intent_status, reason)
+
+
+def _adopt_or_hold_prior_outflow(
+    cfg: SellConfig, row: dict[str, Any], prior: dict[str, Any], to_address: str, intent_status: str, reason: str
+) -> str:
+    """#5092: the lock's value already moved on chain — never move it again.
+
+    Same direction as this sweep's intent: adopt chain truth as the
+    terminal status and alert critically — the adoption is the restore
+    detector. Opposite direction (we meant to refund but the lock was
+    settled, or vice versa): hold needs_review_sweep — the cross-lane
+    money state (was the ETH side paid?) is operator reconciliation, never
+    a machine guess.
+    """
+    prior_recipient = (prior.get("recipient") or prior.get("to") or "").lower()
+    prior_hash = str(prior.get("tx_hash") or prior.get("hash") or "")
+    settled_status = "settled" if intent_status == "settling" else "refunded"
+    if prior_recipient == str(to_address).lower():
+        update_sell_lock_status(
+            row["ait_tx_hash"],
+            settled_status,
+            error=f"{reason} — adopted chain-sealed outflow {prior_hash}",
+            expected_statuses={row["status"]},
+        )
+        logger.critical(
+            "ALERT: sell lock %s already has a sealed escrow outflow %s to %s — adopted as %s instead of "
+            "sweeping again; the ledger was restored from before the sweep. Hold and reconcile per the "
+            "restore runbook",
+            row["ait_tx_hash"],
+            prior_hash,
+            prior_recipient,
+            settled_status,
+        )
+        return "adopted"
+    update_sell_lock_status(
+        row["ait_tx_hash"],
+        "needs_review_sweep",
+        error=(
+            f"{reason} — conflicting sealed outflow {prior_hash} to {prior_recipient} exists for this lock "
+            f"(this sweep intended {to_address.lower()}); held for operator reconciliation"
+        ),
+        expected_statuses={row["status"]},
+    )
+    logger.critical(
+        "ALERT: sell lock %s sweep refused — a sealed outflow %s to %s already moved this lock's value the "
+        "OTHER way; held needs_review_sweep. Restore suspected — reconcile per the restore runbook",
+        row["ait_tx_hash"],
+        prior_hash,
+        prior_recipient,
+    )
+    return "held"
 
 
 async def _escrow_sweep(
@@ -589,27 +749,12 @@ async def _escrow_sweep(
 
         amount_ait = Decimal(str(row["amount_ait"]))
         nonce, balance = await _account_view(cfg.escrow_address)
-        required = amount_ait + _sweep_fee_ait()
-        if balance < required:
-            deficit = required - balance
-            update_sell_lock_status(
-                row["ait_tx_hash"],
-                fee_park_status,
-                error=f"{reason}{_FEE_FLOAT_DEFICIT_MARK} {deficit} AIT (need {required} AIT, have {balance})",
-                expected_statuses={row["status"]},
-            )
-            warn_key = (str(row["ait_tx_hash"]), str(deficit), fee_park_status)
-            if warn_key not in _fee_float_warned:
-                _fee_float_warned.add(warn_key)
-                logger.warning(
-                    "Sell lock %s: escrow fee float short %s AIT (balance %s, need %s) — parked %s",
-                    row["ait_tx_hash"],
-                    deficit,
-                    balance,
-                    required,
-                    fee_park_status,
-                )
+        if _park_on_float_shortfall(row, amount_ait, balance, fee_park_status, reason):
             return "fee_parked"
+
+        gate = await _prior_outflow_gate(cfg, row, to_address, intent_status, reason)
+        if gate is not None:
+            return gate
 
         payload_extra = {"sell_ref": row["ait_tx_hash"], "reason": _signed_sweep_reason(reason)}
         signed_tx = await _sign_escrow_transfer(cfg, to_address, amount_ait, payload_extra, nonce)
