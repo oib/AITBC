@@ -54,6 +54,7 @@ from .state_transition import (
     _get_escrow_lock,
     _get_escrow_lock_block_version,
     _governance_executors,
+    _governance_reproposal_sender_error,
     _is_valid_0x_address,
     _is_zero_value_tx_type,
     _payload_auth_binds_transfer,
@@ -877,6 +878,20 @@ class _ValidationMixin(_ValidationGpuMixin):
         )
         if propose_error:
             return (False, propose_error)
+        # v42 (#5118): after the payload-shape binding — a re-proposal is the
+        # original sender's alone. Runs at validation AND through the mempool
+        # admission parity path so the stranger's re-proposal never even
+        # enters the pool.
+        repropose_error = _governance_reproposal_sender_error(
+            ctx.session,
+            ctx.chain_id,
+            ctx.tx_data.get("payload"),
+            ctx.sender_addr,
+            block_version=ctx.block_version,
+            block_height=ctx.block_height,
+        )
+        if repropose_error:
+            return (False, repropose_error)
         return None
 
     def _vt_stake_release_locks(self, ctx: _TxValidationCtx) -> tuple[bool, str] | None:

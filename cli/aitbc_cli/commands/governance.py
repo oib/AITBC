@@ -115,6 +115,18 @@ def _get_sealed_execution_payload(http_client: AITBCHTTPClient, proposal_id: str
         sealed = http_client.get(f"/rpc/governance/sealed-proposal/{proposal_id}", params={"chain_id": chain_id})
     except _OPS_ERRORS as e:
         raise click.ClickException(f"cannot fetch sealed proposal {proposal_id}: {e}") from e
+    # #5118: refuse to sign a stranger-substituted payload. When the node
+    # carries the additive lineage fields, ``reproposal_sender_consistent``
+    # False means the newest-sealed propose is not the original sender's —
+    # signing its payload executes whatever the stranger substituted.
+    # Absent fields (pre-#5118 node) fail open: the v42 consensus gate is
+    # the real refusal, this layer is defence in depth.
+    if sealed.get("reproposal_sender_consistent") is False:
+        raise click.ClickException(
+            f"proposal {proposal_id} on {chain_id} carries a re-proposal from a different sender "
+            "than the original — the newest sealed payload is not the original proposer's. "
+            "Refusing to sign it; investigate before executing manually."
+        )
     payload = sealed.get("execution_payload")
     if not isinstance(payload, dict):
         inner = (sealed.get("payload") or {}).get("execution_payload")

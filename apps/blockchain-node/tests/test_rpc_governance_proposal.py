@@ -169,3 +169,124 @@ async def test_other_tx_types_do_not_match(wired) -> None:
     with pytest.raises(HTTPException) as exc_info:
         await _show(module, PROPOSAL_ID)
     assert exc_info.value.status_code == 404
+
+
+# --- #5118 lineage fields: the facts a signing layer checks before signing ---
+
+
+def _tx_full(
+    tx_hash: str,
+    tx_type: str,
+    block_height: int | None,
+    payload: dict,
+    sender: str,
+    status: str = "confirmed",
+) -> Transaction:
+    tx = _tx(tx_hash, tx_type, block_height if block_height is not None else 1, payload)
+    tx.block_height = block_height
+    tx.sender = sender
+    tx.recipient = sender
+    tx.status = status
+    return tx
+
+
+ORIGINAL = "0xF5A930bBC90c15dB0bbf28f8485D18eEf24c3F43"
+STRANGER = "0x1111111111111111111111111111111111111111"
+
+
+@pytest.mark.asyncio
+async def test_single_propose_lineage_fields(wired) -> None:
+    """#5118 control: one propose — original sender exposed, count 1, the
+    consistency verdict is None (nothing to be inconsistent with)."""
+    module, engine = wired
+    _seed(
+        engine,
+        _tx_full(PROPOSE_HASH, "GOVERNANCE_PROPOSE", 42, {"proposal_id": PROPOSAL_ID, "execution_payload": {}}, ORIGINAL),
+    )
+
+    result = await _show(module, PROPOSAL_ID)
+
+    assert result["original_sender"] == ORIGINAL
+    assert result["propose_count"] == 1
+    assert result["reproposal_sender_consistent"] is None
+
+
+@pytest.mark.asyncio
+async def test_stranger_reproposal_exposed(wired) -> None:
+    """#5118 defect visibility: a pre-v42 chain carrying a stranger re-proposal
+    exposes ``reproposal_sender_consistent == False`` — the fact the signing
+    layers refuse on."""
+    module, engine = wired
+    _seed(
+        engine,
+        _tx_full(PROPOSE_HASH, "GOVERNANCE_PROPOSE", 42, {"proposal_id": PROPOSAL_ID, "execution_payload": {}}, ORIGINAL),
+        _tx_full(
+            "0x" + "ef" * 32,
+            "GOVERNANCE_PROPOSE",
+            60,
+            {"proposal_id": PROPOSAL_ID, "execution_payload": {"parameter": "governance_executors", "value": STRANGER}},
+            STRANGER,
+        ),
+    )
+
+    result = await _show(module, PROPOSAL_ID)
+
+    assert result["original_sender"] == ORIGINAL
+    assert result["propose_count"] == 2
+    assert result["reproposal_sender_consistent"] is False
+
+
+@pytest.mark.asyncio
+async def test_same_sender_amendment_consistent(wired) -> None:
+    """#5118 control: the deliberate amendment path — same sender twice —
+    reads consistent, so legitimate amendment execution is unaffected."""
+    module, engine = wired
+    _seed(
+        engine,
+        _tx_full(PROPOSE_HASH, "GOVERNANCE_PROPOSE", 42, {"proposal_id": PROPOSAL_ID, "execution_payload": {}}, ORIGINAL),
+        _tx_full(
+            "0x" + "ef" * 32,
+            "GOVERNANCE_PROPOSE",
+            60,
+            {"proposal_id": PROPOSAL_ID, "execution_payload": {"parameter": "p", "value": "amended"}},
+            ORIGINAL,
+        ),
+    )
+
+    result = await _show(module, PROPOSAL_ID)
+
+    assert result["propose_count"] == 2
+    assert result["reproposal_sender_consistent"] is True
+
+
+@pytest.mark.asyncio
+async def test_no_effect_rows_excluded_from_lineage(wired) -> None:
+    """#5118: rejected/failed rows and NULL-height writebacks record no-effect
+    events — they never enter the lineage, mirroring the v42 gate exactly."""
+    module, engine = wired
+    _seed(
+        engine,
+        _tx_full(PROPOSE_HASH, "GOVERNANCE_PROPOSE", 42, {"proposal_id": PROPOSAL_ID, "execution_payload": {}}, ORIGINAL),
+        _tx_full(
+            "0x" + "ef" * 32,
+            "GOVERNANCE_PROPOSE",
+            60,
+            {"proposal_id": PROPOSAL_ID, "execution_payload": {}},
+            STRANGER,
+            status="failed",
+        ),
+        _tx_full(
+            "0x" + "99" * 32,
+            "GOVERNANCE_PROPOSE",
+            None,
+            {"proposal_id": PROPOSAL_ID, "execution_payload": {}},
+            STRANGER,
+            status="rejected",
+        ),
+    )
+
+    result = await _show(module, PROPOSAL_ID)
+
+    assert result["original_sender"] == ORIGINAL
+    assert result["propose_count"] == 1
+    assert result["reproposal_sender_consistent"] is None

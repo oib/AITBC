@@ -15,7 +15,7 @@ import os
 from typing import Any, NamedTuple
 
 from sqlalchemy import func
-from sqlmodel import Session, select
+from sqlmodel import Session, col, select
 
 from ..base_models import Block, ChainParameter, ChainParameterHistory, _to_ait_address
 from ..config import settings
@@ -471,6 +471,85 @@ def _sealed_execute_exists(session: Session, chain_id: str, proposal_id: str, be
         ).first()
         is not None
     )
+
+
+def _governance_reproposal_sender_error(
+    session: Session,
+    chain_id: str,
+    tx_payload: Any,
+    sender_addr: str,
+    *,
+    block_version: int,
+    block_height: int | None,
+) -> str | None:
+    """v42 (#5118, AUDIT-BN-REPROPOSE-REPLACES-PAYLOAD-1): a re-proposal is
+    valid only when every sealed PROPOSE for the id carries the same sender.
+
+    The execution binding resolves the newest sealed propose without a sender
+    check, so pre-rung any account could re-propose an existing id and
+    replace the payload executors end up signing — up to and including one
+    that rewrites ``governance_executors`` to the stranger. The deliberate
+    same-sender amendment path is untouched: only WHO may extend a proposal's
+    propose chain is gated, never WHETHER.
+
+    Design notes for consensus correctness:
+
+    - The comparison is sender-set based — any row whose sender differs from
+      the new propose's refuses it, independent of row ordering. Ordering
+      inside a block is undefined in the schema (no tx index), so an
+      order-dependent rule could not be deterministic; the set formulation
+      needs none.
+    - Self-inclusion is immune by construction: the row of the transaction
+      under validation always carries its own sender, so replayed
+      revalidation never false-refuses even when the whole block's rows are
+      already flushed.
+    - Same-block successors are equally harmless: a foreign-sender row at
+      the same height can only exist if validation let it seal, which this
+      gate itself makes impossible post-activation — so first apply (sees
+      predecessors only) and replay (may see the whole block) always agree.
+    - Rows carrying ``block_height NULL`` never count: they are out-of-band
+      rejected writebacks, not sealed history. ``rejected``/``failed`` rows
+      never count either — they record no-effect events, and excluding them
+      keeps the recovery path open: the original sender's newer amendment
+      shadows any pre-rung poisoned resolution row, so a compromised id can
+      heal instead of freezing forever.
+    - ``block_height=None`` callers (mempool admission) scan unbounded: the
+      transaction would seal above every sealed row, so all of them are in
+      its past.
+    """
+    if block_version < 42:
+        return None
+    # String-encoded envelopes decode exactly as the v13 binding decodes them —
+    # anything else means there is no proposal id to gate by, and a malformed
+    # payload is the v13 binding's refusal, not this gate's.
+    payload = tx_payload
+    if isinstance(payload, str):
+        try:
+            payload = json.loads(payload)
+        except (ValueError, RecursionError):
+            payload = {}
+    if not isinstance(payload, dict):
+        return None
+    proposal_id = payload.get("proposal_id")
+    if not isinstance(proposal_id, str) or not proposal_id:
+        return None
+    sender_canonical = _to_ait_address(sender_addr or "")
+    query = select(Transaction).where(
+        Transaction.chain_id == chain_id,
+        Transaction.type == "GOVERNANCE_PROPOSE",
+        Transaction.payload.op("->>")("proposal_id") == proposal_id,  # type: ignore
+        col(Transaction.block_height).isnot(None),
+        col(Transaction.status).notin_(("rejected", "failed")),
+    )
+    if block_height is not None:
+        query = query.where(Transaction.block_height <= block_height)  # type: ignore[operator]
+    for row in session.exec(query).all():
+        if _to_ait_address(row.sender or "") != sender_canonical:
+            return (
+                f"GOVERNANCE_PROPOSE rejected: proposal {proposal_id} already has a sealed propose "
+                f"from sender {row.sender} — re-proposal is the original sender's alone from v42"
+            )
+    return None
 
 
 def _governance_propose_binding_verdict(payload: dict[str, Any]) -> _V13Verdict | None:

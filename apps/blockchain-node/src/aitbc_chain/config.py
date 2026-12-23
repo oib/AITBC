@@ -491,6 +491,24 @@ class ChainSettings(ConsensusConfig, InfraConfig, BridgeConfig, SyncConfig, Node
     # any activation height. ``None`` (the default) keeps the rung dormant:
     # pin fleet-wide only after every validator runs the code.
     state_transition_v41_height: int | None = None
+    # v42 (#5118, AUDIT-BN-REPROPOSE-REPLACES-PAYLOAD-1): consensus validation
+    # refuses a GOVERNANCE_PROPOSE for a proposal_id when any sealed PROPOSE
+    # row for the same id on this chain carries a different sender — the
+    # execution binding resolves the newest sealed propose, so pre-rung any
+    # account can re-propose an existing id and replace the payload executors
+    # end up signing, up to and including one that rewrites
+    # ``governance_executors`` to the stranger. The deliberate same-sender
+    # amendment path is untouched: only WHO may extend a proposal's propose
+    # chain is gated, never WHETHER. The comparison is sender-set based —
+    # order-invariant, self-inclusion-immune, and indifferent to same-block
+    # successor visibility — so replay can never diverge from first apply:
+    # any row whose presence could flip a verdict is one the gate itself made
+    # impossible to seal. Admission refuses exactly what apply refuses (the
+    # parity pattern), so a stranger re-proposal never enters the pool.
+    # Replay-safe forward-only: pre-rung history replays under the old rules
+    # byte-identically. ``None`` (the default) keeps the rung dormant: pin
+    # fleet-wide only after every validator runs the code.
+    state_transition_v42_height: int | None = None
 
     # #2257: node-local reconciler for stale ``pending`` bridge transfer rows.
     # Bookkeeping only (no tx, no consensus effect). Off by default; with

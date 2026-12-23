@@ -350,6 +350,35 @@ class _ExecutionMixin:
                 f"Cannot verify sealed execution_payload for proposal {proposal_id} on "
                 f"{proposal.chain_id} — refusing to submit an EXECUTE the v13 binding rejects"
             )
+        # #5118: never sign a stranger-substituted or post-voting-amended
+        # payload. Two independent consistency facts, both refusals:
+        #
+        # 1. Sender lineage — when the node carries the additive lineage
+        #    fields, a divergent ``reproposal_sender_consistent`` means a
+        #    re-proposal from a different sender sits in the sealed chain:
+        #    the newest payload is not the original proposer's. Fields absent
+        #    (pre-#5118 node) fail open — the v42 consensus gate is the real
+        #    refusal; this layer is defence in depth, not a new prerequisite.
+        # 2. Voted-payload equality — the service executes exactly what
+        #    voters approved. Any divergence between the sealed newest and
+        #    the recorded proposal payload means either an attack or a
+        #    post-voting amendment; both need human review (a legitimate
+        #    amendment deserves a fresh vote, not silent execution), never a
+        #    service-signed EXECUTE.
+        consistent = (sealed or {}).get("reproposal_sender_consistent")
+        if consistent is False:
+            raise ValueError(
+                f"Refusing to sign EXECUTE for proposal {proposal_id}: the sealed propose chain carries "
+                "a re-proposal from a different sender than the original — the newest payload is not the "
+                "original proposer's (AUDIT-BN-REPROPOSE-REPLACES-PAYLOAD-1). Investigate before executing manually."
+            )
+        record_payload = proposal.execution_payload or {}
+        if record_payload and sealed_payload != record_payload:
+            raise ValueError(
+                f"Refusing to sign EXECUTE for proposal {proposal_id}: the sealed execution_payload diverges "
+                "from the payload voters approved — either a re-proposal attack or a post-voting amendment. "
+                "Both require human review; a legitimate amendment deserves a fresh vote."
+            )
         payload["execution_payload"] = sealed_payload
         result = await self._blockchain.submit_governance_tx(
             tx_type="GOVERNANCE_EXECUTE",

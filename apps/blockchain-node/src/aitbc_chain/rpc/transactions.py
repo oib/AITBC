@@ -230,7 +230,11 @@ def _admission_governance_propose_gate(session: Any, chain_id: str, tx_data: dic
     # commits to — refuse it at the door too. Below the armed height
     # the check only counts v13_would_reject_* and admission is
     # unchanged.
-    from ..state.state_transition import _v13_shadow_observe, get_block_version_for_height
+    from ..state.state_transition import (
+        _governance_reproposal_sender_error,
+        _v13_shadow_observe,
+        get_block_version_for_height,
+    )
 
     next_height = _admission_next_height(session, chain_id)
     propose_error = _v13_shadow_observe(
@@ -244,6 +248,19 @@ def _admission_governance_propose_gate(session: Any, chain_id: str, tx_data: dic
     )
     if propose_error:
         raise ValueError(propose_error)
+    # v42 (#5118): a re-proposal by anyone but the original sender refuses at
+    # the door exactly as at apply — the attacker's re-propose never even
+    # enters the pool, so honest proposers can never carry it.
+    repropose_error = _governance_reproposal_sender_error(
+        session,
+        chain_id,
+        tx_data.get("payload"),
+        tx_data["from"],
+        block_version=get_block_version_for_height(next_height),
+        block_height=next_height,
+    )
+    if repropose_error:
+        raise ValueError(repropose_error)
 
 
 def _admission_bridge_lock_gate(session: Any, chain_id: str, tx_data: dict[str, Any], tx_type: str) -> None:
@@ -1772,6 +1789,34 @@ def get_sealed_governance_proposal(request: Request, proposal_id: str, chain_id:
             )
             .order_by(Transaction.block_height.desc())  # type: ignore[union-attr]
         ).first()
+        # #5118: the lineage facts a signing layer needs to detect a stranger
+        # re-proposal before it signs the newest payload. The set mirrors the
+        # v42 gate exactly — sealed-history rows only (``block_height`` not
+        # NULL, never ``rejected``/``failed``). ``original_sender`` is the
+        # sender of the earliest such row; ``reproposal_sender_consistent``
+        # compares every row's sender against it (canonical EIP-55 both
+        # sides) and stays None when a single propose exists — there is
+        # nothing to be inconsistent with. Pre-v42 chains may carry a
+        # stranger row; the fields expose it instead of hiding it.
+        from ..base_models import _to_ait_address
+
+        lineage = session.exec(
+            select(Transaction)
+            .where(
+                Transaction.chain_id == resolved_chain_id,
+                Transaction.type == "GOVERNANCE_PROPOSE",
+                Transaction.payload["proposal_id"].as_string() == proposal_id,
+                col(Transaction.block_height).isnot(None),
+                col(Transaction.status).notin_(("rejected", "failed")),
+            )
+            .order_by(Transaction.block_height.asc())  # type: ignore[union-attr]
+        ).all()
+        original_sender = lineage[0].sender if lineage else None
+        original_canonical = _to_ait_address(original_sender or "")
+        senders = {_to_ait_address(row.sender or "") for row in lineage}
+        consistent: bool | None = None
+        if len(lineage) > 1:
+            consistent = len(senders) == 1 and (not senders or senders == {original_canonical})
         return {
             "proposal_id": proposal_id,
             "tx_hash": propose.tx_hash,
@@ -1782,6 +1827,9 @@ def get_sealed_governance_proposal(request: Request, proposal_id: str, chain_id:
             "created_at": propose.created_at.isoformat() if propose.created_at else None,
             "payload": propose.payload,
             "execution_payload": (propose.payload or {}).get("execution_payload"),
+            "original_sender": original_sender,
+            "propose_count": len(lineage),
+            "reproposal_sender_consistent": consistent,
             "executed": execute is not None,
             "execute_tx_hash": execute.tx_hash if execute else None,
             "execute_block_height": execute.block_height if execute else None,

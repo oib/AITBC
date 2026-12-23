@@ -50,6 +50,7 @@ from .state_transition_authority import (
     _sealed_propose_execution_payload as _sealed_propose_execution_payload,
     _sealed_execute_exists as _sealed_execute_exists,
     _governance_propose_binding_verdict as _governance_propose_binding_verdict,
+    _governance_reproposal_sender_error as _governance_reproposal_sender_error,
     _governance_execute_binding_verdict as _governance_execute_binding_verdict,
     _governance_binding_verdict as _governance_binding_verdict,
     _governance_binding_error as _governance_binding_error,
