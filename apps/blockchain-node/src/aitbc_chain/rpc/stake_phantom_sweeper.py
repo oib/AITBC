@@ -61,15 +61,52 @@ def stake_phantom_pass_dry_run() -> bool:
     return os.getenv("STAKE_PHANTOM_PASS_DRY_RUN", "").strip().lower() in ("1", "true", "yes", "on")
 
 
+# Rotation watermarks for the two candidate rings (#5138): each pass examines
+# the next ``stake_phantom_max_rows``-sized window of ids after the watermark
+# and wraps at the end, so every row is reached within one full cycle no
+# matter how many never-changing rows sit in front — pre-fix the scan always
+# took the lowest ids and rows beyond the cap were never looked at (a phantom
+# stayed active, a late-sealed stake stayed void, forever). In-memory like
+# the escrow fee-sweep watermark the pattern mirrors: a restart simply
+# rescans from the start, which is one extra cycle, never a starved row.
+_active_pass_watermark: int = 0
+_void_pass_watermark: int = 0
+
+
+def _ring_window(session: Session, base_where: list, watermark: int, max_rows: int) -> tuple[list[Stake], int]:
+    """One ring window: rows matching ``base_where`` with id after the
+    watermark, ordered, capped — plus wrap fill bounded above by the
+    watermark when the tail comes back short, so nothing inside a pass is
+    examined twice and the ring covers the whole id space across passes.
+    Returns the rows in scan order and the next watermark (0 resets the
+    ring to the start when nothing matched at all)."""
+    rows = list(
+        session.exec(select(Stake).where(*base_where, col(Stake.id) > watermark).order_by(col(Stake.id)).limit(max_rows)).all()
+    )
+    if len(rows) < max_rows and watermark:
+        rows += list(
+            session.exec(
+                select(Stake)
+                .where(*base_where, col(Stake.id) <= watermark)
+                .order_by(col(Stake.id))
+                .limit(max_rows - len(rows))
+            ).all()
+        )
+    last_id = rows[-1].id if rows else None
+    next_watermark = last_id if last_id is not None else 0
+    return rows, next_watermark
+
+
 def _load_candidates(session: Session, now: datetime) -> tuple[list[Stake], list[Stake]]:
     """(aged active rows, void rows) bounded by the scan cap."""
+    global _active_pass_watermark, _void_pass_watermark
     max_rows = settings.stake_phantom_max_rows
     horizon = now - timedelta(seconds=settings.stake_phantom_min_age_seconds)
-    active = session.exec(
-        select(Stake).where(Stake.status == "active", Stake.created_at <= horizon).order_by(col(Stake.id)).limit(max_rows)
-    ).all()
-    void = session.exec(select(Stake).where(Stake.status == "void").order_by(col(Stake.id)).limit(max_rows)).all()
-    return list(active), list(void)
+    active, _active_pass_watermark = _ring_window(
+        session, [Stake.status == "active", Stake.created_at <= horizon], _active_pass_watermark, max_rows
+    )
+    void, _void_pass_watermark = _ring_window(session, [Stake.status == "void"], _void_pass_watermark, max_rows)
+    return active, void
 
 
 def _scan(session: Session, now: datetime) -> dict[str, Any]:
