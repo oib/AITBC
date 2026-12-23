@@ -15,7 +15,8 @@ from __future__ import annotations
 
 from unittest.mock import MagicMock
 
-import aitbc_chain.rpc.escrow_routes  # noqa: F401 — import order matters: the helpers module circularly depends on the parent
+# import order matters: the helpers module circularly depends on the parent
+import aitbc_chain.rpc.escrow_routes  # noqa: F401
 import aitbc_chain.rpc.escrow_routes_helpers as helpers
 
 
