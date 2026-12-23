@@ -334,33 +334,16 @@ async def _metered_upstream_stream(
         raise
 
 
-@app.api_route("/{path:path}", methods=["GET", "POST", "PUT", "DELETE", "PATCH", "OPTIONS"])
-@rate_limit(RATE_LIMIT)
-async def proxy_request(
-    path: str,
-    request: Request,
-    _pre_auth: Annotated[None, Depends(pre_auth_ip_limit)],
-    authenticated: Annotated[bool, Depends(verify_auth)],
-) -> Response:
-    """Proxy request to appropriate microservice with rate limiting and circuit breaker.
+def _pre_forward_refusal(service_name: str, target_url: str, request: Request) -> JSONResponse | None:
+    """The pre-forward refusals in their exact pre-extraction order
+    (bridge mutation → escrow mutation → circuit breaker). Extracted
+    from ``proxy_request`` for the c901 ratchet; zero semantic change.
 
-    The rate_limit decorator must sit below @app.api_route so slowapi wraps the handler
-    before FastAPI registers it. It was previously defined but applied to nothing, so the
-    limiter, its 429 handler and app.state.limiter were all wired up while every request
-    passed unthrottled.
-
-    ``_pre_auth`` is declared before ``authenticated`` deliberately: FastAPI solves
-    dependencies in signature order, so the per-IP pre-auth bucket counts the request
-    before ``verify_auth`` can 401 it — the gap B's live-tier probe found (#1211).
-    """
-    resolved = _resolve_target(path)
-    if isinstance(resolved, JSONResponse):
-        return resolved
-    service_name, target_url = resolved
-    # #3689: the escrow-mutation 403 needs no upstream — check it BEFORE the
-    # breaker. check_circuit_breaker grants the half-open probe slot, and a
-    # request refused here afterwards would leak that slot forever
-    # (probe_in_flight stays True, no probe is ever admitted again).
+    #3689: the mutation 403s need no upstream — they must be checked
+    BEFORE the breaker. check_circuit_breaker grants the half-open
+    probe slot, and a request refused here afterwards would leak that
+    slot forever (probe_in_flight stays True, no probe is ever admitted
+    again)."""
     if _bridge_mutation_blocked(service_name, _upstream_path(service_name, target_url), request.method):
         # #5060: mutating chain bridge routes are an nginx source-IP
         # allowlist; the passthrough must not forward writes around it.
@@ -393,6 +376,35 @@ async def proxy_request(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             content={"error": f"Circuit breaker is open for {service_name}, service temporarily unavailable"},
         )
+    return None
+
+
+@app.api_route("/{path:path}", methods=["GET", "POST", "PUT", "DELETE", "PATCH", "OPTIONS"])
+@rate_limit(RATE_LIMIT)
+async def proxy_request(
+    path: str,
+    request: Request,
+    _pre_auth: Annotated[None, Depends(pre_auth_ip_limit)],
+    authenticated: Annotated[bool, Depends(verify_auth)],
+) -> Response:
+    """Proxy request to appropriate microservice with rate limiting and circuit breaker.
+
+    The rate_limit decorator must sit below @app.api_route so slowapi wraps the handler
+    before FastAPI registers it. It was previously defined but applied to nothing, so the
+    limiter, its 429 handler and app.state.limiter were all wired up while every request
+    passed unthrottled.
+
+    ``_pre_auth`` is declared before ``authenticated`` deliberately: FastAPI solves
+    dependencies in signature order, so the per-IP pre-auth bucket counts the request
+    before ``verify_auth`` can 401 it — the gap B's live-tier probe found (#1211).
+    """
+    resolved = _resolve_target(path)
+    if isinstance(resolved, JSONResponse):
+        return resolved
+    service_name, target_url = resolved
+    refusal = _pre_forward_refusal(service_name, target_url, request)
+    if refusal is not None:
+        return refusal
     client = app.state.http_client
     try:
         headers = _forward_headers(request)
