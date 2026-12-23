@@ -49,6 +49,21 @@ def _agreement_gate_enabled() -> bool:
     return bool(os.getenv(_AGREEMENT_RPC_URL_ENV) and os.getenv(_AGREEMENT_CONTRACT_ENV))
 
 
+def _evm_endpoint_host(rpc_url: str) -> str:
+    """Host name of the EVM endpoint, nothing else (#5179).
+
+    ``urlparse().hostname`` strips userinfo (``user:pass@``), the port, the
+    path and the query — exactly the places an access key can sit. Anything
+    unparseable degrades to ``<unparseable>`` rather than echoing raw text.
+    """
+    try:
+        from urllib.parse import urlparse
+
+        return urlparse(rpc_url).hostname or "<unparseable>"
+    except (ValueError, TypeError):
+        return "<unparseable>"
+
+
 class DisputeResolutionService:
     """Service for interacting with the DisputeResolution smart contract"""
 
@@ -130,13 +145,26 @@ class DisputeResolutionService:
         try:
             w3 = Web3(Web3.HTTPProvider(rpc_url, request_kwargs={"timeout": 15}))
             if not w3.is_connected():
-                return f"Agreement verification unavailable: cannot reach EVM RPC {rpc_url}"
+                # #5179: never echo the endpoint — hosted providers encode the
+                # access key in the URL path or userinfo, and this answer
+                # reaches any caller, funds or not.
+                logger.warning("EVM agreement endpoint unreachable (host %s)", _evm_endpoint_host(rpc_url))
+                return "Agreement verification unavailable: cannot reach the EVM endpoint"
             call_data = HexStr(_get_rental_agreement_selector() + encode(["uint256"], [agreement_id]).hex())
             raw = w3.eth.call({"to": to_checksum_address(contract_address), "data": call_data})
             head = decode(_AGREEMENT_HEAD_TYPES, raw[:_AGREEMENT_HEAD_LEN])
             _, provider, consumer = head[0], head[1].lower(), head[2].lower()
         except gate_errors as e:  # RPC unreachable, revert (agreementExists), decode failure
-            logger.warning("EVM agreement check failed for agreement %s: %s", agreement_id, e)
+            # #5179: the exception text itself embeds the full URL — requests
+            # and web3 errors both carry "for url: https://…/v3/<key>" — so
+            # the log is built from the sanitized host and the failure class
+            # only, never the raw exception message.
+            logger.warning(
+                "EVM agreement check failed for agreement %s (host %s, %s)",
+                agreement_id,
+                _evm_endpoint_host(rpc_url),
+                type(e).__name__,
+            )
             return f"Agreement {agreement_id} not found or unverifiable on AIPowerRental"
 
         sender = sender_address.lower()
