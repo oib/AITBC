@@ -99,6 +99,21 @@ async def _adjudicate_one_dispute(
     if not job:
         return "skipped", {"payment_id": payment.id, "reason": "job not found"}
 
+    # #5177: a stored operator ruling owns the row. The batch exists for
+    # rows nobody has decided; an operator who overruled a bad re-run is
+    # the exact case where evidence and ruling differ, and the sweeper
+    # already re-drives whatever the ruling says. A present-but-corrupt
+    # ruling ("" from the helper) skips the same way — never guess which
+    # side to pay. Must run before any obligation/refund logic (#5161).
+    from ...payments.services.stuck_escrow_sweeper import _operator_ruling
+
+    if _operator_ruling(payment.meta_data) is not None:
+        return "skipped", {
+            "payment_id": payment.id,
+            "job_id": job.id,
+            "reason": "operator ruling on record — the sweep drives it",
+        }
+
     evidence = evidence_map.get(job.id)
     if not evidence:
         return "skipped", {"payment_id": payment.id, "job_id": job.id, "reason": "no spot-check evidence"}
