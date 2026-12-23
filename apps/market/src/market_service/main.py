@@ -76,6 +76,12 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
 
     logger.info("Starting Market Service")
     await init_db()
+    # #5124: re-apply governance-set parameters onto the freshly env-loaded
+    # settings — without this the overrides lived only in the previous
+    # process's memory and every restart silently reverted them.
+    from .routers.catalog import load_governance_parameter_overrides
+
+    await load_governance_parameter_overrides()
     sweeper = IpfsRentalSweeper()
     job_sweeper = MarketJobSweeper()
     ops_reconciler = OperationReconciler(_get_operations_ledger)

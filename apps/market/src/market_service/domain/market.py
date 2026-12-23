@@ -154,6 +154,24 @@ class IpfsRentalToken(MarketBase, table=True):
     updated_at: datetime = Field(default_factory=lambda: datetime.now(UTC).replace(tzinfo=None), nullable=False)
 
 
+class MarketGovernanceParameter(MarketBase, table=True):
+    """A governance-applied settings override, durable across restarts (#5124).
+
+    `apply_market_parameter` writes through here before setattr'ing the
+    running process; the startup loader re-applies every row onto the
+    freshly env-loaded settings. Without this table the override lived
+    only in process memory and the next restart silently reverted it
+    while the proposal still read `executed`.
+    """
+
+    __tablename__ = "marketgovernanceparameter"
+
+    parameter_name: str = Field(primary_key=True)
+    value: Any = Field(default=None, sa_column=Column(JSON, nullable=False))
+    proposal_id: str = Field(default="", index=True)
+    applied_at: datetime = Field(default_factory=lambda: datetime.now(UTC).replace(tzinfo=None), nullable=False)
+
+
 class MarketJob(MarketBase, table=True):
     """Generic job record for a paid market software service."""
 

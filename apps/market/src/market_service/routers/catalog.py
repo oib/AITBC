@@ -769,16 +769,81 @@ class ParameterChangeRequest(BaseModel):
     description: str = Field(default="", description="Human-readable description of the change")
 
 
-# Allowed parameters that governance can change on the market service
+# Allowed parameters that governance can change on the market service.
+# Only settings that are actually read may be on this list (#5124) —
+# `matching_algorithm` was accepted here without being a setting at all,
+# so such a proposal reported "applied" and did nothing.
 _MARKET_GOVERNANCE_PARAMETERS: dict[str, type] = {
     "default_chain_id": str,
     "agent_coordinator_url": str,
-    "matching_algorithm": str,
 }
 
 
+async def _persist_governance_parameter(parameter_name: str, value: Any, proposal_id: str) -> None:
+    """Write-through durability for governance-applied settings (#5124)."""
+    from datetime import UTC, datetime
+
+    from sqlmodel import select
+
+    from ..domain.market import MarketGovernanceParameter
+    from ..storage import get_session_context
+
+    async with get_session_context() as session:
+        row = (
+            (
+                await session.execute(
+                    select(MarketGovernanceParameter).where(MarketGovernanceParameter.parameter_name == parameter_name)
+                )
+            )
+            .scalars()
+            .first()
+        )
+        if row is None:
+            row = MarketGovernanceParameter(parameter_name=parameter_name, value=value, proposal_id=proposal_id)
+            session.add(row)
+        else:
+            row.value = value
+            row.proposal_id = proposal_id
+            row.applied_at = datetime.now(UTC).replace(tzinfo=None)
+        await session.commit()
+
+
+async def load_governance_parameter_overrides() -> int:
+    """Re-apply persisted governance overrides onto the freshly env-loaded
+    settings at startup (#5124). Returns the number applied. Rows for names
+    no longer on the allowlist are left in place but not applied — a value
+    governance cannot re-apply must not silently take effect either.
+    """
+    from sqlmodel import select
+
+    from ..domain.market import MarketGovernanceParameter
+    from ..storage import get_session_context
+
+    applied = 0
+    async with get_session_context() as session:
+        rows = (await session.execute(select(MarketGovernanceParameter))).scalars().all()
+    for row in rows:
+        param_type = _MARKET_GOVERNANCE_PARAMETERS.get(row.parameter_name)
+        if param_type is None:
+            logger.warning(
+                "Ignoring persisted governance override for unknown parameter %s (proposal=%s)",
+                row.parameter_name,
+                row.proposal_id,
+            )
+            continue
+        setattr(settings, row.parameter_name, param_type(row.value))
+        applied += 1
+        logger.info(
+            "Re-applied governance parameter override at startup: %s = %s (proposal=%s)",
+            row.parameter_name,
+            row.value,
+            row.proposal_id,
+        )
+    return applied
+
+
 @router.post("/v1/market/parameters/apply", dependencies=[Depends(require_market_operator_key)])
-def apply_market_parameter(
+async def apply_market_parameter(
     request: ParameterChangeRequest,
     authenticated: Annotated[dict[str, Any], Depends(require_market_operator_key)],
 ) -> dict[str, Any]:
@@ -826,8 +891,12 @@ def apply_market_parameter(
         except ValueError as e:
             return JSONResponse(status_code=400, content={"error": f"invalid agent_coordinator_url: {e}"})  # type: ignore[return-value]
 
-    # Apply the change
+    # Apply the change — durable write FIRST, then the running process
+    # (#5124): the value persisted without the in-memory effect is a
+    # one-restart delay; the reverse order loses it at the next restart
+    # while the proposal reads executed.
     try:
+        await _persist_governance_parameter(request.parameter_name, param_type(request.new_value), request.proposal_id)
         setattr(settings, request.parameter_name, param_type(request.new_value))
         logger.info(
             "Applied governance parameter change: %s = %s (proposal=%s)",
