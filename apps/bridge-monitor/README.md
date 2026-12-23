@@ -92,6 +92,7 @@ cd /opt/aitbc && PYTHONPATH=apps/bridge-monitor/src venv/bin/python -m bridge_mo
 | `PAYOUT_REBROADCAST_BLOCKS` / `PAYOUT_MAX_REBROADCAST` | `6` / `5` | rebroadcast cadence and budget for the same envelope |
 | `BRIDGE_STUCK_PAYOUT_BLOCKS` | `rebroadcast×max` | head-of-line blocking alert horizon |
 | `BRIDGE_QUEUE_ALERT_DEPTH` | `5` | `PENDING_RETRY` depth alert |
+| `BRIDGE_INFLIGHT_ALERT_SECONDS` | `3600` | unsealed chain-evidence wait alert horizon |
 | `BRIDGE_STRANDED_DEPOSIT_HOURS` | `24` | alert horizon for non-terminal rows no worklist owns (wallet-vocabulary `verified`, crashed `pending`/`processing`, unrecognized status) — throttled per row |
 | `BRIDGE_POLL_INTERVAL` | `30` | poll cadence (seconds); `BRIDGE_KICK_FILE`/`BRIDGE_BURST_*` accelerate demand-triggered polls |
 | `BRIDGE_CYCLE_TIMEOUT_SECONDS` | `300` | bound on one block-scan pass — a breach holds the cursor and alerts; a cycle exceeding it also logs `ALERT` |

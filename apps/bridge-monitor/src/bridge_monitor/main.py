@@ -225,6 +225,11 @@ class BridgeMonitor(BridgeMonitorRuntime):
         self.payout_seal_depth = int(os.getenv("PAYOUT_SEAL_DEPTH", "2"))
         self.rebroadcast_blocks = int(os.getenv("PAYOUT_REBROADCAST_BLOCKS", "6"))
         self.max_rebroadcasts = int(os.getenv("PAYOUT_MAX_REBROADCAST", "5"))
+        # #5157: an in-flight chain-scan verdict past this horizon raises a
+        # critical alert — on hub no legitimate wait looks like that.
+        self.inflight_alert_seconds = float(os.getenv("BRIDGE_INFLIGHT_ALERT_SECONDS", "3600"))
+        self._inflight_first_seen: dict[str, float] = {}
+        self._inflight_alerted: set[str] = set()
         # Serialization trades nonce collisions for head-of-line blocking:
         # one stuck SUBMITTED row gates every payout queued behind it. Alert
         # when the oldest has outlived its own recovery horizon and when the

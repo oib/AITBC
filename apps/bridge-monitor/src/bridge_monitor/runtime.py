@@ -67,6 +67,9 @@ class BridgeMonitorRuntime:
         _last_post_rejection: str | None
         _float_alert_last: dict[str, float]
         genesis_wallet_address: str
+        _inflight_first_seen: dict[str, float]
+        _inflight_alerted: set[str]
+        inflight_alert_seconds: float
 
         def process_deposit(self, tx_hash: str, from_address: str, eth_amount: Any, tx_data: str) -> None: ...
 
@@ -1251,6 +1254,17 @@ class BridgeMonitorRuntime:
         if self._chain_row_deposit_ref(row) != tx_hash:
             return None
         if row.get("block_height") is None:
+            # #5157: a height-less row with status ``rejected`` is the
+            # proposer's terminal refusal record — no value moved, the
+            # nonce is unconsumed, and a content-identical resubmission
+            # that later seals flips the same row back to confirmed, which
+            # the next scan pass then reads correctly. Treating it as
+            # money in motion held deposits forever: on hub, where mempool
+            # transactions produce no rows at all, every height-less row
+            # IS a rejected one. Any other height-less status stays
+            # in_flight — the conservative reading.
+            if str(row.get("status") or "").lower() == "rejected":
+                return None
             return "in_flight"
         if str(row.get("status") or "").lower() not in ("confirmed", "success"):
             return None
@@ -1326,6 +1340,35 @@ class BridgeMonitorRuntime:
         else:
             logger.warning("Deposit %s chain adoption lost CAS — row moved on; no payout posted", tx_hash)
 
+    def _note_inflight_wait(self, tx_hash: str) -> None:
+        """Track the onset of an in-flight deferral and raise a critical
+        alert once it outlives the horizon (#5157). On hub, mempool
+        transactions produce no scan rows at all, so a persistent
+        in-flight verdict is never ordinary mempool waiting — it means the
+        chain semantics produced something the scan cannot adjudicate, and
+        the deposit would otherwise wait silently forever. In-memory by
+        design: a restart re-ages the horizon, which is acceptable for an
+        operator signal and keeps the alert out of the money path's
+        schema. Fires once per onset; resolution clears the clock."""
+        now = time.monotonic()
+        onset = self._inflight_first_seen.setdefault(tx_hash, now)
+        if tx_hash in self._inflight_alerted:
+            return
+        if now - onset >= self.inflight_alert_seconds:
+            self._inflight_alerted.add(tx_hash)
+            logger.critical(
+                "ALERT: deposit %s held %.0fs by an unsealed chain row carrying its reference — "
+                "a real in-flight wait should resolve in mempool time; investigate before writing off",
+                tx_hash,
+                now - onset,
+            )
+
+    def _clear_inflight_wait(self, tx_hash: str) -> None:
+        """The wait resolved (any verdict other than in_flight) — reset the
+        clock so a later independent wait starts a fresh horizon."""
+        self._inflight_first_seen.pop(tx_hash, None)
+        self._inflight_alerted.discard(tx_hash)
+
     def _chain_dedup_intercept(self, tx_hash: str, ait_recipient: str, **priced_fields: str) -> bool:
         """True when construction must NOT proceed: the deposit is already
         paid on chain (adopted), the evidence is anomalous or in motion
@@ -1335,6 +1378,8 @@ class BridgeMonitorRuntime:
         amount, exactly like the slot deferral's field carry.
         """
         verdict, chain_row = self._deposit_chain_verdict(tx_hash, ait_recipient)
+        if verdict != "in_flight":
+            self._clear_inflight_wait(tx_hash)
         if verdict == "unpaid":
             return False
         if verdict == "paid" and chain_row is not None:
@@ -1361,6 +1406,7 @@ class BridgeMonitorRuntime:
                 )
             return True
         if verdict == "in_flight":
+            self._note_inflight_wait(tx_hash)
             self._defer_for_slot(
                 tx_hash,
                 reason="a payout carrying this deposit's reference is unsealed on chain — awaiting its verdict",
