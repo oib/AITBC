@@ -380,3 +380,124 @@ async def _fetch_chain_head_height() -> int | None:
         response.raise_for_status()
         height = response.json().get("height")
         return int(height) if height is not None else None
+
+
+# ---------------------------------------------------------------------------
+# #5092: first-release chain-evidence scan (restore double-pay gate)
+# ---------------------------------------------------------------------------
+
+# How far back the first-release scan may walk before it must admit it
+# cannot reach the row's time horizon. Rows whose horizon sits deeper are
+# exactly the ancient-restore population — operator review is the right
+# posture for them, so the cap verdict is hold-shaped, never a guess.
+_FIRST_RELEASE_SCAN_MAX_BLOCKS = int(os.getenv("BRIDGE_FIRST_RELEASE_SCAN_MAX_BLOCKS", "5000"))
+
+
+def _scan_tx_matches_payment(tx: dict[str, Any], *, wallet: str, dest: str, want_value: int, exclude: frozenset[str]) -> bool:
+    """One scanned tx's payment verdict for the first-release gate —
+    sender + recipient + exact value, never a hash the ledger already
+    attributes to another row (#5022 exclusion discipline)."""
+    if str(tx.get("from") or "").lower() != wallet:
+        return False
+    if str(tx.get("to") or "").lower() != dest:
+        return False
+    try:
+        if int(tx.get("value") or "0x0", 16) != want_value:
+            return False
+    except (TypeError, ValueError):
+        return False
+    return str(tx.get("hash") or "").lower() not in exclude
+
+
+async def _block_payment_verdict(
+    rpc_call: Any,
+    block: dict[str, Any],
+    wallet_l: str,
+    dest_l: str,
+    amount_wei: int,
+    exclude: frozenset[str],
+    num: int,
+) -> tuple[str | None, dict[str, Any]]:
+    """One block's payment-scan verdict for the first-release gate —
+    (None, {}) when nothing proven, ('match'|'inconclusive', detail)
+    otherwise. A reverted or failed match moves no value and is skipped.
+    """
+    for tx in block.get("transactions") or []:
+        if not isinstance(tx, dict):
+            continue
+        if not _scan_tx_matches_payment(tx, wallet=wallet_l, dest=dest_l, want_value=amount_wei, exclude=exclude):
+            continue
+        tx_hash = str(tx.get("hash") or "")
+        try:
+            receipt = await rpc_call("eth_getTransactionReceipt", [tx_hash])
+        # any RPC failure is inconclusive — broad catch deliberate
+        except Exception as e:  # noqa: BLE001
+            return "inconclusive", {"detail": f"receipt fetch failed: {e}"}
+        status = str((receipt or {}).get("status") or "")
+        if receipt is not None and status in ("0x1", "1", "0x01"):
+            return "match", {"tx_hash": tx_hash, "detail": f"sealed payment in block {num}"}
+    return None, {}
+
+
+async def scan_first_release_evidence(
+    rpc_call: Any,
+    *,
+    wallet: str,
+    dest: str,
+    amount_wei: int,
+    since_ts: int,
+    exclude: frozenset[str],
+    head: int,
+    max_blocks: int | None = None,
+) -> dict[str, Any]:
+    """#5092: scan the ETH chain for a sealed payment of exactly
+    ``amount_wei`` from ``wallet`` to ``dest`` in blocks newer than
+    ``since_ts`` — the evidence a first release must rule out before
+    signing. The window is time-bounded, not depth-bounded: a payment for
+    this row cannot predate the row, so the scan walks back only to the
+    row's own horizon — cheap for fresh rows, exactly as deep as the
+    uncertainty for restored ones.
+
+    Verdicts:
+    - ``match``: a receipt-verified sealed payment exists — HOLD evidence
+      (recipient+amount is never adoption-proof, only hold-worthy).
+    - ``clean``: the horizon was reached with no match.
+    - ``inconclusive``: an RPC failure or an unreadable block — the scan
+      cannot prove absence; the caller must fail closed.
+    - ``cap_hit``: ``max_blocks`` did not reach the horizon — the row is
+      too old for the automatic lane; operator-review posture.
+    """
+    cap = max_blocks if max_blocks is not None else _FIRST_RELEASE_SCAN_MAX_BLOCKS
+    wallet_l = wallet.lower()
+    dest_l = dest.lower()
+    out: dict[str, Any] = {"verdict": "clean", "tx_hash": None, "scanned": 0}
+    lo = max(0, head - cap + 1)
+    for num in range(head, lo - 1, -1):
+        try:
+            block = await rpc_call("eth_getBlockByNumber", [hex(num), True])
+        # any RPC failure is inconclusive — broad catch deliberate
+        except Exception as e:  # noqa: BLE001
+            out.update(verdict="inconclusive", detail=f"block {num} fetch failed: {e}")
+            return out
+        if not block:
+            out.update(verdict="inconclusive", detail=f"block {num} unreadable")
+            return out
+        out["scanned"] += 1
+        try:
+            block_ts = int(block.get("timestamp") or "0x0", 16)
+        except (TypeError, ValueError):
+            block_ts = 0
+        verdict, evidence = await _block_payment_verdict(rpc_call, block, wallet_l, dest_l, amount_wei, exclude, num)
+        if verdict is not None:
+            out.update(verdict=verdict, tx_hash=evidence.get("tx_hash"), detail=evidence.get("detail"))
+            return out
+        # Blocks walk newest-first: once the block predates the horizon the
+        # whole remaining chain does — the scan is complete.
+        if block_ts and block_ts < since_ts:
+            return out
+        # Genesis scanned: the entire chain is covered — nothing exists
+        # before block 0, so absence is proven regardless of the horizon.
+        if num == 0:
+            return out
+    out.update(verdict="cap_hit", detail=f"scan reached the {cap}-block cap at block {lo} without reaching the horizon")
+    return out

@@ -43,6 +43,23 @@ TEST_ETH_ADDRESS = "0x19E7E376E7C213B7E7e7e46cc70A5dD086DAff2A"
 
 
 @pytest.fixture(autouse=True)
+def _clean_first_release_scan(monkeypatch):
+    """#5092 seam: the first-release restore scan executes inside every
+    automatic release drive. The pins in this file target orthogonal
+    behavior (reserve guards, nonce/gas mechanics, drain flows) — a
+    clean-chain gate stub keeps their harnesses exact. The gate's own
+    behavior is pinned decisively in test_restore_first_release_5092.py,
+    including fail-closed and hold directions."""
+
+    async def _clean(ait_tx_hash, eth_address, amount_eth):
+        return None
+
+    from wallet_app.bridge import bridge_release_gate
+
+    monkeypatch.setattr(bridge_release_gate, "_first_release_restore_gate", _clean)
+
+
+@pytest.fixture(autouse=True)
 def _clean_chain_refund_scan(monkeypatch):
     """#5092 seam: the restore-scan gate executes inside every automatic
     refund drive. The pins in this file target orthogonal behavior

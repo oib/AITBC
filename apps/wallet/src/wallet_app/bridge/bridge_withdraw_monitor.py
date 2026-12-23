@@ -36,6 +36,7 @@ from aitbc.utils.chain_id import resolve_chain_id  # noqa: F401
 from aitbc.crypto.signature_recovery import canonical_address
 
 from . import bridge_refund as _refund_lane
+from . import bridge_release_gate as _release_gate
 from . import bridge_withdraw_config as wcfg
 from .bridge_db import (
     get_awaiting_depth_withdrawals,
@@ -578,6 +579,11 @@ async def _release_eth_for_withdrawal(
     provably free nonce when a prior broadcast never sealed).
     ``gas_limit``/``gas_price`` reuse a caller-priced plan (#3342).
     """
+    # #5092: restore scan before anything — automatic first releases only;
+    # the operator retry path ('releasing_retry') carries its own proof
+    # machinery and a recorded intent resolves through the verify passes.
+    if intent_status == "releasing":
+        await _release_gate._first_release_restore_gate(ait_tx_hash, eth_address, amount_eth)
     # Reserve guard: we need the withdrawal amount plus gas cost in ETH.
     # gas_limit/gas_price may be caller-priced (admin retry reuses its
     # printed plan — #3342); otherwise priced here.

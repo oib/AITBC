@@ -1,0 +1,356 @@
+"""#5092 AUDIT-WALLET-RESTORED-LEDGER-PAYS-AGAIN-1 — withdraw-lane ETH
+first-release scan gate (audit case 1).
+
+The defect verbatim: withdrawal missing from the older ledger → the ETH
+release is sent twice. The restored row carries no intent, so nothing
+local proves the original payment — the chain is the only truth. The
+gate scans the ETH chain for a receipt-verified payment of exactly the
+row's recipient+amount since the row's own creation horizon.
+Recipient+amount evidence is HOLD-only, never adopt: the row parks
+needs_review; inconclusive scans fail closed.
+
+Harness: throwaway DB, direct ``_release_eth_for_withdrawal`` drives,
+``_eth_rpc`` stubbed with scripted blocks/receipts.
+"""
+
+from decimal import Decimal
+from pathlib import Path
+from unittest.mock import patch
+
+import pytest
+
+from wallet_app.bridge.bridge_db import init_db, insert_withdrawal, get_withdrawal_by_ait_tx_hash
+
+TEST_ETH_PRIVATE_KEY = "0x" + "11" * 32
+TEST_ETH_ADDRESS = "0x19E7E376E7C213B7E7e7e46cc70A5dD086DAff2A"
+DEST = "0x2222222222222222222222222222222222222222"
+AMOUNT_ETH = Decimal("0.001")
+AMOUNT_WEI = 10**15
+TXHASH = "0xa" * 64
+
+
+@pytest.fixture
+def monitor_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    """Mirror of the withdraw-monitor harness environment."""
+    db_path = tmp_path / "bridge.db"
+    monkeypatch.setenv("ETH_WALLET_ADDRESS", TEST_ETH_ADDRESS)
+    monkeypatch.setenv("ETH_WALLET_PRIVATE_KEY", TEST_ETH_PRIVATE_KEY)
+    monkeypatch.setenv("GENESIS_WALLET_ADDRESS", TEST_ETH_ADDRESS)
+    monkeypatch.setenv("GENESIS_WALLET_PRIVATE_KEY", TEST_ETH_PRIVATE_KEY)
+    monkeypatch.setenv("BRIDGE_ADMIN_PRIVATE_KEY", TEST_ETH_PRIVATE_KEY)
+    monkeypatch.setenv("ETH_RPC_URL", "http://localhost:0")
+    monkeypatch.setenv("BLOCKCHAIN_MODE", "hub")
+
+    with patch("wallet_app.bridge.bridge_db.DB_PATH", str(db_path)):
+        init_db()
+        from wallet_app.bridge import bridge_withdraw_monitor as monitor
+
+        monkeypatch.setattr(monitor, "ETH_WALLET_ADDRESS", TEST_ETH_ADDRESS)
+        monkeypatch.setattr(monitor, "ETH_WALLET_PRIVATE_KEY", TEST_ETH_PRIVATE_KEY)
+        monkeypatch.setattr(monitor, "GENESIS_WALLET_ADDRESS", TEST_ETH_ADDRESS)
+        monkeypatch.setattr(monitor, "GENESIS_WALLET_PRIVATE_KEY", TEST_ETH_PRIVATE_KEY)
+        monkeypatch.setattr(monitor, "ETH_WITHDRAW_GAS", "100000")
+        yield monitor
+
+
+def _make_eth_rpc(state):
+    """Module-level rpc stub factory — branching stubs live at module level
+    because c901 counts nested-function branches upward (the sell-harness
+    pattern)."""
+
+    async def _eth_rpc(method: str, params: list):
+        if state["rpc_errors"]:
+            raise RuntimeError("node unreachable")
+        if method == "eth_blockNumber":
+            return hex(state["head"])
+        if method == "eth_getTransactionReceipt":
+            return state["receipts"].get(params[0])
+        if method == "eth_estimateGas":
+            return hex(21_000)
+        if method == "eth_getTransactionCount":
+            return hex(7)
+        if method != "eth_getBlockByNumber":
+            raise AssertionError(f"unexpected eth_rpc call {method}")
+        if state.get("block_fetch_errors"):
+            raise RuntimeError("block fetch failed")
+        return _scripted_block(state, params)
+
+    return _eth_rpc
+
+
+def _scripted_block(state, params):
+    """One block lookup for the rpc stub — extracted for complexity."""
+    num = int(params[0], 16)
+    blk = state["blocks"].get(num)
+    if blk is None:
+        # unscripted blocks exist and are empty — the common case
+        return {"timestamp": hex(_block_ts(state, num)), "transactions": []}
+    return {
+        "timestamp": hex(blk.get("timestamp", _block_ts(state, num))),
+        "transactions": blk.get("transactions", []),
+    }
+
+
+@pytest.fixture
+def driven(monitor_env, monkeypatch):
+    """A fully-stubbed release drive: balance/gas/nonce/broadcast plus a
+    scriptable eth_rpc block+receipt chain."""
+    state = {
+        "eth_sends": [],
+        "blocks": {},  # number -> {"timestamp": int, "transactions": [...]}
+        "receipts": {},  # tx hash -> receipt dict or None
+        "head": 500,
+        "rpc_errors": False,
+    }
+
+    async def _coro(value):
+        return value
+
+    monkeypatch.setattr(monitor_env, "_eth_balance", lambda address: _coro(Decimal("0.1")))
+    monkeypatch.setattr(monitor_env, "_eth_gas_price", lambda: _coro(1_000_000_000))
+
+    async def _nonce(address):
+        return 7
+
+    async def _broadcast(raw: str) -> str:
+        state["eth_sends"].append(raw)
+        return "0xeth_release_tx"
+
+    monkeypatch.setattr(monitor_env, "_eth_nonce", _nonce)
+    monkeypatch.setattr(monitor_env, "_broadcast_release_tx", _broadcast)
+    monkeypatch.setattr(monitor_env, "_eth_rpc", _make_eth_rpc(state))
+    return state
+
+
+def _block_ts(state, num: int) -> int:
+    """Deterministic block timestamps: head is now-ish, 12s apart."""
+    import time
+
+    return int(time.time()) - (state["head"] - num) * 12
+
+
+def _payment_tx(to: str = DEST, value: int = AMOUNT_WEI, tx_hash: str = "0xpaid", sender: str = TEST_ETH_ADDRESS) -> dict:
+    return {
+        "hash": tx_hash,
+        "from": sender,
+        "to": to,
+        "value": hex(value),
+        "nonce": hex(3),
+    }
+
+
+def _seed(monitor_env, amount: Decimal = AMOUNT_ETH) -> str:  # type: ignore[valid-type]
+    insert_withdrawal(
+        ait_tx_hash=TXHASH,
+        from_address="0x1111111111111111111111111111111111111111",
+        eth_address=DEST,
+        amount_ait=Decimal("10"),
+        fee_ait=Decimal("0.05"),
+        net_ait=Decimal("9.95"),
+        amount_eth=amount,
+    )
+    return TXHASH
+
+
+async def _release(monitor_env, ait_tx_hash: str):
+    return await monitor_env._release_eth_for_withdrawal(
+        withdrawal_id="w1",
+        ait_tx_hash=ait_tx_hash,
+        eth_address=DEST,
+        amount_eth=AMOUNT_ETH,
+        expected_statuses={"pending"},
+    )
+
+
+@pytest.mark.asyncio
+async def test_p1_sealed_payment_holds_never_repays(monitor_env, driven):
+    """The case-1 defect verbatim: the original timeline's payment is
+    sealed on chain. The restored row must NOT pay again — it holds
+    needs_review with the restore-suspect alert."""
+    _seed(monitor_env)
+    driven["blocks"][499] = {"transactions": [_payment_tx()]}
+    driven["receipts"]["0xpaid"] = {"status": "0x1"}
+    from wallet_app.bridge.bridge_release_gate import ReserveHeldError
+
+    with pytest.raises(ReserveHeldError):
+        await _release(monitor_env, TXHASH)
+    assert driven["eth_sends"] == [], (
+        f"DOUBLE PAYMENT — release broadcast although the payment is sealed on chain: {driven['eth_sends']}"
+    )
+    row = get_withdrawal_by_ait_tx_hash(TXHASH)
+    assert row["status"] == "needs_review", f"the row must hold for review, got {row['status']}"
+
+
+@pytest.mark.asyncio
+async def test_p2_scan_inconclusive_fails_closed(monitor_env, driven):
+    """The scan cannot prove absence — never sign. The inconclusive verdict
+    path: blocks are unreachable mid-scan although the head fetch worked."""
+    _seed(monitor_env)
+    driven["block_fetch_errors"] = True
+    from wallet_app.bridge.bridge_float_reserve import ReserveUnknownError
+
+    with pytest.raises(ReserveUnknownError):
+        await _release(monitor_env, TXHASH)
+    assert driven["eth_sends"] == [], "signed a release with the scan inconclusive — fail-open"
+    row = get_withdrawal_by_ait_tx_hash(TXHASH)
+    assert row["status"] == "pending", f"a transient scan failure must leave the row retryable, got {row['status']}"
+
+
+@pytest.mark.asyncio
+async def test_p11_rpc_unreachable_fails_closed(monitor_env, driven):
+    """A totally unreachable node (even the head fetch raises) is the same
+    fail-closed shape — the gate must never let an exception slip past as
+    proof of absence."""
+    _seed(monitor_env)
+    driven["rpc_errors"] = True
+    from wallet_app.bridge.bridge_float_reserve import ReserveUnknownError
+
+    with pytest.raises(ReserveUnknownError):
+        await _release(monitor_env, TXHASH)
+    assert driven["eth_sends"] == []
+    row = get_withdrawal_by_ait_tx_hash(TXHASH)
+    assert row["status"] == "pending"
+
+
+@pytest.mark.asyncio
+async def test_p3_clean_chain_release_proceeds(monitor_env, driven):
+    """Both-ways control: a genuine first release signs exactly once."""
+    _seed(monitor_env)
+    tx = await _release(monitor_env, TXHASH)
+    assert tx
+    assert len(driven["eth_sends"]) == 1, "a genuine first release must proceed"
+    row = get_withdrawal_by_ait_tx_hash(TXHASH)
+    assert row["status"] == "releasing"
+
+
+@pytest.mark.asyncio
+async def test_p4_reverted_match_does_not_hold(monitor_env, driven):
+    """A matching tx that REVERTED moved no value — not payment evidence."""
+    _seed(monitor_env)
+    driven["blocks"][499] = {"transactions": [_payment_tx()]}
+    driven["receipts"]["0xpaid"] = {"status": "0x0"}
+    tx = await _release(monitor_env, TXHASH)
+    assert tx
+    assert len(driven["eth_sends"]) == 1
+
+
+@pytest.mark.asyncio
+async def test_p5_attributed_payment_is_explained_not_evidence(monitor_env, driven):
+    """A matching hash the ledger already attributes to another row is
+    explained — the exclusion set keeps it out of evidence."""
+    _seed(monitor_env)
+    # the ledger attributes 0xpaid to ANOTHER withdrawal (completed)
+    insert_withdrawal(
+        ait_tx_hash="0xb" * 64,
+        from_address="0x3333333333333333333333333333333333333333",
+        eth_address=DEST,
+        amount_ait=Decimal("10"),
+        fee_ait=Decimal("0.05"),
+        net_ait=Decimal("9.95"),
+        amount_eth=AMOUNT_ETH,
+        status="completed",
+    )
+    from wallet_app.bridge.bridge_db import _connect_db
+
+    conn = _connect_db()
+    conn.execute("UPDATE eth_withdrawals SET eth_tx_hash = '0xpaid' WHERE ait_tx_hash = ?", ("0xb" * 64,))
+    conn.commit()
+    conn.close()
+    driven["blocks"][499] = {"transactions": [_payment_tx()]}
+    driven["receipts"]["0xpaid"] = {"status": "0x1"}
+    tx = await _release(monitor_env, TXHASH)
+    assert tx
+    assert len(driven["eth_sends"]) == 1
+
+
+@pytest.mark.asyncio
+async def test_p6_payment_before_row_horizon_does_not_hold(monitor_env, driven):
+    """A match older than the row's own creation cannot be this row's
+    payment — the time-bounded scan never reaches it."""
+    _seed(monitor_env)
+    # deep history: put the payment far back — beyond the horizon
+    old_block = 5
+    driven["blocks"][old_block] = {
+        "transactions": [_payment_tx()],
+        "timestamp": 1000000000,  # 2001 — long before the row existed
+    }
+    driven["receipts"]["0xpaid"] = {"status": "0x1"}
+    tx = await _release(monitor_env, TXHASH)
+    assert tx
+    assert len(driven["eth_sends"]) == 1
+
+
+@pytest.mark.asyncio
+async def test_p7_cap_hit_holds_never_guesses(monitor_env, driven):
+    """The horizon unreachable within the block cap — the row is too old
+    for the automatic lane; held, never signed."""
+    _seed(monitor_env)
+    # make every block ancient so the horizon is never reached
+    for n in range(driven["head"] - 20, driven["head"] + 1):
+        driven["blocks"][n] = {"transactions": [], "timestamp": int(__import__("time").time()) + 3600}
+    # rows created long ago relative to chain time: force created_at deep past
+    from wallet_app.bridge.bridge_db import _connect_db
+
+    conn = _connect_db()
+    conn.execute("UPDATE eth_withdrawals SET created_at = '2001-09-09 01:46:40' WHERE ait_tx_hash = ?", (TXHASH,))
+    conn.commit()
+    conn.close()
+    # tiny cap for the test
+    from wallet_app.bridge import bridge_withdraw_shared
+
+    orig = bridge_withdraw_shared._FIRST_RELEASE_SCAN_MAX_BLOCKS
+    bridge_withdraw_shared._FIRST_RELEASE_SCAN_MAX_BLOCKS = 10
+    try:
+        from wallet_app.bridge.bridge_release_gate import ReserveHeldError
+
+        with pytest.raises(ReserveHeldError):
+            await _release(monitor_env, TXHASH)
+    finally:
+        bridge_withdraw_shared._FIRST_RELEASE_SCAN_MAX_BLOCKS = orig
+    assert driven["eth_sends"] == []
+    row = get_withdrawal_by_ait_tx_hash(TXHASH)
+    assert row["status"] == "needs_review"
+
+
+@pytest.mark.asyncio
+async def test_p8_wrong_recipient_does_not_hold(monitor_env, driven):
+    """A same-amount payment to a DIFFERENT recipient is not this row's
+    payment — coincidence must never hold a genuine first release."""
+    _seed(monitor_env)
+    driven["blocks"][499] = {"transactions": [_payment_tx(to="0x9999999999999999999999999999999999999999")]}
+    driven["receipts"]["0xpaid"] = {"status": "0x1"}
+    tx = await _release(monitor_env, TXHASH)
+    assert tx
+    assert len(driven["eth_sends"]) == 1
+
+
+@pytest.mark.asyncio
+async def test_p10_wrong_amount_does_not_hold(monitor_env, driven):
+    """A same-recipient payment of a DIFFERENT amount is not this row's
+    payment — the pricing-drift caveat cuts both ways: mismatched amounts
+    can neither prove nor disprove."""
+    _seed(monitor_env)
+    driven["blocks"][499] = {"transactions": [_payment_tx(value=AMOUNT_WEI + 1)]}
+    driven["receipts"]["0xpaid"] = {"status": "0x1"}
+    tx = await _release(monitor_env, TXHASH)
+    assert tx
+    assert len(driven["eth_sends"]) == 1
+
+
+@pytest.mark.asyncio
+async def test_p9_operator_retry_path_not_gated(monitor_env, driven):
+    """Control: the operator re-release path ('releasing_retry') carries
+    its own proof machinery — the restore scan does not gate it."""
+    _seed(monitor_env)
+    driven["blocks"][499] = {"transactions": [_payment_tx()]}
+    driven["receipts"]["0xpaid"] = {"status": "0x1"}
+    tx = await monitor_env._release_eth_for_withdrawal(
+        withdrawal_id="w1",
+        ait_tx_hash=TXHASH,
+        eth_address=DEST,
+        amount_eth=AMOUNT_ETH,
+        intent_status="releasing_retry",
+        expected_statuses={"pending"},
+    )
+    assert tx
+    assert len(driven["eth_sends"]) == 1, "the operator-deliberate path must stay open"
