@@ -189,12 +189,28 @@ def test_propagate_rejects_wrong_chain_binding(client: TestClient, monkeypatch) 
     assert submitted == []
 
 
+# #5122: voting must be over for execution — a fixed past timestamp is enough
+# (these tests never read it beyond the end-of-voting comparison).
+_PAST_VOTING_END = "2020-01-01T00:00:00+00:00"
+
+
 def _set_proposal_succeeded(test_database_path, pid: str, target_chains: list[str]) -> None:
     conn = sqlite3.connect(test_database_path)
     try:
+        # #5122: the timelock anchor is the recorded real voting-end height, and
+        # voting itself must be over — pre-fix these rows executed with voting_ends
+        # still in the future, which is exactly the defect the anchor closes.
         conn.execute(
-            "UPDATE proposals SET status=?, block_height=?, voting_ends_block=?, proposal_value=? WHERE proposal_id=?",
-            ("succeeded", 100, 100, json.dumps({"target_chains": target_chains}), pid),
+            "UPDATE proposals SET status=?, block_height=?, voting_ends_block=?, voting_ended_height=?, voting_ends=?, proposal_value=? WHERE proposal_id=?",
+            (
+                "succeeded",
+                100,
+                100,
+                100,
+                _PAST_VOTING_END,
+                json.dumps({"target_chains": target_chains}),
+                pid,
+            ),
         )
         conn.commit()
     finally:

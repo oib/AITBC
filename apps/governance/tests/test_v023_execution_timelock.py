@@ -68,6 +68,7 @@ def make_proposal(
     voting_ends_block: int | None = VOTING_ENDS_BLOCK,
     proposal_type: str = "general",
     status: str = "succeeded",
+    voting_ended_height: int | None = VOTING_ENDS_BLOCK,
 ) -> Proposal:
     now = datetime.now(UTC)
     return Proposal(
@@ -80,6 +81,10 @@ def make_proposal(
         chain_id="ait-hub",
         block_height=block_height,
         voting_ends_block=voting_ends_block,
+        # #5122: the timelock anchor is the real voting-end height now. These
+        # tests never modelled fast blocks, so recorded == planned keeps every
+        # arithmetic assertion byte-identical in intent.
+        voting_ended_height=voting_ended_height,
         voting_starts=now - timedelta(hours=8),
         voting_ends=now - timedelta(hours=4),
     )

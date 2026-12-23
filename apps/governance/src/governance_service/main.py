@@ -1143,6 +1143,7 @@ def _proposal_list_dict(p: Any) -> dict[str, Any]:
         "block_height": p.block_height,
         "tx_hash": p.tx_hash,
         "voting_ends_block": p.voting_ends_block,
+        "voting_ended_height": p.voting_ended_height,
         "votes_for": p.votes_for,
         "votes_against": p.votes_against,
         "votes_abstain": p.votes_abstain,

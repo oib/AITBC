@@ -954,6 +954,30 @@ class GovernanceService(_VotesMixin, _ExecutionMixin):
         await self.session.refresh(proposal)
         return proposal
 
+    async def _stamp_voting_end_anchor_at_close(self, proposal: Proposal) -> None:
+        """Best-effort anchor stamp at close time (#5122).
+
+        A close at-or-after the wall-clock end is an observation past the real
+        end of voting — usually the first the service makes — so the timelock
+        anchor lands here rather than at the execution attempt, where it would
+        restart the full delay. Never blocks the close: a chain failure only
+        means the anchor waits for the sweep or the execution self-heal.
+        """
+        try:
+            close_height = await self._blockchain.get_block_height(proposal.chain_id)
+            await self._record_voting_end_height(proposal, close_height)
+            logger.info(
+                "Recorded real voting-end height at close for proposal %s: %s",
+                proposal.proposal_id,
+                close_height,
+            )
+        except _OPS_ERRORS as e:
+            logger.warning(
+                "Could not record real voting-end height at close for proposal %s: %s",
+                proposal.proposal_id,
+                e,
+            )
+
     async def close_proposal(self, proposal_id: str) -> Proposal:
         """Close an active proposal and tally the result.
 
@@ -1015,6 +1039,17 @@ class GovernanceService(_VotesMixin, _ExecutionMixin):
                     proposal.proposal_id,
                     e,
                 )
+
+        # #5122: closing at-or-after the wall-clock end is an observation past the
+        # real end of voting — stamp the timelock anchor if nobody has yet. Close
+        # is often the first post-end pass over the proposal; without this the
+        # anchor would wait for the execution attempt and restart the full delay
+        # there. Best-effort: a chain failure here never blocks the close.
+        # Early closes (mathematically irreversible outcomes) deliberately do NOT
+        # stamp — voting has not ended, so anchoring now would start the timelock
+        # before the moment it protects.
+        if voting_ended and proposal.voting_ended_height is None:
+            await self._stamp_voting_end_anchor_at_close(proposal)
 
         if quorum_met and threshold_met:
             # #3063: before voting_ends a proposal may close succeeded only
@@ -1126,7 +1161,39 @@ class GovernanceService(_VotesMixin, _ExecutionMixin):
         resolves it to SUCCEEDED/DEFEATED, so an expired proposal is never
         stranded. Returns the number of proposals transitioned.
         """
-        now = datetime.now(UTC)
+        # naive-now like expire_stale_delegations: SQLite round-trips datetimes
+        # naive, and the bulk UPDATE's session synchronization evaluates the
+        # WHERE in Python against the rows the stamping SELECT just loaded —
+        # an aware now would TypeError against them.
+        now = datetime.now(UTC).replace(tzinfo=None)
+        rows = (
+            (
+                await self.session.execute(
+                    select(Proposal)
+                    .where(col(Proposal.status) == ProposalStatus.ACTIVE)
+                    .where(col(Proposal.voting_ends) < now)
+                )
+            )
+            .scalars()
+            .all()
+        )
+        # #5122: expiring a proposal is an observation past the wall-clock end of
+        # its voting — the earliest regular one the service makes — so stamp the
+        # timelock anchor in the same pass, best-effort per chain. The relabel
+        # itself never waits on the chain: rows whose chain is unreachable expire
+        # unstamped and the anchor waits for the next pass or the close/execute
+        # self-heal. First writer wins; close_proposal may already have stamped.
+        heights: dict[str, int] = {}
+        for chain_id in {r.chain_id for r in rows if r.voting_ended_height is None}:
+            try:
+                heights[chain_id] = await self._blockchain.get_block_height(chain_id)
+            except _OPS_ERRORS as e:
+                logger.warning("expiry sweep could not read height on %s for anchor stamping: %s", chain_id, e)
+        stamped = 0
+        for row in rows:
+            if row.voting_ended_height is None and row.chain_id in heights:
+                row.voting_ended_height = heights[row.chain_id]
+                stamped += 1
         stmt = (
             update(Proposal)
             .where(col(Proposal.status) == ProposalStatus.ACTIVE)
@@ -1135,6 +1202,8 @@ class GovernanceService(_VotesMixin, _ExecutionMixin):
         )
         result = await self.session.execute(stmt)
         await self.session.commit()
+        if stamped:
+            logger.info("expiry sweep stamped real voting-end heights on %s proposals", stamped)
         return cast(Any, result).rowcount or 0
 
     async def expire_stale_delegations(self) -> int:

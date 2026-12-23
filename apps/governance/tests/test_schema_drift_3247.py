@@ -49,8 +49,8 @@ def _set_alembic_version(rev: str) -> None:
 
 
 @pytest.mark.asyncio
-async def test_head_resolves_to_007():
-    assert storage._alembic_head_revision() == "007"
+async def test_head_resolves_to_008():
+    assert storage._alembic_head_revision() == "008"
 
 
 @pytest.mark.asyncio
@@ -64,12 +64,12 @@ async def test_version_behind_head_is_drift():
     _set_alembic_version("006")
     drift = await storage.schema_drift()
     assert drift is not None
-    assert "006" in drift and "007" in drift
+    assert "006" in drift and "008" in drift
 
 
 @pytest.mark.asyncio
 async def test_version_at_head_is_not_drift():
-    _set_alembic_version("007")
+    _set_alembic_version("008")
     assert await storage.schema_drift() is None
 
 

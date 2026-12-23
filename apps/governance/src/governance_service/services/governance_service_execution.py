@@ -18,6 +18,7 @@ directly.
 import asyncio
 import logging
 import time
+from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
 
 import httpx
@@ -389,6 +390,48 @@ class _ExecutionMixin:
         )
         return result.get("tx_hash") or result.get("transaction_hash"), result.get("block_height")
 
+    async def _record_voting_end_height(self, proposal: Proposal, height: int) -> None:
+        """First-writer-wins stamp of the real voting-end height (#5122).
+
+        The conditional UPDATE is the race guard: a concurrent pass stamping the
+        same row writes nothing here, and the earlier — more conservative —
+        anchor stands. Committed at once so a refusal raised right after still
+        leaves the anchor behind. A database failure propagates — a write that
+        cannot be proven must fail the execution pass, not silently skip.
+        """
+        await self.session.execute(
+            update(Proposal)
+            .where(
+                col(Proposal.proposal_id) == proposal.proposal_id,
+                col(Proposal.voting_ended_height).is_(None),
+            )
+            .values(voting_ended_height=height)
+        )
+        await self.session.commit()
+        proposal.voting_ended_height = height
+
+    async def _voting_end_anchor(self, proposal: Proposal, current_height: int) -> int:
+        """The chain height at which voting really ended, stamping on first use (#5122).
+
+        Every write happens only when wall-clock ``voting_ends`` has passed, so
+        the anchor can never precede the true end — observation lag only ever
+        pushes it later, the safe direction.
+        """
+        anchor = proposal.voting_ended_height
+        if anchor is not None:
+            return anchor
+        # voting_ends is non-nullable on the model — no None guard here.
+        voting_ends = proposal.voting_ends
+        if voting_ends.tzinfo is None:
+            voting_ends = voting_ends.replace(tzinfo=UTC)
+        if datetime.now(UTC) < voting_ends:
+            raise ValueError(
+                f"Cannot verify timelock for proposal {proposal.proposal_id}: voting has not ended yet "
+                f"(ends {voting_ends.isoformat()}) — the timelock has not started"
+            )
+        await self._record_voting_end_height(proposal, current_height)
+        return current_height
+
     async def _enforce_execution_timelock(self, proposal: Proposal) -> None:
         """Refuse execution unless the timelock is provably expired (V23-18).
 
@@ -450,8 +493,18 @@ class _ExecutionMixin:
                 f"Cannot verify timelock for proposal {proposal.proposal_id}: chain {proposal.chain_id} is unreachable ({e})"
             ) from e
 
+        # #5122: the timelock counts from the chain height at which voting REALLY
+        # ended — the first height observed at-or-after the wall-clock
+        # ``voting_ends`` — never from ``voting_ends_block``. The planned block
+        # assumes the configured cadence; when the fleet beats it (bc-2: 81 s
+        # configured, ~68.5 s real) the chain is far past the planned height when
+        # voting actually ends, and counting from it means the timelock is partly
+        # or wholly spent at the moment it was meant to start. The helper
+        # self-heals the anchor at first observation past the end.
+        anchor = await self._voting_end_anchor(proposal, current_height)
+
         effective_timelock = settings.emergency_timelock_blocks if is_emergency else settings.timelock_blocks
-        blocks_since_voting_ended = current_height - proposal.voting_ends_block
+        blocks_since_voting_ended = current_height - anchor
 
         if blocks_since_voting_ended < effective_timelock:
             raise ValueError(

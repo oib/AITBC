@@ -242,7 +242,10 @@ def test_execute_cross_chain_accepts_succeeded_status(client: TestClient, test_d
         # /execute does — seed the heights the check measures from and stub
         # the chain head well past voting_ends_block + timelock_blocks.
         conn.execute(
-            "UPDATE proposals SET status='succeeded', block_height=100, voting_ends_block=100 WHERE proposal_id=?",
+            # #5122: the anchor is the recorded real voting-end height now, and
+            # voting must actually be over — the future voting_ends these rows
+            # carry is exactly the shape the fix refuses.
+            "UPDATE proposals SET status='succeeded', block_height=100, voting_ends_block=100, voting_ended_height=100, voting_ends=datetime('now', '-1 hour') WHERE proposal_id=?",
             (pid,),
         )
         conn.commit()

@@ -109,6 +109,18 @@ class Proposal(GovernanceBase, table=True):
     # between a proposal's creation and its execution.
     voting_ends_block: int | None = Field(default=None)
 
+    # #5122: the chain height first observed at-or-after the wall-clock
+    # ``voting_ends`` — the height at which voting *really* ended, as opposed
+    # to the planned ``voting_ends_block``. The execution timelock counts from
+    # here: the planned block assumes the configured cadence, and when the
+    # fleet produces blocks faster the planned height is long past when voting
+    # ends, so counting from it spends the timelock before it was meant to
+    # start (emergency proposals executed the instant voting closed). Written
+    # only when ``now >= voting_ends`` — never earlier than the true end by
+    # construction, slightly later by observation lag, which is the safe
+    # direction. First writer wins.
+    voting_ended_height: int | None = Field(default=None)
+
     # Legacy fields (kept for compatibility)
     execution_payload: dict[str, Any] = Field(default_factory=dict, sa_column=Column(JSON))
     votes_for: Decimal = Field(default=Decimal("0"), sa_column=Column(Numeric(20, 8)))  # Legacy alias for yes_votes

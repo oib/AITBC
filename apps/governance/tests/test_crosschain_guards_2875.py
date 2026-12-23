@@ -128,6 +128,10 @@ def _succeeded_proposal(client: TestClient, test_database_path, target_chains: l
         status="succeeded",
         block_height=100,
         voting_ends_block=100,
+        # #5122: execution now requires the real voting-end anchor AND voting
+        # actually over — riding the defect (future voting_ends) no longer passes.
+        voting_ended_height=100,
+        voting_ends="2020-01-01T00:00:00+00:00",
         proposal_value=_json.dumps({"target_chains": target_chains}),
     )
     return pid
