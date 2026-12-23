@@ -534,6 +534,22 @@ class ChainSettings(ConsensusConfig, InfraConfig, BridgeConfig, SyncConfig, Node
     # replay byte-identical. ``None`` (the default) keeps the rung dormant.
     state_transition_v43_height: int | None = None
 
+    # v45 (#5162, AUDIT-BN-PROPOSE-SAME-BLOCK-ORDER-1): at or above this height
+    # the sealed-propose execution binding orders same-height candidates by
+    # ``nonce DESC, tx_hash DESC`` instead of physical row order. Pre-rung two
+    # PROPOSEs for one id sealed in the same block resolve by insertion order,
+    # which is not canonical across nodes (a transaction first rejected on one
+    # node and sealed later inserts in a different position there), so two
+    # nodes can disagree about the same EXECUTE's validity — a silent fork
+    # surface. Post-rung the highest-nonce row wins — the sender's last sealed
+    # intent, coherent with the in-block ascending-nonce application order —
+    # and the hash closes totality, so resolution is a pure function of the
+    # canonical rows. v44 is #5164's sibling audit row in flight; the cascade
+    # skips unset numbers so the gap is harmless in either landing order.
+    # Pre-rung replay byte-identical. ``None`` (the default) keeps the rung
+    # dormant.
+    state_transition_v45_height: int | None = None
+
     # #2257: node-local reconciler for stale ``pending`` bridge transfer rows.
     # Bookkeeping only (no tx, no consensus effect). Off by default; with
     # ``dry_run`` on (default) it only logs what it would change.

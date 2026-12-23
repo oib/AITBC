@@ -1766,15 +1766,23 @@ def get_sealed_governance_proposal(request: Request, proposal_id: str, chain_id:
     """
     resolved_chain_id = get_chain_id(chain_id or None)
     with session_scope() as session:
-        propose = session.exec(
-            select(Transaction)
-            .where(
-                Transaction.chain_id == resolved_chain_id,
-                Transaction.type == "GOVERNANCE_PROPOSE",
-                Transaction.payload["proposal_id"].as_string() == proposal_id,
-            )
-            .order_by(Transaction.block_height.desc())  # type: ignore[union-attr]
-        ).first()
+        # #5162: the route resolves through the same helper the execution
+        # binding uses — the informational answer can never disagree with
+        # validation. The version is the one a block at the next height would
+        # carry, since a client reading this builds an EXECUTE that lands
+        # there; the unbounded scan is exactly the bounded scan at that
+        # height, because everything sealed is strictly below it. Pre-rung
+        # chains resolve with the legacy single-term order, byte-identical.
+        from ..state.state_transition import _sealed_propose_row, get_block_version_for_height
+
+        head = head_height_in_session(session, resolved_chain_id)
+        propose = _sealed_propose_row(
+            session,
+            resolved_chain_id,
+            proposal_id,
+            None,
+            block_version=get_block_version_for_height((head or 0) + 1),
+        )
         if propose is None:
             raise HTTPException(
                 status_code=status.HTTP_404_NOT_FOUND,

@@ -48,6 +48,7 @@ from .state_transition_authority import (
     _V13_MAX_EXECUTION_PAYLOAD_BYTES as _V13_MAX_EXECUTION_PAYLOAD_BYTES,
     _V13Verdict as _V13Verdict,
     _sealed_propose_execution_payload as _sealed_propose_execution_payload,
+    _sealed_propose_row as _sealed_propose_row,
     _sealed_execute_exists as _sealed_execute_exists,
     _governance_propose_binding_verdict as _governance_propose_binding_verdict,
     _governance_reproposal_sender_error as _governance_reproposal_sender_error,

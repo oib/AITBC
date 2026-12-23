@@ -183,7 +183,9 @@ class _HandlerMixin:
             # transaction carries. validate_transaction already proved them
             # equal, so this can only differ if a code path ever bypassed
             # validation — in which case the stored payload is the safe choice.
-            found, stored_payload = _sealed_propose_execution_payload(session, chain_id, str(proposal_id), block_height)
+            found, stored_payload = _sealed_propose_execution_payload(
+                session, chain_id, str(proposal_id), block_height, block_version=block_version
+            )
             if not found:
                 logger.warning("GOVERNANCE_EXECUTE tx %s proposal %s not sealed in an earlier block", tx_hash, proposal_id)
                 return

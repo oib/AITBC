@@ -425,11 +425,26 @@ class _V13Verdict(NamedTuple):
     message: str
 
 
-def _sealed_propose_execution_payload(
-    session: Session, chain_id: str, proposal_id: str, before_height: int
-) -> tuple[bool, Any]:
-    """Return ``(found, execution_payload)`` of the GOVERNANCE_PROPOSE sealed for
-    ``proposal_id`` in a block strictly below ``before_height``.
+# v45 (#5162, AUDIT-BN-PROPOSE-SAME-BLOCK-ORDER-1): within one height the
+# candidate rows are ordered by ``nonce DESC, tx_hash DESC`` — the sender's
+# last sealed intent wins, and the hash closes totality for nonce-collision
+# edges. Below the rung the order is ``block_height DESC`` alone: ties then
+# resolve by physical row order, which is not canonical across nodes (a
+# transaction first rejected on one node and sealed later inserts in a
+# different position there) — exactly the defect the rung retires.
+SAME_BLOCK_PROPOSE_ORDER_RUNG = 45
+
+
+def _sealed_propose_row(
+    session: Session,
+    chain_id: str,
+    proposal_id: str,
+    before_height: int | None,
+    *,
+    block_version: int,
+) -> Transaction | None:
+    """The single GOVERNANCE_PROPOSE row the execution binding resolves for
+    ``proposal_id`` among rows sealed strictly below ``before_height``.
 
     The transaction table is canonical — every node holds the same sealed rows —
     so this resolves identically under replay on every node, unlike the
@@ -437,18 +452,58 @@ def _sealed_propose_execution_payload(
     host that served the create RPC and can never be a consensus input). The
     strict ``block_height <`` bound enforces the ordering rule: the PROPOSE must
     be sealed in an *earlier* block — an EXECUTE cannot bind a PROPOSE carried
-    in the same block or a later one.
+    in the same block or a later one. ``before_height=None`` scans unbounded —
+    the RPC route's shape, whose resolution for a client-built EXECUTE matches
+    the bounded one at the next height exactly, since everything sealed is
+    strictly below it.
+
+    This is the one ordering implementation both the consensus paths
+    (validation + apply, through ``_sealed_propose_execution_payload``) and the
+    RPC route share — the #5155 lesson: the audit series keeps finding diverged
+    copies, and the two surfaces must never disagree.
+
+    v45 (#5162, AUDIT-BN-PROPOSE-SAME-BLOCK-ORDER-1): at or above the rung the
+    resolution order is ``block_height DESC, nonce DESC, tx_hash DESC``. Within
+    one sender the in-block application order is ascending nonce order, so
+    highest-nonce-first is exactly "the sender's last sealed intent wins" —
+    semantically coherent with the existing latest-height-wins; ``tx_hash`` is
+    unique per chain, so the order is total and identical on every node
+    regardless of physical row order. Both ordering columns are plain non-null
+    schema columns, so no backend-dependent NULL ordering can creep in. Below
+    the rung the legacy single-term order is byte-identical: the gate keys on
+    the version of the block being validated, so historical replay reproduces
+    whatever each node originally did.
     """
-    row = session.exec(
-        select(Transaction)
-        .where(
-            Transaction.chain_id == chain_id,
-            Transaction.type == "GOVERNANCE_PROPOSE",
-            Transaction.payload.op("->>")("proposal_id") == proposal_id,  # type: ignore
-            Transaction.block_height < before_height,  # type: ignore[operator]
+    query = select(Transaction).where(
+        Transaction.chain_id == chain_id,
+        Transaction.type == "GOVERNANCE_PROPOSE",
+        Transaction.payload.op("->>")("proposal_id") == proposal_id,  # type: ignore
+    )
+    if before_height is not None:
+        query = query.where(Transaction.block_height < before_height)  # type: ignore[operator]
+    if block_version >= SAME_BLOCK_PROPOSE_ORDER_RUNG:
+        query = query.order_by(
+            Transaction.block_height.desc(),  # type: ignore[union-attr]
+            Transaction.nonce.desc(),  # type: ignore[attr-defined]
+            Transaction.tx_hash.desc(),  # type: ignore[attr-defined]
         )
-        .order_by(Transaction.block_height.desc())  # type: ignore[union-attr]
-    ).first()
+    else:
+        query = query.order_by(Transaction.block_height.desc())  # type: ignore[union-attr]
+    return session.exec(query).first()
+
+
+def _sealed_propose_execution_payload(
+    session: Session,
+    chain_id: str,
+    proposal_id: str,
+    before_height: int | None,
+    *,
+    block_version: int,
+) -> tuple[bool, Any]:
+    """Return ``(found, execution_payload)`` of the PROPOSE ``_sealed_propose_row``
+    resolves for ``proposal_id`` — the consensus-facing wrapper shared by the
+    validation verdict and the apply handler."""
+    row = _sealed_propose_row(session, chain_id, proposal_id, before_height, block_version=block_version)
     if row is None:
         return (False, None)
     return (True, (row.payload or {}).get("execution_payload"))
@@ -570,7 +625,7 @@ def _governance_propose_binding_verdict(payload: dict[str, Any]) -> _V13Verdict 
 
 
 def _governance_execute_binding_verdict(
-    session: Session, chain_id: str, payload: dict[str, Any], *, block_height: int | None
+    session: Session, chain_id: str, payload: dict[str, Any], *, block_height: int | None, block_version: int
 ) -> _V13Verdict | None:
     """v13: a GOVERNANCE_EXECUTE must name a ``proposal_id`` whose GOVERNANCE_PROPOSE
     sealed in an earlier block, and its ``execution_payload`` must equal the
@@ -587,7 +642,9 @@ def _governance_execute_binding_verdict(
         # mempool admission, which always passes a concrete height.
         head = session.exec(select(func.max(Block.height)).where(Block.chain_id == chain_id)).first()
         block_height = (head or 0) + 1
-    found, stored = _sealed_propose_execution_payload(session, chain_id, str(proposal_id), block_height)
+    found, stored = _sealed_propose_execution_payload(
+        session, chain_id, str(proposal_id), block_height, block_version=block_version
+    )
     if not found:
         return _V13Verdict(
             "execute_unknown_proposal",
@@ -613,6 +670,7 @@ def _governance_binding_verdict(
     tx_payload: Any,
     *,
     block_height: int | None,
+    block_version: int,
 ) -> _V13Verdict | None:
     """The v13 binding rules scored without the version gate — the shadow path
     (v13_would_reject_*) calls this on every GOVERNANCE_PROPOSE/EXECUTE so a
@@ -628,7 +686,9 @@ def _governance_binding_verdict(
     if tx_type == "GOVERNANCE_PROPOSE":
         return _governance_propose_binding_verdict(payload)
     if tx_type == "GOVERNANCE_EXECUTE":
-        return _governance_execute_binding_verdict(session, chain_id, payload, block_height=block_height)
+        return _governance_execute_binding_verdict(
+            session, chain_id, payload, block_height=block_height, block_version=block_version
+        )
     return None
 
 
@@ -650,7 +710,9 @@ def _governance_binding_error(
     """
     if block_version < 13:
         return None
-    verdict = _governance_binding_verdict(session, chain_id, tx_type, tx_payload, block_height=block_height)
+    verdict = _governance_binding_verdict(
+        session, chain_id, tx_type, tx_payload, block_height=block_height, block_version=block_version
+    )
     return verdict.message if verdict else None
 
 
@@ -674,7 +736,9 @@ def _v13_shadow_observe(
     if tx_type not in ("GOVERNANCE_PROPOSE", "GOVERNANCE_EXECUTE"):
         return None
     count_v13_shadow_checked(tx_type)
-    verdict = _governance_binding_verdict(session, chain_id, tx_type, tx_payload, block_height=block_height)
+    verdict = _governance_binding_verdict(
+        session, chain_id, tx_type, tx_payload, block_height=block_height, block_version=block_version
+    )
     if verdict is None:
         return None
     count_v13_would_reject(verdict.reason)
