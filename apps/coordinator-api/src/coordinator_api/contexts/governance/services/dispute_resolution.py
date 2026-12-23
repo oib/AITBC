@@ -53,6 +53,11 @@ class DisputeOutcome(Enum):
     provider_wins = "provider_wins"
     split = "split"
     canceled = "canceled"
+    # #5187: the no-decision end state — a stake tie at quorum, or too few
+    # votes by the voting deadline. Terminal like any resolution; the amounts
+    # stay zero because no distribution was decided, and the outcome label
+    # says exactly that instead of hiding behind a fabricated winner.
+    undecided = "undecided"
 
 
 # Statuses after which a dispute can no longer change (#3852): terminal cases
@@ -367,7 +372,34 @@ class DisputeResolutionService:
         dispute = self._disputes.get(dispute_id)
         if dispute is None:
             dispute = self._load_dispute(dispute_id)
+        if dispute is not None:
+            self._resolve_if_expired(dispute)
         return dispute
+
+    def _resolve_if_expired(self, dispute: DisputeCase) -> None:
+        """Reach the undecided end state once the voting deadline has passed (#5187 fault 4).
+
+        Quorum resolution fires at cast time, so a case still open past its
+        voting deadline is one the arbitrage never concluded: too few votes.
+        Before this it stayed 'voting' forever — no result, nothing terminal,
+        and every reader saw a live dispute that could never decide. The end
+        state must be reached without another call, so the read paths drive
+        it: no separate admin action, no sweeper the deployment may not run.
+        """
+        if dispute.status not in (DisputeStatus.evidence_phase, DisputeStatus.voting_phase):
+            return
+        if not dispute.voting_deadline or datetime.now(UTC) <= dispute.voting_deadline:
+            return
+        self._resolve_dispute(dispute)
+        if dispute.outcome is None:
+            # _resolve_dispute returns without writing when there are no
+            # votes at all — the no-quorum case is still a concluded-nothing.
+            dispute.outcome = DisputeOutcome.undecided
+            dispute.resolved_at = datetime.now(UTC)
+            dispute.status = DisputeStatus.resolved
+        # a persist failure propagates (#5187 fault 6): the end state may not
+        # be reported as reached when the record does not carry it.
+        self._save_dispute(dispute)
 
     def _save_dispute(self, dispute: DisputeCase) -> None:
         """Write-through persist of a dispute and its evidence/votes.
@@ -428,9 +460,13 @@ class DisputeResolutionService:
                         )
                     )
                 session.commit()
-        # persistence must not break arbitration
         except Exception as e:  # noqa: BLE001
+            # #5187 fault 6: a save that fails IS a failed operation — reporting
+            # success meant votes answered 'ok' and were gone after a restart.
+            # The write-through is the record; an in-memory-only mutation is
+            # not a result anyone may rely on, so the failure reaches the caller.
             logger.error("Failed to persist dispute %s: %s", dispute.dispute_id, e)
+            raise
 
     def _save_arbitrator(self, address: str) -> None:
         """Persist an arbitrator registration (idempotent)."""
@@ -477,6 +513,13 @@ class DisputeResolutionService:
         Returns:
             Created dispute case
         """
+        # #5187 fault 7: one open dispute per job. The hot cache holds every
+        # live dispute (hydrated at boot, filed ones added here, terminal ones
+        # evicted), so it is the authoritative open-dispute set. A resolved
+        # case is history and does not lock the job out of a new dispute.
+        for existing in self._disputes.values():
+            if existing.job_id == job_id and existing.status not in _TERMINAL_STATUSES:
+                raise ValueError(f"job {job_id} already has an open dispute")
         dispute_id = self._generate_dispute_id(job_id, filed_by)
         dispute = DisputeCase(
             dispute_id=dispute_id,
@@ -554,6 +597,12 @@ class DisputeResolutionService:
             if dispute.evidence_deadline and datetime.now(UTC) >= dispute.evidence_deadline:
                 dispute.status = DisputeStatus.voting_phase
                 self._save_dispute(dispute)
+            else:
+                # #5187 fault 1: a vote cast inside the evidence time is blind —
+                # the evidence it should weigh has not necessarily been submitted
+                # yet, and three fast votes used to decide the case before the
+                # provider could even answer. Voting opens when the window closes.
+                raise ValueError("Cannot vote, dispute is still in its evidence phase")
         if dispute.voting_deadline and datetime.now(UTC) > dispute.voting_deadline:
             raise ValueError("Voting deadline has passed")
         return dispute
@@ -565,8 +614,18 @@ class DisputeResolutionService:
         and the no-double-vote rule; returns the parsed outcome."""
         if arbitrator not in self._arbitrators:
             raise ValueError("Not a registered arbitrator")
+        # #5187 fault 2: a party ruling on its own case is not arbitration.
+        # Registration is fine — a provider may arbitrate OTHER cases — the
+        # offense is the vote on the case the voter is a party to.
+        if arbitrator.lower() in {dispute.client.lower(), dispute.provider.lower()}:
+            raise ValueError("A party to the dispute cannot vote on it")
         if stake_amount < self.MIN_STAKE_AMOUNT:
             raise ValueError(f"Minimum stake is {self.MIN_STAKE_AMOUNT}")
+        # #5187 fault 5b: 'canceled' is not an arbitrator's answer to a payment
+        # dispute — it resolved to 0/0, silently dropping the whole question of
+        # where the money goes. Arbitrators decide client, provider, or split.
+        if outcome == DisputeOutcome.canceled.value:
+            raise ValueError(f"Invalid outcome: {outcome}")
         try:
             outcome_enum = DisputeOutcome(outcome)
         except ValueError:
@@ -611,12 +670,34 @@ class DisputeResolutionService:
         """Resolve dispute based on votes"""
         if not dispute.votes:
             return
+        if len(dispute.votes) < self.MIN_ARBITRATORS:
+            # #5187 fault 4: below quorum there is no verdict however unanimous —
+            # two votes agreeing are not the arbitration the parties were promised.
+            dispute.outcome = DisputeOutcome.undecided
+            dispute.resolved_at = datetime.now(UTC)
+            dispute.status = DisputeStatus.resolved
+            logger.info(
+                "Dispute %s resolved undecided: %d votes is below the quorum of %d",
+                dispute.dispute_id,
+                len(dispute.votes),
+                self.MIN_ARBITRATORS,
+            )
+            return
         votes_by_outcome: dict[DisputeOutcome, int] = {}
         total_stake: dict[DisputeOutcome, int] = {}
         for vote in dispute.votes:
             votes_by_outcome[vote.outcome] = votes_by_outcome.get(vote.outcome, 0) + 1
             total_stake[vote.outcome] = total_stake.get(vote.outcome, 0) + vote.stake_amount
-        winner = max(total_stake.items(), key=lambda x: x[1])[0]
+        top_stake = max(total_stake.values())
+        leaders = [outcome for outcome, stake in total_stake.items() if stake == top_stake]
+        if len(leaders) != 1:
+            # #5187 fault 3: equal stake on both sides is not a win for whoever
+            # voted first — it is no decision at all. dict insertion order made
+            # the outcome depend on vote order; the audit showed the same three
+            # votes in a different order electing a different winner.
+            winner = DisputeOutcome.undecided
+        else:
+            winner = leaders[0]
         dispute.outcome = winner
         dispute.resolved_at = datetime.now(UTC)
         dispute.status = DisputeStatus.resolved
@@ -627,9 +708,11 @@ class DisputeResolutionService:
             dispute.refund_amount = 0
             dispute.payout_amount = dispute.amount
         elif winner == DisputeOutcome.split:
-            split_amount = dispute.amount // 2
-            dispute.refund_amount = split_amount
-            dispute.payout_amount = split_amount
+            # #5187 fault 5a: the split must sum to the amount — an odd amount
+            # used to lose a unit in the integer division. The remainder goes to
+            # the refund side: when in doubt, the money belongs with the buyer.
+            dispute.refund_amount = dispute.amount - dispute.amount // 2
+            dispute.payout_amount = dispute.amount // 2
         logger.info(
             "Dispute %s resolved: %s (refund: %s, payout: %s)",
             dispute.dispute_id,
@@ -644,6 +727,11 @@ class DisputeResolutionService:
 
     def list_disputes(self, status: str | None = None, party: str | None = None) -> list[DisputeCase]:
         """List disputes with optional filters"""
+        # the deadline-driven end state must not depend on which read path
+        # the caller picked — a case listed past its voting deadline is as
+        # concluded as one point-read past it (#5187 fault 4)
+        for dispute in list(self._disputes.values()):
+            self._resolve_if_expired(dispute)
         result = list(self._disputes.values())
         if status:
             result = [d for d in result if d.status.value == status]

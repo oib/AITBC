@@ -50,6 +50,16 @@ def _register(svc: DisputeResolutionService, *addrs: str) -> None:
         svc.register_arbitrator(a)
 
 
+def _to_voting(svc: DisputeResolutionService, did: str) -> None:
+    """Move a case past its evidence deadline the way time does (#5187:
+    production reaches the voting phase only this way, so tests that vote
+    must pass through it — voting inside the evidence window is the fault,
+    not a harness shortcut)."""
+    d = svc.get_dispute(did)
+    assert d is not None
+    d.evidence_deadline = datetime.now(UTC) - timedelta(seconds=1)
+
+
 class TestFiling:
     def test_file_creates_evidence_phase_with_deadlines(self) -> None:
         svc = _service()
@@ -76,7 +86,9 @@ class TestFiling:
 
     def test_dispute_ids_unique_per_filing(self) -> None:
         svc = _service()
-        ids = {_file(svc, job_id="j1"), _file(svc, job_id="j1")}
+        # #5187: distinct jobs — a second OPEN dispute for the same job is
+        # refused outright now, so uniqueness is pinned where filing is legal.
+        ids = {_file(svc, job_id="j1"), _file(svc, job_id="j2")}
         assert len(ids) == 2
 
 
@@ -122,6 +134,7 @@ class TestVoting:
     def test_unregistered_arbitrator_rejected(self) -> None:
         svc = _service()
         did = _file(svc)
+        _to_voting(svc, did)
         with pytest.raises(ValueError, match="Not a registered arbitrator"):
             svc.cast_vote(did, STRANGER, "client_wins", "r", 5000)
 
@@ -129,6 +142,7 @@ class TestVoting:
         svc = _service()
         did = _file(svc)
         _register(svc, STRANGER)
+        _to_voting(svc, did)
         with pytest.raises(ValueError, match="Minimum stake"):
             svc.cast_vote(did, STRANGER, "client_wins", "r", svc.MIN_STAKE_AMOUNT - 1)
 
@@ -136,6 +150,7 @@ class TestVoting:
         svc = _service()
         did = _file(svc)
         _register(svc, STRANGER)
+        _to_voting(svc, did)
         with pytest.raises(ValueError, match="Invalid outcome"):
             svc.cast_vote(did, STRANGER, "everyone_wins", "r", 5000)
 
@@ -143,18 +158,23 @@ class TestVoting:
         svc = _service()
         did = _file(svc)
         _register(svc, STRANGER)
+        _to_voting(svc, did)
         svc.cast_vote(did, STRANGER, "client_wins", "r", 5000)
         with pytest.raises(ValueError, match="already voted"):
             svc.cast_vote(did, STRANGER, "provider_wins", "r", 5000)
 
     def test_voting_deadline_enforced(self) -> None:
+        """A vote after the deadline is refused. Since #5187 the case does not
+        linger past the deadline at all — the read below already drove it to
+        its undecided end state, so the refusal is the terminal-state one."""
         svc = _service()
         did = _file(svc)
         d = svc.get_dispute(did)
         assert d is not None
         d.voting_deadline = datetime.now(UTC) - timedelta(seconds=1)
+        d.evidence_deadline = datetime.now(UTC) - timedelta(seconds=2)
         _register(svc, STRANGER)
-        with pytest.raises(ValueError, match="Voting deadline"):
+        with pytest.raises(ValueError, match="Cannot vote"):
             svc.cast_vote(did, STRANGER, "client_wins", "r", 5000)
 
     def test_evidence_deadline_expiry_flips_to_voting(self) -> None:
@@ -171,6 +191,7 @@ class TestVoting:
         svc = _service()
         did = _file(svc)
         _register(svc, "0xarb1", "0xarb2", "0xarb3", STRANGER)
+        _to_voting(svc, did)
         for a in ("0xarb1", "0xarb2", "0xarb3"):
             svc.cast_vote(did, a, "client_wins", "r", 5000)
         d = svc.get_dispute(did)
@@ -192,6 +213,7 @@ class TestResolution:
         svc = _service()
         did = _file(svc, amount=10_000)
         _register(svc, "0xarb1", "0xarb2", "0xarb3")
+        _to_voting(svc, did)
         for a in ("0xarb1", "0xarb2", "0xarb3"):
             svc.cast_vote(did, a, outcome, "r", 5000)
         d = svc.get_dispute(did)
@@ -206,6 +228,7 @@ class TestResolution:
         svc = _service()
         did = _file(svc)
         _register(svc, "0xarb1", "0xarb2")
+        _to_voting(svc, did)
         svc.cast_vote(did, "0xarb1", "client_wins", "r", 5000)
         svc.cast_vote(did, "0xarb2", "client_wins", "r", 5000)
         d = svc.get_dispute(did)
@@ -217,6 +240,7 @@ class TestResolution:
         svc = _service()
         did = _file(svc, amount=10_000)
         _register(svc, "0xarb1", "0xarb2", "0xarb3")
+        _to_voting(svc, did)
         svc.cast_vote(did, "0xarb1", "client_wins", "r", 1000)
         svc.cast_vote(did, "0xarb2", "client_wins", "r", 1000)
         svc.cast_vote(did, "0xarb3", "provider_wins", "r", 9000)
@@ -320,6 +344,7 @@ class TestPersistence:
         svc1 = DisputeResolutionService(factory)
         did = _file(svc1)
         _register(svc1, "0xarb1", "0xarb2", "0xarb3")
+        _to_voting(svc1, did)
         svc1.cast_vote(did, "0xarb1", "provider_wins", "r", 5000)
 
         svc2 = DisputeResolutionService(factory)

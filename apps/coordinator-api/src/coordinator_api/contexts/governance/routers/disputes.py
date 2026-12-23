@@ -14,6 +14,7 @@ import logging
 from decimal import Decimal
 from typing import Any
 
+from aitbc.utils.units import ait_to_units
 from fastapi import APIRouter, HTTPException, Request
 
 from ....auth import AuthDep
@@ -137,11 +138,15 @@ def file_dispute(request: Request, req: FileDisputeRequest, user: AuthDep, sessi
         if job.payment_amount is None:
             raise HTTPException(status_code=409, detail="Job has no payment amount")
 
+        # #5187 fault 5c: the price in compute units, not truncated whole AIT —
+        # int() made a 0.5-AIT job a dispute about 0, and every odd-price split
+        # downstream of that was fiction. The service denominates integer
+        # amounts; units are the system's integer money unit.
         dispute = service.file_dispute(
             job_id=req.job_id,
             client=str(job.client_id),
             provider=str(provider),
-            amount=int(job.payment_amount),
+            amount=ait_to_units(job.payment_amount),
             reason=req.reason,
             filed_by=filed_by,
             initial_evidence=req.initial_evidence,

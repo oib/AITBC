@@ -133,7 +133,7 @@ class TestDisputeLifecycle:
         # parties/amount come from the job row, not the request body
         assert dispute["client"] == CLIENT_SUB
         assert dispute["provider"] == PROVIDER_ADDR
-        assert dispute["amount"] == 5000
+        assert dispute["amount"] == 5000 * 36_000_000  # compute units — the price cut to whole AIT is dead (#5187)
         got = client.get(f"{BASE}/{did}", headers=_headers(CLIENT_SUB))
         assert got.status_code == 200
         assert got.json()["job_id"] == JOB_ID
@@ -274,7 +274,14 @@ class TestEvidenceBinding:
 
 class TestArbitration:
     def _open_dispute(self, client: TestClient, db_session: Session) -> str:
-        return _file(client, db_session)["dispute_id"]
+        did = _file(client, db_session)["dispute_id"]
+        # #5187 harness fidelity: votes are only accepted after the evidence
+        # window closes — the vote tests must pass through the deadline the
+        # way production does instead of voting inside the evidence phase.
+        svc = dr_mod._dispute_service
+        dispute = svc.get_dispute(did)
+        dispute.evidence_deadline = datetime.now(UTC) - timedelta(seconds=1)
+        return did
 
     def _register(self, client: TestClient, sub: str, address: str | None = None) -> int:
         return client.post(
