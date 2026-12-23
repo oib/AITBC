@@ -23,7 +23,7 @@ from typing import Any
 
 import httpx
 from fastapi import HTTPException
-from sqlalchemy import update
+from sqlalchemy import String, cast, update
 from sqlalchemy.exc import SQLAlchemyError
 from sqlmodel import Session, col, select
 
@@ -138,6 +138,24 @@ def _parse_utc(raw: Any) -> datetime | None:
         return _to_utc(datetime.fromisoformat(str(raw)))
     except (TypeError, ValueError):
         return None
+
+
+def slash_obligation_discharged(result: dict[str, Any]) -> bool:
+    """#5161: whether a slash() result discharges the obligation.
+
+    Close only when a slash was submitted — the durable pending row rides
+    the fire-and-reconcile machinery from there, so a ``pending_id`` in the
+    result (submitted / in-flight sibling / ambiguous) discharges it — or
+    when no bond exists at all (never required, or released before the fire:
+    nothing can ever be slashed, and re-reporting a moot obligation forever
+    hides the real ones). Every other refusal — unconfigured authority,
+    miner without a wallet, zero computed amount, or anything unrecognised
+    — leaves the obligation OPEN: nothing was slashed, and the sweep
+    re-tries and re-reports until someone resolves it.
+    """
+    if result.get("slashed") is True or result.get("pending_id"):
+        return True
+    return str(result.get("reason", "")).startswith(("no active bond", "job does not require"))
 
 
 def _operator_ruling(meta_data: dict[str, Any] | None) -> str | None:
@@ -375,12 +393,13 @@ class StuckEscrowSweeper:
     async def _fire_slash_obligation(self, session: Any, job: Job, payment: JobPayment) -> None:
         """Discharge a stored slash obligation once its refund has settled.
 
-        The obligation is marked fulfilled once fired: the slashing service
-        records its own durable pending row before any chain submit (#4429),
-        so the fire-and-reconcile machinery takes over from here. An early
-        refusal (unconfigured, no bond) is logged critical rather than
-        silently fulfilled — the meta keeps the unfulfilled obligation as
-        evidence for the operator.
+        #5161: the obligation closes only when the slash was submitted (the
+        slashing service records its own durable pending row before any chain
+        submit — #4429 — so the fire-and-reconcile machinery takes over) or
+        when no bond exists at all. Every other refusal — unconfigured
+        authority, miner without a wallet, zero computed amount — is logged
+        critical and leaves the obligation OPEN; the sweep re-fires it on
+        every pass until someone resolves it.
         """
         # deepcopy: a shallow copy shares the nested obligation dict with the
         # ORM's loaded value, so mutating it makes old == new contentwise and
@@ -394,9 +413,7 @@ class StuckEscrowSweeper:
         result = await BondSlashingService(session).slash(
             job, SlashingCondition.FRAUD, str(obligation.get("reason") or "dispute ruled for the buyer")
         )
-        if result.get("slashed") is False and str(result.get("reason", "")).startswith(
-            ("slashing not configured", "job does not require", "no active bond")
-        ):
+        if not slash_obligation_discharged(result):
             logger.critical(
                 "Slash obligation for job %s could not fire (%s); the obligation stays unfulfilled in the payment meta",
                 job.id,
@@ -409,6 +426,50 @@ class StuckEscrowSweeper:
         session.add(payment)
         session.commit()  # ratchet: unawaited-async
         logger.info("Slash obligation for job %s fired after the ruled refund settled: %s", job.id, result)
+
+    async def _fire_open_obligations(self, session: Any) -> None:
+        """#5161: re-fire open slash obligations on already-refunded rows.
+
+        The fire in the refund pass covers only the settle-in-this-sweep
+        case: a service stop between the refund write and the fire, an
+        unconfigured authority at that moment, or a refusal that correctly
+        leaves the obligation open would otherwise lose the slash for good,
+        because a refunded row is never a sweep candidate again. Keyset-
+        paged over the (small) set of refunded rows carrying any obligation
+        key; fulfilled ones are filtered in Python and cost only a read.
+        """
+        if self.dry_run:
+            return
+        last_id = ""
+        while True:
+            rows = list(
+                session.execute(
+                    select(JobPayment)
+                    .where(
+                        JobPayment.status == "refunded",
+                        col(JobPayment.id) > last_id,
+                        cast(JobPayment.meta_data, String).like("%slash_obligation%"),
+                    )
+                    .order_by(JobPayment.id)
+                    .limit(200)
+                )
+                .scalars()
+                .all()
+            )
+            if not rows:
+                return
+            for payment in rows:
+                meta = payment.meta_data or {}
+                obligation = meta.get("slash_obligation")
+                if not isinstance(obligation, dict) or obligation.get("fulfilled_at"):
+                    continue
+                job = session.get(Job, payment.job_id) if payment.job_id else None
+                if job is None:
+                    continue
+                await self._fire_slash_obligation(session, job, payment)
+            last_id = rows[-1].id
+            if len(rows) < 200:
+                return
 
     async def run_once(self) -> dict[str, int]:
         """One sweep. Returns counts for logging and tests."""
@@ -468,6 +529,7 @@ class StuckEscrowSweeper:
                 else:
                     counts["failed"] += 1
                     logger.warning("Job %s stuck escrow did not settle; retrying next sweep", job.id)
+            await self._fire_open_obligations(session)
         logger.debug(
             "Stuck escrow sweep complete: candidates=%s refunded=%s failed=%s",
             counts["candidates"],

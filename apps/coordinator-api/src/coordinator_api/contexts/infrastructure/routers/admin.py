@@ -77,6 +77,49 @@ def _jobs_by_ids(session: Session, job_ids: list[str]) -> dict[str, Any]:
     return {j.id: j for j in session.execute(select(Job).where(col(Job.id).in_(job_ids))).scalars().all()}
 
 
+async def _store_slash_obligation(session: Session, payment: JobPayment, reason: str) -> None:
+    """#5161: record the open slash obligation before money moves — the same
+    durability order #5100/#5101 set for the manual ruling. A refund
+    admitted-but-unsealed leaves the row skipped, and without the stored
+    obligation nothing ever collects the slash once the envelope seals.
+    deepcopy: a shallow copy shares the nested dict with the ORM's loaded
+    value, so the plain JSON column never flags dirty."""
+    import copy as _copy
+
+    obligation_meta = _copy.deepcopy(payment.meta_data or {})
+    existing = obligation_meta.get("slash_obligation")
+    if isinstance(existing, dict) and existing.get("fulfilled_at"):
+        return
+    obligation_meta["slash_obligation"] = {
+        "condition": "fraud",
+        "reason": reason,
+        "ruled_at": datetime.now(UTC).isoformat(),
+        "fulfilled_at": None,
+    }
+    payment.meta_data = obligation_meta
+    session.add(payment)
+    await run_in_threadpool(session.commit)
+
+
+async def _close_slash_obligation_if_discharged(session: Session, payment: JobPayment, slash_result: dict[str, Any]) -> None:
+    """#5161: close the obligation only when the slash was submitted or no
+    bond exists — a transient refusal (unconfigured authority, no wallet,
+    zero amount) keeps it open for the sweep to re-fire."""
+    from ...payments.services.stuck_escrow_sweeper import slash_obligation_discharged
+
+    if not slash_obligation_discharged(slash_result):
+        return
+    import copy as _copy
+
+    fulfilled_meta = _copy.deepcopy(payment.meta_data or {})
+    obligation = fulfilled_meta.get("slash_obligation")
+    if isinstance(obligation, dict) and not obligation.get("fulfilled_at"):
+        obligation["fulfilled_at"] = datetime.now(UTC).isoformat()
+        payment.meta_data = fulfilled_meta
+        session.add(payment)
+        await run_in_threadpool(session.commit)
+
+
 async def _adjudicate_one_dispute(
     session: Session,
     payment_service: Any,
@@ -141,17 +184,28 @@ async def _adjudicate_one_dispute(
 
     # Mismatch: auto-refund + slash
     reason = f"Auto-adjudicated: spot-check mismatch (original={evidence['original_output_hash']}, spot={evidence['spot_output_hash']})"
+
+    # #4383: dispatch's full predicate — a threshold-forced or
+    # COORDINATOR_BOND_REQUIRE bond has no constraint flag.
+    from ..services.jobs import bond_required_for
+
+    # #5161: the slash obligation is stored BEFORE the refund is driven —
+    # the same durability order #5100/#5101 established for the manual
+    # ruling. A refund admitted-but-unsealed answers "skipped" below, and
+    # without the stored obligation nothing ever collects the slash once
+    # the envelope seals; the sweep re-fires open obligations on refunded
+    # rows until the slash is recorded.
+    bond_was_required = bond_required_for(job, payment)
+    if bond_was_required:
+        await _store_slash_obligation(session, payment, reason)
+
     settled = await payment_service.refund_payment(job.client_id, job.id, payment.id, reason=reason, is_admin=True)
     if not settled:
         return "skipped", {"payment_id": payment.id, "job_id": job.id, "reason": "refund did not settle on-chain"}
 
-    # Slash the bond if one was posted. #4383: dispatch's full predicate —
-    # a threshold-forced or COORDINATOR_BOND_REQUIRE bond has no constraint flag.
-    from ..services.jobs import bond_required_for
-
-    bond_was_required = bond_required_for(job, payment)
     if bond_was_required:
-        await BondSlashingService(session).slash(job, SlashingCondition.FRAUD, reason)
+        slash_result = await BondSlashingService(session).slash(job, SlashingCondition.FRAUD, reason)
+        await _close_slash_obligation_if_discharged(session, payment, slash_result)
 
     job.payment_status = payment.status
     session.add(job)
@@ -586,21 +640,13 @@ async def resolve_dispute(
     if req.outcome == "refund" and bond_required_for(job, payment):
         from ...market.services.bond_slashing import BondSlashingService, SlashingCondition
 
-        await BondSlashingService(session).slash(job, SlashingCondition.FRAUD, req.reason)
-        # The obligation recorded with the ruling is discharged: the slash
-        # service's own durable pending row reconciles from here (#4429).
-        # deepcopy, not dict(): a shallow copy shares the nested obligation
-        # with the ORM's loaded value, so the mutation makes old == new
-        # contentwise and the plain JSON column never flags dirty.
-        import copy as _copy
-
-        fulfilled_meta = _copy.deepcopy(payment.meta_data or {})
-        obligation = fulfilled_meta.get("slash_obligation")
-        if isinstance(obligation, dict) and not obligation.get("fulfilled_at"):
-            obligation["fulfilled_at"] = datetime.now(UTC).isoformat()
-            payment.meta_data = fulfilled_meta
-            session.add(payment)
-            await run_in_threadpool(session.commit)
+        slash_result = await BondSlashingService(session).slash(job, SlashingCondition.FRAUD, req.reason)
+        # #5161: the obligation discharges only when the slash was submitted
+        # (the slash service's own durable pending row reconciles from here,
+        # #4429) or no bond exists — a transient refusal (unconfigured
+        # authority, miner without a wallet, zero amount) leaves it open for
+        # the sweep to re-fire.
+        await _close_slash_obligation_if_discharged(session, payment, slash_result)
     # A-1: surface spot-check evidence in the resolution response so the
     # operator can see the automatic re-execution result alongside their ruling.
     from ...payments.services.payments import PaymentService as _PS
