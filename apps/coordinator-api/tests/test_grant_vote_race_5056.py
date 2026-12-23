@@ -18,9 +18,9 @@ Desired behaviour (pinned here): a unique ``grant_vote`` row per
 increment back with it.
 """
 
-
 import pytest
 from sqlmodel import Session
+from sqlalchemy.exc import SQLAlchemyError
 
 from coordinator_api.contexts.governance.services.grant_service import GrantService
 
@@ -102,13 +102,13 @@ def test_parallel_same_voter_counts_once(db_engine):
             results[name] = "counted"
         except ValueError as e:
             results[name] = f"refused: {e}"
-        except Exception as e:  # surfaced for diagnosis — the pin asserts on it below
+        except (SQLAlchemyError, RuntimeError, OSError) as e:  # surfaced for diagnosis — the pin asserts on it below
             results[name] = f"error: {type(e).__name__} {e}"
         finally:
             # a thread that raised before reaching the barrier must not hang the other
             try:
                 barrier.abort()
-            except Exception:
+            except RuntimeError:
                 pass
 
     import unittest.mock

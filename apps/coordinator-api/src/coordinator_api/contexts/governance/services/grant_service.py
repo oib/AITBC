@@ -196,11 +196,8 @@ class GrantService:
         )
         return list(self.session.execute(stmt).scalars().all())
 
-    def vote(self, grant_id: str, vote: str, voting_power: float, voter_id: str | None = None) -> GrantProposal:
-        """Cast a vote on a grant and resolve if voting has ended."""
-        grant = self.get_grant(grant_id)
-        if not grant:
-            raise ValueError("Grant not found")
+    def _check_vote_eligibility(self, grant: GrantProposal, voter_id: str | None) -> None:
+        """The voter-eligibility gauntlet for `vote` — raises on any refusal."""
         if grant.status not in _VOTABLE_STATUSES:
             raise ValueError("Grant is not open for voting")
         if voter_id is not None and voter_id == grant.developer_id:
@@ -218,6 +215,13 @@ class GrantService:
             legacy_voters = set((grant.proposal_metadata or {}).get("voters") or [])
             if voter_id in legacy_voters:
                 raise ValueError("voter has already voted on this grant")
+
+    def vote(self, grant_id: str, vote: str, voting_power: float, voter_id: str | None = None) -> GrantProposal:
+        """Cast a vote on a grant and resolve if voting has ended."""
+        grant = self.get_grant(grant_id)
+        if not grant:
+            raise ValueError("Grant not found")
+        self._check_vote_eligibility(grant, voter_id)
         now = _utc_now()
         voting_ends = _as_naive(grant.voting_ends)
         if voting_ends and now > voting_ends:
