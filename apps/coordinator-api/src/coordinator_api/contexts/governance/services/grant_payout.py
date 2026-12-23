@@ -251,20 +251,39 @@ class GrantPayoutService:
             return "unknown", None
         units = ait_to_units(amount_ait)
 
-        sealed_state, sealed_hash = await self._sealed_transfer_state(
-            recipient=recipient, units=units, milestone_id=milestone_id
-        )
+        # #5203: mempool first, sealed second. A transfer only ever moves in
+        # one direction — pooled, then sealed — so at any instant it is
+        # visibly in at least one of the two probes when read in this order:
+        # the earlier mempool probe catches it while it is still pooled, and
+        # if it confirmed in between, the later sealed probe sees it. The old
+        # order missed exactly the transfer that confirmed between the two
+        # lookups — in neither answer, released as "absent", disbursed twice.
         pending_state, pending_hash = await asyncio.to_thread(
             self._pending_transfer_probe,
             recipient=recipient,
             units=units,
             milestone_id=milestone_id,
         )
+        sealed_state, sealed_hash = await self._sealed_transfer_state(
+            recipient=recipient, units=units, milestone_id=milestone_id
+        )
         if pending_state == "found":
             return "pending", pending_hash
         if sealed_state == "found":
             return "sealed", sealed_hash
         if sealed_state == "unknown" or pending_state == "unknown":
+            return "unknown", None
+        # Both cleanly absent — but a node-internal visibility gap (out of
+        # the pool before the sealed query indexes the block) can still hide
+        # a just-confirmed transfer. Before absence is concluded and money
+        # released, the confirmed lookup is repeated once (#5203's second
+        # direction). Only a twice-confirmed absence releases.
+        sealed2_state, sealed2_hash = await self._sealed_transfer_state(
+            recipient=recipient, units=units, milestone_id=milestone_id
+        )
+        if sealed2_state == "found":
+            return "sealed", sealed2_hash
+        if sealed2_state == "unknown":
             return "unknown", None
         return "absent", None
 

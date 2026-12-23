@@ -75,6 +75,15 @@ def _seed_disbursing(session: Session, *, with_evidence: bool = True):
     )
     session.add(milestone)
     session.commit()
+    # #5203: the sweep now leaves rows alone until they are clearly older than
+    # a request can run. These tests model the #4382/504-path rows — minutes
+    # old by construction — so age the row past the newness horizon; the
+    # explicit set overrides the onupdate touch.
+    from datetime import UTC, datetime, timedelta
+
+    milestone.updated_at = datetime.now(UTC).replace(tzinfo=None) - timedelta(seconds=600)
+    session.add(milestone)
+    session.commit()
     return grant, milestone
 
 

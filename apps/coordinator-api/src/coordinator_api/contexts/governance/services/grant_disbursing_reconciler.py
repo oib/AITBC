@@ -72,7 +72,8 @@ def _derive_grantee_wallet(session: Session, developer_id: str) -> str | None:
 
     try:
         addresses = session.execute(select(Wallet.address).where(col(Wallet.user_id) == developer_id)).scalars().all()
-    except Exception:  # noqa: BLE001 — a missing identity schema must not kill the sweep
+    except Exception:  # noqa: BLE001
+        # a missing identity schema must not kill the sweep
         return None
     return str(addresses[0]) if addresses else None
 
@@ -83,8 +84,26 @@ def _evidence_payout(milestone: GrantMilestone) -> dict[str, Any]:
     return payout if isinstance(payout, dict) else {}
 
 
+def min_age_seconds() -> int:
+    """#5203: the sweep leaves milestones alone until they are clearly older
+    than a request can run. The disburse request reserves first and sends
+    the transfer afterwards — a sweep in between provably finds nothing, and
+    releasing there is the audit's double payment exactly. The sealing wait
+    is 45s with block times well above it; triple it for submit overhead."""
+    return _env_int("GRANT_DISBURSING_MIN_AGE_SECONDS", 180)
+
+
 async def reconcile_one(session: Session, payout: Any, milestone: GrantMilestone) -> str:
     """Reconcile a single DISBURSING milestone. Returns the outcome key."""
+    from datetime import UTC, datetime
+
+    updated = milestone.updated_at
+    if updated is not None:
+        if updated.tzinfo is not None:
+            updated = updated.astimezone(UTC).replace(tzinfo=None)
+        age = (datetime.now(UTC).replace(tzinfo=None) - updated).total_seconds()
+        if age < min_age_seconds():
+            return "held"
     service = GrantService(session)
     recorded = _evidence_payout(milestone)
     recipient = recorded.get("recipient")
@@ -103,7 +122,8 @@ async def reconcile_one(session: Session, payout: Any, milestone: GrantMilestone
         return "unreconcilable"
     try:
         amount = Decimal(str(recorded.get("amount_ait") or milestone.amount))
-    except Exception:  # noqa: BLE001 — a corrupt amount must not kill the sweep
+    except Exception:  # noqa: BLE001
+        # a corrupt amount must not kill the sweep
         logger.error("DISBURSING milestone %s carries an unreadable amount — skipping", milestone.id)
         return "unreconcilable"
 
@@ -142,10 +162,11 @@ async def reconcile_disbursing_once(session: Session, payout: Any) -> dict[str, 
             continue
         try:
             outcome = await reconcile_one(session, payout, milestone)
-        except Exception as e:  # noqa: BLE001 — one bad row must not stop the sweep
+        except Exception as e:  # noqa: BLE001
+            # one bad row must not stop the sweep
             counts["failed"] += 1
             logger.error("reconciler: milestone %s reconcile raised: %s", milestone_id, e)
-            session.rollback()
+            session.rollback()  # ratchet: unawaited-async — sqlmodel Session.rollback is sync
             continue
         counts[outcome] += 1
     return counts

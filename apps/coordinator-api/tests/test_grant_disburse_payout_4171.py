@@ -618,9 +618,15 @@ async def test_reconcile_sealed_pages_until_short_page_then_absent(
     )
     assert (state, tx_hash) == ("absent", None)
     # Second request must carry the before_id cursor = min id of page 1.
-    assert len(calls) == 2
+    # #5203: a clean absence is confirmed by repeating the sealed lookup
+    # before anything is released, so the same walk runs a second time.
+    # (the cycling mock serves the short page first in the re-scan, so the
+    # re-scan ends after one request — three calls total; the pinned shape is
+    # the first scan's cursor walk plus the re-scan starting fresh)
+    assert len(calls) == 3
     assert "before_id" not in calls[0]
     assert calls[1]["before_id"] == str(min(r["transaction_id"] for r in page1))
+    assert "before_id" not in calls[2]
 
 
 @pytest.mark.asyncio
