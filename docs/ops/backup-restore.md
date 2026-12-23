@@ -123,9 +123,20 @@ Services that sign outbound value autonomously:
   it is needed for sync — so hold its sweeps instead:
   `escrow_settlement_sweep_interval=0` in the node env stops the settlement
   sweeper, and `ESCROW_FEE_SWEEP_PASS_DRY_RUN=1` makes the fee sweep log-only.
+- `aitbc-ops-signer` — signs operator-lane transactions autonomously and
+  keeps its own ledger under `/var/lib/aitbc/ops-signer-ledger`. Same freeze
+  logic as every signer: the restored ledger is its memory of what it
+  already sent.
+- `aitbc-agent-coordinator` — the faucet signs payouts from the `FAUCET_*`
+  wallet for coin requests. A granted payout already disbursed looks due in
+  the restored records.
+- `aitbc-pool-hub` — **signs autonomously when rewards are switched on**
+  (`POOL_REWARD_PRIVATE_KEY`, see `poolhub/clients/blockchain.py`). Treat it
+  as a paying service whenever the reward gate is enabled; only with rewards
+  verifiably off does it belong to the read-only group below.
 
-Market-facing services (`aitbc-market`, `aitbc-exchange`, `aitbc-trading`,
-`aitbc-pool-hub`) do not sign autonomously in the same way, but they read the
+Market-facing services (`aitbc-market`, `aitbc-exchange`, `aitbc-trading`)
+do not sign autonomously in the same way, but they read the
 same frozen stores — keep them down until the comparison is done; they cost
 nothing to hold and their wrong answers mislead operators during the most
 confusing minutes of the restore.
@@ -137,8 +148,12 @@ Before placing any backup file, stop **and mask** the paying units so nothing
 
 ```bash
 sudo systemctl stop aitbc-bridge-monitor aitbc-wallet aitbc-coordinator-api \
-    aitbc-market aitbc-exchange aitbc-trading aitbc-pool-hub
-sudo systemctl mask aitbc-bridge-monitor aitbc-wallet aitbc-coordinator-api
+    aitbc-market aitbc-exchange aitbc-trading aitbc-pool-hub \
+    aitbc-ops-signer aitbc-agent-coordinator
+sudo systemctl mask aitbc-bridge-monitor aitbc-wallet aitbc-coordinator-api \
+    aitbc-ops-signer aitbc-agent-coordinator
+# pool-hub: stop and mask too whenever POOL_REWARD_PRIVATE_KEY is set —
+# with rewards on it is a paying service, not a market-facing one.
 # node env: escrow_settlement_sweep_interval=0 while the restore is in flight
 ```
 
@@ -154,28 +169,91 @@ node's self-report), walk the money stores before unmasking anything:
 1. **How far back did the restore go?** Compare the snapshot's height with
    the fleet head. Every block in that gap is a window where the world moved
    and your records did not.
-2. **Bridge ledger**: every row the restored ledger shows as unpaid or
-   in-flight must be checked against the chain before the monitor runs. The
-   monitor's own admin tooling is the interface —
+2. **Bridge ledger — start from the chain, not from the ledger.** The
+   dangerous case is invisible in the restored database: a deposit that
+   arrived and was paid *after* the snapshot has **no row at all** in the
+   restored ledger, so a ledger-first check cannot even see it — and the
+   monitor will scan the deposit again and pay it a second time. The
+   comparison therefore begins with what the chain proves went out:
+
+   ```bash
+   # Every payout the bridge account sealed — filter to the gap heights:
+   curl -s "http://127.0.0.1:8202/rpc/transactions?transaction_type=TRANSFER&sender=<bridge-payout-address>&limit=500"
+   ```
+
+   **Every payout sealed inside the gap window must be accounted for** —
+   either it is the seal of a row the restored ledger already knows, or you
+   have found a deposit the restored ledger cannot see. For each such
+   payout, find the deposit it paid (the recipient and amount are in the
+   transaction) and decide deliberately before the monitor runs; a payout
+   you cannot account for stops the restore — unmasking the monitor with an
+   unexplained seal in the gap is how the double payment happens.
+3. **Then the reverse direction**: every row the restored ledger shows as
+   unpaid or in-flight must be checked against the chain before the monitor
+   runs. The monitor's own admin tooling is the interface —
    `bridge_monitor.admin status <tx_hash>` / `list` — never a raw SQL edit.
-   Rows that provably paid post-snapshot are settled with the ledger-first
-   commands (`abandon-and-resign`, `write-off`), never re-signed blindly.
-3. **Escrow settlements**: compare sealed settlement transactions on-chain
+   Rows that provably paid post-snapshot are settled ledger-first:
+
+   - **A row that was paid post-snapshot** (the chain shows the payout
+     sealed, typically re-signed with an envelope the restored ledger never
+     knew) is finished with
+     `write-off <tx_hash> --reason "<chain evidence>" --envelope-dead --unpaid-with-recipient`.
+     Both flags are load-bearing and both are true here: the row's *stored*
+     envelope is dead because the account nonce passed it when the real
+     payout sealed (the same nonce proof `abandon-and-resign` uses), and the
+     row still carries a valid recipient the ledger considers unpaid. The
+     reason records the sealed payout hash as evidence. **Never
+     `abandon-and-resign` a paid row** — abandoning re-queues the deposit
+     for a fresh payout, which is the double payment you are preventing.
+     `abandon-and-resign` is only for rows provably *unpaid* whose stuck
+     signed envelope blocks the re-payout.
+   - A row provably unpaid whose envelope is dead is re-queued with
+     `abandon-and-resign` as before; a row genuinely lost is written off
+     with `--reason` alone.
+
+   Newer payouts carry the deposit number signed into the payout itself
+   (#5091/#5094), so the monitor recognizes its own post-restore scans —
+   but payouts sealed before that code deployed carry no such marker. For
+   those, this comparison is the *only* protection: there is no second
+   chance.
+4. **Escrow settlements**: compare sealed settlement transactions on-chain
    against what the restored state considers outstanding. Settlement signing
    is dedupe-guarded per escrow, but the restore edge is exactly where the
    guards meet states they were not tested against — check before enabling.
-4. **Grant/bounty payouts** (coordinator): the chain is the truth for what
+5. **Grant/bounty payouts** (coordinator): the chain is the truth for what
    was paid; the coordinator's sweeps re-derive from chain state, so the risk
    is lower — but verify the first sweep cycle's log before trusting it.
+6. **The smaller paying records** — each signs or records value and each
+   freezes at snapshot time:
+   - **wallet** (`aitbc-wallet`): withdrawal signing records, sell locks and
+     exchange settlement records are its memory of what it already paid.
+     Compare the wallet's own store before unmasking — see #5092/#5093 for
+     the known gaps there.
+   - **ops-signer**: its ledger under `/var/lib/aitbc/ops-signer-ledger` —
+     compare signed rows against the chain the same way.
+   - **faucet** (agent-coordinator): compare granted coin-request payouts
+     against sealed TRANSFERs from the `FAUCET_*` address in the gap window.
+   - **exchange.db ordering**: the exchange settles against bridge payouts,
+     so `exchange.db` must not be restored *older* than
+     `bridge_deposits.db` — a bridge ledger that remembers less than the
+     exchange ledger re-pays settlements the exchange already counts as
+     done. Restore both from the same backup generation, and when that is
+     impossible prefer the *newer* exchange copy with the older bridge copy,
+     never the reverse.
+   - **pool-hub** (with rewards on): compare reward payouts against sealed
+     transfers from the reward address in the gap window.
 
 ### The ordered restart
 
 1. Node up, sweeps held → sync to fleet head.
 2. Comparison above passes — every gap-window payment accounted for.
 3. Unmask and start payers **one at a time**, least blast radius first:
-   coordinator-api, watch one full sweep cycle; then wallet; then
-   bridge-monitor last, watching its first ledger pass line by line.
-4. Only then start the market-facing services.
+   coordinator-api, watch one full sweep cycle; then the ops-signer and the
+   agent-coordinator faucet, watching their first signing decisions; then
+   wallet; then bridge-monitor last, watching its first ledger pass line by
+   line.
+4. Only then start the market-facing services — and pool-hub only after its
+   reward rows are accounted for when rewards are switched on.
 5. Remove the node's sweep overrides and confirm the escrow sweeps resume
    (one log line each) — a restore that ends with sweeps silently disabled
    is its own incident.
