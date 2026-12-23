@@ -1002,7 +1002,14 @@ class GovernanceService(_VotesMixin, _ExecutionMixin):
         # real while the wallet still holds the tokens, so cast-time weight is
         # capped at each address's current backed power. A chain failure
         # aborts the close (retryable) rather than zeroing real votes.
-        await self._reverify_vote_backing(proposal)
+        # #5123: the re-verification is computed WITHOUT WRITING first — a
+        # close can still be refused below (window open, outcome reversible),
+        # and a refused close must leave votes and tally unchanged. The
+        # weights are persisted only on the paths that actually close the
+        # proposal; until then the cast-time rows stand, so a vote cut at a
+        # voter's brief low-balance moment counts its restored backing when
+        # the real close comes.
+        backing = await self._compute_reverified_backing(proposal)
 
         now = datetime.now(UTC)
         voting_ends = proposal.voting_ends
@@ -1010,9 +1017,9 @@ class GovernanceService(_VotesMixin, _ExecutionMixin):
             voting_ends = voting_ends.replace(tzinfo=UTC)
         voting_ended = now >= voting_ends
 
-        yes = proposal.yes_votes
-        no = proposal.no_votes
-        abstain = proposal.votes_abstain
+        yes = backing["yes"]
+        no = backing["no"]
+        abstain = backing["abstain"]
         total_votes = yes + no + abstain
 
         quorum_met = total_votes >= proposal.quorum_required
@@ -1057,11 +1064,12 @@ class GovernanceService(_VotesMixin, _ExecutionMixin):
             # remaining unit of stake-backed power voting against still
             # leaves approval above threshold. Otherwise the window stands
             # and the close is refused like any other open vote.
-            if not voting_ended and not await self._early_close_irreversible(proposal):
+            if not voting_ended and not await self._early_close_irreversible(proposal, backing=backing):
                 raise ValueError(
                     f"Voting still open for proposal {proposal_id}: quorum and approval are met "
                     "but the outcome is not mathematically irreversible — close after voting_ends"
                 )
+            await self._persist_reverified_backing(proposal, backing)
             updated = await self.update_proposal_status(proposal_id, ProposalStatus.SUCCEEDED)
             return updated if updated is not None else proposal
 
@@ -1072,10 +1080,11 @@ class GovernanceService(_VotesMixin, _ExecutionMixin):
                 f"{approval_rate:.2%} approval (threshold {proposal.passing_threshold:.0%})"
             )
 
+        await self._persist_reverified_backing(proposal, backing)
         updated = await self.update_proposal_status(proposal_id, ProposalStatus.DEFEATED)
         return updated if updated is not None else proposal
 
-    async def _early_close_irreversible(self, proposal: Proposal) -> bool:
+    async def _early_close_irreversible(self, proposal: Proposal, *, backing: dict[str, Decimal] | None = None) -> bool:
         """#3063: True only when no future tally can flip this proposal's
         outcome — even if every still-uncommitted unit of stake-backed power
         voted AGAINST, ``yes / (yes + no)`` would still meet the passing
@@ -1098,29 +1107,33 @@ class GovernanceService(_VotesMixin, _ExecutionMixin):
         circulating = _usable_circulating_ait(supply)
         if circulating is None:
             return False
-        cast = proposal.yes_votes + proposal.no_votes + proposal.votes_abstain
+        yes = backing["yes"] if backing is not None else proposal.yes_votes
+        no = backing["no"] if backing is not None else proposal.no_votes
+        abstain = backing["abstain"] if backing is not None else proposal.votes_abstain
+        cast = yes + no + abstain
         remaining = max(Decimal("0"), circulating * 2 - cast)
-        decisive_worst = proposal.yes_votes + proposal.no_votes + remaining
+        decisive_worst = yes + no + remaining
         if decisive_worst <= 0:
             return False
-        return (proposal.yes_votes / decisive_worst) >= Decimal(str(proposal.passing_threshold))
+        return (yes / decisive_worst) >= Decimal(str(proposal.passing_threshold))
 
-    async def _reverify_vote_backing(self, proposal: Proposal) -> None:
-        """#3062: cap each vote's counted weight at the voter's *current*
-        backed power and rebuild the proposal tallies from the vote rows.
+    async def _compute_reverified_backing(self, proposal: Proposal) -> dict[str, Any]:
+        """#3062/#5123: compute each vote's close-time weight — PURE, no writes.
 
-        Vote-time power is recorded honestly (``power_at_snapshot`` keeps
-        the cast-time figure), but tokens are movable — without this pass an
-        attacker recycles one balance across N addresses by transferring
-        between vote casts. Re-verification at close makes only
-        simultaneously-backed power count. Weight is capped per *address*
-        across all its votes so one balance cannot be double-counted through
-        multiple voter ids. Raises ``_OPS_ERRORS`` on an unreadable chain —
-        ``close_proposal`` callers retry rather than settle on a guess.
+        Returns ``{"yes", "no", "abstain", "weights": [(vote, effective)]}``.
+        The cap input is the cast-time power (``power_at_snapshot``, falling
+        back to ``voting_power_used`` for rows predating the column) — never
+        the previously ratcheted figure — so a weight cut at a voter's brief
+        low-balance moment heals when the balance is back, and the persisted
+        write (``_persist_reverified_backing``) is idempotent rather than a
+        ratchet. Raises ``_OPS_ERRORS`` on an unreadable chain before
+        anything is written — ``close_proposal`` callers retry rather than
+        settle on a guess.
         """
         votes = await self.list_votes(proposal_id=proposal.proposal_id)
+        result: dict[str, Any] = {"yes": Decimal("0"), "no": Decimal("0"), "abstain": Decimal("0"), "weights": []}
         if not votes:
-            return
+            return result
         remaining: dict[str, Decimal] = {}
         # #3252: backed/delegation lookups are cached across the whole pass —
         # a delegate-heavy tally would otherwise re-query the chain once per
@@ -1135,21 +1148,35 @@ class GovernanceService(_VotesMixin, _ExecutionMixin):
             key = address.lower()
             if key not in remaining:
                 remaining[key] = await self._current_backed_power(address, _cache=power_cache)
-            effective = min(Decimal(vote.voting_power_used or 0), remaining[key])
+            cast_power = Decimal(vote.power_at_snapshot or 0) or Decimal(vote.voting_power_used or 0)
+            effective = min(cast_power, remaining[key])
             remaining[key] -= effective
-            vote.voting_power_used = effective
-            vote.vote_weight = effective
+            result["weights"].append((vote, effective))
             if vote.vote_type == VoteType.FOR:
                 yes += effective
             elif vote.vote_type == VoteType.AGAINST:
                 no += effective
             elif vote.vote_type == VoteType.ABSTAIN:
                 abstain += effective
-        proposal.yes_votes = yes
-        proposal.votes_for = yes
-        proposal.no_votes = no
-        proposal.votes_against = no
-        proposal.votes_abstain = abstain
+        result["yes"] = yes
+        result["no"] = no
+        result["abstain"] = abstain
+        return result
+
+    async def _persist_reverified_backing(self, proposal: Proposal, backing: dict[str, Any]) -> None:
+        """Write the computed close-time weights and rebuilt tallies.
+
+        Runs only on paths that actually close the proposal (#5123) — a
+        refused close leaves votes and tally unchanged.
+        """
+        for vote, effective in backing["weights"]:
+            vote.voting_power_used = effective
+            vote.vote_weight = effective
+        proposal.yes_votes = backing["yes"]
+        proposal.votes_for = backing["yes"]
+        proposal.no_votes = backing["no"]
+        proposal.votes_against = backing["no"]
+        proposal.votes_abstain = backing["abstain"]
         await self.session.commit()
 
     async def expire_stale_proposals(self) -> int:
