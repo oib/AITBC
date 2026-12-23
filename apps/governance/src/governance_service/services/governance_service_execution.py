@@ -220,6 +220,23 @@ class _ExecutionMixin:
                 executor_address,
                 {"proposal_id": proposal_id, "executor": executor_address, "chain_id": proposal.chain_id},
             )
+            # #5155: a wallet-signed EXECUTE gets the same consistency refusals
+            # the service-signed path carries — the field check above never
+            # looked at the payload bytes, so a stranger-substituted or
+            # post-voting-amended payload relayed freely. Plus the
+            # client-specific fact: the signed bytes must equal what voters
+            # approved — v13 would reject a divergence at apply, and an honest
+            # relay refuses rather than relaying it.
+            await self._verify_sealed_execute_consistency(proposal, proposal_id)
+            record_payload = proposal.execution_payload or {}
+            if record_payload:
+                signed_payload = (signed_tx.get("payload") or {}).get("execution_payload")
+                if signed_payload != record_payload:
+                    raise ValueError(
+                        f"Refusing to relay EXECUTE for proposal {proposal_id}: the signed execution_payload "
+                        "diverges from the payload voters approved — either a re-proposal attack or a "
+                        "post-voting amendment. Both require human review; a legitimate amendment deserves a fresh vote."
+                    )
             try:
                 result = await self._blockchain.submit_signed_governance_tx(signed_tx)
             except httpx.HTTPStatusError as e:
@@ -341,19 +358,22 @@ class _ExecutionMixin:
         await self.session.refresh(proposal)
         return proposal
 
-    async def _submit_service_signed_execute(
-        self, proposal: Proposal, proposal_id: str, executor_address: str
-    ) -> tuple[str | None, int | None]:
-        """Submit a service-signed GOVERNANCE_EXECUTE for ``proposal_id``.
+    async def _verify_sealed_execute_consistency(self, proposal: Proposal, proposal_id: str) -> dict[str, Any]:
+        """The sealed-payload consistency facts every EXECUTE path refuses on (#5118, #5155).
 
-        v13: the tx payload must carry the ``execution_payload`` sealed at
-        PROPOSE — without it the node rejects the tx (#1214). Refuses locally
-        when the sealed payload cannot be verified rather than relaying a tx
-        the chain is guaranteed to reject.
+        Shared by the service-signed and the client-signed relay paths
+        deliberately — the audit series keeps finding drift between copied
+        checks. Returns the verified sealed payload. Refuses when:
+        the sealed payload cannot be verified (the chain would reject anyway);
+        the sender lineage diverges (the newest-sealed payload is not the
+        original proposer's); or the sealed payload diverges from the
+        recorded — voted-on — payload (stranger substitution or post-voting
+        amendment; both need human review, a legitimate amendment deserves a
+        fresh vote). Lineage fields absent (pre-#5118 node) fail open — the
+        consensus gate is the real refusal there, this layer is defence in
+        depth — and an empty record payload carries no reference, so the
+        lineage alone decides.
         """
-        from aitbc.governance.onchain import build_execute_tx
-
-        payload = build_execute_tx(proposal_id, executor_address, proposal.chain_id)
         sealed = await self._blockchain.get_sealed_governance_proposal(proposal_id, proposal.chain_id)
         sealed_payload = (sealed or {}).get("execution_payload")
         if not isinstance(sealed_payload, dict):
@@ -361,21 +381,6 @@ class _ExecutionMixin:
                 f"Cannot verify sealed execution_payload for proposal {proposal_id} on "
                 f"{proposal.chain_id} — refusing to submit an EXECUTE the v13 binding rejects"
             )
-        # #5118: never sign a stranger-substituted or post-voting-amended
-        # payload. Two independent consistency facts, both refusals:
-        #
-        # 1. Sender lineage — when the node carries the additive lineage
-        #    fields, a divergent ``reproposal_sender_consistent`` means a
-        #    re-proposal from a different sender sits in the sealed chain:
-        #    the newest payload is not the original proposer's. Fields absent
-        #    (pre-#5118 node) fail open — the v42 consensus gate is the real
-        #    refusal; this layer is defence in depth, not a new prerequisite.
-        # 2. Voted-payload equality — the service executes exactly what
-        #    voters approved. Any divergence between the sealed newest and
-        #    the recorded proposal payload means either an attack or a
-        #    post-voting amendment; both need human review (a legitimate
-        #    amendment deserves a fresh vote, not silent execution), never a
-        #    service-signed EXECUTE.
         consistent = (sealed or {}).get("reproposal_sender_consistent")
         if consistent is False:
             raise ValueError(
@@ -390,7 +395,26 @@ class _ExecutionMixin:
                 "from the payload voters approved — either a re-proposal attack or a post-voting amendment. "
                 "Both require human review; a legitimate amendment deserves a fresh vote."
             )
-        payload["execution_payload"] = sealed_payload
+        return sealed_payload
+
+    async def _submit_service_signed_execute(
+        self, proposal: Proposal, proposal_id: str, executor_address: str
+    ) -> tuple[str | None, int | None]:
+        """Submit a service-signed GOVERNANCE_EXECUTE for ``proposal_id``.
+
+        v13: the tx payload must carry the ``execution_payload`` sealed at
+        PROPOSE — without it the node rejects the tx (#1214). Refuses locally
+        when the sealed payload cannot be verified rather than relaying a tx
+        the chain is guaranteed to reject.
+        """
+        from aitbc.governance.onchain import build_execute_tx
+
+        payload = build_execute_tx(proposal_id, executor_address, proposal.chain_id)
+        # #5118: never sign a stranger-substituted or post-voting-amended
+        # payload — the shared consistency facts live in
+        # ``_verify_sealed_execute_consistency`` so the client-signed relay
+        # path (#5155) cannot drift from them.
+        payload["execution_payload"] = await self._verify_sealed_execute_consistency(proposal, proposal_id)
         result = await self._blockchain.submit_governance_tx(
             tx_type="GOVERNANCE_EXECUTE",
             sender=executor_address,

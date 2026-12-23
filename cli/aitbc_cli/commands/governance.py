@@ -841,6 +841,22 @@ def execute(
             execute_fields: dict = {"proposal_id": proposal_id, "executor": executor_address}
             # v13: EXECUTE must carry the execution_payload sealed at PROPOSE (#1214).
             execute_fields["execution_payload"] = _get_sealed_execution_payload(http_client, proposal_id, chain_id)
+            # #5155: the lineage check is blind exactly where the audit bites —
+            # one sealed propose reads null, a same-sender amendment reads
+            # consistent. The service record is what voters saw; compare the
+            # sealed payload against it before signing anything. A proposal
+            # the service has no record for refuses here — it cannot execute
+            # through the service anyway, so this is the honest early answer.
+            record = _get_proposal_record(client, proposal_id)
+            record_payload = record.get("execution_payload")
+            if isinstance(record_payload, dict) and record_payload and record_payload != execute_fields["execution_payload"]:
+                raise click.ClickException(
+                    f"the sealed execution_payload for proposal {proposal_id} diverges from the payload voters "
+                    "approved in the governance record — either a re-proposal attack or a post-voting amendment. "
+                    "Refusing to sign; both require human review and a legitimate amendment deserves a fresh vote."
+                )
+            # the signer sees exactly what they are about to sign (#5155)
+            click.echo(f"execution payload being signed: {json.dumps(execute_fields['execution_payload'], sort_keys=True)}")
             body = {
                 "signed_tx": _sign_governance_tx(
                     http_client,
