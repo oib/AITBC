@@ -21,6 +21,11 @@ from ..atomic_file import atomic_write_text
 
 logger = get_logger(__name__)
 
+# #5180: evidence bounds — testimony is text, artifacts live behind the hash.
+_EVIDENCE_DATA_MAX_CHARS = 8192
+_EVIDENCE_MAX_ENTRIES_PER_DISPUTE = 50
+
+
 _PersistedMethod = TypeVar("_PersistedMethod", bound=Callable[..., Any])
 
 
@@ -509,6 +514,28 @@ class DisputeResolutionContract:
             return {"success": False, "error": "Dispute is closed"}
         if int(time.time()) > dispute.evidence_deadline:
             return {"success": False, "error": "Evidence submission deadline has passed"}
+        # #5180: evidence is testimony — only the two parties may submit,
+        # plus arbitrators (a closed authorized set whose submissions are
+        # attributable). Pre-fix any wallet could write here: no funds, no
+        # part in the agreement, 20 MB a minute per caller held in the one
+        # state file forever.
+        submitter_c = self._canon(submitter_address)
+        allowed = {self._canon(dispute.initiator), self._canon(dispute.respondent)} | set(self.arbitrators)
+        if submitter_c not in allowed:
+            return {"success": False, "error": "Evidence may only be submitted by a party to the dispute or an arbitrator"}
+        # #5180: the text carries testimony, not artifacts — anything larger
+        # belongs behind evidence_hash by design. Uncapped entries rewrote
+        # the whole state file per submission at attacker-chosen sizes.
+        if not isinstance(evidence_data, str) or len(evidence_data) > _EVIDENCE_DATA_MAX_CHARS:
+            return {
+                "success": False,
+                "error": f"Evidence text exceeds the {_EVIDENCE_DATA_MAX_CHARS}-character limit — larger artifacts belong behind the evidence hash",
+            }
+        if len(self.evidence[dispute_id]) >= _EVIDENCE_MAX_ENTRIES_PER_DISPUTE:
+            return {
+                "success": False,
+                "error": f"Dispute already carries the maximum of {_EVIDENCE_MAX_ENTRIES_PER_DISPUTE} evidence entries",
+            }
         self.evidence_counter += 1
         evidence_id = self.evidence_counter
         evidence = Evidence(
