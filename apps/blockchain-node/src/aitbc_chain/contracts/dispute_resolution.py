@@ -344,11 +344,30 @@ class DisputeResolutionContract:
     def _is_closed(dispute: Dispute) -> bool:
         return dispute.status in (DisputeStatus.RESOLVED, DisputeStatus.ESCALATED)
 
+    def _recount_open_disputes(self) -> None:
+        """Re-run resolution for every open dispute after the panel changed (#5181).
+
+        Authorize/revoke mutate the effective set without any vote arriving —
+        and a dispute whose missing votes were all cast already would otherwise
+        wait for the deadline even though the new panel has fully voted.
+        """
+        for dispute_id, dispute in self.disputes.items():
+            if not self._is_closed(dispute):
+                self._maybe_resolve(dispute_id)
+
     def _maybe_resolve(self, dispute_id: int) -> None:
         """Auto-resolve once every authorized arbitrator has voted.
 
-        Tally uses each arbitrator's latest vote (revisions supersede).
-        Plurality wins; a tie escalates. Record-only: ``winner`` and
+        The panel rule (#5181, written down per the audit's done-when): the
+        panel is the *current* arbitrator set at every moment. Only votes of
+        current arbitrators count — each arbitrator's latest (revisions
+        supersede) — and a vote sealed by an arbitrator who is later revoked
+        stops counting at the revocation. Resolution is recounted after
+        every vote and after every authorize/revoke, so a mid-dispute panel
+        change never deadlocks the ruling: a shrink resolves on the votes
+        already cast once the remainder of the new panel has voted, and a
+        growth means the new arbitrator's vote becomes required. Plurality
+        wins; a tie escalates. Record-only: ``winner`` and
         ``resolution_reason`` are stored for the settlement layer — no
         funds move here (#2387).
         """
@@ -359,7 +378,16 @@ class DisputeResolutionContract:
         latest: dict[str, ArbitrationVote] = {}
         for vote in votes:
             latest[vote.arbitrator] = vote
-        if set(latest) != set(self.arbitrators):
+        # #5181: the panel is the CURRENT arbitrator set at every moment —
+        # only votes of current arbitrators count. Pre-fix the comparison
+        # ran against the unfiltered voter set, so a revoked arbitrator's
+        # sealed vote poisoned it forever and a shrunk panel waited for
+        # votes that could never arrive: escalation without a winner every
+        # time. The recount fires here after every vote and from
+        # ``_recount_open_disputes`` after every authorize/revoke.
+        current = set(self.arbitrators)
+        latest = {arb: vote for arb, vote in latest.items() if arb in current}
+        if set(latest) != current:
             return
         for_initiator = sum(1 for v in latest.values() if v.vote_in_favor_of_initiator)
         against = len(latest) - for_initiator
@@ -660,6 +688,7 @@ class DisputeResolutionContract:
 
         self._granted_arbitrators[self._canon(arbitrator_address)] = reputation_score
         self._recompute_arbitrators()
+        self._recount_open_disputes()
         logger.info("Authorized arbitrator %s with reputation %s", arbitrator_address, reputation_score)
         return {"success": True, "status": "Authorized", "message": f"Arbitrator {arbitrator_address} authorized"}
 
@@ -696,6 +725,7 @@ class DisputeResolutionContract:
 
         removed = self._granted_arbitrators.pop(canon, None)
         self._recompute_arbitrators()
+        self._recount_open_disputes()
         still_env = canon in self.arbitrators and canon in self._arbitrators_from_env()
         logger.info("Revoked arbitrator %s (granted=%s)", arbitrator_address, removed is not None)
         result: dict[str, Any] = {
