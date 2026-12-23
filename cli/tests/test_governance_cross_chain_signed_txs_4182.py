@@ -40,6 +40,10 @@ PROPOSAL = {
     "proposal_value": {"target_chains": ["chain-a", "chain-b"], "fee_bps": 25},
     "chain_id": "ait-hub",
     "status": "succeeded",
+    # #5194: the cross-chain builder refuses any sealed payload diverging
+    # from the record — the harness models the consistent real world where
+    # record == sealed by construction.
+    "execution_payload": EXEC_PAYLOAD,
 }
 
 

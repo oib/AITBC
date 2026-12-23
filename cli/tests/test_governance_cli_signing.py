@@ -50,14 +50,24 @@ def _fake_client(captured: dict, status: dict | None = None):
         return {"ok": True}
 
     client.post = _post
-    client.get = lambda *a, **k: (
-        status
-        if status is not None
-        else {
-            "voting_period_blocks": 7200,
-            "emergency_voting_period_blocks": 3600,
-        }
-    )
+
+    def _get(path, *a, **k):
+        # #5194: execute now compares the sealed payload against the proposal
+        # record on every path — the record fetch must answer a record carrying
+        # exactly what the harness seals (the consistent real world), not the
+        # params-shaped default.
+        if isinstance(path, str) and path.startswith("/v1/governance/proposals/"):
+            return {"proposal_id": path.rsplit("/", 1)[-1], "execution_payload": SEALED_PAYLOAD}
+        return (
+            status
+            if status is not None
+            else {
+                "voting_period_blocks": 7200,
+                "emergency_voting_period_blocks": 3600,
+            }
+        )
+
+    client.get = _get
     return client
 
 

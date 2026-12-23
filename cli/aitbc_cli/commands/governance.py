@@ -269,6 +269,10 @@ def _execute_cross_chain_signed_txs(
     hub chain). Each tx's ``execution_payload`` must equal the payload sealed
     at PROPOSE *on that chain* — chains without a sealed proposal are skipped
     here and land in the service's ``failed[]`` like any other submit error.
+    #5194: the sealed payload must additionally equal the governance record —
+    what voters approved — or the command refuses rather than sign a payload
+    nobody voted on; the signer is shown the payload before anything is
+    signed.
     """
     proposal, http_client, hub_chain_id = _cross_chain_signing_context(ctx, client, proposal_id, signer_address)
     actor = _proposal_actor(proposal, signer_address)
@@ -280,6 +284,17 @@ def _execute_cross_chain_signed_txs(
         chains = [str(c).strip() for c in raw_targets if isinstance(c, str) and str(c).strip()]
     else:
         chains = [str(proposal.get("chain_id") or "") or hub_chain_id]
+    # #5194: the builder compared nothing with the record — it signed
+    # whatever each chain held for the id, so a chain carrying only a
+    # stranger's PROPOSE had the honest proposer sign the stranger's payload.
+    # The record is what voters saw; compare before signing anything, and an
+    # empty record is not a match — empty + non-empty diverges by definition
+    # (only empty + empty passes). Unlike a missing sealed payload — one
+    # chain not propagated yet, a benign skip — a divergence means the chain
+    # carries something nobody voted on: refuse the whole command rather
+    # than sign around it.
+    record_payload = proposal.get("execution_payload")
+    record_payload = record_payload if isinstance(record_payload, dict) else {}
     signed_txs: dict[str, dict] = {}
     for chain_id in chains:
         try:
@@ -287,11 +302,19 @@ def _execute_cross_chain_signed_txs(
         except click.ClickException as e:
             click.echo(f"warning: skipping {chain_id}: {e}", err=True)
             continue
+        if sealed != record_payload:
+            raise click.ClickException(
+                f"the sealed execution_payload for proposal {proposal_id} on {chain_id} diverges from the payload voters "
+                "approved in the governance record — either a re-proposal attack or a post-voting amendment. "
+                "Refusing to sign; both require human review and a legitimate amendment deserves a fresh vote."
+            )
         payload = {
             "proposal_id": proposal_id,
             "executor": actor,
             "execution_payload": sealed,
         }
+        # the signer sees exactly what they are about to sign, per chain (#5194)
+        click.echo(f"execution payload being signed on {chain_id}: {json.dumps(sealed, sort_keys=True)}")
         signed_txs[chain_id] = _sign_governance_tx(
             http_client, chain_id, private_key, signer_address, "GOVERNANCE_EXECUTE", payload
         )
@@ -848,8 +871,13 @@ def execute(
             # the service has no record for refuses here — it cannot execute
             # through the service anyway, so this is the honest early answer.
             record = _get_proposal_record(client, proposal_id)
+            # #5194: an empty record is not a match — the non-empty guard here
+            # let empty-record proposals skip the comparison, so empty-record +
+            # stranger-sealed signed freely. Empty + empty is the only empty
+            # case that passes.
             record_payload = record.get("execution_payload")
-            if isinstance(record_payload, dict) and record_payload and record_payload != execute_fields["execution_payload"]:
+            record_payload = record_payload if isinstance(record_payload, dict) else {}
+            if record_payload != execute_fields["execution_payload"]:
                 raise click.ClickException(
                     f"the sealed execution_payload for proposal {proposal_id} diverges from the payload voters "
                     "approved in the governance record — either a re-proposal attack or a post-voting amendment. "

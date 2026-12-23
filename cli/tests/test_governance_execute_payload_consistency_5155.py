@@ -134,11 +134,25 @@ def test_signs_unchanged_proposal_and_shows_payload():
     assert "voted" in result.output, "the payload content must be visible to the signer"
 
 
-def test_empty_record_payload_fails_open():
-    """Control: a record with no execution_payload carries no reference —
-    the #5118-established semantics: lineage alone decides, signing proceeds."""
+def test_empty_record_payload_refuses_on_nonempty_sealed():
+    """#5194 inverts the fail-open this pin documented at #5155 (the audit:
+    "The CLI test calls this an 'empty-record-payload fail-open control', so
+    it was a choice" — overruled): an empty record carries no reference,
+    which means nothing was voted on — a non-empty sealed payload diverges
+    by definition. Refuse, sign nothing."""
     result, sign_calls = _execute(
         {"execution_payload": VOTED_PAYLOAD, "propose_count": 1},
+        {"proposal_id": "prop_9", "execution_payload": {}},
+    )
+    assert result.exit_code != 0, result.output
+    assert sign_calls == []
+
+
+def test_empty_record_empty_sealed_signs():
+    """Control: empty record + empty sealed — symmetric, nothing diverges;
+    the only empty case that still signs."""
+    result, sign_calls = _execute(
+        {"execution_payload": {}, "propose_count": 1},
         {"proposal_id": "prop_9", "execution_payload": {}},
     )
     assert result.exit_code == 0, result.output
