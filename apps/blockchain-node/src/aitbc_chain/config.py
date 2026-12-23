@@ -72,6 +72,17 @@ class ChainSettings(ConsensusConfig, InfraConfig, BridgeConfig, SyncConfig, Node
     # ESCROW_RELEASE/ESCROW_REFUND require a configured settlement authority,
     # GOVERNANCE_EXECUTE requires the governance_executors chain parameter, and
     # BRIDGE_RELEASE/BRIDGE_REFUND must carry the bridge pseudo-sender. Below it
+    # CANONICAL-HOME INVARIANT (#5131): every env-gated rung height below is
+    # pinned in exactly one file per host — the canonical blockchain env file
+    # (``/etc/aitbc/blockchain.env``). Never pin STATE_TRANSITION_V*_HEIGHT in
+    # a service-specific env file: the pydantic resolution path and most
+    # systemd units read only the canonical file, so a scattered pin is
+    # invisible to resync tools and the RPC, and they resolve post-rung
+    # heights under pre-rung rules (AUDIT-BN-V35-PIN-NODE-ONLY-1 — v35 sat
+    # only in aitbc-blockchain-node.env). ChainSettings scans sibling env
+    # files at startup and warns loudly on absence or divergence; keep the
+    # tree silent.
+    #
     # the same checks stay lenient so sealed history replays. Hardcoded like
     # v4 — the activation is itself consensus — so keep it ahead of the chain
     # head until every fleet node runs a build that knows the rules.
@@ -632,6 +643,26 @@ class ChainSettings(ConsensusConfig, InfraConfig, BridgeConfig, SyncConfig, Node
                 env_chain_id,
                 self.chain_id,
             )
+        return self
+
+    @model_validator(mode="after")
+    def _warn_scattered_rung_heights(self) -> ChainSettings:
+        """#5131: rung heights have one home — the canonical blockchain env
+        file. v35/v32 sat only in ``aitbc-blockchain-node.env`` while tools
+        and the RPC read only ``blockchain.env``, so they resolved post-rung
+        heights under pre-rung rules (AUDIT-BN-V35-PIN-NODE-ONLY-1). Scan the
+        sibling env files at every startup and make the next wrong-file pin
+        loud instead of invisible. Never raises — a consistency warning must
+        not crash startup."""
+        import logging as _logging
+
+        from .config_env import warn_scattered_rung_heights
+
+        for env_path in _CHAIN_ENV_FILES:
+            try:
+                warn_scattered_rung_heights(env_path)
+            except Exception:  # noqa: BLE001
+                _logging.getLogger(__name__).debug("rung scatter check failed for %s", env_path, exc_info=True)
         return self
 
     @model_validator(mode="after")

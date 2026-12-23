@@ -71,6 +71,23 @@ for key in $ALLOWED; do
     esac
     LIVE_KEYS="$LIVE_KEYS $key"
 done
+# #5131: STATE_TRANSITION_V*_HEIGHT pins propagate by pattern, not by name —
+# the key set proliferates as the chain evolves and a fixed list would go
+# stale at the next rung. A follower copies bootstrap.env verbatim into
+# /etc/aitbc/blockchain.env — the canonical rung home — so a rung absent
+# here is a rung the follower never resolves (AUDIT-BN-V35-PIN-NODE-ONLY-1,
+# join strand). Heights are consensus facts visible to every peer, not key
+# material; values must be bare integers, anything else is a config error.
+declare -A RUNG_VALS=()
+# shellcheck disable=SC2034
+while IFS= read -r _line; do
+    _rk="${_line%%=*}"
+    _rv="$(printf '%s' "$_line" | cut -d= -f2- | sed -E 's/[[:space:]]+#.*$//' | tr -d '[:space:]')"
+    case "$_rv" in
+        ''|*[!0-9]*) echo "Invalid rung height in $SOURCE_ENV: $_line" >&2; exit 1 ;;
+    esac
+    RUNG_VALS["$_rk"]="$_rv"  # file order: a repeated key keeps its last value, the systemd/pydantic semantics
+done < <(grep -E '^STATE_TRANSITION_V[0-9]+_HEIGHT=' "$SOURCE_ENV" 2>/dev/null)
 STRIP_RE="^($(echo "${LIVE_KEYS# }" | tr ' ' '|'))="
 
 tmp="$(mktemp)"
@@ -89,6 +106,11 @@ tmp="$(mktemp)"
     for key in $LIVE_KEYS; do
         echo "${key}=$(value_of "$key")"
     done
+    if [ "${#RUNG_VALS[@]}" -gt 0 ]; then
+        while IFS= read -r key; do
+            echo "${key}=${RUNG_VALS[$key]}"
+        done < <(printf '%s\n' "${!RUNG_VALS[@]}" | LC_ALL=C sort)
+    fi
 } > "$tmp"
 
 install -m 0644 -o root -g root "$tmp" "$OUT"
