@@ -66,6 +66,7 @@ class BridgeMonitorRuntime:
 
         _last_post_rejection: str | None
         _float_alert_last: dict[str, float]
+        genesis_wallet_address: str
 
         def process_deposit(self, tx_hash: str, from_address: str, eth_amount: Any, tx_data: str) -> None: ...
 
@@ -1091,6 +1092,85 @@ class BridgeMonitorRuntime:
                 return False
             return True
 
+    def _publish_payout_account_state(self) -> None:
+        """Publish the payout account into the shared ledger state — as the
+        legacy ``payout_account`` key (the wallet side's #2831 nonce-sharing
+        signal) and as one entry in ``payout_account_history`` (#5156).
+
+        The history is append-only and case-normalized: on failover to a
+        host with its own payout account, the restored older ledger still
+        carries the previous account in the legacy key — the only evidence
+        the backup holds. The publish reads it BEFORE overwriting, so the
+        dedup scan can union every account that has ever paid and a payout
+        sealed by the previous account after the backup is found instead of
+        paid again. Ordering is crash-safe: the history write lands before
+        the legacy key is overwritten.
+        """
+        import json
+
+        configured = self.genesis_wallet_address.lower()
+        legacy = (get_monitor_state("payout_account") or "").strip().lower()
+        raw_history = get_monitor_state("payout_account_history")
+        try:
+            history = json.loads(raw_history) if raw_history else []
+            if not isinstance(history, list):
+                history = []
+        except (TypeError, ValueError):
+            logger.warning("payout_account_history corrupt — rebuilding from legacy key and configured account")
+            history = []
+        history = [str(a).strip().lower() for a in history if isinstance(a, str) and a.strip()]
+        changed = False
+        if legacy and legacy not in history and legacy != configured:
+            history.insert(0, legacy)
+            changed = True
+        if configured not in history:
+            history.append(configured)
+            changed = True
+        if changed:
+            set_monitor_state("payout_account_history", json.dumps(history))
+        set_monitor_state("payout_account", configured)
+
+    def _dedup_scan_accounts(self) -> list[str] | None:
+        """Every account the chain-evidence scan must cover — or None when
+        the ledger state cannot be read.
+
+        The union is the configured payout account, the append-only
+        history, and the legacy key (crash-window belt and braces),
+        lowercase-deduped. None means evidence may exist that cannot be
+        read: falling back to the configured account there is exactly the
+        single-account blindness this scan exists to close, so callers
+        fail closed instead. A FRESH ledger — keys simply absent — is not
+        a failure: ``get_monitor_state`` returns None-per-key without
+        error and the configured account is correctly the whole union.
+        """
+        import json
+        import sqlite3
+
+        try:
+            raw_history = get_monitor_state("payout_account_history")
+            legacy = get_monitor_state("payout_account")
+        except sqlite3.Error as e:
+            logger.warning("payout-account scan discovery unreadable: %s — failing closed", e)
+            return None
+        try:
+            parsed = json.loads(raw_history) if raw_history else []
+        except (TypeError, ValueError) as e:
+            logger.warning("payout_account_history unparseable: %s — failing closed", e)
+            return None
+        accounts: list[str] = []
+
+        def _add(addr: object) -> None:
+            a = str(addr or "").strip().lower()
+            if a and a not in accounts:
+                accounts.append(a)
+
+        if isinstance(parsed, list):
+            for entry in parsed:
+                _add(entry)
+        _add(legacy)
+        _add(self.genesis_wallet_address)
+        return accounts
+
     async def run(self) -> None:
         """Main polling loop.
 
@@ -1108,7 +1188,7 @@ class BridgeMonitorRuntime:
         # wallet side refuses. Refreshed every service start — a payout-
         # account rotation propagates without a wallet restart.
         try:
-            set_monitor_state("payout_account", self.genesis_wallet_address.lower())
+            self._publish_payout_account_state()
         # state publish is advisory; never block the loop
         except Exception as e:  # noqa: BLE001
             logger.warning("payout_account state publish failed: %s", e)
@@ -1178,7 +1258,7 @@ class BridgeMonitorRuntime:
         return "paid" if recipient == str(ait_recipient or "").lower() else "anomaly"
 
     def _deposit_chain_verdict(self, tx_hash: str, ait_recipient: str) -> tuple[str, dict | None]:
-        """What the payout account's chain history says about this deposit.
+        """What the payout accounts' combined chain history says about this deposit.
 
         The scan is complete-history or nothing — ``_payout_account_txs``
         returns None on failure/incompleteness and this probe fails closed
@@ -1195,14 +1275,24 @@ class BridgeMonitorRuntime:
         Priority when several rows match: paid > anomaly > in_flight —
         sealed evidence outweighs unsealed.
         """
-        rows = self._payout_account_txs()
-        if rows is None:
+        # #5156: the scan unions every account that has ever paid — the
+        # configured account's history alone is blind to payouts a previous
+        # account sealed after a ledger backup, which is exactly the
+        # failover double-pay. Every account's scan is complete-or-nothing:
+        # one failure anywhere means one slice of the union is unread, and
+        # the unread slice may hold the proof — fail closed.
+        scan_accounts = self._dedup_scan_accounts()
+        if scan_accounts is None:
             return "inconclusive", None
         best: dict[str, dict] = {}
-        for row in rows:
-            cls = self._classify_ref_match(row, tx_hash, ait_recipient)
-            if cls is not None and cls not in best:
-                best[cls] = row
+        for account in scan_accounts:
+            rows = self._payout_account_txs(sender=account)
+            if rows is None:
+                return "inconclusive", None
+            for row in rows:
+                cls = self._classify_ref_match(row, tx_hash, ait_recipient)
+                if cls is not None and cls not in best:
+                    best[cls] = row
         for verdict in ("paid", "anomaly", "in_flight"):
             if verdict in best:
                 return verdict, best[verdict]

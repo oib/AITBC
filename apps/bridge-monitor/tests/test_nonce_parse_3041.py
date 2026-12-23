@@ -56,7 +56,7 @@ def monitor(tmp_path, monkeypatch):
     # their harnesses cannot serve realistic full-chain history — a clean
     # chain is the honest default here; the scan itself is pinned end-to-end
     # in test_restored_ledger_repays_5091.py and test_payout_txs_paging_3697.py.
-    m._payout_account_txs = lambda need_nonce=None: []
+    m._payout_account_txs = lambda need_nonce=None, sender=None: []
 
     return m
 

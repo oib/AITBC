@@ -57,7 +57,7 @@ def monitor(tmp_path, monkeypatch):
     # file pins the cap/accounting semantics, not the scan — a clean chain
     # is the honest default; the scan itself is pinned end-to-end in
     # test_restored_ledger_repays_5091.py.
-    m._payout_account_txs = lambda need_nonce=None: []
+    m._payout_account_txs = lambda need_nonce=None, sender=None: []
 
     return m
 
