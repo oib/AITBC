@@ -252,3 +252,23 @@ separate decision.
   files in its own branch; whichever lands second must regenerate or take the
   regenerated corpus — the final stamps converge at the higher rung either way,
   so the resolution is mechanical.
+- **#5167/#5169 (AUDIT-CHAIN-AGENTSESCROW-1 / AUDIT-CHAIN-AGENTSELFREVOKE-1,
+  24 Dec 2026):** agent-session consent-binding behind the v46 rung
+  (``state_transition_v46_height``) — a GRANT
+  now writes a *pending* session that binds only once the named agent signs
+  the new zero-value lifecycle type ``AGENT_SESSION_ACCEPT``; REVOKE becomes
+  owner-only; grants naming the consensus-known keyless protocol escrows
+  (stake/bounty/HTLC/bond) refuse at validation and at the mempool door;
+  expiry ends the binding itself. Activation state lives in the new
+  ``agent_spend_activation`` table, which joins the committed fingerprint set
+  at v46 — the separate-table shape (rather than a session-table column) is
+  what keeps pre-v46 canonical digests byte-identical across the upgrade.
+  Re-recorded `gates1` only: 461 files, every diff verified file-by-file as
+  exactly two explainable shapes — pure version-stamp renumbering (42 → 46,
+  the highest armed rung in this branch) and the committed-fingerprint
+  re-shape from the empty activation table joining the digest set. Zero
+  verdict, reason, balance, or account state-root changes (the corpus carries
+  no agent-session cases); `deployed`/`gates0` needed no re-record (the rung
+  is dormant there). Note for the merge: v44/v45 are in-flight in sibling
+  branches — whichever order the rungs land, each branch's corpus records
+  its own cascade shape.
