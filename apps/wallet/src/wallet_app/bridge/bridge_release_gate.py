@@ -125,3 +125,101 @@ def _first_release_exclusion_set(ait_tx_hash: str) -> set[str]:
     out |= set(get_sell_eth_tx_hashes())
     out |= set(get_exchange_eth_tx_hashes())
     return out
+
+
+def _sell_lock_status_write(ait_tx_hash: str, status: str, **fields) -> bool:
+    """Deferred delegate to ``sell_escrow_monitor.update_sell_lock_status`` —
+    the sell harness patches its flaky-write stubs onto that module, so the
+    write must read the attribute at call time (the settlement lane's own
+    pattern)."""
+    from . import sell_escrow_monitor as _sem
+
+    return _sem.update_sell_lock_status(ait_tx_hash, status, **fields)
+
+
+async def _sell_first_release_restore_gate(row: dict, amount_eth: Decimal) -> None:
+    """#5092 case 2: chain truth before any automatic first ETH release of
+    a sell lock. The auditor's direction verbatim: look for an outgoing
+    transfer of the bridge wallet to the same recipient with the same
+    amount since the lock, and hold on a match. The horizon is the lock's
+    own chain height — the row carries ``locked_height`` even when the
+    ledger was restored around it, because the monitor re-reads it off the
+    chain tx. Recipient+amount evidence is HOLD-only (never adoption-proof);
+    the pricing-drift caveat is deliberate: a recomputed amount that no
+    longer matches the original payment misses, which the auditor accepted
+    — the window is heuristic evidence, not proof.
+    """
+    from . import bridge_withdraw_monitor as wdm  # deferred — circular with the monitor (#3803 pattern)
+
+    ait_tx_hash = str(row["ait_tx_hash"])
+    eth_address = str(row.get("shop_eth_address") or "")
+    locked_height = row.get("locked_height")
+    if locked_height is None:
+        _sell_lock_status_write(
+            ait_tx_hash,
+            "needs_review",
+            error="first-release restore scan has no locked_height horizon — held for operator reconciliation",
+        )
+        logger.critical(
+            "ALERT: sell lock %s held — no locked_height horizon for the restore scan; reconcile per the restore runbook",
+            ait_tx_hash,
+        )
+        raise ReserveHeldError(f"sell lock {ait_tx_hash} held for review — no scan horizon")
+    amount_wei = int(amount_eth * Decimal(10**18))
+    try:
+        # the horizon is the lock's own chain time: locked_height is an
+        # AIT-chain height (the escrow lock is an AIT-chain tx), so the
+        # timestamp comes from the AIT chain's block — wall-clock time is
+        # the shared reference across the two chains. The local row's
+        # locked_at is the observation time, useless post-restore.
+        from .sell_escrow_settlement import _fetch_block_by_height
+
+        lock_block = await _fetch_block_by_height(int(locked_height))
+        if not lock_block:
+            raise RuntimeError(f"lock block {locked_height} unreadable")
+        lock_ts_raw = lock_block.get("timestamp")
+        lock_dt = parse_stored(str(lock_ts_raw)) if lock_ts_raw else None
+        if lock_dt is None:
+            raise RuntimeError(f"lock block {locked_height} has no readable timestamp")
+        lock_ts = int(lock_dt.timestamp())
+        head = int(await wdm._eth_rpc("eth_blockNumber", []), 16)
+        scan = await scan_first_release_evidence(
+            wdm._eth_rpc,
+            wallet=str(wdm.ETH_WALLET_ADDRESS or ""),
+            dest=eth_address,
+            amount_wei=amount_wei,
+            # since the lock, with the same generous clock margin — a payment
+            # can never precede the lock it pays for
+            since_ts=lock_ts - 3600,
+            exclude=frozenset(h.lower() for h in _first_release_exclusion_set(ait_tx_hash)),
+            head=head,
+        )
+    except _OPS_ERRORS as exc:
+        # inconclusive proves nothing either way — the transient-read-fault
+        # shape the lane already retries honestly; never sign.
+        raise ReserveUnknownError(f"first-release restore scan unreachable for sell lock {ait_tx_hash}: {exc}") from exc
+    if scan["verdict"] == "clean":
+        return
+    if scan["verdict"] == "inconclusive":
+        raise ReserveUnknownError(f"first-release restore scan inconclusive for sell lock {ait_tx_hash}: {scan.get('detail')}")
+    # match or cap_hit — both hold-shaped.
+    _sell_lock_status_write(
+        ait_tx_hash,
+        "needs_review",
+        error=(
+            f"first-release restore scan verdict {scan['verdict']}"
+            + (
+                f" — sealed payment {scan.get('tx_hash')} to {eth_address} already exists"
+                if scan["verdict"] == "match"
+                else ""
+            )
+            + "; held for operator reconciliation"
+        ),
+    )
+    logger.critical(
+        "ALERT: sell lock %s first release held — restore scan verdict %s (%s); reconcile per the restore runbook",
+        ait_tx_hash,
+        scan["verdict"],
+        scan.get("detail"),
+    )
+    raise ReserveHeldError(f"sell lock {ait_tx_hash} held for review — restore scan verdict {scan['verdict']}")

@@ -35,6 +35,7 @@ from aitbc.utils import ait_to_units
 from aitbc.utils.units import DEFAULT_TX_FEE_AIT
 
 from . import bridge_withdraw_monitor as wdm
+from .bridge_release_gate import ReserveHeldError
 from .bridge_db import (
     get_sell_eth_committed_since,
     get_sell_inflight_sweep,
@@ -1126,6 +1127,17 @@ async def _release_eth_for_lock(cfg: SellConfig, row: dict[str, Any], amount_eth
                     expected_statuses={prior_status},
                 )
                 return
+            # #5092 case 2: chain truth before any automatic first release.
+            # A restored ledger re-creates the lock row without an intent —
+            # nothing local proves the original timeline's payment. The scan
+            # is recipient+amount since the lock, hold-only. Runs inside the
+            # flock with the float gates: it is part of the admission
+            # decision, and an admission scan outside the lock could pass
+            # two lanes on one chain snapshot. The sell lane has no operator
+            # re-release path — every release here is a first release.
+            from .bridge_release_gate import _sell_first_release_restore_gate
+
+            await _sell_first_release_restore_gate(row, amount_eth)
             nonce = await wdm._eth_nonce(wdm.ETH_WALLET_ADDRESS)
             raw, eth_tx_hash = wdm._sign_release_tx(account, eth_address, amount_eth, nonce, gas_price, gas_limit)
 
@@ -1409,6 +1421,32 @@ def _sell_release_intent_recorded(ait_tx_hash: str) -> bool:
     return bool(fresh.get("eth_tx_hash") or fresh.get("release_nonce") is not None)
 
 
+async def _drive_lock_release(cfg: SellConfig, row: dict[str, Any], amount_eth: Decimal) -> None:
+    """The release invocation plus its exception surface — extracted from
+    ``_handle_locked`` for the complexity ratchet. The surface ordering is
+    load-bearing: the restore-scan hold is pre-flight and already parked;
+    the reserve fault is transient and retried; anything else resolves
+    in-place."""
+    try:
+        await _release_eth_for_lock(cfg, row, amount_eth)
+    except ReserveHeldError:
+        # #5092: the restore scan parked the row needs_review with its own
+        # critical alert — pre-flight, nothing signed. Never resolve as a
+        # release failure: the resolver would read 'not_sent' and refund
+        # the AIT for a payment the chain may already carry.
+        return
+    except wdm.ReserveUnknownError:
+        # #3072: pre-flight reserve fault — nothing was signed or
+        # broadcast. The refund resolver would verify 'not_sent' and pay
+        # out an AIT refund for what is really a temporary store fault;
+        # let the row stay open so the next poll retries the release.
+        raise
+    # release failure resolved in-place, never raised into the poll
+    except Exception as e:  # noqa: BLE001
+        logger.error("ETH release failed for sell lock %s: %s", row["ait_tx_hash"], e)
+        await _resolve_release_failure_guarded(cfg, row, e)
+
+
 async def _handle_locked(cfg: SellConfig, row: dict[str, Any]) -> None:
     """Admission path for a recorded lock: quote match → deadline →
     expiry/requote → feed freshness → caps → release."""
@@ -1465,18 +1503,7 @@ async def _handle_locked(cfg: SellConfig, row: dict[str, Any]) -> None:
         )
         return
 
-    try:
-        await _release_eth_for_lock(cfg, row, amount_eth)
-    except wdm.ReserveUnknownError:
-        # #3072: pre-flight reserve fault — nothing was signed or
-        # broadcast. The refund resolver would verify 'not_sent' and pay
-        # out an AIT refund for what is really a temporary store fault;
-        # let the row stay open so the next poll retries the release.
-        raise
-    # release failure resolved in-place, never raised into the poll
-    except Exception as e:  # noqa: BLE001
-        logger.error("ETH release failed for sell lock %s: %s", row["ait_tx_hash"], e)
-        await _resolve_release_failure_guarded(cfg, row, e)
+    await _drive_lock_release(cfg, row, amount_eth)
 
 
 async def _handle_orphaned(cfg: SellConfig, row: dict[str, Any]) -> None:
