@@ -455,7 +455,8 @@ def _admission_agent_spend_gate(session: Any, chain_id: str, tx_data: dict[str, 
     from ..state.state_transition import get_block_version_for_height as _gbv_v21
 
     next_height = _admission_next_height(session, chain_id)
-    if _gbv_v21(next_height) >= 21:
+    next_version = _gbv_v21(next_height)
+    if next_version >= 21:
         from ..state.agent_spend import agent_spend_verdict
 
         spend_error = agent_spend_verdict(
@@ -466,7 +467,7 @@ def _admission_agent_spend_gate(session: Any, chain_id: str, tx_data: dict[str, 
             tx_data.get("payload"),
             tx_data.get("amount", 0),
             next_height,
-            block_version=_gbv_v21(next_height),
+            block_version=next_version,
         )
         if spend_error:
             raise ValueError(spend_error)

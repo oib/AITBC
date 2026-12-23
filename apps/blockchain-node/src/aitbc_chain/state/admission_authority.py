@@ -91,6 +91,9 @@ AUTHORITY_OPEN_TX_TYPES = frozenset(
         # itself has no sender gate — open like every unsigned-class type.
         "AGENT_SESSION_GRANT",
         "AGENT_SESSION_REVOKE",
+        # v46 (#5167/#5169): consent lifecycle type — same open-door shape as
+        # its siblings; the verdict gates the lifecycle semantics post-rung.
+        "AGENT_SESSION_ACCEPT",
         # Signature-domain name for /ai/job/{id}/cancel (#1055); never an
         # on-chain tx, but peer-submittable — apply replays it as an unknown
         # name, so the door treats it as open.

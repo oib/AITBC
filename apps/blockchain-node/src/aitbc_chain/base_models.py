@@ -708,6 +708,31 @@ class AgentSpendSession(ChainBase, table=True):
     created_height: int = Field(default=0)
 
 
+class AgentSpendActivation(ChainBase, table=True):
+    """v46 (#5167/#5169): consent activation of an agent spend session.
+
+    A row exists exactly when the session's named agent has signed a sealed
+    ``AGENT_SESSION_ACCEPT`` — the consent half of the v46 binding rule. The
+    table is separate (not a column on ``agent_spend_session``) so the
+    canonical digest of the v21 session table stays byte-identical across the
+    upgrade: this table joins the committed fingerprint set at v46 instead,
+    the same shape v21 itself used when it added the session/ledger tables.
+    Written only by apply as a pure function of the sealed ACCEPT tx and its
+    block height, so the aux check stays verifiable.
+
+    ``activated_height`` is a block height, not a wall-clock stamp — there
+    are no ``_at`` columns, matching the session table. Rows are never
+    updated or deleted: revocation and expiry live on the session row, and a
+    revoked session's activation row is simply inert history.
+    """
+
+    __tablename__ = "agent_spend_activation"
+
+    chain_id: str = Field(primary_key=True)
+    session_id: str = Field(primary_key=True, max_length=128)
+    activated_height: int = Field(default=0)
+
+
 class AgentSpendLedger(ChainBase, table=True):
     """On-chain spent counter for one (session, day-bucket) pair.
 

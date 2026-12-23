@@ -18,7 +18,7 @@ from ..config import settings, state_transition_rung_versions
 from ..logger import get_logger
 from ..metrics import metrics_registry
 from ..models import Account, Block, Transaction
-from .agent_spend import AGENT_SESSION_TX_TYPES
+from .agent_spend import AGENT_SESSION_ACCEPT, AGENT_SESSION_CONSENT_RUNG, AGENT_SESSION_TX_TYPES
 
 # Keep the historical logger name: these helpers moved out of
 # state_transition.py but their log records must stay identical.
@@ -58,6 +58,11 @@ def _is_zero_value_tx_type(tx_type: str, block_version: int) -> bool:
     ):
         return True
     # v21: session lifecycle txs move no value — the owner pays only the fee.
+    # AGENT_SESSION_ACCEPT joins at v46 (its semantics rung), not v21: below
+    # the rung the name must replay exactly like the unknown type it always
+    # was, value-carrying included (#5167/#5169).
+    if tx_type == AGENT_SESSION_ACCEPT:
+        return block_version >= AGENT_SESSION_CONSENT_RUNG
     return block_version >= 21 and tx_type in AGENT_SESSION_TX_TYPES
 
 

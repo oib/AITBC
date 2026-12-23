@@ -533,6 +533,22 @@ class ChainSettings(ConsensusConfig, InfraConfig, BridgeConfig, SyncConfig, Node
     # dormant rung makes deployment timing irrelevant to safety. Pre-rung
     # replay byte-identical. ``None`` (the default) keeps the rung dormant.
     state_transition_v43_height: int | None = None
+    # v46 (#5167/#5169): agent-session consent-binding. At/after this height
+    # ``AGENT_SESSION_GRANT`` writes a *pending* session that only binds once
+    # the named agent signs the new zero-value lifecycle type
+    # ``AGENT_SESSION_ACCEPT`` (activation rows land in the
+    # ``agent_spend_activation`` table, which joins the committed fingerprint
+    # set at this version); ``AGENT_SESSION_REVOKE`` becomes owner-only (the
+    # stolen-key cap-lift dies with the squatting vector the agent-revoke
+    # existed to mitigate); grants naming the consensus-known keyless escrow
+    # addresses (stake/bounty/HTLC/bond) are refused outright; and expiry
+    # ends the binding itself, not just the spend usability. Sessions created
+    # below the activation height are grandfathered active without consent.
+    # ``None`` (the default) keeps the rule unarmed: the activation height is
+    # a separate operator pin, set on every host together with the validator
+    # restart wave — a mid-rollout mixed set would apply different consent
+    # rules and fork.
+    state_transition_v46_height: int | None = None
 
     # v45 (#5162, AUDIT-BN-PROPOSE-SAME-BLOCK-ORDER-1): at or above this height
     # the sealed-propose execution binding orders same-height candidates by

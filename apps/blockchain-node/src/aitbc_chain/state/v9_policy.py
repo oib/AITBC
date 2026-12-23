@@ -134,6 +134,10 @@ V9_METRIC_KNOWN_TX_TYPES = frozenset(
         # too, where they replay as generic transfers like every unknown name.
         "AGENT_SESSION_GRANT",
         "AGENT_SESSION_REVOKE",
+        # v46 (#5167/#5169): consent lifecycle type — below the rung it is an
+        # unknown name replaying as a generic transfer, exactly like its
+        # siblings below v21, so the vocabulary carries it unconditionally.
+        "AGENT_SESSION_ACCEPT",
         # Signature-domain type for /ai/job/{id}/cancel (#1055): the cancel
         # is service-table bookkeeping and never becomes an on-chain tx, but
         # the name is peer-submittable and must not collapse into _other.

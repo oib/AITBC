@@ -639,7 +639,9 @@ class _ApplyMixin:
             # day's ledger. Both land in this same apply transaction as the
             # balance debit above, so the daily cap is atomic with the spend.
             if tx_type in AGENT_SESSION_TX_TYPES:
-                apply_agent_session_tx(session, chain_id, tx_type, tx_data.get("payload") or {}, sender_addr, block_height)
+                apply_agent_session_tx(
+                    session, chain_id, tx_type, tx_data.get("payload") or {}, sender_addr, block_height, block_version
+                )
             charge_agent_spend(session, chain_id, tx_type, tx_data.get("payload"), value, block_height)
         return None
 

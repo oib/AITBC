@@ -13,11 +13,17 @@ Model (Phase A `AgentSpendSession` parity, chain-side):
   sender``): there is no separate owner field to forge. ``session_id`` is
   unique per chain and never reusable — a spent or revoked id cannot be
   resurrected by re-grant.
-- ``AGENT_SESSION_REVOKE`` — sets ``revoked_height``. Signer must be the
-  session's ``owner_address`` *or* its ``agent_address``: the agent can always
-  unbind itself, which is the mitigation for a squatter front-running a grant
-  onto a victim address (the victim revokes and is free; a grant it never
-  revokes is one it tolerates).
+- ``AGENT_SESSION_REVOKE`` — sets ``revoked_height``. Below v46 the signer
+  may be the session's ``owner_address`` *or* its ``agent_address``: the
+  agent can always unbind itself, the historical mitigation for a squatter
+  front-running a grant onto a victim address. At v46+ (#5167/#5169) the
+  lifecycle is consent-bound instead: a GRANT writes a *pending* session that
+  binds only once the named agent signs ``AGENT_SESSION_ACCEPT`` — squatting
+  dies as a class, so the agent-side escape loses its purpose and REVOKE
+  becomes owner-only, killing the stolen-key cap-lift; grants naming the
+  consensus-known keyless escrow addresses refuse outright (and even a
+  grandfathered escrow squat never binds); expiry ends the binding itself.
+  Sessions created below the activation height are grandfathered active.
 - A sender is **session-bound** while ≥1 session for its address is unrevoked.
   Every ``TRANSFER``/``ESCROW_LOCK`` it then signs must name
   ``payload.session_id``; a bound sender without one is refused at validate
@@ -51,14 +57,24 @@ from typing import TYPE_CHECKING, Any
 
 from sqlmodel import select
 
-from ..base_models import AgentSpendLedger, AgentSpendSession
+from ..base_models import AgentSpendActivation, AgentSpendLedger, AgentSpendSession
 
 if TYPE_CHECKING:
     from sqlmodel import Session
 
 AGENT_SESSION_GRANT = "AGENT_SESSION_GRANT"
 AGENT_SESSION_REVOKE = "AGENT_SESSION_REVOKE"
-AGENT_SESSION_TX_TYPES: frozenset[str] = frozenset({AGENT_SESSION_GRANT, AGENT_SESSION_REVOKE})
+AGENT_SESSION_ACCEPT = "AGENT_SESSION_ACCEPT"
+AGENT_SESSION_TX_TYPES: frozenset[str] = frozenset({AGENT_SESSION_GRANT, AGENT_SESSION_REVOKE, AGENT_SESSION_ACCEPT})
+
+# v46 (#5167/#5169): the consent-binding rung. At/after it a GRANT writes a
+# *pending* session that binds only once the named agent signs
+# ``AGENT_SESSION_ACCEPT``; REVOKE is owner-only; grants naming the
+# consensus-known keyless escrow addresses refuse; expiry ends the binding
+# itself. Below it everything in this module is byte-identical legacy —
+# ``AGENT_SESSION_ACCEPT`` is just another unknown type name replaying as a
+# generic transfer, exactly like GRANT/REVOKE below v21.
+AGENT_SESSION_CONSENT_RUNG = 46
 
 # Tx types whose `value` counts against a session's daily cap. First B slice
 # per the plan: native TRANSFER plus the escrow-funding type only.
@@ -132,18 +148,89 @@ def _get_session(session: Session, chain_id: str, session_id: Any) -> AgentSpend
     return session.get(AgentSpendSession, (chain_id, session_id))
 
 
-def bound_agent_addresses(session: Session, chain_id: str, senders: set[str]) -> set[str]:
-    """The subset of ``senders`` (already canonicalized) currently session-bound."""
+def _consent_activation_height() -> int | None:
+    """The armed v46 activation height, or None while the rung is dormant.
+
+    Post-rung callers can rely on it being set — the version cascade derives
+    v46 from this knob — but defensive None handling keeps the grandfather
+    comparison total even for synthetic callers."""
+    from ..config import settings
+
+    return getattr(settings, "state_transition_v46_height", None)
+
+
+def _is_excluded_escrow(address: Any) -> bool:
+    """v46: whether ``address`` is one of the consensus-known keyless protocol
+    escrows (stake/bounty/HTLC/bond). These accounts have no private key, so
+    no consent can ever exist and no legitimate grant naming them is possible
+    — refusing them at the door is cheap insurance against lifecycle bugs."""
+    if not isinstance(address, str):
+        return False
+    from aitbc.crypto.signature_recovery import canonical_address
+
+    try:
+        canonical = canonical_address(address)
+    except (TypeError, ValueError):
+        return False
+    from ..protocol_escrow import is_protocol_escrow
+    from .state_transition_bond import _BOND_ESCROW_ADDRESS
+
+    return is_protocol_escrow(canonical) or canonical == canonical_address(_BOND_ESCROW_ADDRESS)
+
+
+def _session_is_active(session: Session, chain_id: str, row: AgentSpendSession, activation_height: int | None) -> bool:
+    """v46 activation: the named agent has consented (a sealed ACCEPT wrote the
+    activation row) or the session predates the rung and is grandfathered
+    active — the approved transition rule for the known-harmless live set."""
+    if activation_height is not None and row.created_height < activation_height:
+        return True
+    return session.get(AgentSpendActivation, (chain_id, row.session_id)) is not None
+
+
+def bound_agent_addresses(
+    session: Session,
+    chain_id: str,
+    senders: set[str],
+    *,
+    block_height: int | None = None,
+    block_version: int | None = None,
+) -> set[str]:
+    """The subset of ``senders`` (already canonicalized) currently session-bound.
+
+    Pre-rung the binding is every unrevoked session. At v46+ (#5167) it is the
+    unrevoked sessions that are additionally *active* (consented or
+    grandfathered) and *unexpired* at ``block_height`` — a stranger's pending
+    grant is inert noise, and expiry ends the binding itself rather than only
+    the spend usability."""
     if not senders:
         return set()
     rows = session.exec(
-        select(AgentSpendSession.agent_address).where(
+        select(AgentSpendSession).where(
             AgentSpendSession.chain_id == chain_id,
             AgentSpendSession.agent_address.in_(senders),  # type: ignore[attr-defined]
             AgentSpendSession.revoked_height.is_(None),  # type: ignore[union-attr]
         )
     ).all()
-    return set(rows)
+    if block_version is None or block_version < AGENT_SESSION_CONSENT_RUNG:
+        return {row.agent_address for row in rows}
+    activation_height = _consent_activation_height()
+    bound: set[str] = set()
+    for row in rows:
+        # A row binding a keyless protocol escrow is illegitimate by
+        # construction — no key exists to consent, spend, or revoke with, so
+        # no honest state is lost by voiding it. This is what keeps even a
+        # *grandfathered* pre-rung escrow squat from binding post-rung: the
+        # exclusion would be hollow if it only covered grants written after
+        # the rung. The escrow constants already carry consensus weight in
+        # the v40 custody-leg binding (#5072), so the read adds no new input
+        # class.
+        if _is_excluded_escrow(row.agent_address):
+            continue
+        if block_height is not None and row.expires_at_height is not None and block_height >= row.expires_at_height:
+            continue
+        if _session_is_active(session, chain_id, row, activation_height):
+            bound.add(row.agent_address)
+    return bound
 
 
 def _grant_v44_strict_error(payload: dict[str, Any], block_version: int | None) -> str | None:
@@ -207,6 +294,12 @@ def _grant_verdict(
     shape_error = _grant_payload_verdict(payload, block_height, block_version)
     if shape_error:
         return shape_error
+    if (
+        block_version is not None
+        and block_version >= AGENT_SESSION_CONSENT_RUNG
+        and _is_excluded_escrow(payload["agent_address"])
+    ):
+        return "AGENT_SESSION_GRANT refused: agent_address is a keyless protocol escrow"
     session_id = payload["session_id"]
     if _get_session(session, chain_id, session_id) is not None:
         return f"AGENT_SESSION_GRANT refused: session {session_id} already exists"
@@ -218,14 +311,71 @@ def _revoke_verdict(
     chain_id: str,
     sender: str,
     payload: dict[str, Any],
+    block_version: int | None = None,
 ) -> str | None:
     row = _get_session(session, chain_id, payload.get("session_id"))
     if row is None:
         return "AGENT_SESSION_REVOKE refused: session not found"
+    if block_version is not None and block_version >= AGENT_SESSION_CONSENT_RUNG:
+        # v46 (#5169): owner-only. The agent-side escape existed to free
+        # squatter victims; consent-binding removes squatting as a class, and
+        # the escape was the stolen-key cap-lift the cap exists to prevent.
+        if sender != row.owner_address:
+            return "AGENT_SESSION_REVOKE refused: signer is not the session owner"
+        return None
     # Owner or the agent itself may revoke — the agent-side escape keeps a
     # squatter grant from locking the victim's spends.
     if sender not in (row.owner_address, row.agent_address):
         return "AGENT_SESSION_REVOKE refused: signer is not the session owner or agent"
+    return None
+
+
+def _accept_verdict(
+    session: Session,
+    chain_id: str,
+    sender: str,
+    payload: dict[str, Any],
+    block_height: int | None,
+) -> str | None:
+    """v46 consent verdict: the named agent — and only the named agent —
+    activates its pending session by signing ACCEPT."""
+    row = _get_session(session, chain_id, payload.get("session_id"))
+    if row is None:
+        return "AGENT_SESSION_ACCEPT refused: session not found"
+    if sender != row.agent_address:
+        return "AGENT_SESSION_ACCEPT refused: signer is not the session agent"
+    if row.revoked_height is not None:
+        return "AGENT_SESSION_ACCEPT refused: session revoked"
+    if row.expires_at_height is not None and block_height is not None and block_height >= row.expires_at_height:
+        return f"AGENT_SESSION_ACCEPT refused: session expired at height {row.expires_at_height}"
+    if _session_is_active(session, chain_id, row, _consent_activation_height()):
+        return "AGENT_SESSION_ACCEPT refused: session already active"
+    return None
+
+
+def _spend_session_state_verdict(
+    session: Session,
+    chain_id: str,
+    sender: str,
+    tx_type: str,
+    row: AgentSpendSession,
+    block_height: int,
+    block_version: int | None,
+) -> str | None:
+    """State checks on the named session row — agent match, revocation,
+    expiry, and the v46 consent gate."""
+    if row.agent_address != sender:
+        return f"{tx_type} refused: session agent does not match sender"
+    if row.revoked_height is not None:
+        return f"{tx_type} refused: spend session revoked"
+    if row.expires_at_height is not None and block_height >= row.expires_at_height:
+        return f"{tx_type} refused: spend session expired at height {row.expires_at_height}"
+    if (
+        block_version is not None
+        and block_version >= AGENT_SESSION_CONSENT_RUNG
+        and not _session_is_active(session, chain_id, row, _consent_activation_height())
+    ):
+        return f"{tx_type} refused: spend session pending agent consent"
     return None
 
 
@@ -237,21 +387,19 @@ def _spend_verdict(
     payload: dict[str, Any],
     value: int,
     block_height: int,
+    block_version: int | None = None,
 ) -> str | None:
     session_id = payload.get("session_id")
     if session_id is None:
-        if bound_agent_addresses(session, chain_id, {sender}):
+        if bound_agent_addresses(session, chain_id, {sender}, block_height=block_height, block_version=block_version):
             return f"{tx_type} refused: sender is session-bound — payload.session_id required"
         return None
     row = _get_session(session, chain_id, session_id)
     if row is None:
         return f"{tx_type} refused: agent spend session not found"
-    if row.agent_address != sender:
-        return f"{tx_type} refused: session agent does not match sender"
-    if row.revoked_height is not None:
-        return f"{tx_type} refused: spend session revoked"
-    if row.expires_at_height is not None and block_height >= row.expires_at_height:
-        return f"{tx_type} refused: spend session expired at height {row.expires_at_height}"
+    state_error = _spend_session_state_verdict(session, chain_id, sender, tx_type, row, block_height, block_version)
+    if state_error:
+        return state_error
     required = _REQUIRED_OPS.get(tx_type) or frozenset()
     if required.isdisjoint(set(row.ops or [])):
         return f"{tx_type} refused: session does not allow this operation"
@@ -288,19 +436,33 @@ def agent_spend_verdict(
     if tx_type == AGENT_SESSION_GRANT:
         return _grant_verdict(session, chain_id, sender, payload, block_height, block_version)
     if tx_type == AGENT_SESSION_REVOKE:
-        return _revoke_verdict(session, chain_id, sender, payload)
+        return _revoke_verdict(session, chain_id, sender, payload, block_version)
+    if tx_type == AGENT_SESSION_ACCEPT and block_version is not None and block_version >= AGENT_SESSION_CONSENT_RUNG:
+        return _accept_verdict(session, chain_id, sender, payload, block_height)
     if tx_type in SPEND_GATED_TX_TYPES:
         try:
             spend_value = int(value or 0)
         except (TypeError, ValueError, OverflowError):
             spend_value = 0
-        return _spend_verdict(session, chain_id, sender, tx_type, payload, spend_value, block_height)
-    # Default-deny (#1223): for a session-bound sender every type outside the
-    # gated spends, the session lifecycle types, and the non-debiting
-    # allowlist is refused — including unknown type names, which apply would
-    # otherwise execute as a plain transfer carrying `value`. An unbound
-    # sender is unaffected.
-    if not bound_agent_addresses(session, chain_id, {sender}):
+        return _spend_verdict(session, chain_id, sender, tx_type, payload, spend_value, block_height, block_version)
+    return _bound_sender_default_verdict(session, chain_id, sender, tx_type, value, block_height, block_version)
+
+
+def _bound_sender_default_verdict(
+    session: Session,
+    chain_id: str,
+    sender: str,
+    tx_type: str,
+    value: Any,
+    block_height: int,
+    block_version: int | None,
+) -> str | None:
+    """Default-deny (#1223): for a session-bound sender every type outside the
+    gated spends, the session lifecycle types, and the non-debiting
+    allowlist is refused — including unknown type names, which apply would
+    otherwise execute as a plain transfer carrying `value`. An unbound
+    sender is unaffected."""
+    if not bound_agent_addresses(session, chain_id, {sender}, block_height=block_height, block_version=block_version):
         return None
     if tx_type in AGENT_BOUND_ALLOWED_TX_TYPES:
         try:
@@ -320,9 +482,27 @@ def apply_agent_session_tx(
     payload: dict[str, Any],
     sender: str,
     block_height: int | None,
+    block_version: int | None = None,
 ) -> None:
-    """Write the session-row effect of a validated GRANT/REVOKE (v21+, apply only)."""
+    """Write the session-row effect of a validated lifecycle tx (v21+, apply only).
+
+    ``AGENT_SESSION_ACCEPT`` writes at v46+ only — below the rung the name is
+    replay-shape unknown and this branch must stay inert so pre-rung blocks
+    replay byte-identical."""
     height = block_height if block_height is not None else 0
+    if tx_type == AGENT_SESSION_ACCEPT:
+        if block_version is None or block_version < AGENT_SESSION_CONSENT_RUNG:
+            return
+        row = _get_session(session, chain_id, payload.get("session_id"))
+        if row is not None and session.get(AgentSpendActivation, (chain_id, row.session_id)) is None:
+            session.add(
+                AgentSpendActivation(
+                    chain_id=chain_id,
+                    session_id=row.session_id,
+                    activated_height=height,
+                )
+            )
+        return
     if tx_type == AGENT_SESSION_GRANT:
         session.add(
             AgentSpendSession(

@@ -108,12 +108,25 @@ COMMITTED_TABLES_V21: tuple[str, ...] = COMMITTED_TABLES_V18 + (
     "agent_spend_session",
 )
 
+# v46 (#5167/#5169): the consent-activation table joins the committed set.
+# It is written only inside apply as a pure function of the sealed ACCEPT tx
+# and block height — no RPC writer exists — so the aux check stays
+# verifiable. The separate-table shape (rather than a column on
+# ``agent_spend_session``) is what keeps pre-v46 digests byte-identical
+# across the upgrade: the v21 session table's canonical digest hashes its
+# kept-column list, so an added column would re-shape every historical
+# digest instead of gating cleanly on block version. The earlier sets stay
+# frozen exactly as with v21.
+COMMITTED_TABLES_V46: tuple[str, ...] = COMMITTED_TABLES_V21 + ("agent_spend_activation",)
+
 
 def committed_tables_for_version(block_version: int | None) -> tuple[str, ...]:
     """Committed table set for a block version. ``None`` yields the v14 set —
     the historical default — so unversioned callers keep byte-identical
     behaviour on already-recorded eras; consensus paths must pass the sealed
     or computed block version."""
+    if block_version is not None and block_version >= 46:
+        return COMMITTED_TABLES_V46
     if block_version is not None and block_version >= 21:
         return COMMITTED_TABLES_V21
     if block_version is not None and block_version >= 18:

@@ -156,6 +156,9 @@ SEQUENTIAL_ONLY_TX_TYPES = frozenset(
         # per-tx callers on the sequential fallback too.
         "AGENT_SESSION_GRANT",
         "AGENT_SESSION_REVOKE",
+        # v46 (#5167/#5169): consent lifecycle type — same direct-caller
+        # fallback rationale as GRANT/REVOKE above.
+        "AGENT_SESSION_ACCEPT",
     }
 )
 
