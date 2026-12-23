@@ -141,12 +141,24 @@ def _bond(db_session, bond_id="bond-test"):
     return db_session.exec(sa_select(ProviderBond).where(ProviderBond.bond_id == bond_id)).first()
 
 
-def _chain_get_with_mempool(mempool_txs):
+def _chain_get_with_mempool(mempool_txs, positions=None):
+    """positions: {tx_hash: (block_height, transaction_id)} — the harness's
+    chain state for the #5193 ordering point-reads. Production releases and
+    slashes always carry tx hashes, so a production-reachable harness must
+    answer these reads."""
+    positions = positions or {}
+
     def _get(url, params=None, **_kw):
         if "/rpc/account/" in url:
             return {"nonce": 5}
         if "/mempool" in url:
             return {"transactions": mempool_txs, "raw_window_truncated": False}
+        if "/rpc/transaction/" in url:
+            tx_hash = url.rsplit("/rpc/transaction/", 1)[1].split("?")[0]
+            pos = positions.get(tx_hash)
+            if pos is None:
+                return {}
+            return {"tx_hash": tx_hash, "block_height": pos[0], "transaction_id": pos[1]}
         return {}
 
     return _get
@@ -179,11 +191,11 @@ def _own_tx(row_id: str, tx_hash: str = "0xsealednoop") -> dict:
     }
 
 
-async def _confirmation_pass(db_session, chain_record, own_txs):
+async def _confirmation_pass(db_session, chain_record, own_txs, positions=None):
     with patch.object(BlockchainService, "get_bond", lambda self, bond_id: chain_record):
         with patch(f"{SLASH_MODULE}.AITBCHTTPClient") as mock_client:
             client = mock_client.return_value
-            client.get.side_effect = _chain_get_with_mempool([])
+            client.get.side_effect = _chain_get_with_mempool([], positions)
             client.get_json.return_value = own_txs
             await BondSlashingService(db_session).execute_due_pending()
 
@@ -203,8 +215,10 @@ async def test_sealed_confirmed_released_bond_ends_moot_not_executed(db_session,
         "bond_id": "bond-test",
         "amount": 0,
         "status": "released",
+        "released_tx_hash": "0xrelease",
     }
-    await _confirmation_pass(db_session, chain_record, [_own_tx(row.id)])
+    positions = {"0xsealednoop": (100, 500), "0xrelease": (99, 490)}
+    await _confirmation_pass(db_session, chain_record, [_own_tx(row.id)], positions)
 
     db_session.expire_all()
     row = _rows(db_session)[0]
@@ -285,3 +299,49 @@ async def test_unreadable_bond_neither_executes_nor_moots(db_session, slash_env_
     row = _rows(db_session)[0]
     assert row.status == PendingBondSlashStatus.EXECUTING.value, f"unreadable chain must keep the row executing: {row.status}"
     assert _bond(db_session).amount == Decimal("10")
+
+
+@pytest.mark.asyncio
+async def test_case1_sibling_zeroed_before_ours_ends_moot_5193(db_session, slash_env_5139):
+    """#5193 integration — the audit's case 1 exactly: another slash used
+    the bond up BEFORE ours applied. The bond record shows status slashed,
+    amount 0 and the SIBLING's hash. Pre-fix the blanket slashed-status
+    evidence booked our row EXECUTED although nothing of ours burned."""
+    await _submit_slash(db_session)
+    row = _rows(db_session)[0]
+    chain_record = {
+        "success": True,
+        "bond_id": "bond-test",
+        "amount": 0,
+        "status": "slashed",
+        "slashed_tx_hash": "0xsibling",
+    }
+    positions = {"0xsealednoop": (100, 500), "0xsibling": (99, 490)}
+    await _confirmation_pass(db_session, chain_record, [_own_tx(row.id)], positions)
+    db_session.expire_all()
+    row = _rows(db_session)[0]
+    assert row.status == PendingBondSlashStatus.CANCELLED.value, f"a slash that burned nothing recorded as: {row.status}"
+    assert _bond(db_session).amount == Decimal("10"), "a burn that never happened written on the bond book"
+
+
+@pytest.mark.asyncio
+async def test_case2_overwritten_then_released_still_executes_5193(db_session, slash_env_5139):
+    """#5193 integration — the audit's case 2 exactly: ours burned, a later
+    slash overwrote the record, then the rest was released. The release
+    sealing AFTER ours proves the bond was active at our apply — the row
+    must execute, not end moot."""
+    await _submit_slash(db_session)
+    row = _rows(db_session)[0]
+    chain_record = {
+        "success": True,
+        "bond_id": "bond-test",
+        "amount": 0,
+        "status": "released",
+        "slashed_tx_hash": "0xsibling",
+        "released_tx_hash": "0xrelease",
+    }
+    positions = {"0xsealednoop": (100, 500), "0xsibling": (101, 510), "0xrelease": (102, 520)}
+    await _confirmation_pass(db_session, chain_record, [_own_tx(row.id)], positions)
+    db_session.expire_all()
+    row = _rows(db_session)[0]
+    assert row.status == PendingBondSlashStatus.EXECUTED.value, f"a slash that truly burned recorded as: {row.status}"

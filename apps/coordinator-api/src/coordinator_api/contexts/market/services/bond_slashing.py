@@ -1360,7 +1360,117 @@ class BondSlashingService:
         )
         return False
 
-    def _sealed_own_verdict(self, chain: Any, row: PendingBondSlash, scan_own: str) -> str:
+    def _sealed_tx_positions(self, tx_hashes: list[str]) -> dict[str, tuple[int, int] | None]:
+        """#5193: point-read the seal positions ``(block_height, transaction_id)``
+        of the given txs by hash. An unfetchable or unsealed tx maps to None —
+        the verdict treats it as unreadable and never guesses."""
+        positions: dict[str, tuple[int, int] | None] = {}
+        wanted = [h for h in dict.fromkeys(tx_hashes) if h]
+        if not wanted:
+            return positions
+        try:
+            client = AITBCHTTPClient(timeout=5.0)
+        except (AITBCError, AttributeError, TypeError, ValueError):
+            return dict.fromkeys(wanted)
+        for tx_hash in wanted:
+            pos: tuple[int, int] | None = None
+            try:
+                body = client.get(f"{self.blockchain_rpc_url}/rpc/transaction/{tx_hash}", params={"chain_id": self.chain_id})
+                if isinstance(body, dict):
+                    height = body.get("block_height")
+                    tx_id = body.get("transaction_id")
+                    if (
+                        isinstance(height, int)
+                        and not isinstance(height, bool)
+                        and isinstance(tx_id, int)
+                        and not isinstance(tx_id, bool)
+                    ):
+                        pos = (height, tx_id)
+            except (AITBCError, AttributeError, TypeError, ValueError):
+                pos = None
+            positions[tx_hash] = pos
+        return positions
+
+    @staticmethod
+    def _own_tx_burn_verdict(
+        chain: Any, row: PendingBondSlash, own_hash: str, positions: dict[str, tuple[int, int] | None]
+    ) -> str:
+        """#5193: did THIS row's own sealed slash tx burn, decided by seal ordering.
+
+        ``positions`` maps tx_hash → ``(block_height, transaction_id)`` for the
+        row's own tx, the bond-recorded slash and the release tx; a missing or
+        None entry means the position could not be read. The chain facts the
+        verdict rests on:
+
+        - the effect handler writes ``slashed_tx_hash`` only when a burn truly
+          applies, to a bond it selected ``status == "active"``;
+        - a bond never leaves the zeroed/slashed state, and a release can only
+          apply to an active bond — so a release sealing AFTER our tx proves
+          the bond was continuously active past our apply, and a bond still
+          active-positive now was active-positive at every earlier moment.
+
+        ``landed`` — ours burned; ``moot`` — the bond was already inactive at
+        our apply, nothing could burn; ``inconclusive`` — the decisive
+        ordering cannot be read, and 'cannot tell' never guesses.
+        """
+        if not isinstance(chain, dict) or chain.get("success") is not True:
+            return "inconclusive"
+        own_pos = positions.get(own_hash)
+
+        def _sealed_before(other_pos: tuple[int, int] | None) -> bool | None:
+            """True when the other tx sealed strictly before ours — block
+            height first, transaction id (apply order) inside one block.
+            None when either position is unreadable."""
+            if other_pos is None or own_pos is None:
+                return None
+            if other_pos[0] != own_pos[0]:
+                return other_pos[0] < own_pos[0]
+            if other_pos[1] == own_pos[1]:
+                return None
+            return other_pos[1] < own_pos[1]
+
+        recorded = str(chain.get("slashed_tx_hash") or "")
+        if recorded and recorded == own_hash:
+            # The handler only writes the hash on a true burn — this evidence
+            # needs no ordering at all.
+            return "landed"
+        status = str(chain.get("status") or "")
+        amount = chain.get("amount")
+        amount_units = amount if isinstance(amount, int) and not isinstance(amount, bool) else None
+        released_hash = str(chain.get("released_tx_hash") or "")
+        # The two shapes where bond state alone cannot attribute our burn —
+        # a release or a zeroing overwrite erases the amount evidence — are
+        # decided by seal ordering, and ordering shapes NEVER fall through
+        # to the bond-level heuristic: it cannot read them and must not guess.
+        if status == "released" or released_hash:
+            if not released_hash:
+                return "inconclusive"
+            release_before = _sealed_before(positions.get(released_hash))
+            if release_before is None:
+                return "inconclusive"
+            # A release applies only to an ACTIVE bond. Release before ours:
+            # inactive at our apply — moot. Release after ours: the bond was
+            # active continuously past our apply, so ours burned.
+            return "moot" if release_before else "landed"
+        if status == "slashed" or (amount_units == 0 and recorded):
+            # Zeroed. The recorded hash is the last successful slash — after
+            # the zeroing no further slash can apply, so it IS the zeroing
+            # one. Sealed before ours the bond was already inactive at our
+            # apply (moot); sealed after, the overwrite proves the bond
+            # survived our apply — we burned.
+            if not recorded:
+                return "inconclusive"
+            zeroing_before = _sealed_before(positions.get(recorded))
+            if zeroing_before is None:
+                return "inconclusive"
+            return "moot" if zeroing_before else "landed"
+        # Every other shape keeps the established #5139/#4447 heuristic
+        # verdict — active-positive bonds, amount drops, legacy untagged
+        # evidence. The ordering castle does not reach where bond state can
+        # still speak for itself.
+        return "landed" if BondSlashingService._chain_shows_slash(chain, row, own_hash=own_hash) else "moot"
+
+    def _sealed_own_verdict(self, chain: Any, row: PendingBondSlash, scan_own: str, positions: dict | None = None) -> str:
         """#5139 verdict for a row whose own tagged tx sealed confirmed.
 
         Sealed-confirmed is not itself the burn — when the bond is unknown,
@@ -1376,9 +1486,14 @@ class BondSlashingService:
                 row.id,
             )
             return "skipped"
-        if self._chain_shows_slash(chain, row, own_hash=scan_own):
-            return "landed"
-        return "moot"
+        verdict = self._own_tx_burn_verdict(chain, row, scan_own, positions or {})
+        if verdict == "inconclusive":
+            logger.info(
+                "Pending slash %s sealed but the burn ordering is inconclusive; staying executing",
+                row.id,
+            )
+            return "skipped"
+        return verdict
 
     def _finish_moot_reclaim(self, row: PendingBondSlash, observed: str) -> str:
         """Terminal moot write for a slash that sealed without effect: the
@@ -1456,6 +1571,61 @@ class BondSlashingService:
             return "retried"
         return "skipped"
 
+    _BOND_READ_MARKER = "bondread-inconclusive since "
+
+    def _bond_read_alert_seconds(self) -> int:
+        return _env_int("BOND_SLASH_BOND_READ_ALERT_SECONDS", 7200)
+
+    def _bond_read_inconclusive(self, row: PendingBondSlash, exc: BaseException) -> str:
+        """#5193 case 3: a bond the node cannot answer must not spin silently
+        forever. The first inconclusive read stamps a persistent since-marker
+        into ``last_error``; once the marker outlives the alert horizon the row
+        surfaces once at critical level — an operator decision — and keeps
+        executing. Never terminal on a guess: the burn question is unanswered,
+        not answered no."""
+        now = utcnow()
+        existing = row.last_error or ""
+        marker_at = existing.find(self._BOND_READ_MARKER)
+        if marker_at < 0:
+            stamp = f"{self._BOND_READ_MARKER}{now.isoformat()}: {type(exc).__name__} {exc}"[:500]
+            result = self.session.execute(
+                sa_update(PendingBondSlash)
+                .where(col(PendingBondSlash.id) == row.id)
+                .values(last_error=stamp, updated_at=now)
+                .execution_options(synchronize_session=False)
+            )
+            if getattr(result, "rowcount", 0) == 1:
+                # sync Session (sqlmodel)
+                self.session.commit()  # ratchet: unawaited-async
+            return "skipped"
+        try:
+            since_raw = existing[marker_at + len(self._BOND_READ_MARKER) :].split(":")[0].strip()
+            since = datetime.fromisoformat(since_raw)
+            if since.tzinfo is not None:
+                since = since.astimezone(UTC).replace(tzinfo=None)
+        except (ValueError, IndexError):
+            since = now  # unparseable marker — restart the clock rather than alert on garbage
+        age = (now - since).total_seconds()
+        if age >= self._bond_read_alert_seconds() and "alerted" not in existing:
+            logger.critical(
+                "Pending slash %s (bond %s, job %s): the chain bond point-read has been inconclusive for "
+                "%ds — the row cannot confirm or rule out a real burn. Operator reconciliation needed.",
+                row.id,
+                row.bond_id,
+                row.job_id,
+                int(age),
+            )
+            result = self.session.execute(
+                sa_update(PendingBondSlash)
+                .where(col(PendingBondSlash.id) == row.id)
+                .values(last_error=(existing + " | alerted")[:500], updated_at=now)
+                .execution_options(synchronize_session=False)
+            )
+            if getattr(result, "rowcount", 0) == 1:
+                # sync Session (sqlmodel)
+                self.session.commit()  # ratchet: unawaited-async
+        return "skipped"
+
     async def _evaluate_slash_scan(self, row: PendingBondSlash, scan: dict[str, Any]) -> str | None:
         """Evaluate one sealed-scan result; ``None`` when nothing in it
         settles the row and the caller continues the recovery sequence.
@@ -1474,9 +1644,19 @@ class BondSlashingService:
             chain = await run_in_threadpool(BlockchainService().get_bond, row.bond_id)
         except _OPS_ERRORS as e:
             logger.warning("Chain point-read failed reconciling pending slash %s: %s", row.id, e)
-            return "skipped"
+            return self._bond_read_inconclusive(row, e)
         if scan_own:
-            verdict = self._sealed_own_verdict(chain, row, scan_own)
+            # #5193: the row's own sealed tx decides, by seal ordering. Gather
+            # the positions of every tx the verdict may need — ours, the
+            # bond-recorded slash, the release — in one pass.
+            pos_hashes = [scan_own]
+            if isinstance(chain, dict):
+                for key in ("slashed_tx_hash", "released_tx_hash"):
+                    h = str(chain.get(key) or "")
+                    if h:
+                        pos_hashes.append(h)
+            positions = await run_in_threadpool(self._sealed_tx_positions, pos_hashes)
+            verdict = self._sealed_own_verdict(chain, row, scan_own, positions)
             if verdict == "skipped":
                 return "skipped"
             if verdict == "moot":
