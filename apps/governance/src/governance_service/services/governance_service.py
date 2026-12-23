@@ -104,6 +104,23 @@ _PROPOSAL_CALLER_FIELDS = frozenset(
 _PROFILE_CALLER_FIELDS = frozenset({"user_id"})
 
 
+def _canonicalize_execution_payload(proposal_data: dict[str, Any]) -> Any:
+    """#5120: resolve the execution_payload into the chain-contract shape at
+    record time — the record then carries exactly what the PROPOSE seals, so
+    #5118's voted-payload equality check at execute time sees record == sealed
+    by construction. Idempotent: an explicit chain-shape payload passes through.
+    """
+    if not proposal_data.get("proposal_type"):
+        return proposal_data.get("execution_payload")
+    from aitbc.governance.onchain import resolve_execution_payload
+
+    return resolve_execution_payload(
+        proposal_data["proposal_type"],
+        proposal_data.get("execution_payload"),
+        proposal_data.get("proposal_value"),
+    )
+
+
 def _assert_payload_field_matches(key: str, actual: Any, expected: Any) -> None:
     """One field of the signed-payload binding (#5119 extracted for c901).
 
@@ -980,14 +997,7 @@ class GovernanceService(_VotesMixin, _ExecutionMixin):
         # PROPOSE seals, so #5118's voted-payload equality check at execute time
         # sees record == sealed by construction, and what voters read is what
         # executes. Idempotent: an explicit chain-shape payload passes through.
-        if proposal_data.get("proposal_type"):
-            from aitbc.governance.onchain import resolve_execution_payload
-
-            proposal_data["execution_payload"] = resolve_execution_payload(
-                proposal_data["proposal_type"],
-                proposal_data.get("execution_payload"),
-                proposal_data.get("proposal_value"),
-            )
+        proposal_data["execution_payload"] = _canonicalize_execution_payload(proposal_data)
         caller_set_window = bool({"voting_starts", "voting_ends"} & set(proposal_data))
         # Required model fields with no default must exist before
         # Proposal(**data); mirror the defaults applied below.
