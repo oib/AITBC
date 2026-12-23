@@ -929,6 +929,9 @@ def _release_drive_mocks(escrow_routes, *, unsealed=True, expose: dict | None = 
             new_callable=AsyncMock,
             return_value="sealed",
         ),
+        # #5111: the cross-leg probe is outside-world for these drives — none
+        # carries a pending counter-leg.
+        patch.object(escrow_routes, "_find_pending_escrow_tx", new_callable=AsyncMock, return_value=None),
     )
 
 

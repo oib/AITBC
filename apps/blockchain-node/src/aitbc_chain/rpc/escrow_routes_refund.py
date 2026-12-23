@@ -242,6 +242,19 @@ async def _refund_settle_locked(
     refund the chain never saw (same class as #833). Evict on every error
     exit.
     """
+    # #5111: refuse while the release leg is still in flight — an admission on
+    # top of it strands one caller with an "admitted" lie (the chain refuses
+    # the second leg at apply, never paying twice, but the admission answer
+    # must be honest). The probe waits until the settle step so lock-deferred
+    # refunds never depend on it, and the raise sits in this scan-visible body
+    # deliberately (the spec floor reads no deeper); strict so a probe outage
+    # fails closed rather than settling on an unknown cross-leg state.
+    if await _er._find_pending_escrow_tx(job_id, "ESCROW_RELEASE", strict=True):
+        raise _er.HTTPException(
+            status_code=425,
+            detail=(f"Escrow for job_id={job_id} has a release leg still in flight; retry when it settles"),
+            headers={"Retry-After": "5"},
+        )
     try:
         return await _er._refund_settle_locked_impl(mgr, job_id, plan, txn)
     except Exception:

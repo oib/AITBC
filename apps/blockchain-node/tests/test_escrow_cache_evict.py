@@ -19,6 +19,14 @@ from aitbc_chain.contracts.escrow import EscrowState
 from aitbc_chain.rpc import escrow_routes as er
 
 
+@pytest.fixture(autouse=True)
+def _no_pending_counter_leg(monkeypatch):
+    """#5111: these settle-step drives carry no pending counter-leg — the
+    cross-leg probe in the settle wrapper is outside-world to the eviction
+    and recheck semantics pinned here."""
+    monkeypatch.setattr(er, "_find_pending_escrow_tx", AsyncMock(return_value=None))
+
+
 def _record(**overrides):
     fields = {
         "protected": True,

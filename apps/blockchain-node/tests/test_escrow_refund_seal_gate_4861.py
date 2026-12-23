@@ -85,6 +85,9 @@ def _drive_mocks(state: _DriveState, seal_state: str, submit_hash: str | None):
         patch.object(escrow_routes, "_refuse_v2_lock", new_callable=AsyncMock),
         patch.object(escrow_routes, "_submit_refund_tx", new_callable=AsyncMock, return_value=submit_hash),
         patch.object(escrow_routes, "_settlement_tx_seal_state", new_callable=AsyncMock, return_value=seal_state),
+        # #5111: the cross-leg probe is outside-world — no pending counter-leg
+        # in these scenarios (a probe hit here would mask the seal-gate drives).
+        patch.object(escrow_routes, "_find_pending_escrow_tx", new_callable=AsyncMock, return_value=None),
     ]
     return mocks, mgr
 

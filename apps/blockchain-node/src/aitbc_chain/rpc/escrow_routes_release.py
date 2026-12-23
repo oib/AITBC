@@ -151,6 +151,19 @@ async def _release_settle_locked(
     (ESCROW-CACHE-STUCK-JOB-COMPLETED-1, #833). Evict on every error exit —
     the rebuild then reads the row, which is the truth either way.
     """
+    # #5111: the symmetric cross-leg probe this route never had — a refund leg
+    # waiting in the pool means a release admitted now strands one caller with
+    # an "admitted" lie (the chain refuses the second leg at apply, but the
+    # admission answer must be honest). Sealed refunds are already caught by
+    # the row gates in the read step; this covers the in-flight window, placed
+    # at the settle step so lock-deferred releases never depend on the probe
+    # and the raise stays in this scan-visible body for the published spec.
+    if await _er._find_pending_escrow_tx(job_id, "ESCROW_REFUND", strict=True):
+        raise _er.HTTPException(
+            status_code=425,
+            detail=(f"Escrow for job_id={job_id} has a refund leg still in flight; retry when it settles"),
+            headers={"Retry-After": "5"},
+        )
     try:
         return await _er._release_settle_locked_impl(mgr, job_id, request, requested_amount, plan, txn)
     # settle must evict the cached contract on ANY failure before re-raising

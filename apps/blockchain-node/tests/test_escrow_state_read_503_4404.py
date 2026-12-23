@@ -53,6 +53,7 @@ async def test_release_state_read_failure_returns_503(monkeypatch):
         patches[7] as submit_pay,
         patches[8],
         patches[9],
+        patches[10],
     ):
         with pytest.raises(HTTPException) as excinfo:
             await er.release_escrow("job-1", {}, Response())
@@ -85,6 +86,7 @@ async def test_release_state_read_retry_after_failure_settles(monkeypatch):
         patches[7] as submit_pay,
         patches[8],
         patches[9],
+        patches[10],
     ):
         with pytest.raises(HTTPException) as excinfo:
             await er.release_escrow("job-1", {}, Response())
@@ -117,6 +119,7 @@ async def test_refund_state_read_failure_returns_503(monkeypatch):
         patches[8] as submit_refund,
         patch.object(er, "_read_refund_row", new=MagicMock(side_effect=SQLAlchemyError("boom"))),
         patches[9],
+        patches[10],
     ):
         with pytest.raises(HTTPException) as excinfo:
             await er.refund_escrow("job-1", {"reason": "test"}, response=Response())
@@ -151,6 +154,7 @@ async def test_refund_state_read_retry_after_failure_settles(monkeypatch):
         patches[8] as submit_refund,
         patch.object(er, "_read_refund_row", new=read),
         patches[9],
+        patches[10],
     ):
         with pytest.raises(HTTPException) as excinfo:
             await er.refund_escrow("job-1", {"reason": "test"}, response=Response())

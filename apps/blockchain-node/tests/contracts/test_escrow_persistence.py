@@ -169,6 +169,8 @@ class TestEscrowRefundRoute:
         monkeypatch.setattr(escrow_routes, "_find_existing_refund", AsyncMock(return_value=None))
         monkeypatch.setattr(escrow_routes, "_submit_refund_tx", AsyncMock(return_value="0xtestrefund"))
         monkeypatch.setattr(escrow_routes, "_settlement_tx_seal_state", AsyncMock(return_value="sealed"))
+        # #5111: no pending counter-leg in this scenario — the probe is outside-world
+        monkeypatch.setattr(escrow_routes, "_find_pending_escrow_tx", AsyncMock(return_value=None))
 
         result = asyncio.run(refund_escrow("job-route-refund-2", {}, response=Response()))
 
@@ -190,6 +192,8 @@ class TestEscrowRefundRoute:
         _insert_escrow(session, "job-route-refund-3")
 
         monkeypatch.setattr(escrow_routes, "_find_existing_lock_tx_status", AsyncMock(return_value=(None, True)))
+        # #5111: no pending counter-leg — the probe is outside-world for this drive
+        monkeypatch.setattr(escrow_routes, "_find_pending_escrow_tx", AsyncMock(return_value=None))
         submit = AsyncMock()
         monkeypatch.setattr(escrow_routes, "_submit_refund_tx", submit)
 

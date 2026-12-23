@@ -226,6 +226,9 @@ def _drive_mocks(escrow_routes, state: _DriveState, seal_state: str, leg_plan=No
         patch.object(escrow_routes, "_find_existing_release", new_callable=AsyncMock, return_value=None),
         patch.object(escrow_routes, "_settlement_tx_seal_state", new_callable=AsyncMock, return_value=seal_state),
         patch.object(escrow_routes, "_submit_receipt_claim_tx", new_callable=AsyncMock, return_value=None),
+        # #5111: the cross-leg probe is outside-world — these drives carry no
+        # pending counter-leg (a real probe hit would mask the seal-gate paths).
+        patch.object(escrow_routes, "_find_pending_escrow_tx", new_callable=AsyncMock, return_value=None),
     ]
     if leg_plan is not None:
         release_mod = importlib.import_module("aitbc_chain.rpc.escrow_routes_release")

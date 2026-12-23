@@ -57,6 +57,8 @@ def env(monkeypatch):
     monkeypatch.setattr(er, "_submit_payment_tx", AsyncMock(return_value=RELEASE_HASH))
     monkeypatch.setattr(er, "_submit_receipt_claim_tx", AsyncMock(return_value=None))
     monkeypatch.setattr(er, "_settlement_tx_seal_state", AsyncMock(return_value="sealed"))
+    # #5111: these revival drives carry no pending counter-leg — the probe is outside-world
+    monkeypatch.setattr(er, "_find_pending_escrow_tx", AsyncMock(return_value=None))
     yield type("Env", (), {"session": session, "scope": scope, "mgr": mgr})
     session.close()
 
