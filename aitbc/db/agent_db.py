@@ -179,6 +179,10 @@ def init_db() -> None:
         columns = {row[1] for row in conn.exec_driver_sql("PRAGMA table_info(coin_requests)")}
         if "executed_at" not in columns:
             conn.exec_driver_sql("ALTER TABLE coin_requests ADD COLUMN executed_at DATETIME")
+        # #5171: same shape for sender_proven — the prior-grant probe reads it
+        # on every registration.
+        if "sender_proven" not in columns:
+            conn.exec_driver_sql("ALTER TABLE coin_requests ADD COLUMN sender_proven INTEGER")
         conn.exec_driver_sql(NORMALIZE_COIN_REQUEST_TIMESTAMPS_SQL)
         try:
             conn.exec_driver_sql(TASK_ESCROWS_ACTIVE_TASK_UNIQUE_SQL)

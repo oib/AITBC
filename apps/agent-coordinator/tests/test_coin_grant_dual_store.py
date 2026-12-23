@@ -99,7 +99,11 @@ def test_register_grant_then_ws_request_parks(bare_client, monkeypatch) -> None:
     monkeypatch.delenv("COIN_APPROVAL_MODE", raising=False)  # default: manual
     fake_tx = _ws_env(monkeypatch)
 
-    response = _register(bare_client, "register-agent", WALLET)
+    # #5171: the two paths must name one agent — cross-sender attribution for
+    # unproven rows was the squat vector and is gone. An agent that uses both
+    # paths uses its own id on both, and the park protection holds exactly as
+    # before for that consistent composition.
+    response = _register(bare_client, "ws-agent", WALLET)
     assert response.json()["status"] == "approved"
 
     result = asyncio.run(agent_stream.request_coins_handler(_ws_request("ws-agent", WALLET), _cm(), MagicMock()))

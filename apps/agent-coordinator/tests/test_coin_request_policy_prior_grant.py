@@ -60,6 +60,16 @@ def _grant(session, request_id: str, sender: str, wallet: str, *, executed: bool
             created_at=now,
             expires_at=now + timedelta(days=1),
             transaction_hash="0x" + "2d" * 32 if executed else None,
+            # #5171: these pins seed PROVEN rows. Cross-sender/cross-pair
+            # attribution — the ceiling defenses this suite pins — now holds
+            # only for rows written with proof of the identity they name
+            # (authenticated /register or the server-side first grant).
+            # Unproven rows count for their exact pair only, because the bare
+            # cross-match was the squat vector: a stranger could write the
+            # victim's wallet or agent id into a free-text row and park the
+            # victim's first grant. The unproven rename case is deliberately
+            # traded away — see test_first_grant_squat_5171.py P10.
+            sender_proven=1,
         )
     )
     session.flush()

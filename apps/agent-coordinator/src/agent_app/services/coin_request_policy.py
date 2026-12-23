@@ -230,9 +230,25 @@ def address_spellings(address: str) -> list[str]:
 # stops blocking (#1579); a paid row counts forever (#3404). Before this,
 # the WS probes counted expired-unpaid rows and parked lapsed wallets on
 # the repeat strategy while ``/register`` let them through.
-# Params: (now_iso, sender, *wallet_spellings).
+#
+# #5171: attribution is no longer bare sender-or-wallet. Both request fields
+# are free strings on the open follower route, and the bare match let a
+# stranger squat a victim's first grant by naming the victim's wallet — or
+# the victim's agent id with the stranger's own wallet. A row now counts
+# against a probe only when it is the probe's own exact pair (retries and
+# repeat asks by the same author) or when the row is PROVEN — stamped at
+# creation because the caller authenticated as the agent it named, or the
+# server wrote the row for an authenticated agent. Proven rows keep the
+# strong sender-or-wallet attribution the ceiling needs: they can only
+# exist for the party they name, so the match cannot transfer across
+# strangers. The trade is deliberate and documented: without caller
+# authentication, same-wallet-multi-pay by pair-renaming and the
+# wallet-squat are irreducible mirror images — the auditor chose victim
+# protection, and the budgets plus the identity binding remain the outer
+# drain defenses.
+# Params: (now_iso, sender, *wallet_spellings, sender, *wallet_spellings).
 def prior_grant_probe_sql(n_wallet_spellings: int) -> str:
-    """Shared prior-grant EXISTS probe; ``n_wallet_spellings`` ``?`` slots."""
+    """Shared prior-grant EXISTS probe; ``n_wallet_spellings`` ``?`` slots per clause."""
     placeholders = ",".join("?" * n_wallet_spellings)
     # The f-string interpolates a run of `?` placeholders, never a value —
     # every address still arrives through the parameter tuple.
@@ -240,7 +256,8 @@ def prior_grant_probe_sql(n_wallet_spellings: int) -> str:
         "SELECT 1 FROM coin_requests WHERE status = 'APPROVED' "  # nosec
         "AND ((expires_at IS NULL OR julianday(expires_at) > julianday(?)) "
         "OR transaction_hash IS NOT NULL) "
-        f"AND (sender = ? OR lower(wallet_address) IN ({placeholders})) LIMIT 1"
+        f"AND ((sender = ? AND lower(wallet_address) IN ({placeholders})) "
+        f"OR (sender_proven = 1 AND (sender = ? OR lower(wallet_address) IN ({placeholders})))) LIMIT 1"
     )
 
 
@@ -279,7 +296,9 @@ def has_prior_grant(session: Session, sender: str, wallet_address: str) -> bool:
         session.connection()
         .exec_driver_sql(
             prior_grant_probe_sql(len(spellings)),
-            (now.isoformat(), sender, *spellings),
+            # the probe matches the exact pair first, then the proven
+            # strong-attribution clause — same (sender, spellings) in both
+            (now.isoformat(), sender, *spellings, sender, *spellings),
         )
         .first()
         is not None

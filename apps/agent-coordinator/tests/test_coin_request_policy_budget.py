@@ -64,6 +64,11 @@ def _grant(
             transaction_hash="0x" + "ab" * 32 if paid else None,
             created_at=stamp,
             expires_at=stamp + timedelta(hours=24),
+            # #5171: budget accounting is proven-agnostic, but the
+            # prior-grant-wins pin in this file probes cross-sender — which
+            # only proven rows read. Stamping here is neutral for the budget
+            # pins and keeps that pin's invariant.
+            sender_proven=1,
         )
     )
     session.commit()

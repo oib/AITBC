@@ -154,12 +154,18 @@ def test_a_live_grant_still_blocks_a_second_registration(bare_client) -> None:
 
 
 async def test_concurrent_registrations_for_one_wallet_approve_exactly_once(coin_request_env) -> None:
-    """Two racing first-grants to the same destination: one wins, one parks (#1580).
+    """Two racing first-grants for one pair: one wins, one parks (#1580).
 
     The decide+insert runs under BEGIN IMMEDIATE, so the loser's prior-grant
     probe sees the winner's committed row instead of both passing on an empty
     table. ASGITransport + asyncio.gather gives real concurrency — the sync
     endpoint runs in the threadpool.
+
+    #5171: the racers share one sender. Pre-#5170 cross-attribution made
+    same-wallet/different-sender racers serialize too, but that cross-match
+    was the squat vector — unproven rows now count for their exact pair only,
+    so the exactly-once invariant this test pins lives per-pair (and on
+    proven rows, which the open follower route cannot write).
     """
     app = FastAPI()
     app.include_router(coin_requests_router.router)
@@ -167,7 +173,7 @@ async def test_concurrent_registrations_for_one_wallet_approve_exactly_once(coin
     async def post(request_id: str) -> dict:
         body = {
             "request_id": request_id,
-            "sender": f"agent-{request_id}",
+            "sender": "racing-agent",
             "amount": PAYOUT,
             "wallet_address": WALLET,
         }

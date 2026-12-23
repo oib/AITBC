@@ -26,7 +26,9 @@ import re
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
-from fastapi import APIRouter, Header, HTTPException, Request
+from typing import Annotated
+
+from fastapi import APIRouter, Depends, Header, HTTPException, Request
 from pydantic import BaseModel, field_validator
 from sqlalchemy import func
 from sqlalchemy.exc import SQLAlchemyError
@@ -41,6 +43,8 @@ from aitbc.coin_request_claims import (
 )
 from aitbc.crypto import FaucetTransactionService as TransactionService  # #3406: FAUCET_*-only, no GENESIS_* treasury fallback
 from aitbc.crypto.signature_recovery import canonical_address
+
+from ..services.agent_auth import AgentPrincipal, optional_agent
 from aitbc.crypto.transaction_service import FAUCET_SIGNER_LOCK
 from aitbc.exceptions import AITBCError
 from aitbc.rate_limiting import rate_limit
@@ -204,7 +208,10 @@ class RegisterRequest(BaseModel):
 # than the service-wide 100/min.
 @rate_limit(rate=30, per=60)
 def register_coin_request(
-    request: Request, req: RegisterRequest, x_api_key: str | None = Header(default=None)
+    request: Request,
+    req: RegisterRequest,
+    x_api_key: str | None = Header(default=None),
+    principal: Annotated[AgentPrincipal | None, Depends(optional_agent)] = None,
 ) -> dict[str, Any]:
     """Record a follower's coin request here so it can later be executed.
 
@@ -214,6 +221,26 @@ def register_coin_request(
     an amount the hub has already ruled on.
     """
     _require_api_key(x_api_key)
+
+    # #5171: an authenticated caller is bound to their own identity. Naming
+    # another agent's id or wallet needs proof that it is the caller's own —
+    # the signed principal IS that proof, so a contradiction is a 422, and a
+    # consistent request stamps the row proven. Unproven rows count in the
+    # prior-grant probe only for their exact (sender, wallet) pair, so a
+    # stranger's row can never squat another agent's first grant.
+    sender_proven = 0
+    if principal is not None and principal.agent_id != "hub-coordinator":
+        if req.sender != principal.agent_id:
+            raise HTTPException(
+                status_code=422,
+                detail="Authenticated requests must name their own agent id as sender",
+            )
+        if principal.wallet is not None and canonical_address(req.wallet_address) != canonical_address(principal.wallet):
+            raise HTTPException(
+                status_code=422,
+                detail="Authenticated requests must name their own identity wallet",
+            )
+        sender_proven = 1
 
     if req.amount <= 0:
         raise HTTPException(status_code=422, detail="Amount must be positive")
@@ -281,6 +308,7 @@ def register_coin_request(
                 created_at=now,
                 expires_at=now + REQUEST_TTL,
                 audit_log=f"Registered by follower at {now.isoformat()} | {status.value}: {reason}",
+                sender_proven=sender_proven,
             )
         )
 

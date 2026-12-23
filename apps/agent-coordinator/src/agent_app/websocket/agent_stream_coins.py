@@ -82,7 +82,7 @@ def _has_received_initial_coins(sender: str, wallet_address: str) -> bool | None
         now_iso = datetime.now(UTC).replace(tzinfo=None).isoformat()
         cursor = conn.execute(
             prior_grant_probe_sql(len(spellings)),  # static SQL shape, param tuple
-            (now_iso, sender, *spellings),
+            (now_iso, sender, *spellings, sender, *spellings),
         )
         found = cursor.fetchone() is not None
         conn.close()
@@ -158,13 +158,18 @@ _AGENT_DB_SCHEMA = (
     "CREATE TABLE IF NOT EXISTS coin_requests (id TEXT, sender TEXT, recipient TEXT, amount INTEGER, "
     "wallet_address TEXT, status TEXT, approval_mode TEXT, approved_by TEXT, approved_at TEXT, "
     "created_at TEXT, expires_at TEXT, transaction_hash TEXT, audit_log TEXT, "
-    "rejection_reason TEXT, signed_transaction TEXT, executed_at TEXT)"
+    "rejection_reason TEXT, signed_transaction TEXT, executed_at TEXT, sender_proven INTEGER)"
 )
 
 # Columns the ORM model declares that the historical raw schema lacked. Only nullable
 # columns may be ALTER-added; anything else missing means the file is not a coin-request
 # ledger at all and the caller's park-on-unreadable path takes over.
-_AGENT_DB_COMPAT_COLUMNS = {"rejection_reason": "TEXT", "signed_transaction": "TEXT", "executed_at": "TEXT"}
+_AGENT_DB_COMPAT_COLUMNS = {
+    "rejection_reason": "TEXT",
+    "signed_transaction": "TEXT",
+    "executed_at": "TEXT",
+    "sender_proven": "INTEGER",
+}
 
 # #1658: bounded retries for the fresh-file first-open lock race — 10 attempts
 # with 50–500 ms linear backoff covers the schema-create window without
@@ -340,8 +345,8 @@ def _budgeted_claim_coin_request(
         request_id = f"auto-{sender}-{uuid4().hex[:12]}"
         insert_sql = (
             "INSERT INTO coin_requests (id, sender, recipient, amount, wallet_address, status, "
-            "approval_mode, approved_by, approved_at, created_at, expires_at, transaction_hash, audit_log, executed_at) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
+            "approval_mode, approved_by, approved_at, created_at, expires_at, transaction_hash, audit_log, executed_at, sender_proven) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
         )
         insert_params = (
             request_id,
@@ -360,6 +365,10 @@ def _budgeted_claim_coin_request(
             # #5170: the claim lands in the INSERT — money is committed from
             # this moment, and the budget windows count payments by it.
             _sqlite_ts(now),
+            # #5171: the server writes this row for an agent the WebSocket
+            # flow authenticated — it is proven by construction, so the
+            # prior-grant probe reads it with strong attribution.
+            1,
         )
 
         # BEGIN IMMEDIATE takes the sqlite write lock up front, so the budget
@@ -385,7 +394,7 @@ def _budgeted_claim_coin_request(
                 now_iso = datetime.now(UTC).replace(tzinfo=None).isoformat()
                 exists = conn.execute(
                     policy.prior_grant_probe_sql(len(spellings)),  # nosec
-                    (now_iso, sender, *spellings),
+                    (now_iso, sender, *spellings, sender, *spellings),
                 ).fetchone()
                 if exists is not None:
                     conn.execute("ROLLBACK")
@@ -491,8 +500,8 @@ def _record_pending_coin_request(sender: str, amount: int, wallet_address: str) 
         request_id = f"req-{sender}-{uuid4().hex[:12]}"
         conn.execute(
             "INSERT INTO coin_requests (id, sender, recipient, amount, wallet_address, status, "
-            "approval_mode, created_at, expires_at, audit_log) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            "approval_mode, created_at, expires_at, audit_log, sender_proven) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             (
                 request_id,
                 sender,
@@ -504,6 +513,9 @@ def _record_pending_coin_request(sender: str, amount: int, wallet_address: str) 
                 _sqlite_ts(now),
                 _sqlite_ts(now + timedelta(hours=24)),
                 json.dumps({"action": "subsequent_coin_request", "auto_approved": False}),
+                # #5171: written server-side for the authenticated WS agent —
+                # proven by construction like the first-grant INSERT.
+                1,
             ),
         )
         conn.commit()

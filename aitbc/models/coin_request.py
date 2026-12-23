@@ -56,6 +56,13 @@ class CoinRequest(Base):
     # has begun paying; pre-#5170 paid rows read as their created_at through
     # the window SQL's COALESCE fallback.
     executed_at = Column(DateTime, nullable=True)
+    # #5171: 1 when the row was written with proof that the caller is the
+    # agent it names — an authenticated /register whose sender and wallet
+    # match the principal, or the server-side first-grant write for an
+    # authenticated agent. NULL/0 rows count only for their exact
+    # (sender, wallet) pair in the prior-grant probe; proven rows keep the
+    # strong sender-or-wallet attribution the grant ceiling needs.
+    sender_proven = Column(Integer, nullable=True)
     signed_transaction = Column(Text, nullable=True)
     transaction_hash = Column(String, nullable=True, index=True)
     audit_log = Column(Text, nullable=True)

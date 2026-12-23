@@ -62,6 +62,9 @@ def _row(
             created_at=now - timedelta(days=3),
             expires_at=now - timedelta(days=1) if expired else now + timedelta(days=1),
             transaction_hash=PAID_HASH if paid else None,
+            # #5171: cross-sender/cross-pair attribution now holds only for
+            # proven rows — see test_coin_request_policy_prior_grant.py.
+            sender_proven=1,
         )
     )
     session.flush()
@@ -128,6 +131,7 @@ def test_inflight_claim_marker_counts_as_paid(session) -> None:
             created_at=now - timedelta(days=3),
             expires_at=now - timedelta(days=1),
             transaction_hash="claiming:2026-01-01T00:00:00+00:00:nonce=3",
+            sender_proven=1,
         )
     )
     session.flush()
