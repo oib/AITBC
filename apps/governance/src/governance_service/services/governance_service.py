@@ -394,12 +394,7 @@ class GovernanceService(_VotesMixin, _ExecutionMixin):
         before applying, so a failed apply still sealed an EXECUTE. The
         reconcile stamp must not promote such a row to EXECUTED.
         """
-        logs = await self.session.execute(select(ProposalExecutionLog).where(ProposalExecutionLog.proposal_id == proposal_id))
-        for log in logs.scalars():
-            automation = (log.result or {}).get("parameter_automation")
-            if isinstance(automation, dict) and automation.get("applied"):
-                return True
-        return False
+        return await self._prior_successful_automation(proposal_id) is not None
 
     async def _reconcile_stamp_blocked(self, proposal: Proposal) -> bool:
         """True when a sealed EXECUTE must NOT promote this row to EXECUTED.
@@ -807,7 +802,9 @@ class GovernanceService(_VotesMixin, _ExecutionMixin):
             # The record's field (set by the caller body) is resolved here so
             # non-parameter_change proposals seal an explicit action instead
             # of defaulting into a parameter change the apply step rejects.
-            payload["execution_payload"] = resolve_execution_payload(proposal.proposal_type, proposal.execution_payload)
+            payload["execution_payload"] = resolve_execution_payload(
+                proposal.proposal_type, proposal.execution_payload, proposal.proposal_value
+            )
             result = await self._blockchain.submit_governance_tx(
                 tx_type="GOVERNANCE_PROPOSE",
                 sender=proposer_address,
@@ -977,6 +974,20 @@ class GovernanceService(_VotesMixin, _ExecutionMixin):
         # #3246: remember whether the caller chose the voting window — only
         # then is it bounded; server-derived windows are trusted by
         # construction. Captured before setdefault fills the missing side.
+        # #5120: canonicalize the execution_payload into the chain-contract shape
+        # at record time — resolve adds the parameter/value keys a default
+        # params-shaped payload lacks. The record then carries exactly what the
+        # PROPOSE seals, so #5118's voted-payload equality check at execute time
+        # sees record == sealed by construction, and what voters read is what
+        # executes. Idempotent: an explicit chain-shape payload passes through.
+        if proposal_data.get("proposal_type"):
+            from aitbc.governance.onchain import resolve_execution_payload
+
+            proposal_data["execution_payload"] = resolve_execution_payload(
+                proposal_data["proposal_type"],
+                proposal_data.get("execution_payload"),
+                proposal_data.get("proposal_value"),
+            )
         caller_set_window = bool({"voting_starts", "voting_ends"} & set(proposal_data))
         # Required model fields with no default must exist before
         # Proposal(**data); mirror the defaults applied below.

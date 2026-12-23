@@ -152,7 +152,7 @@ async def test_late_sealed_parameter_execute_stamps_executed(_exec_env, monkeypa
     chain = _Chain()
     # The tx is pending through the whole service wait…
     chain.txs["0xexec"] = {"tx_hash": "0xexec", "state": "pending"}
-    chain.sealed = {"executed": False, "execution_payload": {"parameter_name": "p", "new_value": 1}}
+    chain.sealed = {"executed": False, "execution_payload": {"parameter": "p", "value": 1}}
     apply_mock = AsyncMock(return_value={"applied": True, "target_service": "market", "result": {}})
     async with _svc(chain) as svc:
         await _seed_parameter_proposal(svc, "prop_5121_late")
@@ -181,7 +181,7 @@ async def test_reverted_execute_log_keeps_apply_evidence(_exec_env, monkeypatch)
     parameter_automation result exactly like the success path does."""
     chain = _Chain()
     chain.txs["0xexec"] = {"tx_hash": "0xexec", "state": "pending"}
-    chain.sealed = {"executed": False, "execution_payload": {"parameter_name": "p", "new_value": 1}}
+    chain.sealed = {"executed": False, "execution_payload": {"parameter": "p", "value": 1}}
     async with _svc(chain) as svc:
         await _seed_parameter_proposal(svc, "prop_5121_log")
         chain.submitted.clear()

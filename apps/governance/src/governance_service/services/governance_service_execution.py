@@ -23,7 +23,7 @@ from typing import TYPE_CHECKING, Any
 
 import httpx
 from sqlalchemy import update
-from sqlmodel import col
+from sqlmodel import col, select
 
 from ..config import settings
 from ..domain.governance import Proposal, ProposalExecutionLog, ProposalStatus
@@ -162,9 +162,7 @@ class _ExecutionMixin:
             # relays nothing and stays retryable in SUCCEEDED.
             automation_result = None
             if proposal.proposal_type == "parameter_change" and proposal.proposal_value:
-                automation_result = await self._apply_parameter_change(proposal)
-                if not automation_result.get("applied"):
-                    raise ValueError(f"parameter apply failed: {automation_result}")
+                automation_result = await self._apply_parameter_change_converged(proposal_id, proposal, execution_log)
 
             tx_hash, block_height = await self._relay_execute_tx(proposal, proposal_id, executor_address, signed_tx)
             reverted, block_height = await self._confirm_execute_seal(
@@ -524,6 +522,53 @@ class _ExecutionMixin:
                 f"need {effective_timelock}"
                 f"{' (emergency fast-track)' if is_emergency else ''}"
             )
+
+    async def _prior_successful_automation(self, proposal_id: str) -> dict[str, Any] | None:
+        """The automation result a prior execution attempt recorded as applied.
+
+        #5120: the scan deliberately covers rows whose relay FAILED — the
+        apply evidence lives on the attempt row independent of how the rest
+        of that attempt ended, and it is the only proof the setting changed.
+        """
+        logs = await self.session.execute(select(ProposalExecutionLog).where(ProposalExecutionLog.proposal_id == proposal_id))
+        for log in logs.scalars():
+            automation = (log.result or {}).get("parameter_automation")
+            if isinstance(automation, dict) and automation.get("applied"):
+                return automation
+        return None
+
+    async def _apply_parameter_change_converged(
+        self, proposal_id: str, proposal: Proposal, execution_log: ProposalExecutionLog
+    ) -> dict[str, Any]:
+        """Apply the parameter change with convergence semantics (#5120).
+
+        #3249 orders the apply before the relay so the chain never seals an
+        EXECUTE for a change that failed — but the mirror-image failure is a
+        chain refusal AFTER a successful apply: the setting is changed while
+        the record says nothing, and because the market/pool-hub endpoints
+        refuse a repeat apply with 409 (``old_value`` no longer matches once
+        the value has moved), every retry re-failed the apply and the proposal
+        deadlocked in SUCCEEDED. Two rules repair it without touching the
+        #3249 ordering:
+
+        - the apply result is written into this attempt's execution-log row
+          and committed BEFORE the relay runs, so a later refusal still
+          leaves the honest record that the setting was changed;
+        - a prior attempt's applied record proves the change already
+          converged, so the retry skips the re-apply and goes straight at
+          the relay — no 409 deadlock, no double application.
+        """
+        prior = await self._prior_successful_automation(proposal_id)
+        if prior is not None:
+            skipped = dict(prior)
+            skipped["retry_skipped_reapply"] = True
+            return skipped
+        result = await self._apply_parameter_change(proposal)
+        if not result.get("applied"):
+            raise ValueError(f"parameter apply failed: {result}")
+        execution_log.result = {**(execution_log.result or {}), "parameter_automation": result}
+        await self.session.commit()
+        return result
 
     async def _apply_parameter_change(self, proposal: Proposal) -> dict[str, Any]:
         """Apply a governance-approved parameter change to the target service (v0.10.1).

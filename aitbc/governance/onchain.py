@@ -84,7 +84,7 @@ def build_execute_tx(proposal_id: str, executor: str, chain_id: str | None = Non
     }
 
 
-def resolve_execution_payload(proposal_type: str, execution_payload: Any) -> dict[str, Any]:
+def resolve_execution_payload(proposal_type: str, execution_payload: Any, proposal_value: Any = None) -> dict[str, Any]:
     """Return the ``execution_payload`` a PROPOSE seals and EXECUTE must echo (v13).
 
     The chain reads ``action`` with a ``parameter_change`` default, so a
@@ -96,10 +96,26 @@ def resolve_execution_payload(proposal_type: str, execution_payload: Any) -> dic
     executed, nothing else is applied). An explicit ``action`` is always
     preserved, and ``parameter_change`` payloads pass through untouched —
     their ``parameter``/``value`` shape is the caller's contract.
+
+    #5120: with one repair. The service and CLI default shape describes the
+    change as ``target_service``/``parameter_name``/``new_value``, but the
+    chain contract is ``parameter``/``value`` — a parameter_change payload
+    without ``value`` is builder-rejected at every EXECUTE, so default-field
+    market/pool-hub proposals could never complete at all. When the keys are
+    missing, derive them from the payload itself, falling back to the
+    proposal's ``proposal_value`` record (the service API path separates the
+    two). An explicit ``value`` is never overwritten — the caller's contract
+    stands.
     """
     payload = dict(execution_payload) if isinstance(execution_payload, dict) else {}
     if proposal_type != "parameter_change" and "action" not in payload:
         payload["action"] = proposal_type
+    if payload.get("action", "parameter_change") == "parameter_change" and "value" not in payload:
+        source = payload if "new_value" in payload else (proposal_value if isinstance(proposal_value, dict) else {})
+        if "new_value" in source:
+            payload["value"] = source["new_value"]
+            if "parameter" not in payload and source.get("parameter_name"):
+                payload["parameter"] = source["parameter_name"]
     return payload
 
 

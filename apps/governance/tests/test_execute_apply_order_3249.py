@@ -152,7 +152,9 @@ async def test_successful_apply_relays_execute_then_executes(_exec_env, monkeypa
         await _seed_succeeded_parameter_proposal(svc, "prop_3249_ok")
         chain.submitted.clear()
         # v13 binding: service-signed EXECUTE needs a sealed execution_payload.
-        chain.sealed = {"executed": False, "execution_payload": {"parameter_name": "p", "new_value": 1}}
+        # post-#5120 the service canonicalizes the record at creation and the chain
+        # seals exactly that canonical shape — the echo the v13/#5118 checks compare.
+        chain.sealed = {"executed": False, "execution_payload": {"parameter": "p", "value": 1}}
         monkeypatch.setattr(
             svc,
             "_apply_parameter_change",
