@@ -157,6 +157,12 @@ def aitbc_liquidity_build_deposit(
 @mcp.tool(annotations=ToolAnnotations(destructive_hint=True, open_world_hint=False))
 def aitbc_liquidity_build_withdraw(
     stake_id: Annotated[str, Field(description="Liquidity stake identifier to withdraw")],
+    forfeit_fixed_apy: Annotated[
+        bool | None,
+        Field(
+            description="Deliberately abandon the fixed APY the emission account cannot cover (#5068: at the v35 rung consensus refuses a shortfall withdraw without this flag)"
+        ),
+    ] = None,
     address: Annotated[str | None, Field(description="Sender address (overrides --wallet-name)")] = None,
     wallet_name: Annotated[str | None, Field(description="Wallet whose address is the sender")] = None,
     pool_id: Annotated[str | None, Field(description="Liquidity pool identifier (default: main)")] = None,
@@ -174,7 +180,7 @@ def aitbc_liquidity_build_withdraw(
     """Build an unsigned LIQUIDITY_WITHDRAW transaction (stake must be unlocked)."""
     options: dict[str, Any] = _collect_options(
         locals(),
-        flags={"allow_high_fee": "allow-high-fee", "as_json": "json"},
+        flags={"forfeit_fixed_apy": "forfeit-fixed-apy", "allow_high_fee": "allow-high-fee", "as_json": "json"},
         values={
             "stake_id": "stake-id",
             "address": "address",
