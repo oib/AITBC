@@ -139,6 +139,18 @@ def _assert_payload_field_matches(key: str, actual: Any, expected: Any) -> None:
         raise ValueError(f"signed_tx.payload.{key} does not match the request")
 
 
+def _payload_field_matches(actual: Any, expected: Any) -> bool:
+    """Boolean twin of ``_assert_payload_field_matches`` — same comparison
+    rules (numerics as decimals, dicts by content, everything else
+    case-folded string form), True/False instead of raising. Used where a
+    mismatch is a verdict, not caller error (#5158)."""
+    if isinstance(expected, (int, float, Decimal)) and isinstance(actual, (int, float, Decimal)):
+        return Decimal(str(actual)) == Decimal(str(expected))
+    if isinstance(expected, dict):
+        return isinstance(actual, dict) and actual == expected
+    return str(actual or "").lower() == str(expected).lower()
+
+
 class GovernanceService(_VotesMixin, _ExecutionMixin):
     def __init__(self, session: AsyncSession, blockchain_client: BlockchainClient | None = None):
         self.session = session
@@ -291,6 +303,76 @@ class GovernanceService(_VotesMixin, _ExecutionMixin):
             await self._reconcile_executed_onchain(proposal)
         return proposal
 
+    def _sealed_propose_matches_record(self, proposal: Proposal, sealed: dict[str, Any]) -> bool:
+        """#5158: the height read-back accepts a sealed PROPOSE only when it
+        is the record's own — sender AND voter-visible payload both match.
+
+        The proposal_id is public the moment the record exists, so nothing
+        stops anyone from sealing their own GOVERNANCE_PROPOSE under it with
+        any content they like. An unchecked read-back would anchor the
+        record to the stranger's transaction: height, voting window, and —
+        through the v13/v42 binding — executable content become the
+        stranger's while the service treats the record as its own. The
+        sender check alone is not sufficient either: in the client-signed
+        flow the proposer key is the client's own, so the record's proposer
+        may be the attacker. Both halves bind; a mismatch refuses the
+        adoption, leaves the record heightless, and logs both senders.
+        """
+        proposer = (proposal.proposer_id or "").lower()
+        sealed_sender = (sealed.get("original_sender") or sealed.get("sender") or "").lower()
+        if not proposer or not sealed_sender or sealed_sender != proposer:
+            logger.warning(
+                "height read-back refused for %s: sealed PROPOSE sender %r is not the record proposer %r",
+                proposal.proposal_id,
+                sealed.get("original_sender") or sealed.get("sender"),
+                proposal.proposer_id,
+            )
+            return False
+        payload = sealed.get("payload") or {}
+        checks = (
+            ("title", payload.get("title"), proposal.title),
+            ("description", payload.get("description"), proposal.description),
+            ("proposal_type", payload.get("proposal_type"), proposal.proposal_type),
+            ("parameters", payload.get("parameters"), proposal.proposal_value),
+        )
+        mismatched = [key for key, actual, expected in checks if not _payload_field_matches(actual, expected)]
+        if mismatched:
+            logger.warning(
+                "height read-back refused for %s: sealed payload fields %s do not match the record "
+                "(sealed sender %r, record proposer %r)",
+                proposal.proposal_id,
+                mismatched,
+                sealed.get("original_sender") or sealed.get("sender"),
+                proposal.proposer_id,
+            )
+            return False
+        return self._sealed_execution_payload_matches(proposal, sealed, payload)
+
+    @staticmethod
+    def _sealed_execution_payload_matches(proposal: Proposal, sealed: dict[str, Any], payload: dict[str, Any]) -> bool:
+        """The execution_payload half of the #5158 binding. The record stores
+        the canonicalized shape (#5120), so resolution is idempotent for it —
+        but records predating the canonicalization may carry the raw shape.
+        Either match binds, because both derive strictly from the record's own
+        fields; a stranger's content matches neither."""
+        from aitbc.governance.onchain import resolve_execution_payload
+
+        sealed_ep = payload.get("execution_payload", sealed.get("execution_payload"))
+        candidates = [
+            proposal.execution_payload,
+            resolve_execution_payload(proposal.proposal_type, proposal.execution_payload, proposal.proposal_value),
+        ]
+        if any(isinstance(sealed_ep, dict) and sealed_ep == c for c in candidates if isinstance(c, dict)):
+            return True
+        logger.warning(
+            "height read-back refused for %s: sealed execution_payload does not match the record "
+            "(sealed sender %r, record proposer %r)",
+            proposal.proposal_id,
+            sealed.get("original_sender") or sealed.get("sender"),
+            proposal.proposer_id,
+        )
+        return False
+
     async def _reconcile_missing_height_onchain(self, proposal: Proposal) -> None:
         """Read a lost PROPOSE answer back from the chain (#5127).
 
@@ -318,6 +400,12 @@ class GovernanceService(_VotesMixin, _ExecutionMixin):
             return
         if not sealed or sealed.get("block_height") is None:
             type(self)._reconcile_neg_cache[key] = time.monotonic() + _RECONCILE_NEG_CACHE_SECONDS
+            return
+        if not self._sealed_propose_matches_record(proposal, sealed):
+            # Deliberately NOT cached: the answer is chain-final and will
+            # never become matching, but a repeated probe costs nothing the
+            # neg-cache does not already cost a heightless record, and a
+            # transiently malformed view must not wedge the heal for good.
             return
         proposal.block_height = sealed["block_height"]
         proposal.tx_hash = proposal.tx_hash or sealed.get("tx_hash")

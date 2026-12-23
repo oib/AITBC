@@ -181,13 +181,31 @@ async def test_lost_answer_reads_height_back_from_chain(_onchain):
         proposal_id = proposal.proposal_id
     assert _row_exists(proposal_id)
 
-    # The PROPOSE did seal — the answer just never came back.
+    # The PROPOSE did seal — the answer just never came back. #5158: the
+    # read-back now verifies the seal against the record, so the answer
+    # carries what the canonical view really returns for the record's own
+    # PROPOSE — matching sender and voter-visible payload. (The pin's
+    # surviving intent is unchanged: a legitimate lost answer heals.)
+    proposer = _address(PRIVKEY)
     chain.sealed_answer = {
         "proposal_id": proposal_id,
         "tx_hash": "0xsealed",
         "block_height": 555,
+        "sender": proposer,
+        "original_sender": proposer,
         "executed": False,
-        "payload": {},
+        "payload": {
+            "type": "GOVERNANCE_PROPOSE",
+            "proposal_id": proposal_id,
+            "proposer": proposer,
+            "title": "t",
+            "description": "d",
+            "proposal_type": "general",
+            "parameters": {},
+            "execution_payload": {"action": "general"},
+            "chain_id": "ait-hub",
+        },
+        "execution_payload": {"action": "general"},
     }
     async with _svc(chain) as svc:
         proposal = await svc.get_proposal(proposal_id)
