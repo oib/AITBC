@@ -104,6 +104,24 @@ _PROPOSAL_CALLER_FIELDS = frozenset(
 _PROFILE_CALLER_FIELDS = frozenset({"user_id"})
 
 
+def _assert_payload_field_matches(key: str, actual: Any, expected: Any) -> None:
+    """One field of the signed-payload binding (#5119 extracted for c901).
+
+    Numerics compare as decimals; dict values (parameters,
+    execution_payload) compare by content — str() would make key order
+    significant and case-folding would corrupt nested values; everything
+    else compares case-folded string form.
+    """
+    if isinstance(expected, (int, float, Decimal)) and isinstance(actual, (int, float, Decimal)):
+        if Decimal(str(actual)) != Decimal(str(expected)):
+            raise ValueError(f"signed_tx.payload.{key} does not match the request")
+    elif isinstance(expected, dict):
+        if not isinstance(actual, dict) or actual != expected:
+            raise ValueError(f"signed_tx.payload.{key} does not match the request")
+    elif str(actual or "").lower() != str(expected).lower():
+        raise ValueError(f"signed_tx.payload.{key} does not match the request")
+
+
 class GovernanceService(_VotesMixin, _ExecutionMixin):
     def __init__(self, session: AsyncSession, blockchain_client: BlockchainClient | None = None):
         self.session = session
@@ -138,12 +156,7 @@ class GovernanceService(_VotesMixin, _ExecutionMixin):
                 raise ValueError(f"signed_tx.{field} must equal the acting address")
         payload = signed_tx.get("payload") or {}
         for key, expected in expected_payload_fields.items():
-            actual = payload.get(key)
-            if isinstance(expected, (int, float, Decimal)) and isinstance(actual, (int, float, Decimal)):
-                if Decimal(str(actual)) != Decimal(str(expected)):
-                    raise ValueError(f"signed_tx.payload.{key} does not match the request")
-            elif str(actual or "").lower() != str(expected).lower():
-                raise ValueError(f"signed_tx.payload.{key} does not match the request")
+            _assert_payload_field_matches(key, payload.get(key), expected)
 
     async def list_profiles(
         self,
@@ -683,14 +696,33 @@ class GovernanceService(_VotesMixin, _ExecutionMixin):
         if not settings.enable_onchain_submission:
             return False
         if signed_tx is not None:
+            # #5119: the signature verify is caller-error, not a chain
+            # hiccup — it runs OUTSIDE the best-effort try so a payload that
+            # differs from the record refuses the creation outright instead
+            # of being swallowed as 'submission failed' (ValueError is in
+            # _OPS_ERRORS) and storing a record that diverges from what the
+            # chain seals. Every voter-visible field is bound: the sealed
+            # payload IS what voters see, or nothing is sealed at all.
+            proposer_address = proposal_data.get("proposer_address", "")
+            from aitbc.governance.onchain import resolve_execution_payload
+
+            expected_parameters = proposal.proposal_value if isinstance(proposal.proposal_value, dict) else {}
+            self._verify_client_signed_tx(
+                signed_tx,
+                "GOVERNANCE_PROPOSE",
+                proposer_address,
+                {
+                    "proposal_id": proposal.proposal_id,
+                    "proposer": proposer_address,
+                    "chain_id": proposal.chain_id,
+                    "title": proposal.title,
+                    "description": proposal.description,
+                    "proposal_type": proposal.proposal_type,
+                    "parameters": expected_parameters,
+                    "execution_payload": resolve_execution_payload(proposal.proposal_type, proposal.execution_payload),
+                },
+            )
             try:
-                proposer_address = proposal_data.get("proposer_address", "")
-                self._verify_client_signed_tx(
-                    signed_tx,
-                    "GOVERNANCE_PROPOSE",
-                    proposer_address,
-                    {"proposal_id": proposal.proposal_id, "proposer": proposer_address, "chain_id": proposal.chain_id},
-                )
                 result = await self._blockchain.submit_signed_governance_tx(signed_tx)
                 proposal.tx_hash = result.get("tx_hash") or result.get("transaction_hash")
                 proposal.block_height = result.get("block_height")
@@ -849,6 +881,28 @@ class GovernanceService(_VotesMixin, _ExecutionMixin):
                 f"parameter_change requires proposal_value.target_service in ('poolhub', 'market'); got {target!r}"
             )
 
+    @staticmethod
+    def _validate_execution_payload_type_consistency(proposal_data: dict[str, Any]) -> None:
+        """#5119: a chain parameter change must always be shown as one.
+
+        The chain applies any execution_payload whose action reads
+        ``parameter_change`` when the EXECUTE seals — regardless of the
+        proposal type voters see. A ``general`` (or any other non-
+        parameter_change) proposal carrying an explicit parameter_change
+        action is a chain change hiding behind a record-only type; refuse
+        it at creation. Absent actions are safe by construction:
+        resolve_execution_payload stamps the proposal type itself, which
+        the apply treats as a record-only execution.
+        """
+        if proposal_data.get("proposal_type") == "parameter_change":
+            return
+        payload = proposal_data.get("execution_payload")
+        if isinstance(payload, dict) and payload.get("action") == "parameter_change":
+            raise ValueError(
+                "execution_payload action 'parameter_change' requires proposal_type "
+                "'parameter_change' — a chain parameter change must be shown as one (#5119)"
+            )
+
     async def create_proposal(self, proposal_data: dict[str, Any]) -> Proposal:
         """Create a new proposal.
 
@@ -873,6 +927,7 @@ class GovernanceService(_VotesMixin, _ExecutionMixin):
             logger.info("create_proposal ignoring non-caller fields: %s", ", ".join(dropped))
         proposal_data = {k: v for k, v in proposal_data.items() if k in _PROPOSAL_CALLER_FIELDS}
         self._validate_parameter_change_target(proposal_data)
+        self._validate_execution_payload_type_consistency(proposal_data)
         # #3246: remember whether the caller chose the voting window — only
         # then is it bounded; server-derived windows are trusted by
         # construction. Captured before setdefault fills the missing side.

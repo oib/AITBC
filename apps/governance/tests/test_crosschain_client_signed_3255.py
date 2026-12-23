@@ -88,6 +88,9 @@ def _propose_tx(proposal_id: str, chain_id: str, **payload_overrides) -> dict[st
         "description": "cross-chain pin",
         "proposal_type": "general",
         "parameters": {},
+        # #5119: the propagate route now binds execution_payload too — the
+        # record is type general, so the resolved form is this stamp.
+        "execution_payload": {"action": "general"},
         "chain_id": chain_id,
         # Fields the node's TransactionRequest.validate_payload injects.
         "to": ADDR,

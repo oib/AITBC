@@ -52,6 +52,10 @@ def _signed_propose_tx(proposal_id: str, chain_id: str = "ait-hub") -> dict[str,
             "proposal_id": proposal_id,
             "proposer": address,
             "title": "t",
+            "description": "d",
+            "proposal_type": "general",
+            "parameters": {},
+            "execution_payload": {"action": "general"},
             "chain_id": chain_id,
         },
         "type": "GOVERNANCE_PROPOSE",
@@ -154,18 +158,20 @@ async def test_create_proposal_wrong_signer_still_fails_closed(_onchain):
     chain = _Chain()
     actor = _address("0x" + "22" * 32)
     async with _svc(chain) as svc:
-        proposal = await svc.create_proposal(
-            {
-                "proposal_id": PROPOSAL_ID + "_bad",
-                "proposer_id": actor,
-                "proposer_address": actor,
-                "title": "t",
-                "description": "d",
-                "proposal_type": "general",
-                "signed_tx": _signed_propose_tx(PROPOSAL_ID + "_bad"),
-            }
-        )
+        # #5119: a verification failure now REFUSES the creation — strictly
+        # stronger than the pre-#5119 shape this pin originally recorded
+        # (swallowed as a submission failure, row stored with no height).
+        with pytest.raises(ValueError, match="acting address"):
+            await svc.create_proposal(
+                {
+                    "proposal_id": PROPOSAL_ID + "_bad",
+                    "proposer_id": actor,
+                    "proposer_address": actor,
+                    "title": "t",
+                    "description": "d",
+                    "proposal_type": "general",
+                    "signed_tx": _signed_propose_tx(PROPOSAL_ID + "_bad"),
+                }
+            )
 
     assert chain.relayed == []
-    assert proposal.tx_hash is None
-    assert proposal.block_height is None

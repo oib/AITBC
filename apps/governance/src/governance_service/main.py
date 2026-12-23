@@ -1075,6 +1075,12 @@ async def propagate_proposal(
             # signed by the proposer's key — supplied per-chain by the caller
             # (who _bind_actor already proved IS the proposer). The payload
             # must carry this proposal's own fields verbatim.
+            # #5119: execution_payload belongs on this list — without it the
+            # payload sealed on the target chain can differ from the
+            # proposal exactly as on the hub chain. Compared in the resolved
+            # form, the same shape the hub-chain binding uses.
+            from aitbc.governance.onchain import resolve_execution_payload
+
             expected_payload = {
                 "proposal_id": proposal_id,
                 "proposer": proposal.proposer_id,
@@ -1082,6 +1088,7 @@ async def propagate_proposal(
                 "description": proposal.description,
                 "proposal_type": proposal.proposal_type,
                 "parameters": proposal.proposal_value,
+                "execution_payload": resolve_execution_payload(proposal.proposal_type, proposal.execution_payload),
                 "chain_id": chain_id,
             }
             result = await _submit_signed_cross_chain_tx(
