@@ -290,6 +290,7 @@ Regenerate with `scripts/docs/gen_cli_command_docs.py`.
 - [`aitbc dispute file`](dispute-file.md) — File a new dispute against an agreement.
 - [`aitbc dispute get`](dispute-get.md) — Show one dispute with its evidence and votes.
 - [`aitbc dispute resolve`](dispute-resolve.md) — Rule on a disputed job payment (operator or arbiter only).
+- [`aitbc dispute rule-escalated`](dispute-rule-escalated.md) — Owner ruling on an escalated node dispute (contract owner only).
 - [`aitbc dispute user`](dispute-user.md) — List the disputes an address is party to.
 - [`aitbc dispute vote`](dispute-vote.md) — Cast an arbitration vote on a dispute (arbitrators only).
 - [`aitbc dispute votes`](dispute-votes.md) — Show the arbitration votes cast on a dispute.

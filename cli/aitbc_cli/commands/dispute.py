@@ -26,6 +26,7 @@ from aitbc.blockchain.dispute_auth import (
     ACTION_EVIDENCE,
     ACTION_FILE,
     ACTION_REVOKE_ARBITRATOR,
+    ACTION_RESOLVE_ESCALATED,
     ACTION_VERIFY_EVIDENCE,
     ACTION_VOTE,
     new_dispute_proof_fields,
@@ -523,6 +524,49 @@ def vote(ctx, dispute_id, vote, reasoning, node_url, wallet_name, format, passwo
         abort(ctx, f"Error voting on dispute {dispute_id}: {e}", from_exception=e)
 
 
+@dispute.command(
+    "rule-escalated",
+    epilog="""Examples:
+
+  aitbc dispute rule-escalated 8 --winner plaintiff --reason "tie broken by the owner\"""",
+)
+@click.argument("dispute_id", type=int)
+@click.option(
+    "--winner",
+    type=click.Choice(["plaintiff", "defendant"]),
+    required=True,
+    help="Which side the ruling favours — the vote route's vocabulary.",
+)
+@click.option("--reason", "resolution_reason", required=True, help="Why the owner ruled this way; stored with the ruling.")
+@NODE_URL_OPTION
+@WALLET_OPTION
+@wallet_password_options
+@FORMAT_OPTION
+@click.pass_context
+def rule_escalated(
+    ctx, dispute_id, winner, resolution_reason, node_url, wallet_name, format, password, password_file, password_stdin
+):
+    """Owner ruling on an escalated node dispute (contract owner only).
+
+    Only once arbitration has failed — escalation is the precondition, never
+    a shortcut around it. This is the chain-side dispute object; for disputed
+    job payments see ``aitbc dispute resolve``.
+    """
+    payload = {"dispute_id": dispute_id, "winner": winner, "resolution_reason": resolution_reason}
+    address = None
+    try:
+        address, body = _signed_dispute_body(
+            ctx, node_url, wallet_name, ACTION_RESOLVE_ESCALATED, payload, password, password_file, password_stdin
+        )
+        client = _chain_client(ctx, node_url, wallet_address=address)
+        result = client.post("/rpc/disputes/resolve-escalated", json=body)
+        output(result, resolve_output_format(ctx, format), title="Escalated Dispute Ruled")
+    except NetworkError as e:
+        _chain_error(ctx, e, signer=address, node_url=node_url)
+    except _OPS_ERRORS as e:
+        abort(ctx, f"Error ruling on escalated dispute {dispute_id}: {e}", from_exception=e)
+
+
 # --------------------------------------------------------------------------
 # chain RPC — evidence
 # --------------------------------------------------------------------------
@@ -846,6 +890,10 @@ def arbitrator_authorize(
 @click.pass_context
 def resolve(ctx, job_id, outcome, reason, assume_yes, coordinator_url, format):
     """Rule on a disputed job payment (operator or arbiter only).
+
+    This is for job payments only — it rules through the coordinator and never
+    touches the node's arbitration disputes. For the owner's ruling on an
+    escalated node dispute use ``aitbc dispute rule-escalated``.
 
     A refund that settles also slashes the provider bond, so this moves money in
     both directions and cannot be undone from the CLI.

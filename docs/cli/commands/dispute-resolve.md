@@ -2,7 +2,7 @@
 
 # `aitbc dispute resolve`
 
-Rule on a disputed job payment (operator or arbiter only). A refund that settles also slashes the provider bond, so this moves money in both directions and cannot be undone from the CLI.
+Rule on a disputed job payment (operator or arbiter only). This is for job payments only — it rules through the coordinator and never touches the node's arbitration disputes. For the owner's ruling on an escalated node dispute use ``aitbc dispute rule-escalated``. A refund that settles also slashes the provider bond, so this moves money in both directions and cannot be undone from the CLI.
 
 ## Usage
 

@@ -412,6 +412,7 @@ GENERATED_DESTRUCTIVE_AITBC_PATHS = frozenset(
         "dispute evidence verify",
         "dispute file",
         "dispute resolve",
+        "dispute rule-escalated",
         "dispute user",
         "dispute vote",
         "economics distributed",

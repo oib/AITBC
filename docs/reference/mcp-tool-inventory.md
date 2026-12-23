@@ -2,12 +2,12 @@
 
 # MCP tool inventory
 
-**836 tools** across 142 modules.
+**837 tools** across 142 modules.
 
 | Kind | Tools |
 |---|---|
 | cli | 136 |
-| generated | 576 |
+| generated | 577 |
 | other | 8 |
 | rpc | 116 |
 
@@ -41,7 +41,7 @@
 | mcp-server/aitbc_mcp_cli_tools_generated_dashboard.py | 2 |
 | mcp-server/aitbc_mcp_cli_tools_generated_deploy.py | 1 |
 | mcp-server/aitbc_mcp_cli_tools_generated_developer.py | 2 |
-| mcp-server/aitbc_mcp_cli_tools_generated_dispute.py | 14 |
+| mcp-server/aitbc_mcp_cli_tools_generated_dispute.py | 15 |
 | mcp-server/aitbc_mcp_cli_tools_generated_economics.py | 6 |
 | mcp-server/aitbc_mcp_cli_tools_generated_edge.py | 27 |
 | mcp-server/aitbc_mcp_cli_tools_generated_energy.py | 7 |
@@ -466,6 +466,7 @@
 | `aitbc_dispute_file` | mcp-server/aitbc_mcp_cli_tools_generated_dispute.py | generated | `aitbc dispute file` |
 | `aitbc_dispute_get` | mcp-server/aitbc_mcp_cli_tools_generated_dispute.py | generated | `aitbc dispute get` |
 | `aitbc_dispute_resolve` | mcp-server/aitbc_mcp_cli_tools_generated_dispute.py | generated | `aitbc dispute resolve` |
+| `aitbc_dispute_rule_escalated` | mcp-server/aitbc_mcp_cli_tools_generated_dispute.py | generated | `aitbc dispute rule-escalated` |
 | `aitbc_dispute_user` | mcp-server/aitbc_mcp_cli_tools_generated_dispute.py | generated | `aitbc dispute user` |
 | `aitbc_dispute_vote` | mcp-server/aitbc_mcp_cli_tools_generated_dispute.py | generated | `aitbc dispute vote` |
 | `aitbc_dispute_votes` | mcp-server/aitbc_mcp_cli_tools_generated_dispute.py | generated | `aitbc dispute votes` |
