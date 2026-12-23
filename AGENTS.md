@@ -105,9 +105,11 @@ cd /opt/aitbc && PYTHONPATH=apps/bridge-monitor/src venv/bin/python -m bridge_mo
 #   list [--status S] [--limit N]   recent rows (incl. FUNDING/FAILED)
 #   manual-payout <to> <amount>     manual payout, same ledger-first path
 #   abandon-and-resign <tx_hash>    abandon a stuck SUBMITTED payout —
-#                                   refuses unless the account nonce has
-#                                   passed the envelope nonce AND the
-#                                   envelope hash is not sealed
+#                                   refuses unless the ENVELOPE account's
+#                                   nonce has passed the envelope nonce AND
+#                                   the envelope hash is not sealed (#5094:
+#                                   the proof reads the envelope's own
+#                                   `from`, not the configured account)
 #   write-off <tx_hash> --reason …  terminal write-off (reason required;
 #                                   a SUBMITTED row with a live signed
 #                                   envelope also needs --envelope-dead)
@@ -124,7 +126,14 @@ deliberately:
 
 - **Envelope unsealed + account nonce passed** → `abandon-and-resign`
   re-queues the deposit for a fresh payout (also runs automatically in
-  the sweep).
+  the sweep). Every chain read for that proof uses the envelope's own
+  `from` account — after a payout-account rotation the configured account
+  is the wrong account and a proof read from it re-sends money that can
+  still land (#5094). When the two accounts differ, the sweep never
+  re-signs by itself even with the proof holding — it alerts and holds
+  for the operator, because a rotation may be mid-flight, deliberate, or
+  hostile; `abandon-and-resign` deliberately stays available as the
+  resolution once the operator has reconciled.
 - **Payout sealed with a failed status** → the sweep auto-abandons it
   once the nonce-slot proof holds (a reverted apply moves no value);
   write-off remains for a genuinely lost row or one the proof cannot

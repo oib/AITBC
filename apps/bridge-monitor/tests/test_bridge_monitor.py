@@ -575,7 +575,9 @@ class TestWriteOffAndAbandon:
             patch.object(monitor, "abandon_payout", return_value=(True, "abandoned")) as abandon,
         ):
             assert monitor._triage_submitted_deposit(d, 600) is True
-        abandon.assert_called_once_with("0xsf1")
+        # #5094: the sweep must mark its call automatic — a rotated payout
+        # account never re-signs by itself. This assertion is the binding.
+        abandon.assert_called_once_with("0xsf1", automatic=True)
 
     def test_triage_sealed_failed_unproven_stays_submitted(self, monitor):
         """Proof refuses → the row stays SUBMITTED+alerted, not rebroadcast."""

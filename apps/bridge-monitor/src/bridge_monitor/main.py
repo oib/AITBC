@@ -1343,7 +1343,7 @@ class BridgeMonitor(BridgeMonitorRuntime):
         # not sealed, the envelope can never land — free the row for a
         # fresh ledger-first payout instead of rebroadcasting a dead
         # envelope until the counter runs out.
-        abandoned, why = self.abandon_payout(tx_hash)
+        abandoned, why = self.abandon_payout(tx_hash, automatic=True)
         if abandoned:
             logger.warning("Sweep auto-abandoned stuck payout for deposit %s — %s", tx_hash, why)
             return True
@@ -1506,10 +1506,18 @@ class BridgeMonitor(BridgeMonitorRuntime):
     # payout account; exceeding it fails closed like the old page cap did.
     _PAYOUT_TX_MAX_PAGES = 20
 
-    def _payout_account_tx_page(self, before_id: int | None) -> list[dict] | None:
-        """One newest-first page of payout-account transactions, or None on failure."""
+    def _payout_account_tx_page(self, before_id: int | None, sender: str | None = None) -> list[dict] | None:
+        """One newest-first page of payout-account transactions, or None on failure.
+
+        ``sender`` defaults to the configured payout account; the abandon
+        proof passes the envelope's own ``from`` (#5094) — after an account
+        rotation the two are not the same.
+        """
         try:
-            params: dict[str, str | int] = {"sender": self.genesis_wallet_address, "limit": self._PAYOUT_TX_PAGE_SIZE}
+            params: dict[str, str | int] = {
+                "sender": sender or self.genesis_wallet_address,
+                "limit": self._PAYOUT_TX_PAGE_SIZE,
+            }
             if before_id is not None:
                 params["before_id"] = before_id
             resp = self._rpc_http().get(
@@ -1527,7 +1535,7 @@ class BridgeMonitor(BridgeMonitorRuntime):
             logger.warning("payout account tx query failed: %s", e)
             return None
 
-    def _payout_account_txs(self, need_nonce: int | None = None) -> list[dict] | None:
+    def _payout_account_txs(self, need_nonce: int | None = None, sender: str | None = None) -> list[dict] | None:
         """Payout-account transactions covering ``need_nonce``, or None on failure.
 
         ``/rpc/transactions?sender=`` is the only read that identifies WHICH
@@ -1546,7 +1554,7 @@ class BridgeMonitor(BridgeMonitorRuntime):
         rows: list[dict] = []
         before_id: int | None = None
         for _ in range(self._PAYOUT_TX_MAX_PAGES):
-            page = self._payout_account_tx_page(before_id)
+            page = self._payout_account_tx_page(before_id, sender=sender)
             if page is None:
                 return None
             rows.extend(page)
@@ -1595,7 +1603,12 @@ class BridgeMonitor(BridgeMonitorRuntime):
         env_nonce = self._row_nonce(envelope)
         if env_nonce is None or env_nonce < 0:
             return "unknown", None
-        rows = self._payout_account_txs(need_nonce=env_nonce)
+        env_sender = envelope.get("from")
+        if not env_sender:
+            # #5094: a sender-less envelope cannot be proven against ANY
+            # account — fail closed, never guess.
+            return "unknown", None
+        rows = self._payout_account_txs(need_nonce=env_nonce, sender=env_sender)
         if rows is None:
             return "unknown", None
         slot = [r for r in rows if self._row_nonce(r) == env_nonce and r.get("block_height") is not None]
@@ -1684,21 +1697,15 @@ class BridgeMonitor(BridgeMonitorRuntime):
             )
         return None
 
-    def abandon_payout(self, tx_hash: str) -> tuple[bool, str]:
-        """Abandon a stuck SUBMITTED payout so it may be re-signed.
+    @staticmethod
+    def _abandon_row_envelope(tx_hash: str) -> tuple:
+        """The SUBMITTED row's stored envelope for abandonment — or a refusal.
 
-        Re-signing is only safe when the stored envelope can no longer
-        land, which requires BOTH: the payout account's on-chain nonce
-        has already passed the envelope's nonce, AND the transaction that
-        consumed that nonce slot is proven NOT to be this envelope.
-
-        #1721: ``ait_tx_hash`` may hold the client-derived hash the chain
-        never indexed (rebroadcast never adopted the posted hash, or the
-        process died between POST-ack and the adopt write), so "hash not
-        sealed" alone proves nothing — a landed envelope looked dead and
-        the sweep double-paid. The slot-content proof in
-        ``_nonce_slot_verdict`` is the authoritative check; the hash probes
-        remain as a cheap early exit and extra witness.
+        Returns ``(row, envelope, env_nonce)`` when the row is abandoning-
+        shaped, or the 2-tuple ``(False, reason)`` the caller returns
+        verbatim. nonce=0 is a real first-send nonce; a negative or missing
+        nonce means the passed-nonce proof can never hold — refuse, don't
+        skip it.
         """
         d = get_deposit(tx_hash)
         if not d:
@@ -1714,14 +1721,68 @@ class BridgeMonitor(BridgeMonitorRuntime):
         except (ValueError, TypeError, AttributeError) as e:
             return False, f"deposit {tx_hash} has an unreadable stored envelope ({e}) — refusing"
         if env_nonce < 0:
-            # nonce=0 is a real first-send nonce; anything negative means the
-            # envelope carries no usable nonce, so the "account nonce passed
-            # the envelope nonce" proof cannot hold — refuse, don't skip it.
             return False, f"deposit {tx_hash} envelope has no usable nonce ({env_nonce}) — refusing"
+        return d, envelope, env_nonce
+
+    def _rotation_hold_reason(self, tx_hash: str, env_sender: str) -> str | None:
+        """Refusal reason when the envelope's account differs from the
+        configured payout account and the call is automatic — else None.
+
+        #5094: even with the correct proof holding, a rotated payout account
+        never re-signs by itself — the rotation may be mid-flight, deliberate,
+        or hostile, and the runbook (#5097) owns the reconcile. The manual
+        abandon-and-resign stays open.
+        """
+        if self._addr_key(env_sender) == self._addr_key(self.genesis_wallet_address):
+            return None
+        self._float_alert(
+            f"acct_mismatch:{tx_hash}",
+            f"ALERT: deposit {tx_hash} payout envelope is signed from {env_sender} but the configured payout "
+            f"account is {self.genesis_wallet_address} — not re-signing automatically; operator resolution "
+            "(abandon-and-resign deliberate, or restore the account)",
+        )
+        return (
+            f"envelope account {env_sender} differs from the configured payout account "
+            f"{self.genesis_wallet_address} — refusing to re-sign automatically"
+        )
+
+    def abandon_payout(self, tx_hash: str, automatic: bool = False) -> tuple[bool, str]:
+        """Abandon a stuck SUBMITTED payout so it may be re-signed.
+
+        Re-signing is only safe when the stored envelope can no longer
+        land, which requires BOTH: the payout account's on-chain nonce
+        has already passed the envelope's nonce, AND the transaction that
+        consumed that nonce slot is proven NOT to be this envelope. Every
+        chain read for that proof uses the envelope's own ``from`` — after
+        a payout-account rotation the configured account is the WRONG
+        account and a proof read from it is how the old payment gets
+        re-sent while still able to land (#5094). ``automatic`` is the
+        sweep's call: a rotated account never re-signs automatically even
+        when the correct proof holds — rotation is operator territory.
+
+        #1721: ``ait_tx_hash`` may hold the client-derived hash the chain
+        never indexed (rebroadcast never adopted the posted hash, or the
+        process died between POST-ack and the adopt write), so "hash not
+        sealed" alone proves nothing — a landed envelope looked dead and
+        the sweep double-paid. The slot-content proof in
+        ``_nonce_slot_verdict`` is the authoritative check; the hash probes
+        remain as a cheap early exit and extra witness.
+        """
+        parsed = self._abandon_row_envelope(tx_hash)
+        if len(parsed) == 2:
+            return False, parsed[1]
+        d, envelope, env_nonce = parsed
         payout_hash = d.get("ait_tx_hash") or d.get("envelope_hash") or self._envelope_tx_hash(envelope)
-        chain_nonce = self._account_nonce(self.genesis_wallet_address)
+        env_sender = envelope.get("from")
+        if not env_sender:
+            return False, f"deposit {tx_hash} envelope carries no sender — cannot be proven against any account; refusing"
+        chain_nonce = self._account_nonce(env_sender)
         if chain_nonce is None:
-            return False, "cannot read payout account nonce — refusing"
+            return False, "cannot read the envelope account's nonce — refusing"
+        if automatic:
+            hold = self._rotation_hold_reason(tx_hash, env_sender)
+            if hold is not None:
+                return False, hold
         if chain_nonce <= env_nonce:
             return False, (
                 f"payout account nonce {chain_nonce} has not passed envelope nonce {env_nonce} "
