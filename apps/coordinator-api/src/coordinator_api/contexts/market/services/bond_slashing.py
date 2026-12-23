@@ -1392,6 +1392,42 @@ class BondSlashingService:
         return positions
 
     @staticmethod
+    def _overwrite_ordering_verdict(
+        status: str,
+        amount_units: int | None,
+        recorded: str,
+        released_hash: str,
+        sealed_before: Any,
+        positions: dict[str, tuple[int, int] | None],
+    ) -> str | None:
+        """The two overwrite families decided by seal ordering; ``None``
+        when the shape is none of them and the caller falls back to the
+        bond-level heuristic."""
+        if status == "released" or released_hash:
+            if not released_hash:
+                return "inconclusive"
+            release_before = sealed_before(positions.get(released_hash))
+            if release_before is None:
+                return "inconclusive"
+            # A release applies only to an ACTIVE bond. Release before ours:
+            # inactive at our apply — moot. Release after ours: the bond was
+            # active continuously past our apply, so ours burned.
+            return "moot" if release_before else "landed"
+        if status == "slashed" or (amount_units == 0 and recorded):
+            # Zeroed. The recorded hash is the last successful slash — after
+            # the zeroing no further slash can apply, so it IS the zeroing
+            # one. Sealed before ours the bond was already inactive at our
+            # apply (moot); sealed after, the overwrite proves the bond
+            # survived our apply — we burned.
+            if not recorded:
+                return "inconclusive"
+            zeroing_before = sealed_before(positions.get(recorded))
+            if zeroing_before is None:
+                return "inconclusive"
+            return "moot" if zeroing_before else "landed"
+        return None
+
+    @staticmethod
     def _own_tx_burn_verdict(
         chain: Any, row: PendingBondSlash, own_hash: str, positions: dict[str, tuple[int, int] | None]
     ) -> str:
@@ -1442,28 +1478,11 @@ class BondSlashingService:
         # a release or a zeroing overwrite erases the amount evidence — are
         # decided by seal ordering, and ordering shapes NEVER fall through
         # to the bond-level heuristic: it cannot read them and must not guess.
-        if status == "released" or released_hash:
-            if not released_hash:
-                return "inconclusive"
-            release_before = _sealed_before(positions.get(released_hash))
-            if release_before is None:
-                return "inconclusive"
-            # A release applies only to an ACTIVE bond. Release before ours:
-            # inactive at our apply — moot. Release after ours: the bond was
-            # active continuously past our apply, so ours burned.
-            return "moot" if release_before else "landed"
-        if status == "slashed" or (amount_units == 0 and recorded):
-            # Zeroed. The recorded hash is the last successful slash — after
-            # the zeroing no further slash can apply, so it IS the zeroing
-            # one. Sealed before ours the bond was already inactive at our
-            # apply (moot); sealed after, the overwrite proves the bond
-            # survived our apply — we burned.
-            if not recorded:
-                return "inconclusive"
-            zeroing_before = _sealed_before(positions.get(recorded))
-            if zeroing_before is None:
-                return "inconclusive"
-            return "moot" if zeroing_before else "landed"
+        overwrite = BondSlashingService._overwrite_ordering_verdict(
+            status, amount_units, recorded, released_hash, _sealed_before, positions
+        )
+        if overwrite is not None:
+            return overwrite
         # Every other shape keeps the established #5139/#4447 heuristic
         # verdict — active-positive bonds, amount drops, legacy untagged
         # evidence. The ordering castle does not reach where bond state can
