@@ -93,7 +93,13 @@ def test_spot_check_flat_result_shape(db_session):
 
 
 def test_spot_check_empty_output_fails_closed(db_session):
-    """Missing output on either side must not report a match (#2690)."""
+    """Missing output on either side must not report a match (#2690).
+
+    #5178 refinement: the #2690 boolean made 'could not compare' read as
+    'compared and different' — proof AGAINST the provider. The surviving
+    intent is narrower and exact: empty is never a MATCH (never an
+    exoneration). What it is instead — not_comparable, for the operator —
+    is the three-verdict contract pinned in test_spotcheck_verdict_5178."""
     original = _make_job(db_session)
     original.result = {"status": "completed"}  # no output key at all
     db_session.add(original)
@@ -104,4 +110,4 @@ def test_spot_check_empty_output_fails_closed(db_session):
     shadow.result = {"status": "completed"}
     shadow.state = "COMPLETED"
     record = svc.complete_spot_check(shadow)
-    assert record["match"] is False
+    assert record["match"] is not True

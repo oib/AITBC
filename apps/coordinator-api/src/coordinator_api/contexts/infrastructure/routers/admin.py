@@ -125,6 +125,17 @@ async def _adjudicate_one_dispute(
             "reason": "spot-check matched — manual ruling needed",
         }
 
+    # #5178: "could not compare" is not evidence against anyone — only a
+    # non-empty comparison that DIFFERS may refund and slash. Named in the
+    # answer rather than the silent ignored fall-through: the operator is
+    # exactly who this row is for.
+    if evidence.get("verdict") == "not_comparable" or evidence["match"] is None:
+        return "skipped", {
+            "payment_id": payment.id,
+            "job_id": job.id,
+            "reason": "spot-check not comparable — manual ruling needed",
+        }
+
     if evidence["match"] is not False:
         return "ignored", {}
 

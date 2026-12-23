@@ -176,9 +176,26 @@ class SpotCheckService:
 
         spot_output = _output_text(job.result)
         original_output = _output_text(original.result)
-        # Fail closed: an empty extraction on either side is not a match —
-        # otherwise every spot check silently passes (#2690).
-        match = bool(spot_output) and spot_output == original_output
+        # #5178: three verdicts, not two. #2690's fail-closed made an empty
+        # extraction never a MATCH — correct — but the boolean then counted
+        # "could not compare" as "compared and different", and the batch
+        # refunds + slashes on it: an empty re-run, a status-only re-run,
+        # two empty outputs, or byte-identical text under a key the
+        # extractor does not read all became proof against the provider.
+        # Only a non-empty comparison that DIFFERS is evidence; everything
+        # the extractor cannot read is for the operator. Extraction is
+        # deliberately not widened: a shape we cannot read IS not
+        # comparable — guessing at keys would compare the wrong thing
+        # silently.
+        if not spot_output or not original_output:
+            verdict = "not_comparable"
+            match: bool | None = None
+        elif spot_output == original_output:
+            verdict = "match"
+            match = True
+        else:
+            verdict = "different"
+            match = False
 
         spot_hash = _hash_output(spot_output)
         original_hash = _hash_output(original_output)
@@ -190,6 +207,7 @@ class SpotCheckService:
             "spot_check_job_id": job.id,
             "assigned_miner_id": job.assigned_miner_id,
             "match": match,
+            "verdict": verdict,
             "original_output_hash": original_hash,
             "spot_output_hash": spot_hash,
             "original_output_length": len(original_output),
@@ -207,8 +225,16 @@ class SpotCheckService:
         self.session.add(job)
         self.session.commit()
 
-        if match:
+        if verdict == "match":
             logger.info("Spot-check match for job %s (shadow %s)", original_id, job.id)
+        elif verdict == "not_comparable":
+            logger.warning(
+                "Spot-check NOT COMPARABLE for job %s (shadow %s): original_len=%s spot_len=%s — manual ruling needed",
+                original_id,
+                job.id,
+                len(original_output),
+                len(spot_output),
+            )
         else:
             logger.warning(
                 "Spot-check MISMATCH for job %s (shadow %s): original_hash=%s spot_hash=%s",

@@ -171,6 +171,7 @@ class PaymentReleaseMixin(PaymentCoreMixin):
 
         return {
             "match": result.get("match"),
+            "verdict": result.get("verdict"),
             "original_output_hash": result.get("original_output_hash"),
             "spot_output_hash": result.get("spot_output_hash"),
             "spot_check_job_id": result.get("spot_check_job_id"),
