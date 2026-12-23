@@ -103,9 +103,14 @@ class TestManualRetryUncapped:
         post.assert_not_called()
         assert dep["status"] == BridgeDepositStatus.PENDING_RETRY.value
 
-    def test_ordinary_retry_over_cap_still_fails(self, monitor):
-        """Control: the cap still bites ordinary deposits — the manual
-        exemption does not leak into the deposit path."""
+    def test_ordinary_retry_over_cap_defers_since_5062(self, monitor):
+        """REGRESSION DOCUMENTATION, updated by #5062: this control pinned
+        terminal failure for ordinary over-cap deposits — proof the manual
+        exemption did not leak. The owner's #5062 ruling removed terminal
+        failure for EVERY cap verdict (it buys zero safety over deferral),
+        so the control now binds the other half of the protection: the cap
+        still never executes an over-cap ordinary deposit — no envelope is
+        built or broadcast — while the row defers instead of dying."""
         from aitbc.utils.units import ait_to_units
 
         create_deposit("0xordinary1", "0xfrom", "0.01", "0x" + "d" * 40)
@@ -114,5 +119,5 @@ class TestManualRetryUncapped:
         dep = get_deposit("0xordinary1")
         build.assert_not_called()
         post.assert_not_called()
-        assert dep["status"] == BridgeDepositStatus.FAILED.value
+        assert dep["status"] == BridgeDepositStatus.PENDING_RETRY.value
         assert "payout exceeds per-deposit cap" in (dep["error_message"] or "")

@@ -145,9 +145,18 @@ rows count only when the wallet's `GENESIS_WALLET_ADDRESS` is the payout
 account) and one tx-fee headroom — and, when set, the absolute
 `BRIDGE_MAX_PAYOUT_AIT` ceiling; the stricter of the two binds (the
 fraction shrinks as the float drains, so the fixed bound stays
-predictable). An over-cap deposit lands FAILED and alerts — resolve it with a float
-top-up plus `manual-payout` (deliberately uncapped) or a refund. The
-low-float alert reads the same committed-aware available float.
+predictable). For admission control, "committed" reads only value in
+motion — rows carrying a signed envelope or occupying a nonce; a
+`pending_retry` row with no envelope has nothing in motion and does not
+count (#5062: a row that cannot execute right now must not starve rows
+that can). An over-cap deposit never executes and never fails terminally —
+it defers priced and re-evaluates every pass, so completion happens by
+itself once the float covers it; deliberate resolution stays the
+operator's (top up, `manual-payout` which is deliberately uncapped,
+refund, or write-off). The low-float alert deliberately reads the wider
+committed-aware float — every non-terminal row counts there, because
+conservatism is correct for a warning signal even though it is wrong for
+admission control; the two accountings must not unify.
 
 `BRIDGE_FUNDING_SOURCES` is a comma-separated allowlist of Ethereum-side
 sender addresses whose inflows are float top-ups, not deposits: they are

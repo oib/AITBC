@@ -92,16 +92,22 @@ class TestAuditRepro:
         assert dep2["status"] == BridgeDepositStatus.SUBMITTED.value, dep2["error_message"]
         assert dep3["status"] == BridgeDepositStatus.SUBMITTED.value, dep3["error_message"]
 
-    def test_oldest_genuinely_over_cap_still_fails(self, monitor):
-        """The cap is intact for the row at the front of the line: 80 AIT
-        against a lone float of 100 (cap ~50) fails exactly as before."""
+    def test_oldest_genuinely_over_cap_defers_since_5062(self, monitor):
+        """REGRESSION DOCUMENTATION, updated by #5062: this test originally
+        pinned terminal failure for a genuinely over-cap row at the front
+        of the line. The owner ruled (23 Dec) that terminal failure buys
+        zero safety over deferral — the over-cap payout never executes in
+        either world — while stranding customer money even after a top-up.
+        80 AIT against a lone float of 100 (cap ~50) now DEFERS: never
+        executed, never terminal, completion possible once the float grows."""
         from aitbc.utils.units import ait_to_units
 
         _retry_row(monitor._db_path, "0xdepbig", 80, "2026-12-20T10:00:00")
         _run_retry(monitor, ait_to_units(Decimal("100")))
         dep = get_deposit("0xdepbig")
-        assert dep["status"] == BridgeDepositStatus.FAILED.value
+        assert dep["status"] == BridgeDepositStatus.PENDING_RETRY.value
         assert "payout exceeds per-deposit cap" in (dep["error_message"] or "")
+        assert dep["signed_tx"] in (None, "")
 
 
 class TestCommittedSumPositions:

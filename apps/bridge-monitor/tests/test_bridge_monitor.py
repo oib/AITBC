@@ -1334,8 +1334,10 @@ class TestPayoutHardening:
         assert dep["eth_usd_price"] == "3000"
         assert dep["ait_usd_price"] == "0.30"
 
-    def test_over_cap_deposit_fails_and_alerts(self, monitor, caplog):
-        """200-AIT payout vs 100-AIT float (cap 0.5 → 50 AIT): FAILED."""
+    def test_over_cap_deposit_defers_and_alerts(self, monitor, caplog):
+        """200-AIT payout vs 100-AIT float (cap 0.5 → 50 AIT): never executes,
+        never terminal — #5062 replaced terminal failure with deferral for
+        every cap verdict; the detection alert still fires once critically."""
         from bridge_monitor.storage import get_deposit
         from aitbc.utils.units import ait_to_units
 
@@ -1348,7 +1350,7 @@ class TestPayoutHardening:
             monitor.process_deposit("0xcap1", "0xfrom", Decimal("0.01"), "0xdata")
 
         dep = get_deposit("0xcap1")
-        assert dep["status"] == BridgeDepositStatus.FAILED.value
+        assert dep["status"] == BridgeDepositStatus.PENDING_RETRY.value
         assert "cap" in (dep["error_message"] or "")
         build.assert_not_called()
         assert "per-deposit cap" in caplog.text
@@ -1387,7 +1389,9 @@ class TestPayoutHardening:
             monitor.process_retry_queue()
 
         dep = get_deposit("0xcap3")
-        assert dep["status"] == BridgeDepositStatus.FAILED.value
+        # #5062: deferral replaced terminal failure for every cap verdict —
+        # the cap still never executes the payout.
+        assert dep["status"] == BridgeDepositStatus.PENDING_RETRY.value
         assert "cap" in (dep["error_message"] or "")
         build.assert_not_called()
 
@@ -1429,7 +1433,9 @@ class TestPayoutHardening:
             monitor.process_deposit("0xcap5", "0xfrom", Decimal("0.01"), "0xdata")
 
         dep = get_deposit("0xcap5")
-        assert dep["status"] == BridgeDepositStatus.FAILED.value
+        # #5062: deferral replaced terminal failure for every cap verdict —
+        # the cap still never executes the payout.
+        assert dep["status"] == BridgeDepositStatus.PENDING_RETRY.value
         assert "BRIDGE_MAX_PAYOUT_AIT" in (dep["error_message"] or "")
         build.assert_not_called()
 
@@ -1449,7 +1455,9 @@ class TestPayoutHardening:
             monitor.process_deposit("0xcap6", "0xfrom", Decimal("0.01"), "0xdata")
 
         dep = get_deposit("0xcap6")
-        assert dep["status"] == BridgeDepositStatus.FAILED.value
+        # #5062: deferral replaced terminal failure for every cap verdict —
+        # the cap still never executes the payout.
+        assert dep["status"] == BridgeDepositStatus.PENDING_RETRY.value
         assert "available float" in (dep["error_message"] or "")
         build.assert_not_called()
 
@@ -1472,7 +1480,10 @@ class TestPayoutHardening:
             monitor.process_deposit("0xcap7", "0xfrom", Decimal("0.01"), "0xdata")
 
         dep = get_deposit("0xcap7")
-        assert dep["status"] == BridgeDepositStatus.FAILED.value
+        # #5062: the owner's ruling removed terminal failure for every cap
+        # verdict — deferral protects identically (never executed) without
+        # stranding customer money. The absolute-cap breach now defers too.
+        assert dep["status"] == BridgeDepositStatus.PENDING_RETRY.value
         assert "BRIDGE_MAX_PAYOUT_AIT" in (dep["error_message"] or "")
         assert "balance unknown" in (dep["error_message"] or "")
         build.assert_not_called()
@@ -1499,7 +1510,9 @@ class TestPayoutHardening:
             monitor.process_deposit("0xcap8", "0xfrom", Decimal("0.01"), "0xdata")
 
         dep = get_deposit("0xcap8")
-        assert dep["status"] == BridgeDepositStatus.FAILED.value
+        # #5062: same protection, no terminal failure — the deposit defers
+        # behind the in-flight envelope and completes once it seals.
+        assert dep["status"] == BridgeDepositStatus.PENDING_RETRY.value
         assert "committed" in (dep["error_message"] or "")
         build.assert_not_called()
 
@@ -1630,7 +1643,9 @@ class TestCommittedVocabulary2829:
             patch.object(monitor, "_build_signed_transfer") as build,
         ):
             monitor.process_deposit("0xwnew2", "0xfrom", Decimal("0.01"), "0xdata")
-        assert get_deposit("0xwnew2")["status"] == BridgeDepositStatus.FAILED.value
+        # #5062: deferral replaced terminal failure for every cap verdict —
+        # the shrink itself is unchanged (wallet rows still commit).
+        assert get_deposit("0xwnew2")["status"] == BridgeDepositStatus.PENDING_RETRY.value
         build.assert_not_called()
 
     def test_shared_mint_account_derives_from_env(self, tmp_path, monkeypatch):

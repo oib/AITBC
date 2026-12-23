@@ -774,6 +774,7 @@ def sum_committed_ait(
     *,
     shared_mint_account: bool = False,
     row_position: tuple[str, str] | None = None,
+    count_in_motion_only: bool = False,
 ) -> Decimal:
     """AIT still owed by every non-terminal row *against the payout account*.
 
@@ -792,6 +793,21 @@ def sum_committed_ait(
     ``exclude_tx_hash`` drops one row from the sum: the payout cap evaluates
     a deposit that is itself a non-terminal row, and counting its own
     amount_ait would double-subtract it (#2828).
+
+    ``count_in_motion_only`` splits the two accountings #5062 requires.
+    Committed exists to stop new payouts sizing against float already
+    spoken for — but a ``pending_retry`` row carrying no signed envelope
+    has NOTHING in motion: no nonce occupied, no wei spent, and its own
+    execution re-validates against the real balance at retry time. Counting
+    it reserves the float for a spend that may be impossible right now —
+    one oversized manual row waiting for a top-up used to zero the
+    available balance and starve every deposit behind it (#5062). With the
+    flag set, envelope-less ``pending_retry`` rows do not count; a row
+    carrying a signed envelope still does, always — that money may be in
+    motion whatever the row status. Admission control (the cap gate, the
+    manual coverage gate) passes the flag; the low-float ALERT does not —
+    conservatism is correct for a warning signal even though it is wrong
+    for admission control, and the two accountings must not unify.
 
     ``row_position`` is the ``(created_at, tx_hash)`` of the row being
     evaluated, for the retry-path FIFO rule (#5024): a ``pending_retry``
@@ -817,9 +833,9 @@ def sum_committed_ait(
         # signed right now; missing it here un-counts a payout-account
         # debit in progress exactly while it is most exposed (#5030).
         pipeline += [BridgeDepositStatus.PENDING.value, "verified", "minting"]
-        sql = "SELECT amount_ait, status, created_at, tx_hash FROM eth_deposits WHERE status IN (?, ?, ?, ?, ?, ?)"
+        sql = "SELECT amount_ait, status, created_at, tx_hash, signed_tx FROM eth_deposits WHERE status IN (?, ?, ?, ?, ?, ?)"
     else:
-        sql = "SELECT amount_ait, status, created_at, tx_hash FROM eth_deposits WHERE status IN (?, ?, ?)"
+        sql = "SELECT amount_ait, status, created_at, tx_hash, signed_tx FROM eth_deposits WHERE status IN (?, ?, ?)"
     params: list[object] = pipeline
     if exclude_tx_hash is not None:
         sql += " AND lower(tx_hash) NOT IN (?, ?)"
@@ -828,7 +844,12 @@ def sum_committed_ait(
         cursor = conn.cursor()
         cursor.execute(sql, params)
         total = Decimal(0)
-        for amt, row_status, row_created, row_hash in cursor.fetchall():
+        for amt, row_status, row_created, row_hash, row_signed in cursor.fetchall():
+            if count_in_motion_only and row_status == BridgeDepositStatus.PENDING_RETRY.value and not row_signed:
+                # #5062: nothing in motion — no envelope, no nonce. A spend
+                # that cannot execute right now must not reserve the float
+                # against rows that can.
+                continue
             if (
                 row_position is not None
                 and row_status == BridgeDepositStatus.PENDING_RETRY.value

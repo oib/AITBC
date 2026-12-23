@@ -31,7 +31,6 @@ from .storage import (
     get_deposits_for_retry,
     get_submitted_deposits,
     init_db,
-    sum_committed_ait,
     try_admin_lock,
     update_deposit,
     WALLET_LIFECYCLE_STATUSES,
@@ -877,32 +876,6 @@ class BridgeMonitor(BridgeMonitorRuntime):
         """
         return bool(get_submitted_deposits())
 
-    def _defer_for_slot(
-        self,
-        tx_hash: str,
-        reason: str = "queued behind unsealed payout (nonce serialization)",
-        expected_owner: str | None = None,
-        **fields: str,
-    ) -> None:
-        """Queue a deposit behind the in-flight payout without spending its
-        retry budget — waiting for the slot is serialization, not failure.
-        Extra fields (e.g. the just-computed ait_amount) are kept so the
-        retry path does not have to recompute them."""
-        from datetime import UTC, datetime, timedelta
-
-        delay = max(30.0, float(self.poll_interval))
-        next_retry = (datetime.now(UTC) + timedelta(seconds=delay)).isoformat()
-        logger.info("Deposit %s deferred — %s; retry once it clears", tx_hash, reason)
-        update_deposit(
-            tx_hash,
-            status=BridgeDepositStatus.PENDING_RETRY,
-            error_message=reason,
-            next_retry_at=next_retry,
-            expected_statuses={BridgeDepositStatus.PENDING, BridgeDepositStatus.PENDING_RETRY},
-            expected_owner=expected_owner,
-            **fields,
-        )
-
     def _defer_for_outage(
         self, tx_hash: str, *, cause: str, detail: str, expected_owner: str | None = None, **fields: str
     ) -> None:
@@ -948,113 +921,6 @@ class BridgeMonitor(BridgeMonitorRuntime):
             )
         else:
             self._mark_for_retry(tx_hash, mark_message)
-
-    def _first_sight_cap_gate(self, tx_hash: str, ait_amount: Decimal, eth_usd: object, ait_usd: object) -> bool:
-        """First-sight payout-cap gate. True → the deposit is resolved
-        (FAILED on "exceeds", deferred on "unknown") and the caller returns.
-
-        "exceeds" is a policy breach, not a retryable failure — the operator
-        tops up and manual-pays (uncapped, deliberately) or refunds.
-        "unknown" (#4381: balance unreadable, no absolute cap) defers to
-        PENDING_RETRY without consuming retry budget — paying now would
-        spend the float uncapped; ``_check_float`` pages on the loss."""
-        verdict, why = self._exceeds_payout_cap(ait_amount, exclude_tx_hash=tx_hash)
-        if verdict == "exceeds":
-            update_deposit(
-                tx_hash,
-                ait_amount=str(ait_amount),
-                status=BridgeDepositStatus.FAILED,
-                error_message=f"payout exceeds per-deposit cap: {why}",
-                expected_statuses={BridgeDepositStatus.PENDING},
-            )
-            logger.critical(
-                "ALERT: deposit %s payout exceeds per-deposit cap: %s — top up the float and manual-payout, or refund",
-                tx_hash,
-                why,
-            )
-            return True
-        if verdict == "unknown":
-            self._defer_for_slot(
-                tx_hash,
-                reason=f"payout cap unevaluated: {why}",
-                ait_amount=str(ait_amount),
-                eth_usd_price=str(eth_usd) if eth_usd else "",
-                ait_usd_price=str(ait_usd) if ait_usd else "",
-            )
-            return True
-        return False
-
-    def _retry_cap_gate(self, tx_hash: str, ait_amount: Decimal, row_position: tuple[str, str] | None = None) -> bool:
-        """Retry-path payout-cap gate — same verdicts as
-        ``_first_sight_cap_gate``; "exceeds" fails the PENDING_RETRY row,
-        "unknown" defers it without spending retry budget (#4381).
-
-        ``manual-*`` rows are exempt from the cap itself (#5029): a manual
-        payout is the deliberately-uncapped remedy for an over-cap deposit,
-        so re-applying the cap after an abandon fails the very row the
-        operator issued to beat it. Uncapped is not unbacked — the float
-        must still cover the amount, and an unreadable or short float
-        defers (never fails) the operator's deliberate payout.
-
-        ``row_position`` makes the committed sum FIFO-aware (#5024): rows
-        younger than the one being retried are behind it in line and must
-        not fail it — without this a deposit that already passed the cap
-        at first sight could be killed terminally by later arrivals while
-        the float covers them all."""
-        if tx_hash.startswith("manual-"):
-            return self._manual_retry_balance_gate(tx_hash, ait_amount)
-        verdict, why = self._exceeds_payout_cap(ait_amount, exclude_tx_hash=tx_hash, row_position=row_position)
-        if verdict == "exceeds":
-            logger.critical(
-                "ALERT: retry deposit %s payout exceeds per-deposit cap: %s — top up the float and manual-payout, or refund",
-                tx_hash,
-                why,
-            )
-            update_deposit(
-                tx_hash,
-                status=BridgeDepositStatus.FAILED,
-                error_message=f"payout exceeds per-deposit cap: {why}",
-                clear_fields=["next_retry_at"],
-                expected_statuses={BridgeDepositStatus.PENDING_RETRY},
-            )
-            return True
-        if verdict == "unknown":
-            self._defer_for_slot(tx_hash, reason=f"payout cap unevaluated: {why}")
-            return True
-        return False
-
-    def _manual_retry_balance_gate(self, tx_hash: str, ait_amount: Decimal) -> bool:
-        """Coverage-only gate for a manual payout retry (#5029).
-
-        The cap is policy for automated deposits; the operator sizing a
-        manual payout IS the policy. What remains is physics: the float
-        must cover amount + one fee headroom on the committed-aware
-        available balance, or the signed envelope reverts on-chain and
-        burns a nonce and fee for nothing. Both shortfall and an
-        unreadable balance defer without spending retry budget — a topped-up
-        float re-attempts next pass, and the low-float / balance-visibility
-        alerts already page for both causes. Terminal failure stays the
-        operator's deliberate write-off, never the sweep's verdict on a
-        payout the operator sized themselves.
-        """
-        balance = self._payout_wallet_balance()
-        if balance is None:
-            self._defer_for_slot(tx_hash, reason="manual payout retry: balance unknown — coverage unevaluated")
-            return True
-        committed_units = ait_to_units(
-            sum_committed_ait(exclude_tx_hash=tx_hash, shared_mint_account=self.shared_mint_account)
-        )
-        available = max(0, balance - committed_units - DEFAULT_TX_FEE_UNITS)
-        if Decimal(ait_to_units(ait_amount)) > available:
-            self._defer_for_slot(
-                tx_hash,
-                reason=(
-                    f"manual payout retry: float does not cover {ait_amount} AIT "
-                    f"(available {available} units) — awaiting top-up"
-                ),
-            )
-            return True
-        return False
 
     def _submit_payout(self, tx_hash: str, ait_recipient: str, ait_amount: Decimal, **price_fields: str | None) -> bool:
         """Build, sign, persist and broadcast a payout for an existing row.
