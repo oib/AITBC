@@ -165,7 +165,11 @@ class TestMarketParameterAPI:
 
         assert "default_chain_id" in _MARKET_GOVERNANCE_PARAMETERS
         assert "agent_coordinator_url" in _MARKET_GOVERNANCE_PARAMETERS
-        assert "matching_algorithm" in _MARKET_GOVERNANCE_PARAMETERS
+        # #5124: `matching_algorithm` was accepted without being a setting at
+        # all — a proposal reported "applied" and did nothing. Only settings
+        # that are actually read may be governable, so its absence is the
+        # correct, pinned behavior.
+        assert "matching_algorithm" not in _MARKET_GOVERNANCE_PARAMETERS
 
 
 # ============================================================================

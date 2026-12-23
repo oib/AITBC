@@ -26,6 +26,7 @@ from aitbc.crypto.signature_recovery import canonical_address
 from aitbc.utils import DEFAULT_TX_FEE_UNITS
 from aitbc_chain.base_models import Account, Block, ChainParameter, Transaction
 from aitbc_chain.config import ChainSettings, settings
+from aitbc_chain.state.authoritative_reads import read_current_account
 from aitbc_chain.state.pure_state_transition import _escrow_address, compute_state_delta
 from aitbc_chain.state.state_transition import (
     StateTransition,
@@ -112,8 +113,12 @@ def _apply(session, tx: dict[str, Any], tx_hash: str, *, block_version: int, blo
 
 
 def _balance(session, address: str) -> int:
-    account = session.get(Account, (CHAIN, address))
-    return account.balance if account else 0
+    # Authoritative read: the apply path writes balances with raw SQL, which
+    # bypasses the ORM identity map — a pre-v24 ``session.get`` returns the
+    # stale pre-write object. ``read_current_account`` is the same scalar
+    # read the production importer uses for exactly this reason.
+    bal, _nonce, exists = read_current_account(session, CHAIN, address)
+    return bal if exists and bal is not None else 0
 
 
 # ---------------------------------------------------------------------------
