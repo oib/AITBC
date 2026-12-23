@@ -93,9 +93,102 @@ A backup that hash-matches the live chain at its head is a proven,
 canonical-history prefix. Sample a few earlier heights too — the drill used
 heights spread across the range and all four matched.
 
+## Paying services: hold and compare before they restart
+
+A restore brings back the past. The chain itself catches up through sync —
+consensus is self-healing — but the services that move money keep their own
+off-chain records of what they already paid, and those records freeze at
+snapshot time. A bridge payout that went out after the snapshot looks unsent
+in the restored ledger; an escrow settlement already released looks unsigned;
+a grant payout already disbursed looks due. A service that restarts against
+stale records **pays again** — the double-payment shape no chain-level
+correctness protects against, because the money stores are the fleet's memory
+of what it already did.
+
+So a restore is not finished when the database opens: the paying services
+stay down until the restored state has been compared against the world that
+moved on without it.
+
+### The paying inventory
+
+Services that sign outbound value autonomously:
+
+- `aitbc-bridge-monitor` — external-chain payouts. Worst blast radius: value
+  leaves the fleet entirely and cannot be un-sent.
+- `aitbc-wallet` — auto-mint and withdrawal signing.
+- `aitbc-coordinator-api` — the sweepers live here: grant payouts, slash
+  authority, bounty payouts, acceptance-window releases.
+- `aitbc-blockchain-node` / `aitbc-blockchain-rpc` — escrow settlement and
+  fee sweeps sign inside the node itself. The node cannot simply stay down —
+  it is needed for sync — so hold its sweeps instead:
+  `escrow_settlement_sweep_interval=0` in the node env stops the settlement
+  sweeper, and `ESCROW_FEE_SWEEP_PASS_DRY_RUN=1` makes the fee sweep log-only.
+
+Market-facing services (`aitbc-market`, `aitbc-exchange`, `aitbc-trading`,
+`aitbc-pool-hub`) do not sign autonomously in the same way, but they read the
+same frozen stores — keep them down until the comparison is done; they cost
+nothing to hold and their wrong answers mislead operators during the most
+confusing minutes of the restore.
+
+### The hold
+
+Before placing any backup file, stop **and mask** the paying units so nothing
+— a dependency pull, a timer, a well-meaning colleague — starts them early:
+
+```bash
+sudo systemctl stop aitbc-bridge-monitor aitbc-wallet aitbc-coordinator-api \
+    aitbc-market aitbc-exchange aitbc-trading aitbc-pool-hub
+sudo systemctl mask aitbc-bridge-monitor aitbc-wallet aitbc-coordinator-api
+# node env: escrow_settlement_sweep_interval=0 while the restore is in flight
+```
+
+Unmask only after the comparison below passes. `mask` is the load-bearing
+part: a stopped unit can be pulled up by a dependency; a masked one cannot.
+
+### The comparison
+
+Once the node is up and sync has caught up (`/rpc/height` advancing at the
+fleet's head — compare against a healthy peer, not against your own restored
+node's self-report), walk the money stores before unmasking anything:
+
+1. **How far back did the restore go?** Compare the snapshot's height with
+   the fleet head. Every block in that gap is a window where the world moved
+   and your records did not.
+2. **Bridge ledger**: every row the restored ledger shows as unpaid or
+   in-flight must be checked against the chain before the monitor runs. The
+   monitor's own admin tooling is the interface —
+   `bridge_monitor.admin status <tx_hash>` / `list` — never a raw SQL edit.
+   Rows that provably paid post-snapshot are settled with the ledger-first
+   commands (`abandon-and-resign`, `write-off`), never re-signed blindly.
+3. **Escrow settlements**: compare sealed settlement transactions on-chain
+   against what the restored state considers outstanding. Settlement signing
+   is dedupe-guarded per escrow, but the restore edge is exactly where the
+   guards meet states they were not tested against — check before enabling.
+4. **Grant/bounty payouts** (coordinator): the chain is the truth for what
+   was paid; the coordinator's sweeps re-derive from chain state, so the risk
+   is lower — but verify the first sweep cycle's log before trusting it.
+
+### The ordered restart
+
+1. Node up, sweeps held → sync to fleet head.
+2. Comparison above passes — every gap-window payment accounted for.
+3. Unmask and start payers **one at a time**, least blast radius first:
+   coordinator-api, watch one full sweep cycle; then wallet; then
+   bridge-monitor last, watching its first ledger pass line by line.
+4. Only then start the market-facing services.
+5. Remove the node's sweep overrides and confirm the escrow sweeps resume
+   (one log line each) — a restore that ends with sweeps silently disabled
+   is its own incident.
+
 ## Restoring on a replacement node
 
-1. Stop the node's AITBC services on the replacement host.
+1. Stop the node's AITBC services on the replacement host — and hold the
+   paying ones: mask `aitbc-bridge-monitor` and `aitbc-wallet`, hold the
+   node's escrow sweeps (`escrow_settlement_sweep_interval=0`,
+   `ESCROW_FEE_SWEEP_PASS_DRY_RUN=1`), exactly as in
+   *Paying services: hold and compare before they restart* above. The
+   restore is not safe until step 5's comparison has run, and nothing that
+   signs value may come up before it.
 2. Place the verified copy at the chain path:
    `install -m 600 -o root copy.db /var/lib/aitbc/data/<island>/chain.db`
    (remove any stale `chain.db-wal`/`chain.db-shm` next to it).
@@ -107,7 +200,11 @@ heights spread across the range and all four matched.
    manual step via `DATABASE_URL`), so no version stamp is required.
 4. Confirm the node resumes: `curl -s http://127.0.0.1:8202/rpc/height` should
    report the restored height and then advance as sync catches up.
-5. Restore the other data types from the same backup generation:
+5. Before starting anything that signs value, run the money-store
+   comparison from the hold-and-compare section — bridge ledger rows,
+   escrow settlements, coordinator sweeps — and only then unmask and start
+   payers one at a time, bridge-monitor last.
+6. Restore the other data types from the same backup generation:
    `postgres_*.sql.gz` via `psql` — **owner roles first**: every role
    that owns an object in the dump must exist before the load
    (`create role <owner>` in the restore cluster), same class as the
@@ -226,7 +323,10 @@ loginctl enable-linger oib
 4. Compare head hash + 3 sampled heights against live RPC.
 5. Open read-only through the app's own model layer; note column drift that
    startup repair will additively fix.
-6. Record timings and age; delete the scratch copy; write the drill record.
+6. Walk the hold-and-compare on paper: which units get masked, which env
+   holds the escrow sweeps, which bridge rows would need checking. A drill
+   that never practices the hold practices an incomplete restore.
+7. Record timings and age; delete the scratch copy; write the drill record.
 
 ## Nightly restore check
 
