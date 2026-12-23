@@ -14,6 +14,7 @@ lock is neither sealed nor in the mempool.
 from __future__ import annotations
 
 import asyncio
+import copy
 import os
 from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
@@ -320,6 +321,44 @@ class StuckEscrowSweeper:
         logger.warning("Job %s ruled release did not settle; retrying next sweep", job.id)
         return "failed"
 
+    async def _fire_slash_obligation(self, session: Any, job: Job, payment: JobPayment) -> None:
+        """Discharge a stored slash obligation once its refund has settled.
+
+        The obligation is marked fulfilled once fired: the slashing service
+        records its own durable pending row before any chain submit (#4429),
+        so the fire-and-reconcile machinery takes over from here. An early
+        refusal (unconfigured, no bond) is logged critical rather than
+        silently fulfilled — the meta keeps the unfulfilled obligation as
+        evidence for the operator.
+        """
+        # deepcopy: a shallow copy shares the nested obligation dict with the
+        # ORM's loaded value, so mutating it makes old == new contentwise and
+        # the plain JSON column never flags dirty — the write silently drops.
+        meta = copy.deepcopy(payment.meta_data or {})
+        obligation = meta.get("slash_obligation")
+        if not isinstance(obligation, dict) or obligation.get("fulfilled_at"):
+            return
+        from ...market.services.bond_slashing import BondSlashingService, SlashingCondition
+
+        result = await BondSlashingService(session).slash(
+            job, SlashingCondition.FRAUD, str(obligation.get("reason") or "dispute ruled for the buyer")
+        )
+        if result.get("slashed") is False and str(result.get("reason", "")).startswith(
+            ("slashing not configured", "job does not require", "no active bond")
+        ):
+            logger.critical(
+                "Slash obligation for job %s could not fire (%s); the obligation stays unfulfilled in the payment meta",
+                job.id,
+                result.get("reason"),
+            )
+            return
+        obligation["fulfilled_at"] = datetime.now(UTC).isoformat()
+        obligation["slash_result"] = {k: v for k, v in result.items() if isinstance(v, (str, bool, int, float, type(None)))}
+        payment.meta_data = meta
+        session.add(payment)
+        session.commit()  # ratchet: unawaited-async
+        logger.info("Slash obligation for job %s fired after the ruled refund settled: %s", job.id, result)
+
     async def run_once(self) -> dict[str, int]:
         """One sweep. Returns counts for logging and tests."""
         counts = {"candidates": 0, "refunded": 0, "failed": 0, "deferred": 0, "demoted": 0, "released": 0}
@@ -365,7 +404,16 @@ class StuckEscrowSweeper:
                         logger.error("Stuck escrow sweep raised for job %s: %s", job.id, e)
                     continue
                 if refunded:
-                    counts[self._apply_refunded_result(session, job, _payment.id, reason)] += 1
+                    outcome_key = self._apply_refunded_result(session, job, _payment.id, reason)
+                    counts[outcome_key] += 1
+                    if outcome_key == "refunded":
+                        # #5101: a dispute ruled for the buyer carries a slash
+                        # obligation — the bond burns when the refund settles,
+                        # whoever drove it. The synchronous resolve path slash
+                        # covers only the settle-in-one-call case; an inflight
+                        # refund that seals through this sweep would otherwise
+                        # never slash unless the operator ruled twice.
+                        await self._fire_slash_obligation(session, job, _payment)
                 else:
                     counts["failed"] += 1
                     logger.warning("Job %s stuck escrow did not settle; retrying next sweep", job.id)

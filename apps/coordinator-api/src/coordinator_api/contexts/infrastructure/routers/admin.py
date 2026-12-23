@@ -460,6 +460,21 @@ async def resolve_dispute(
         "ruled_at": datetime.now(UTC).isoformat(),
         "ruled_by": user["sub"],
     }
+    # #5101: a buyer-won dispute carries a slash obligation from the moment it
+    # is ruled. The slash must follow the refund's settlement wherever the
+    # settlement lands — a refund that does not settle in this call still owes
+    # the bond, and without the stored obligation nothing ever collects it.
+    from ..services.jobs import bond_required_for
+
+    if req.outcome == "refund" and bond_required_for(job, payment):
+        existing_obligation = ruling_meta.get("slash_obligation")
+        if not (isinstance(existing_obligation, dict) and existing_obligation.get("fulfilled_at")):
+            ruling_meta["slash_obligation"] = {
+                "condition": "fraud",
+                "reason": req.reason,
+                "ruled_at": ruling_meta["operator_ruling"]["ruled_at"],
+                "fulfilled_at": None,
+            }
     payment.meta_data = ruling_meta
     session.add(payment)
     await run_in_threadpool(session.commit)
@@ -481,12 +496,24 @@ async def resolve_dispute(
     # ruling stays re-issuable on a 502, so the order matters.
     # #4383: dispatch's full predicate — threshold-forced and
     # COORDINATOR_BOND_REQUIRE bonds carry no constraint flag.
-    from ..services.jobs import bond_required_for
-
     if req.outcome == "refund" and bond_required_for(job, payment):
         from ...market.services.bond_slashing import BondSlashingService, SlashingCondition
 
         await BondSlashingService(session).slash(job, SlashingCondition.FRAUD, req.reason)
+        # The obligation recorded with the ruling is discharged: the slash
+        # service's own durable pending row reconciles from here (#4429).
+        # deepcopy, not dict(): a shallow copy shares the nested obligation
+        # with the ORM's loaded value, so the mutation makes old == new
+        # contentwise and the plain JSON column never flags dirty.
+        import copy as _copy
+
+        fulfilled_meta = _copy.deepcopy(payment.meta_data or {})
+        obligation = fulfilled_meta.get("slash_obligation")
+        if isinstance(obligation, dict) and not obligation.get("fulfilled_at"):
+            obligation["fulfilled_at"] = datetime.now(UTC).isoformat()
+            payment.meta_data = fulfilled_meta
+            session.add(payment)
+            await run_in_threadpool(session.commit)
     # A-1: surface spot-check evidence in the resolution response so the
     # operator can see the automatic re-execution result alongside their ruling.
     from ...payments.services.payments import PaymentService as _PS
