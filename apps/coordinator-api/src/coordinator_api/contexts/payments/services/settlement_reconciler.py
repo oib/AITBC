@@ -402,6 +402,126 @@ class SettlementReconciler:
                     await self._audit_one_release_hash(client, rpc, session, payment, counts)
         return counts
 
+    # --- #5163: settlement_failed chain-truth adoption -------------------------
+    #
+    # A release that seals after the row already went terminal — the chain
+    # standstill case being the audited one: past the 6h deferral bound the
+    # attempt cap closes the row while the release still waits in the pool,
+    # because the bound's reasoning (mempool TTL) does not hold when no
+    # blocks are being produced at all. When blocks return the release seals
+    # and the provider IS paid — the record must mirror that. The scan below
+    # is deliberately cause-agnostic: whatever wrote settlement_failed (the
+    # standstill, the S-10 hashless answer, an operator parking), exactly one
+    # sealed ESCROW_RELEASE behind the row is proof the money moved, and the
+    # row is adopted to released with that hash. Verifiable absence changes
+    # nothing — the row correctly stays failed — and ambiguity is never
+    # guessed.
+
+    def _find_failed_settlements(self, session: Any) -> list[Any]:
+        """Terminal-failed payments recent enough to still matter, audit-cadenced."""
+        newest = datetime.now(UTC) - timedelta(days=30)
+        cutoff = (datetime.now(UTC) - timedelta(seconds=self.min_age_seconds)).replace(tzinfo=None)
+        # updated_at is a non-nullable column, so unlike the released_at
+        # scans no nullness clause is needed; mypy types the class attribute
+        # as plain datetime, hence the attr-defined ignore on desc() only.
+        stmt = (
+            select(JobPayment)
+            .where(JobPayment.status == SETTLEMENT_FAILED)
+            .where(JobPayment.updated_at < cutoff)
+            .where(JobPayment.updated_at > newest.replace(tzinfo=None))
+            .order_by(JobPayment.updated_at.desc())  # type: ignore[attr-defined]
+        )
+        return self._audit_candidates(session, stmt, "sf_chain_audit_at")
+
+    @staticmethod
+    def _adopt_sealed_release(session: Any, payment: Any, new_hash: str, counts: dict[str, int]) -> None:
+        # sync Session (sqlmodel)
+        session.refresh(payment)  # ratchet: unawaited-async
+        # Same discipline as the hash readoption (#3038): adopt only while
+        # the row is still in the state this audit probed — a row settled or
+        # refunded since the scan started keeps its own truth.
+        if payment.status != SETTLEMENT_FAILED:
+            return
+        meta = dict(payment.meta_data or {})
+        now_iso = datetime.now(UTC).isoformat()
+        meta["settlement_failed_release_adopted"] = {
+            "hash": new_hash,
+            "at": now_iso,
+            "note": "sealed ESCROW_RELEASE found behind a settlement_failed row — the provider was paid on chain; the record now mirrors it",
+        }
+        if payment.transaction_hash and payment.transaction_hash != new_hash:
+            meta["settlement_failed_release_adopted"]["previous_hash"] = payment.transaction_hash
+        meta["sf_chain_audit_at"] = now_iso
+        payment.status = "released"
+        payment.transaction_hash = new_hash
+        payment.released_at = datetime.now(UTC)
+        payment.meta_data = meta
+        payment.updated_at = datetime.now(UTC)
+        session.add(payment)
+        job = session.get(Job, payment.job_id) if payment.job_id else None
+        if job is not None and getattr(job, "payment_status", None) == SETTLEMENT_FAILED:
+            job.payment_status = "released"
+            session.add(job)
+        # sync Session (sqlmodel)
+        session.commit()  # ratchet: unawaited-async
+        counts["sf_adopted_released"] += 1
+        logger.warning(
+            "Payment %s adopted to released for job %s: sealed ESCROW_RELEASE %s exists behind a settlement_failed row",
+            payment.id,
+            payment.job_id,
+            new_hash,
+        )
+
+    async def _audit_one_failed_settlement(
+        self,
+        client: httpx.AsyncClient,
+        rpc: str,
+        session: Any,
+        payment: Any,
+        counts: dict[str, int],
+    ) -> None:
+        sealed = await self._sealed_settlement_hashes(client, rpc, payment.job_id, "ESCROW_RELEASE")
+        if sealed is None:
+            counts["sf_unreachable"] += 1
+            return
+        if len(sealed) == 1:
+            self._adopt_sealed_release(session, payment, sealed.pop(), counts)
+        elif not sealed:
+            counts["sf_unreleased"] += 1
+            self._mark_audited(session, payment, stamp_key="sf_chain_audit_at")
+        else:
+            counts["sf_ambiguous"] += 1
+            self._mark_audited(session, payment, stamp_key="sf_chain_audit_at")
+            logger.error(
+                "Payment %s job %s is settlement_failed but multiple sealed ESCROW_RELEASE hashes %s exist -- adopting neither",
+                payment.id,
+                payment.job_id,
+                sorted(sealed),
+            )
+
+    async def _audit_failed_settlements(self) -> dict[str, int]:
+        """Adopt chain truth for terminal-failed rows: exactly one sealed
+        ESCROW_RELEASE behind a settlement_failed row means the provider was
+        paid — the row becomes released with that hash."""
+        counts = {"sf_adopted_released": 0, "sf_unreleased": 0, "sf_ambiguous": 0, "sf_unreachable": 0}
+        with self._session_factory() as session:
+            # Same defensive shaping as the release-hash audit: only rows
+            # carrying a job reference can be probed against the chain at
+            # all (the query filters in production; the sweep harnesses
+            # answer every query with the same list).
+            candidates = [p for p in self._find_failed_settlements(session) if getattr(p, "job_id", None)]
+            if not candidates:
+                return counts
+            from . import payments as _pm
+
+            rpc = _pm.settings.blockchain_rpc_url.rstrip("/")
+            async with httpx.AsyncClient(timeout=10.0) as client:
+                for payment in candidates:
+                    if not self._audit_due(payment, stamp_key="sf_chain_audit_at"):
+                        continue
+                    await self._audit_one_failed_settlement(client, rpc, session, payment, counts)
+        return counts
+
     # --- #3007: refunded-payment tx-hash audit ---------------------------------
     #
     # ``refund_payment`` and the stranded-escrow sweeper mark a payment
@@ -703,6 +823,7 @@ class SettlementReconciler:
                     logger.warning("Job %s still unsettled after retry; leaving it escrowed", job.id)
         counts.update(await self._audit_release_hashes())
         counts.update(await self._audit_refund_hashes())
+        counts.update(await self._audit_failed_settlements())
         # Heartbeat. A pass with nothing to do logs nothing else, so at info level
         # "ran clean" and "the task died" are indistinguishable. Debug so a normal
         # deployment stays quiet but an operator can prove the loop is alive.

@@ -74,6 +74,10 @@ async def test_successful_retry_marks_the_job_released():
         "refund_requeued": 0,
         "refund_hash_ambiguous": 0,
         "refund_hash_unreachable": 0,
+        "sf_adopted_released": 0,
+        "sf_unreleased": 0,
+        "sf_ambiguous": 0,
+        "sf_unreachable": 0,
     }
     assert job.payment_status == "released"
 
@@ -106,6 +110,10 @@ async def test_failed_retry_leaves_the_job_escrowed():
         "refund_requeued": 0,
         "refund_hash_ambiguous": 0,
         "refund_hash_unreachable": 0,
+        "sf_adopted_released": 0,
+        "sf_unreleased": 0,
+        "sf_ambiguous": 0,
+        "sf_unreachable": 0,
     }
     assert job.payment_status == "escrowed"
 
@@ -136,6 +144,10 @@ async def test_a_raising_job_does_not_abort_the_batch():
         "refund_requeued": 0,
         "refund_hash_ambiguous": 0,
         "refund_hash_unreachable": 0,
+        "sf_adopted_released": 0,
+        "sf_unreleased": 0,
+        "sf_ambiguous": 0,
+        "sf_unreachable": 0,
     }
     assert first.payment_status == "escrowed"
     assert second.payment_status == "released"
@@ -166,6 +178,10 @@ async def test_jobs_without_a_payment_are_skipped():
         "refund_requeued": 0,
         "refund_hash_ambiguous": 0,
         "refund_hash_unreachable": 0,
+        "sf_adopted_released": 0,
+        "sf_unreleased": 0,
+        "sf_ambiguous": 0,
+        "sf_unreachable": 0,
     }
     svc.return_value.release_payment.assert_not_awaited()
 
