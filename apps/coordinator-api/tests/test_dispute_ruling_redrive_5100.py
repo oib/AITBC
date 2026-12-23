@@ -19,16 +19,101 @@ from __future__ import annotations
 
 import asyncio
 from datetime import UTC, datetime, timedelta
+from decimal import Decimal
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 from sqlmodel import Session
 
-from aitbc_shared import JobPayment
+from aitbc_shared import JobPayment, PaymentEscrow
 
+from coordinator_api.contexts.infrastructure.domain.job import Job
 from coordinator_api.contexts.payments.services.stuck_escrow_sweeper import StuckEscrowSweeper
 
-from test_stuck_escrow_sweeper import _fake_refund_with_hash, _make_job_and_payment
+
+def _mark_refunded(session: Session, payment_id: str, tx_hash: str | None) -> None:
+    """Record a refund on the payment row (sync Session, called from the async fakes)."""
+    payment = session.get(JobPayment, payment_id)
+    if payment:
+        payment.status = "refunded"
+        payment.refund_transaction_hash = tx_hash
+        payment.refunded_at = datetime.now(UTC)
+        payment.updated_at = datetime.now(UTC)
+        session.add(payment)
+        session.commit()
+
+
+def _fake_refund_with_hash(session: Session, tx_hash: str = "0xdeadbeef") -> AsyncMock:
+    """Return an async callable that simulates a real, on-chain refund."""
+
+    async def _refund(client_id: str, job_id: str, payment_id: str, reason: str, *, is_admin: bool = False) -> bool:
+        _mark_refunded(session, payment_id, tx_hash)
+        return True
+
+    return AsyncMock(side_effect=_refund)
+
+
+def _make_job_and_payment(
+    session: Session,
+    job_id: str,
+    payment_id: str,
+    *,
+    state: str = "CANCELED",
+    payment_status: str = "escrowed",
+    updated_at: datetime | None = None,
+    meta_data: dict | None = None,
+    window_seconds: int = 0,
+) -> tuple[Job, JobPayment]:
+    """Create a job/payment/escrow row for stuck-escrow tests."""
+    client_id = "client-1"
+    if updated_at is None:
+        updated_at = datetime.now(UTC) - timedelta(seconds=300)
+
+    job = Job(
+        id=job_id,
+        client_id=client_id,
+        state=state,
+        payload={"type": "inference", "model": "linear-1"},
+        constraints={},
+        payment_id=payment_id,
+        payment_status=payment_status,
+        requested_at=datetime.now(UTC) - timedelta(seconds=600),
+        expires_at=datetime.now(UTC) + timedelta(seconds=600),
+    )
+    if meta_data and window_seconds > 0:
+        opened_at = updated_at
+        meta_data = dict(meta_data)
+        meta_data["acceptance_opened_at"] = opened_at.isoformat()
+        meta_data["acceptance_deadline"] = (opened_at + timedelta(seconds=window_seconds)).isoformat()
+
+    payment = JobPayment(
+        id=payment_id,
+        job_id=job_id,
+        client_id=client_id,
+        amount=Decimal("0.001"),
+        currency="AITBC",
+        status=payment_status,
+        payment_method="aitbc_token",
+        escrow_address="escrow_abc123",
+        escrowed_at=updated_at,
+        updated_at=updated_at,
+        meta_data=meta_data or {},
+    )
+    escrow = PaymentEscrow(
+        payment_id=payment_id,
+        amount=Decimal("0.001"),
+        currency="AITBC",
+        address="escrow_address_for_payment",
+        is_active=True,
+        is_released=False,
+        is_refunded=False,
+    )
+    session.add(job)
+    session.add(payment)
+    session.add(escrow)
+    session.commit()
+    return job, payment
+
 
 _SWEEPER = "coordinator_api.contexts.payments.services.stuck_escrow_sweeper"
 

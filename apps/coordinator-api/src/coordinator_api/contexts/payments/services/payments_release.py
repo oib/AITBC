@@ -169,11 +169,24 @@ class PaymentReleaseMixin(PaymentCoreMixin):
         if result.get("original_job_id") != job_id:
             return None
 
+        verdict = result.get("verdict")
+        if verdict is None:
+            # #5206: records stored before #5178 carry no verdict — only
+            # match, false also when one output was empty. Judge them by the
+            # stored lengths (present since the feature's first day): a zero
+            # length means no comparison ever happened, and missing lengths
+            # can prove nothing either — both fail closed toward the
+            # operator, never against the provider.
+            lengths = (result.get("original_output_length"), result.get("spot_output_length"))
+            if 0 in lengths or not all(isinstance(x, int) for x in lengths):
+                verdict = "not_comparable"
         return {
             "match": result.get("match"),
-            "verdict": result.get("verdict"),
+            "verdict": verdict,
             "original_output_hash": result.get("original_output_hash"),
             "spot_output_hash": result.get("spot_output_hash"),
+            "original_output_length": result.get("original_output_length"),
+            "spot_output_length": result.get("spot_output_length"),
             "spot_check_job_id": result.get("spot_check_job_id"),
             "completed_at": result.get("completed_at"),
         }

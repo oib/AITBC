@@ -72,6 +72,8 @@ def _make_completed_shadow(session: Session, original: Job, spot_match: bool) ->
                 "spot_check_job_id": "shadow-" + original.id,
                 "original_job_id": original.id,
                 "match": spot_match,
+                "original_output_length": 100,
+                "spot_output_length": 90,
                 "original_output_hash": "abc123" if not spot_match else "same",
                 "spot_output_hash": "def456" if not spot_match else "same",
                 "completed_at": now.isoformat(),
@@ -167,6 +169,8 @@ async def test_client_forged_spot_check_result_is_ignored(adjudicate_session):
         "bond_required": True,
         "spot_check_result": {
             "match": False,
+            "original_output_length": 100,
+            "spot_output_length": 90,
             "original_output_hash": "client-fake-original",
             "spot_output_hash": "client-fake-spot",
             "spot_check_job_id": "client-fake-shadow",

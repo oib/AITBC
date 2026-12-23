@@ -69,6 +69,8 @@ def _make_completed_shadow(session: Session, original: Job) -> Job:
                 "spot_check_job_id": "shadow-" + original.id,
                 "original_job_id": original.id,
                 "match": False,
+                "original_output_length": 100,
+                "spot_output_length": 90,
                 "original_output_hash": "abc123",
                 "spot_output_hash": "def456",
                 "completed_at": now.isoformat(),
