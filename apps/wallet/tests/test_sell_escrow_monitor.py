@@ -236,6 +236,10 @@ def _install_chain_stubs(monkeypatch: pytest.MonkeyPatch, state: dict) -> None:
     # which proxies the real chain RPC there). The #3360 pins override
     # per-test with explicit block fixtures.
     monkeypatch.setattr(ses, "_fetch_block_by_height", _default_seal_block)
+    # #5092: the intake's restore-window check reads the lock block through
+    # the monitor's own copy — the settlement copy above is a delegate that
+    # per-test overrides replace, so both copies need the realistic default.
+    monkeypatch.setattr(sellmon, "_fetch_block_by_height", _default_seal_block)
 
 
 def _escrow_scan_page_stub(state):

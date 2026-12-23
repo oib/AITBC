@@ -166,7 +166,7 @@ async def _release(monitor_env, ait_tx_hash: str):
 async def test_p1_sealed_payment_holds_never_repays(monitor_env, driven):
     """The case-1 defect verbatim: the original timeline's payment is
     sealed on chain. The restored row must NOT pay again — it holds
-    needs_review with the restore-suspect alert."""
+    needs_review_release with the restore-suspect alert."""
     _seed(monitor_env)
     driven["blocks"][499] = {"transactions": [_payment_tx()]}
     driven["receipts"]["0xpaid"] = {"status": "0x1"}
@@ -178,7 +178,11 @@ async def test_p1_sealed_payment_holds_never_repays(monitor_env, driven):
         f"DOUBLE PAYMENT — release broadcast although the payment is sealed on chain: {driven['eth_sends']}"
     )
     row = get_withdrawal_by_ait_tx_hash(TXHASH)
-    assert row["status"] == "needs_review", f"the row must hold for review, got {row['status']}"
+    assert row["status"] == "needs_review_release", (
+        f"the row must hold at the machine-terminal review status, got {row['status']} — "
+        "plain needs_review is machine-owned: the resume pass resolves intent-less rows as "
+        "never-broadcast and refunds them"
+    )
 
 
 @pytest.mark.asyncio
@@ -309,7 +313,7 @@ async def test_p7_cap_hit_holds_never_guesses(monitor_env, driven):
         bridge_withdraw_shared._FIRST_RELEASE_SCAN_MAX_BLOCKS = orig
     assert driven["eth_sends"] == []
     row = get_withdrawal_by_ait_tx_hash(TXHASH)
-    assert row["status"] == "needs_review"
+    assert row["status"] == "needs_review_release"
 
 
 @pytest.mark.asyncio
@@ -354,3 +358,33 @@ async def test_p9_operator_retry_path_not_gated(monitor_env, driven):
     )
     assert tx
     assert len(driven["eth_sends"]) == 1, "the operator-deliberate path must stay open"
+
+
+@pytest.mark.asyncio
+async def test_p12_held_row_never_decays_to_refund(monitor_env, driven):
+    """The decisive multi-pass pin: a scan-held withdrawal must be machine-
+    terminal. Plain needs_review is resumable — the resume pass re-verifies
+    it every poll, and an intent-less row composes as never-broadcast:
+    proven absence "by construction" — true in one timeline, false across
+    a restore — refunding the AIT on top of the original timeline's sealed
+    ETH payment. needs_review_release is deliberately excluded from the
+    resumable set: only an operator moves the row."""
+    _seed(monitor_env)
+    driven["blocks"][499] = {"transactions": [_payment_tx()]}
+    driven["receipts"]["0xpaid"] = {"status": "0x1"}
+    from wallet_app.bridge.bridge_release_gate import ReserveHeldError
+
+    with pytest.raises(ReserveHeldError):
+        await _release(monitor_env, TXHASH)
+    row = get_withdrawal_by_ait_tx_hash(TXHASH)
+    assert row["status"] == "needs_review_release", f"setup — the scan must hold the row, got {row['status']}"
+    for pass_no in range(3):
+        await monitor_env._resume_unfinished_releases()
+        row = get_withdrawal_by_ait_tx_hash(TXHASH)
+        assert row["status"] == "needs_review_release", (
+            f"pass {pass_no + 1}: the held row decayed to {row['status']} — the machine must never touch it"
+        )
+        assert driven["eth_sends"] == [], f"pass {pass_no + 1}: double payment"
+        # the refund leg is an AIT-chain send — the seed row must never
+        # acquire a refund hash either
+        assert not row.get("refund_tx_hash"), f"pass {pass_no + 1}: COMPOUND LOSS — refund written on a held row"

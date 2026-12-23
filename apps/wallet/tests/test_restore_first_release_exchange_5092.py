@@ -6,7 +6,7 @@ ledger re-creates the settlement row without an intent; nothing local
 proves the original timeline's payment to the seller. The gate scans the
 ETH chain for a receipt-verified payment of exactly the row's recipient+
 amount since the inbound lock's own chain time. Recipient+amount evidence
-is HOLD-only, never adopt: the row parks needs_review; inconclusive scans
+is HOLD-only, never adopt: the row parks the machine-terminal needs_review_sweep; inconclusive scans
 fail closed through the lane's transient-reserve shape; cap-hit rows park
 for review.
 
@@ -207,7 +207,7 @@ async def _drive(exchange_env):
 async def test_p1_sealed_payment_since_lock_holds_never_repays(exchange_env, monkeypatch):
     """The case-4 defect verbatim: the original timeline's ETH payment to
     the seller is sealed on chain. The re-created settlement row must NOT
-    pay again — it holds needs_review with the restore-suspect alert."""
+    pay again — it holds needs_review_sweep with the restore-suspect alert."""
     blocks = {499: {"transactions": [_payment_tx()]}}
     exchange_env["receipts"][PAY_HASH] = {"status": "0x1"}
     _script_blocks(exchange_env, monkeypatch, blocks)
@@ -219,7 +219,10 @@ async def test_p1_sealed_payment_since_lock_holds_never_repays(exchange_env, mon
         f"COMPOUND LOSS — AIT leg broadcast on top of the sealed ETH payment: {exchange_env['ait_sends']}"
     )
     fresh = get_exchange_settlement("trade", 1)
-    assert fresh["status"] == "needs_review", f"the row must hold for review, got {fresh['status']}"
+    assert fresh["status"] == "needs_review_sweep", (
+        f"the row must hold at the machine-terminal review status, got {fresh['status']} — "
+        "plain needs_review decays: the lane refunds intent-less rows as never-broadcast"
+    )
 
 
 @pytest.mark.asyncio
@@ -338,7 +341,7 @@ async def test_p10_cap_hit_holds_never_guesses(exchange_env, monkeypatch):
         bridge_withdraw_shared._FIRST_RELEASE_SCAN_MAX_BLOCKS = orig
     assert exchange_env["eth_sends"] == [], "signed although the scan never reached the horizon"
     fresh = get_exchange_settlement("trade", 1)
-    assert fresh["status"] == "needs_review", f"a cap-hit row must hold for review, got {fresh['status']}"
+    assert fresh["status"] == "needs_review_sweep", f"a cap-hit row must hold machine-terminal, got {fresh['status']}"
 
 
 @pytest.mark.asyncio
@@ -350,3 +353,30 @@ async def test_p11_foreign_sender_payment_does_not_hold(exchange_env, monkeypatc
     _script_blocks(exchange_env, monkeypatch, blocks)
     await _drive(exchange_env)
     assert len(exchange_env["eth_sends"]) == 1
+
+
+@pytest.mark.asyncio
+async def test_p12_held_row_never_decays_to_refund(exchange_env, monkeypatch):
+    """The decisive multi-pass pin: a scan-held settlement must be machine-
+    terminal. Plain needs_review is machine-owned — the inflight pass
+    re-verifies it every poll and composes intent-less rows as
+    never-broadcast, refunding on top of the original timeline's sealed
+    payment. needs_review_sweep is terminal at the router: only an
+    operator moves the row, across any number of passes."""
+    blocks = {499: {"transactions": [_payment_tx()]}}
+    exchange_env["receipts"][PAY_HASH] = {"status": "0x1"}
+    _script_blocks(exchange_env, monkeypatch, blocks)
+    cfg = _cfg(exchange_env)
+    row = await _drive(exchange_env)
+    fresh = get_exchange_settlement("trade", 1)
+    assert fresh["status"] == "needs_review_sweep", f"setup — the scan must hold the row, got {fresh['status']}"
+    for pass_no in range(3):
+        await esd._process_settlement(cfg, {**row, "status": fresh["status"]})
+        fresh = get_exchange_settlement("trade", 1)
+        assert fresh["status"] == "needs_review_sweep", (
+            f"pass {pass_no + 1}: the held row decayed to {fresh['status']} — the machine must never touch it"
+        )
+        assert exchange_env["ait_sends"] == [], (
+            f"pass {pass_no + 1}: COMPOUND LOSS — AIT leg broadcast on top of the sealed ETH payment"
+        )
+        assert exchange_env["eth_sends"] == [], f"pass {pass_no + 1}: double payment"

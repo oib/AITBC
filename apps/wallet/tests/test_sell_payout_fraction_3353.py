@@ -89,6 +89,25 @@ def float_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setattr(wdm, "_eth_nonce", lambda _a: _coro(7))
     monkeypatch.setattr(wdm, "_broadcast_release_tx", _broadcast)
 
+    # #5092: the first-release restore scan executes honestly against a
+    # legitimately clean eth chain — no payments exist in these tests, so
+    # empty blocks are the chain truth. The lock-horizon block fetch gets
+    # the realistic timestamped default (the sell-harness pattern).
+    from test_sell_escrow_monitor import _default_seal_block, _eth_rpc_stub
+
+    state["receipts"] = {}
+    state["nonces"] = {"latest": 0, "pending": 0}
+    monkeypatch.setattr(wdm, "_eth_rpc", _eth_rpc_stub(receipts=state["receipts"], nonces=state["nonces"], blocks={}))
+    from wallet_app.bridge import sell_escrow_settlement as ses
+
+    monkeypatch.setattr(ses, "_fetch_block_by_height", _default_seal_block)
+    monkeypatch.setattr(sellmon, "_fetch_block_by_height", _default_seal_block)
+
+    async def _sealed_lock_tx(tx_hash: str):
+        return {"tx_hash": tx_hash, "block_height": 900, "status": "confirmed"}
+
+    monkeypatch.setattr(sellmon, "_fetch_tx_by_hash", _sealed_lock_tx)
+
     async def _mirror(*_a: Any, **_k: Any) -> None:
         return None
 
@@ -140,6 +159,9 @@ def _settlement(ref_id: int, eth_amount: Decimal, status: str = "locked") -> str
         amount_ait=Decimal("10"),
         eth_amount=eth_amount,
         fee_ait=Decimal("0.05"),
+        # #5092: the production shape since #2888 — the scan gate's horizon
+        # anchor; rows without it are the legacy population, not these tests
+        lock_tx_hash="0x" + "de" * 32,
     )
     assert sid is not None
     if status != "locked":

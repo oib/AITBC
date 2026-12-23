@@ -313,6 +313,23 @@ class TestGasPlanReuse:
             lambda **k: Decimal("0"),
         )
 
+        # #5092: the first-release restore scan executes honestly against a
+        # legitimately clean eth chain — no payment exists in this test, so
+        # empty blocks are the chain truth, not a stub-out of the scan.
+        async def _clean_eth_rpc(method: str, params: list):
+            if method == "eth_blockNumber":
+                return hex(500)
+            if method == "eth_getBlockByNumber":
+                num = int(params[0], 16)
+                # deterministic 12s-apart timestamps, dense enough that the
+                # scan's time-bounded walk terminates at the horizon
+                return {"timestamp": hex(1_700_000_000 + num * 12), "transactions": []}
+            if method == "eth_getTransactionReceipt":
+                return None
+            raise AssertionError(f"unexpected eth_rpc call {method}")
+
+        monkeypatch.setattr(monitor_env, "_eth_rpc", _clean_eth_rpc)
+
         tx_hash = await monitor_env._release_eth_for_withdrawal(
             "withdrawal_x",
             AIT_HASH,

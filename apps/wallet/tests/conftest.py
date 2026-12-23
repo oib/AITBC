@@ -168,3 +168,24 @@ def _restore_environ() -> Iterator[None]:
     yield
     os.environ.clear()
     os.environ.update(saved)
+
+
+@pytest.fixture(autouse=True)
+def _restore_window_normal_operation() -> Iterator[None]:
+    """#5092: position every test in normal operation — the service has
+    been running since well before any lock in the test seals. Test-time
+    compression otherwise lands every lock inside the startup window
+    (the watermark and the seal are both ~now), which is the restore-
+    detector shape, not the normal-operation shape these tests simulate.
+    The evaluation path itself runs honestly — the watermark query and
+    the comparison are real; only the process-start position is pinned.
+    Window pins override the endpoints in-test.
+    """
+    import time
+
+    from wallet_app.bridge import bridge_restore_window as brw
+
+    brw.reset_for_tests()
+    brw._SERVICE_START_TS = time.time() - 7200
+    yield
+    brw.reset_for_tests()

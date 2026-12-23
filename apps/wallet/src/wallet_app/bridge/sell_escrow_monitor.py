@@ -882,7 +882,7 @@ async def _scan_escrow_locks(cfg: SellConfig) -> dict[str, int]:
     for tx in get_escrow_inbox_pending("sell"):
         tx_hash = tx.get("tx_hash") or tx.get("hash") or ""
         try:
-            candidate, did_record = _handle_escrow_lock_tx(cfg, tx, funding)
+            candidate, did_record = await _handle_escrow_lock_tx(cfg, tx, funding)
         # row containment — one bad tx must not strand the scan tail; the
         # inbox row stays pending and is retried next poll
         except Exception as e:  # noqa: BLE001
@@ -895,11 +895,55 @@ async def _scan_escrow_locks(cfg: SellConfig) -> dict[str, int]:
     return {"scanned": scanned, "recorded": recorded}
 
 
-def _handle_escrow_lock_tx(cfg: SellConfig, tx: dict[str, Any], funding: set[str]) -> tuple[bool, bool]:
-    """Classify and ledger one escrow-touching tx. Returns
-    ``(candidate, recorded)`` — candidate counts rows that are sealed
-    escrow inflows from a non-funding sender (the ``scanned`` stat),
-    recorded counts newly inserted sell locks."""
+async def _restore_window_review_error(tx: dict[str, Any]) -> str | None:
+    """#5092 startup-window catch-all: the lock's chain-seal time inside the
+    restore window means the original timeline's payment status is genuinely
+    undecidable — the scan gates' exact-shape evidence can miss drifted
+    amounts, and an unknown quote may be a restore artifact rather than true
+    orphanhood. Such locks are born into operator review instead of paying
+    (or refunding) by themselves. The seal time is the lock block's chain
+    timestamp — never local observation time, which a restore rewrites. An
+    unreadable block raises: the scan containment defers the inbox row to
+    the next poll (undecidable is the transient shape, never a reason to
+    skip the check)."""
+    from .bridge_restore_window import in_restore_window
+
+    height = int(tx.get("block_height") or 0)
+    block = await _fetch_block_by_height(height)
+    if not block:
+        raise RuntimeError(f"restore-window check: lock block {height} unreadable")
+    raw_ts = block.get("timestamp")
+    seal_dt = parse_stored(str(raw_ts)) if raw_ts else None
+    if seal_dt is None:
+        raise RuntimeError(f"restore-window check: lock block {height} has no readable timestamp")
+    if not in_restore_window(seal_dt.timestamp()):
+        return None
+    return (
+        "restore-window lock: sealed between the ledger's last write and this service start — "
+        "payment status undecidable (restore suspected); held for operator review, "
+        "never auto-paid or auto-refunded"
+    )
+
+
+async def _restore_window_adjustment(tx: dict[str, Any], error: str | None) -> tuple[str, str | None]:
+    """(status, error) the window check yields for a new lock row — the
+    normal-pair passthrough outside the window, the machine-terminal hold
+    inside it. Extracted so the intake's branch count stays under the
+    complexity ratchet; the semantics live in _restore_window_review_error."""
+    window_error = await _restore_window_review_error(tx)
+    if window_error is None:
+        return "", error
+    # the machine-terminal operator-gated status — never plain
+    # needs_review, whose resume pass resolves intent-less rows as
+    # never-broadcast and refunds them (see bridge_release_gate).
+    return "needs_review_sweep", (f"{window_error} ({error})" if error else window_error)
+
+
+def _lock_tx_admission(cfg: SellConfig, tx: dict[str, Any], funding: set[str]) -> tuple[bool, bool] | None:
+    """The intake's admissibility early-returns as one verdict — None when
+    the tx is a new escrow inflow this lane must ledger, otherwise the
+    (candidate, recorded) pair the handler returns unchanged. Extracted
+    for the complexity ratchet; each branch's semantics is unchanged."""
     recipient = tx.get("recipient") or tx.get("to") or ""
     if recipient.lower() != cfg.escrow_address.lower():
         return False, False
@@ -913,6 +957,19 @@ def _handle_escrow_lock_tx(cfg: SellConfig, tx: dict[str, Any], funding: set[str
         return False, False  # operator seed/float top-up — not a sell lock
     if get_sell_lock_by_ait_tx_hash(ait_tx_hash):
         return True, False
+    return None
+
+
+async def _handle_escrow_lock_tx(cfg: SellConfig, tx: dict[str, Any], funding: set[str]) -> tuple[bool, bool]:
+    """Classify and ledger one escrow-touching tx. Returns
+    ``(candidate, recorded)`` — candidate counts rows that are sealed
+    escrow inflows from a non-funding sender (the ``scanned`` stat),
+    recorded counts newly inserted sell locks."""
+    admission = _lock_tx_admission(cfg, tx, funding)
+    if admission is not None:
+        return admission
+    ait_tx_hash = tx.get("tx_hash") or tx.get("hash") or ""
+    sender = tx.get("sender") or tx.get("from") or ""
 
     amount_ait = units_to_ait(int(tx.get("value", 0) or 0))
     payload = tx.get("payload") or {}
@@ -936,6 +993,9 @@ def _handle_escrow_lock_tx(cfg: SellConfig, tx: dict[str, Any], funding: set[str
         quote = None
         error = "lock sender does not match quote's shop_ait_address"
     status = "locked" if quote else "orphaned"
+    window_status, error = await _restore_window_adjustment(tx, error)
+    if window_status:
+        status = window_status
     lock_id = insert_sell_lock(
         ait_tx_hash=ait_tx_hash,
         shop_ait_address=sender,

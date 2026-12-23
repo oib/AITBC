@@ -75,6 +75,7 @@ def _server_slice(txs: list[dict[str, Any]], params: dict[str, Any]) -> list[dic
 class _FakeResp:
     def __init__(self, payload: dict[str, Any]) -> None:
         self._payload = payload
+        self.status_code = 200
 
     def raise_for_status(self) -> None:
         return None
@@ -98,6 +99,16 @@ class _FakeClient:
         return False
 
     async def get(self, url: str, params: dict[str, Any] | None = None) -> _FakeResp:
+        if "/rpc/block/" in url:
+            # #5092: the intake's restore-window check reads the lock block's
+            # chain timestamp. The realistic block: exists, timestamped now —
+            # with the suite-wide startup pin (conftest) the seal is
+            # post-startup, outside any restore window.
+            from datetime import UTC, datetime
+
+            return _FakeResp(
+                {"height": int(url.rsplit("/", 1)[-1]), "hash": "0x" + "bb" * 32, "timestamp": datetime.now(UTC).isoformat()}
+            )
         assert url.endswith("/rpc/transactions"), url
         p = dict(params or {})
         self._state["requests"].append(p)

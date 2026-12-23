@@ -14,6 +14,13 @@ is the transient-read-fault shape the drains already retry.
 The scan primitive itself lives in ``bridge_withdraw_shared``; this module
 carries the lane-integration half — ledger reads, horizon derivation, the
 exclusion set, and the verdict-to-ledger mapping.
+
+Held rows park at each lane's machine-terminal operator-gated status
+(``needs_review_release`` withdraw / ``needs_review_sweep`` sell+exchange),
+never plain ``needs_review``: the lanes' resume passes treat plain
+needs_review as a transient verification state and resolve intent-less rows
+as never-broadcast — refunding on top of the original timeline's sealed
+payment, the exact compound-loss shape this gate exists to prevent.
 """
 
 from __future__ import annotations
@@ -60,7 +67,7 @@ async def _first_release_restore_gate(ait_tx_hash: str, eth_address: str, amount
         # No trustworthy horizon — the scan cannot bound itself; never sign.
         await wdm._update_status_with_retry(
             ait_tx_hash,
-            "needs_review",
+            "needs_review_release",
             error="first-release restore scan has no created_at horizon — held for operator reconciliation",
             expected_statuses=None,
         )
@@ -96,7 +103,7 @@ async def _first_release_restore_gate(ait_tx_hash: str, eth_address: str, amount
     # moved, or the row is too old for the automatic lane to prove otherwise.
     await wdm._update_status_with_retry(
         ait_tx_hash,
-        "needs_review",
+        "needs_review_release",
         error=(
             f"first-release restore scan verdict {scan['verdict']}"
             + (
@@ -157,7 +164,7 @@ async def _sell_first_release_restore_gate(row: dict, amount_eth: Decimal) -> No
     if locked_height is None:
         _sell_lock_status_write(
             ait_tx_hash,
-            "needs_review",
+            "needs_review_sweep",
             error="first-release restore scan has no locked_height horizon — held for operator reconciliation",
         )
         logger.critical(
@@ -205,7 +212,7 @@ async def _sell_first_release_restore_gate(row: dict, amount_eth: Decimal) -> No
     # match or cap_hit — both hold-shaped.
     _sell_lock_status_write(
         ait_tx_hash,
-        "needs_review",
+        "needs_review_sweep",
         error=(
             f"first-release restore scan verdict {scan['verdict']}"
             + (
@@ -246,7 +253,7 @@ async def _exchange_first_release_restore_gate(row: dict, seller_eth: str, amoun
     async def _hold(reason: str) -> None:
         from .exchange_settlement_driver import _update_with_retry
 
-        await _update_with_retry(row_id, "needs_review", error=reason, expected_statuses=None)
+        await _update_with_retry(row_id, "needs_review_sweep", error=reason, expected_statuses=None)
         logger.critical(
             "ALERT: exchange settlement %s first release held — %s; reconcile per the restore runbook",
             row_id,

@@ -7,7 +7,7 @@ local proves the original timeline's ETH payment to the shop. The gate
 scans the ETH chain for a receipt-verified payment of exactly the row's
 recipient+amount since the LOCK's own chain time (the auditor's direction
 verbatim). Recipient+amount evidence is HOLD-only, never adopt: the row
-parks needs_review; inconclusive scans fail closed through the lane's
+parks the machine-terminal needs_review_sweep; inconclusive scans fail closed through the lane's
 transient-reserve error shape; cap-hit rows park for review.
 
 Harness: the sell-monitor harness with the extended eth rpc stub — scripted
@@ -140,7 +140,7 @@ async def _drive_release(sell_env, quote_id: str):
 async def test_p1_sealed_payment_since_lock_holds_never_repays(sell_env):
     """The case-2 defect verbatim: the original timeline's ETH payment to
     the shop is sealed on chain. The re-created lock must NOT pay again —
-    it holds needs_review with the restore-suspect alert."""
+    it holds needs_review_sweep with the restore-suspect alert."""
     quote_id = _insert_quote()
     wei = _quote_wei(quote_id)
     sell_env["eth_blocks"][499] = {"transactions": [_payment_tx(value=wei)]}
@@ -153,7 +153,10 @@ async def test_p1_sealed_payment_since_lock_holds_never_repays(sell_env):
         f"COMPOUND LOSS — AIT refund broadcast on top of the sealed ETH payment: {sell_env['ait_sends']}"
     )
     row = get_sell_lock_by_ait_tx_hash(LOCK)
-    assert row["status"] == "needs_review", f"the row must hold for review, got {row['status']}"
+    assert row["status"] == "needs_review_sweep", (
+        f"the row must hold at the machine-terminal review status, got {row['status']} — "
+        "plain needs_review decays: the inflight pass refunds intent-less rows as never-broadcast"
+    )
 
 
 @pytest.mark.asyncio
@@ -289,4 +292,34 @@ async def test_p10_cap_hit_holds_never_guesses(sell_env, monkeypatch):
         bridge_withdraw_shared._FIRST_RELEASE_SCAN_MAX_BLOCKS = orig
     assert sell_env["eth_sends"] == [], "signed although the scan never reached the horizon"
     row = get_sell_lock_by_ait_tx_hash(LOCK)
-    assert row["status"] == "needs_review", f"a cap-hit row must hold for review, got {row['status']}"
+    assert row["status"] == "needs_review_sweep", f"a cap-hit row must hold machine-terminal, got {row['status']}"
+
+
+@pytest.mark.asyncio
+async def test_p11_held_row_never_decays_to_refund(sell_env):
+    """The decisive multi-poll pin: a scan-held row must be machine-terminal.
+    Plain needs_review is machine-owned — the inflight pass re-verifies it
+    every poll, and an intent-less row composes as never-broadcast: proven
+    absence "by construction" — true in one timeline, false across a restore.
+    The decay paid the AIT refund on top of the original timeline's sealed
+    ETH payment: the exact compound loss this gate exists to prevent. The
+    hold must sit at needs_review_sweep, the lane's operator-gated terminal
+    status, across any number of polls."""
+    quote_id = _insert_quote()
+    wei = _quote_wei(quote_id)
+    sell_env["eth_blocks"][499] = {"transactions": [_payment_tx(value=wei)]}
+    sell_env["receipts"][PAY_HASH] = {"status": "0x1"}
+    await _drive_release(sell_env, quote_id)
+    row = get_sell_lock_by_ait_tx_hash(LOCK)
+    assert row["status"] == "needs_review_sweep", f"setup — the scan must hold the row, got {row['status']}"
+    for poll in range(3):
+        sell_env["transfers"] = []
+        await sellmon.poll_sells_once()
+        row = get_sell_lock_by_ait_tx_hash(LOCK)
+        assert row["status"] == "needs_review_sweep", (
+            f"poll {poll + 2}: the held row decayed to {row['status']} — the machine must never touch it"
+        )
+        assert sell_env["ait_sends"] == [], (
+            f"poll {poll + 2}: COMPOUND LOSS — refund broadcast on top of the sealed ETH payment"
+        )
+        assert sell_env["eth_sends"] == [], f"poll {poll + 2}: double payment"

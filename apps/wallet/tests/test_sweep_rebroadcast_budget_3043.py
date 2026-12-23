@@ -76,6 +76,18 @@ def ledger(tmp_path, monkeypatch):
     monkeypatch.setattr(sellmon, "_chain_height", _chain_height)
     monkeypatch.setattr(ses, "_find_escrow_outflow", _no_outflow)
     monkeypatch.setattr(esd, "_find_escrow_outflow", _no_outflow)
+
+    # #5092: the sweep's outflow-reference scan executes honestly against a
+    # legitimately clean chain — nothing was ever swept in these tests, so
+    # empty windows are the chain truth, not a stub-out of the scan.
+    async def _no_transfers(address):
+        return []
+
+    async def _nothing_below(address, before_id):
+        return []
+
+    monkeypatch.setattr(ses, "_fetch_transfers_scan", _no_transfers)
+    monkeypatch.setattr(ses, "_fetch_escrow_below", _nothing_below)
     return state
 
 
