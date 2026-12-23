@@ -63,8 +63,16 @@ class _Resp:
 
 
 class _NonceClient:
+    """nonce-0 answer for the account reads — extended (#5092 case 6) to
+    route the restore scan endpoints at a legitimately empty chain so the
+    scan executes for real rather than failing closed on a malformed body."""
+
     @staticmethod
     async def get(url, **kwargs):
+        if "/rpc/mempool" in url:
+            return _Resp({"transactions": []})
+        if "/rpc/transactions" in url:
+            return _Resp([])
         return _Resp({"nonce": 0})
 
 

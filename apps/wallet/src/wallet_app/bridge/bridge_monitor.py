@@ -22,6 +22,7 @@ from aitbc.crypto.signature_recovery import canonical_address
 
 from .bridge_db import (
     claim_deposit_mint,
+    get_deposit_by_id,
     get_deposit_by_tx_hash,
     get_deposit_scan_cursor,
     get_monitor_state,
@@ -1107,6 +1108,151 @@ def _claim_mint_ownership(deposit_id: str) -> bool:
     return True
 
 
+def _deposit_ref_carrier(tx: Any, tx_ref: str, sender: str) -> bool:
+    """True when ``tx`` is a TRANSFER carrying ``payload.deposit_ref ==
+    tx_ref`` signed by ``sender``. The sender equality is re-checked
+    client-side — a node that drifts on the server filter must never widen
+    the match set, and a foreign sender's crafted reference can neither
+    suppress a real mint nor be adopted as payment."""
+    if not isinstance(tx, dict):
+        return False
+    payload = tx.get("payload") or {}
+    tx_sender = str(tx.get("from") or tx.get("sender") or "")
+    return bool(payload.get("deposit_ref") == tx_ref and tx_sender.lower() == sender.lower() and tx.get("tx_hash"))
+
+
+_PRIOR_MINT_SCAN_LIMIT = 200
+
+
+async def _scan_prior_mint(tx_ref: str, sender: str) -> tuple[str | None, str | None, str | None]:
+    """(sealed_tx_hash | None, pending_tx_hash | None, error | None) — the
+    case-6 restore scan (#5092): is there already a TRANSFER from the mint
+    account carrying ``payload.deposit_ref == tx_ref`` — the deposit's
+    chain-anchored ETH-side identity?
+
+    ``deposit_id`` cannot serve here: it is the local ledger rowid, so a
+    restored ledger re-inserts the deposit under a NEW id and the original
+    mint's tag matches nothing — the auditor's exact defect. The ETH tx
+    hash survives any restore boundary unchanged.
+
+    Sealed table first, then the sender-scoped mempool (an in-flight mint
+    pays the deposit when it seals — re-minting on top is the double
+    payment). Either listing coming back exactly at its limit cannot prove
+    absence beyond the window — that is an error answer, never a clean
+    one. Probe failures likewise: the caller must fail closed, because a
+    wrong absence verdict here is a double mint.
+    """
+    chain_id = resolve_chain_id()
+    try:
+        resp = await SharedHttpClient.get(
+            f"{BLOCKCHAIN_RPC_URL}/rpc/transactions",
+            params={
+                "transaction_type": "TRANSFER",
+                "sender": sender,
+                "limit": _PRIOR_MINT_SCAN_LIMIT,
+                "chain_id": chain_id,
+            },
+            timeout=10.0,
+        )
+        txs = resp.json()
+    except _ops_error_types() as e:
+        return None, None, f"sealed scan probe failed: {e}"
+    if not isinstance(txs, list):
+        return None, None, "sealed scan returned a malformed body"
+    for tx in txs:
+        if _deposit_ref_carrier(tx, tx_ref, sender):
+            return str(tx["tx_hash"]), None, None
+    if len(txs) >= _PRIOR_MINT_SCAN_LIMIT:
+        return None, None, f"sealed scan truncated at {_PRIOR_MINT_SCAN_LIMIT} — absence unproven"
+
+    from .bridge_withdraw_shared import pending_mempool_txs
+
+    pending_txs, probe_error = await pending_mempool_txs(
+        SharedHttpClient.get,
+        base_url=BLOCKCHAIN_RPC_URL,
+        chain_id=chain_id,
+        limit=_PRIOR_MINT_SCAN_LIMIT,
+        sender=sender,
+    )
+    if probe_error is not None or pending_txs is None:
+        return None, None, f"mempool probe failed: {probe_error}"
+    for tx in pending_txs:
+        if _deposit_ref_carrier(tx, tx_ref, sender):
+            return None, str(tx["tx_hash"]), None
+    return None, None, None
+
+
+def _refuse_over_cap_mint(deposit_id: str, amount_ait: Decimal, balance_units: int | None) -> bool:
+    """The #3314 payout-cap refusal (#2828 policy): True = the mint is
+    over cap and the row parks 'failed' — terminal in both vocabularies —
+    BEFORE any signing. A bad price pin or a drained float must never
+    reach the treasury; reconcile is deliberate (top up, then operator
+    mint)."""
+    over_cap, cap_reason = _exceeds_mint_cap(amount_ait, balance_units, exclude_deposit_id=deposit_id)
+    if not over_cap:
+        return False
+    logger.critical("Auto-mint cap refused deposit %s: %s", deposit_id, cap_reason)
+    if not update_deposit_status(deposit_id, "failed", expected_statuses={"verified", "minting"}):
+        logger.error(
+            "Auto-mint cap 'failed' write lost CAS for deposit %s — row moved on; reconcile needed",
+            deposit_id,
+        )
+    return True
+
+
+async def _restore_scan_gate(deposit_id: str, tx_ref: str, sender: str) -> bool:
+    """The case-6 restore gate (#5092): True = the mint must NOT proceed
+    (a prior mint was adopted, or the scan could not prove absence and the
+    row was failed closed); False = chain-clean, mint away.
+
+    Adoption is chain truth, never a re-payment: a sealed carrier completes
+    the row with the original mint's hash; a mempool-pending carrier leaves
+    the claimed row in the seal drain's input shape with the hash recorded.
+    Every inconclusive scan re-pends — nothing was signed, so re-pending is
+    honest — and the stranded-row alert owns visibility.
+    """
+    if not tx_ref:
+        logger.error(
+            "Auto-mint restore scan impossible for deposit %s — row unreadable or tx_hash missing; "
+            "failing closed, nothing signed",
+            deposit_id,
+        )
+        update_deposit_status(deposit_id, "pending", expected_statuses={"pending", "verified", "minting"})
+        return True
+    prior_sealed, prior_pending, scan_error = await _scan_prior_mint(tx_ref, sender)
+    if scan_error:
+        logger.error(
+            "Auto-mint restore scan inconclusive for deposit %s (%s) — failing closed, nothing signed",
+            deposit_id,
+            scan_error,
+        )
+        update_deposit_status(deposit_id, "pending", expected_statuses={"pending", "verified", "minting"})
+        return True
+    if prior_sealed:
+        logger.critical(
+            "RESTORE-SUSPECT: deposit %s already minted in a sealed TRANSFER %s carrying its deposit_ref — "
+            "adopting chain truth as completed; the ledger was likely restored from a backup",
+            deposit_id,
+            prior_sealed,
+        )
+        _persist_mint_tx_hash(deposit_id, prior_sealed, {"verified", "minting"})
+        if not update_deposit_status(deposit_id, "completed", expected_statuses={"verified", "minting"}):
+            logger.error("Auto-mint adoption 'completed' CAS lost for deposit %s — row moved on", deposit_id)
+        return True
+    if prior_pending:
+        logger.critical(
+            "RESTORE-SUSPECT: deposit %s has a mempool-pending mint %s carrying its deposit_ref — "
+            "adopting as 'verified' for the seal drain; the ledger was likely restored from a backup",
+            deposit_id,
+            prior_pending,
+        )
+        _persist_mint_tx_hash(deposit_id, prior_pending, {"verified", "minting"})
+        # the row is already 'verified'+'minting'-claimed by the ownership
+        # walk — exactly the drain's input shape; no status write needed.
+        return True
+    return False
+
+
 async def _mint_deposit(deposit_id: str, recipient: str, amount_ait: Decimal) -> None:
     """Verify, cap-check, sign, submit AIT transfer; seal settlement is
     the verified-mint drain's job (#3314)."""
@@ -1116,6 +1262,22 @@ async def _mint_deposit(deposit_id: str, recipient: str, amount_ait: Decimal) ->
 
     # 1. Verify + mint claim (#4407) — see _claim_mint_ownership.
     if not _claim_mint_ownership(deposit_id):
+        return
+
+    # 1b. Restore scan gate (#5092 case 6): before anything is signed, the
+    # chain answers whether this deposit was ALREADY minted in the original
+    # timeline. A restored ledger re-inserts the deposit under a new rowid
+    # and the mint fires again on top of the first one — the auditor's
+    # read-only case. Evidence is the chain-anchored ``deposit_ref`` (the
+    # ETH tx hash), never the local rowid. A sealed match is ADOPTED as
+    # completed — chain truth, the deposit was paid; a mempool-pending
+    # match is adopted as 'verified' with its hash recorded so the
+    # verified-mint drain settles it like one of this lane's own submits.
+    # Scan failure or an unprovable absence fails closed — re-pended,
+    # nothing signed — because a wrong absence verdict is a double mint.
+    row = get_deposit_by_id(deposit_id)
+    tx_ref = str((row or {}).get("tx_hash") or "")
+    if await _restore_scan_gate(deposit_id, tx_ref, genesis_address or GENESIS_WALLET_ADDRESS):
         return
 
     # 2. Account view — sealed nonce + balance in one read (#3314). The
@@ -1132,14 +1294,7 @@ async def _mint_deposit(deposit_id: str, recipient: str, amount_ait: Decimal) ->
     # parks 'failed' — terminal for both deposit vocabularies — BEFORE any
     # signing. A bad price pin or a drained float must never reach the
     # treasury; reconcile is deliberate (top up, then operator mint).
-    over_cap, cap_reason = _exceeds_mint_cap(amount_ait, balance_units, exclude_deposit_id=deposit_id)
-    if over_cap:
-        logger.critical("Auto-mint cap refused deposit %s: %s", deposit_id, cap_reason)
-        if not update_deposit_status(deposit_id, "failed", expected_statuses={"verified", "minting"}):
-            logger.error(
-                "Auto-mint cap 'failed' write lost CAS for deposit %s — row moved on; reconcile needed",
-                deposit_id,
-            )
+    if _refuse_over_cap_mint(deposit_id, amount_ait, balance_units):
         return
 
     # 4. Pending-aware nonce floor (#3314): the sealed nonce ignores this
@@ -1177,7 +1332,7 @@ async def _mint_deposit(deposit_id: str, recipient: str, amount_ait: Decimal) ->
             # AND mempool-pending matches by this tag, so a row left
             # 'verified' by a stop between submit and the completed write
             # is adopted, never paid twice.
-            "payload": {"amount": amount_seconds, "deposit_id": deposit_id},
+            "payload": {"amount": amount_seconds, "deposit_id": deposit_id, "deposit_ref": tx_ref},
         }
 
         unsigned = {k: v for k, v in tx_payload.items() if k != "signature"}

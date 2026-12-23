@@ -155,8 +155,16 @@ def _arm_mint(monkeypatch, tmp_path: Path, account_payload: Any):
     posts: list[dict[str, Any]] = []
 
     class _NonceGet:
+        """account-payload answer for the account reads — extended (#5092
+        case 6) to route the restore scan endpoints at a legitimately empty
+        chain so the scan executes for real rather than failing closed."""
+
         @staticmethod
         async def get(url, **kwargs):
+            if "/rpc/mempool" in url:
+                return _Resp({"transactions": []})
+            if "/rpc/transactions" in url:
+                return _Resp([])
             return _Resp(account_payload)
 
     monkeypatch.setattr(bm, "SharedHttpClient", _NonceGet)
