@@ -21,6 +21,7 @@ from coordinator_api.contexts.payments.acceptance import (
     DISPUTED,
     HELD_STATES,
     PENDING_ACCEPTANCE,
+    opened_window,
     deadline_from,
     deadline_passed,
     window_seconds_for,
@@ -57,13 +58,20 @@ def _completed_job(job_service, db_session, *, payment_status="escrowed", constr
         payment_currency="AITBC",
     )
     job = job_service.create_job(client_id="client1", req=req)
+    meta = {"provider_address": "0x" + "a" * 40}
+    if payment_status == PENDING_ACCEPTANCE:
+        # #5183 harness fidelity: production reaches pending_acceptance only
+        # through open_acceptance_window, which always stamps the window —
+        # a row without it is treated as expired by the sweeper AND by the
+        # dispute gate, so the harness must not create that shape silently.
+        meta.update(opened_window({}, 3600))
     payment = JobPayment(
         job_id=job.id,
         amount=Decimal("5"),
         currency="AITBC",
         payment_method="aitbc_token",
         status="escrowed",
-        meta_data={"provider_address": "0x" + "a" * 40},
+        meta_data=meta,
     )
     db_session.add(payment)
     db_session.commit()

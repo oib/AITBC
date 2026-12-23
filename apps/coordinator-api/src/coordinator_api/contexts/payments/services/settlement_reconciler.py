@@ -34,6 +34,7 @@ from aitbc.exceptions import AITBCError
 from ....storage.db import get_engine
 from ...infrastructure.domain.job import Job
 from ..acceptance import (
+    DISPUTED,
     PENDING_ACCEPTANCE,
     SETTLEMENT_FAILED,
     deadline_from,
@@ -82,6 +83,35 @@ def _env_int(name: str, default: int) -> int:
 def reconciler_enabled() -> bool:
     """Whether the reconciler should run. Off unless explicitly enabled."""
     return os.getenv("ESCROW_RECONCILER_ENABLED", "false").strip().lower() in ("1", "true", "yes", "on")
+
+
+def _supersede_contradicted_ruling(meta: dict[str, Any], *, adopted: str) -> None:
+    """Void-with-evidence a stored operator ruling the chain has contradicted (#5183).
+
+    The ruling can no longer be fulfilled — the chain settled the other way —
+    so the record must not keep presenting it as the live resolution. The
+    slash obligation rides the refund's settlement by design (#5101): when the
+    chain paid the provider instead, that settlement can never happen, and the
+    obligation is voided rather than fulfilled — whether the fraud finding
+    still deserves the burn is a deliberate operator decision, not a
+    side-effect of a lost race.
+    """
+    ruling = meta.get("operator_ruling")
+    if isinstance(ruling, dict) and ruling.get("outcome") and ruling.get("outcome") != adopted:
+        meta["ruling_superseded"] = {
+            "outcome": ruling.get("outcome"),
+            "reason": ruling.get("reason"),
+            "ruled_at": ruling.get("ruled_at"),
+            "ruled_by": ruling.get("ruled_by"),
+            "note": "the chain settled " + adopted + " underneath this ruling; it can never be fulfilled",
+        }
+        del meta["operator_ruling"]
+    obligation = meta.get("slash_obligation")
+    if adopted == "released" and isinstance(obligation, dict) and not obligation.get("fulfilled_at"):
+        obligation["voided_at"] = datetime.now(UTC).isoformat()
+        obligation["void_reason"] = (
+            "the chain released the escrow to the provider; the refund this obligation follows can never settle"
+        )
 
 
 class SettlementReconciler:
@@ -480,30 +510,43 @@ class SettlementReconciler:
         payment: Any,
         counts: dict[str, int],
     ) -> None:
-        sealed = await self._sealed_settlement_hashes(client, rpc, payment.job_id, "ESCROW_RELEASE")
-        if sealed is None:
+        releases = await self._sealed_settlement_hashes(client, rpc, payment.job_id, "ESCROW_RELEASE")
+        refunds = await self._sealed_settlement_hashes(client, rpc, payment.job_id, "ESCROW_REFUND")
+        if releases is None or refunds is None:
             counts["sf_unreachable"] += 1
             return
-        if len(sealed) == 1:
-            self._adopt_sealed_release(session, payment, sealed.pop(), counts)
-        elif not sealed:
+        # #5183: the audit's fourth row — the release the row failed on never
+        # sealed, but the refund that raced it did. Chain truth is the only
+        # truth: exactly one direction sealed means that direction happened.
+        if len(releases) == 1 and not refunds:
+            self._adopt_sealed_release(session, payment, releases.pop(), counts)
+        elif len(refunds) == 1 and not releases:
+            self._adopt_sealed_refund(session, payment, refunds.pop(), counts, status_key="sf")
+        elif not releases and not refunds:
             counts["sf_unreleased"] += 1
             self._mark_audited(session, payment, stamp_key="sf_chain_audit_at")
         else:
             counts["sf_ambiguous"] += 1
             self._mark_audited(session, payment, stamp_key="sf_chain_audit_at")
             logger.error(
-                "Payment %s job %s is settlement_failed but multiple sealed ESCROW_RELEASE hashes %s exist -- adopting neither",
+                "Payment %s job %s is settlement_failed but the chain state is ambiguous (releases %s refunds %s) -- adopting neither",
                 payment.id,
                 payment.job_id,
-                sorted(sealed),
+                sorted(releases),
+                sorted(refunds),
             )
 
     async def _audit_failed_settlements(self) -> dict[str, int]:
         """Adopt chain truth for terminal-failed rows: exactly one sealed
         ESCROW_RELEASE behind a settlement_failed row means the provider was
         paid — the row becomes released with that hash."""
-        counts = {"sf_adopted_released": 0, "sf_unreleased": 0, "sf_ambiguous": 0, "sf_unreachable": 0}
+        counts = {
+            "sf_adopted_released": 0,
+            "sf_adopted_refunded": 0,
+            "sf_unreleased": 0,
+            "sf_ambiguous": 0,
+            "sf_unreachable": 0,
+        }
         with self._session_factory() as session:
             # Same defensive shaping as the release-hash audit: only rows
             # carrying a job reference can be probed against the chain at
@@ -520,6 +563,159 @@ class SettlementReconciler:
                     if not self._audit_due(payment, stamp_key="sf_chain_audit_at"):
                         continue
                     await self._audit_one_failed_settlement(client, rpc, session, payment, counts)
+        return counts
+
+    @staticmethod
+    def _adopt_sealed_refund(session: Any, payment: Any, new_hash: str, counts: dict[str, int], status_key: str) -> None:
+        """Adopt the chain's sealed refund onto a row the record failed or disputed.
+
+        ``status_key`` is ``sf`` (settlement_failed scan) or ``disp`` (disputed
+        scan) — the count keys and evidence names follow it. Same CAS discipline
+        as the release adoption: the row must still be in the probed state.
+        """
+        probed_status = SETTLEMENT_FAILED if status_key == "sf" else DISPUTED
+        # sync Session (sqlmodel)
+        session.refresh(payment)  # ratchet: unawaited-async
+        if payment.status != probed_status:
+            return
+        meta = dict(payment.meta_data or {})
+        now_iso = datetime.now(UTC).isoformat()
+        meta[probed_status + "_refund_adopted"] = {
+            "hash": new_hash,
+            "at": now_iso,
+            "note": f"sealed ESCROW_REFUND found behind a {probed_status} row — the buyer was repaid on chain; the record now mirrors it",
+        }
+        stamp_key = "sf_chain_audit_at" if status_key == "sf" else "disputed_chain_audit_at"
+        meta[stamp_key] = now_iso
+        _supersede_contradicted_ruling(meta, adopted="refunded")
+        payment.status = "refunded"
+        payment.refund_transaction_hash = new_hash
+        payment.refunded_at = datetime.now(UTC)
+        payment.meta_data = meta
+        payment.updated_at = datetime.now(UTC)
+        session.add(payment)
+        job = session.get(Job, payment.job_id) if payment.job_id else None
+        if job is not None and getattr(job, "payment_status", None) == probed_status:
+            job.payment_status = "refunded"
+            session.add(job)
+        # sync Session (sqlmodel)
+        session.commit()  # ratchet: unawaited-async
+        counts[status_key + "_adopted_refunded"] += 1
+        logger.warning(
+            "Payment %s adopted to refunded for job %s: sealed ESCROW_REFUND %s exists behind a %s row",
+            payment.id,
+            payment.job_id,
+            new_hash,
+            probed_status,
+        )
+
+    # --- #5183: disputed-payment chain-truth audit ----------------------------
+    #
+    # A dispute or a ruling can be accepted while the opposite payment is in
+    # flight — two decisions within one block time are inherent, the gates can
+    # only shrink the window. This pass is the safety net the auditor asked
+    # for: copy the chain's final escrow state onto ``disputed`` rows. Exactly
+    # one sealed settlement decides the direction; ambiguity is never guessed.
+
+    def _find_disputed_settlements(self, session: Any) -> list[Any]:
+        """Disputed payments recent enough to still matter, audit-cadenced."""
+        newest = datetime.now(UTC) - timedelta(days=30)
+        cutoff = (datetime.now(UTC) - timedelta(seconds=self.min_age_seconds)).replace(tzinfo=None)
+        stmt = (
+            select(JobPayment)
+            .where(JobPayment.status == DISPUTED)
+            .where(JobPayment.updated_at < cutoff)
+            .where(JobPayment.updated_at > newest.replace(tzinfo=None))
+            .order_by(JobPayment.updated_at.desc())  # type: ignore[attr-defined]
+        )
+        return self._audit_candidates(session, stmt, "disputed_chain_audit_at")
+
+    @staticmethod
+    def _adopt_disputed_release(session: Any, payment: Any, new_hash: str, counts: dict[str, int]) -> None:
+        # sync Session (sqlmodel)
+        session.refresh(payment)  # ratchet: unawaited-async
+        if payment.status != DISPUTED:
+            return
+        meta = dict(payment.meta_data or {})
+        now_iso = datetime.now(UTC).isoformat()
+        meta["disputed_release_adopted"] = {
+            "hash": new_hash,
+            "at": now_iso,
+            "note": "sealed ESCROW_RELEASE found behind a disputed row — the provider was paid on chain; the record now mirrors it",
+        }
+        meta["disputed_chain_audit_at"] = now_iso
+        _supersede_contradicted_ruling(meta, adopted="released")
+        payment.status = "released"
+        payment.transaction_hash = new_hash
+        payment.released_at = datetime.now(UTC)
+        payment.meta_data = meta
+        payment.updated_at = datetime.now(UTC)
+        session.add(payment)
+        job = session.get(Job, payment.job_id) if payment.job_id else None
+        if job is not None and getattr(job, "payment_status", None) == DISPUTED:
+            job.payment_status = "released"
+            session.add(job)
+        # sync Session (sqlmodel)
+        session.commit()  # ratchet: unawaited-async
+        counts["disp_adopted_released"] += 1
+        logger.warning(
+            "Payment %s adopted to released for job %s: sealed ESCROW_RELEASE %s exists behind a disputed row",
+            payment.id,
+            payment.job_id,
+            new_hash,
+        )
+
+    async def _audit_one_disputed(
+        self,
+        client: httpx.AsyncClient,
+        rpc: str,
+        session: Any,
+        payment: Any,
+        counts: dict[str, int],
+    ) -> None:
+        releases = await self._sealed_settlement_hashes(client, rpc, payment.job_id, "ESCROW_RELEASE")
+        refunds = await self._sealed_settlement_hashes(client, rpc, payment.job_id, "ESCROW_REFUND")
+        if releases is None or refunds is None:
+            counts["disp_unreachable"] += 1
+            return
+        if len(releases) == 1 and not refunds:
+            self._adopt_disputed_release(session, payment, releases.pop(), counts)
+        elif len(refunds) == 1 and not releases:
+            self._adopt_sealed_refund(session, payment, refunds.pop(), counts, status_key="disp")
+        elif not releases and not refunds:
+            counts["disp_unchanged"] += 1
+            self._mark_audited(session, payment, stamp_key="disputed_chain_audit_at")
+        else:
+            counts["disp_ambiguous"] += 1
+            self._mark_audited(session, payment, stamp_key="disputed_chain_audit_at")
+            logger.error(
+                "Payment %s job %s is disputed but the chain state is ambiguous (releases %s refunds %s) -- adopting neither",
+                payment.id,
+                payment.job_id,
+                sorted(releases),
+                sorted(refunds),
+            )
+
+    async def _audit_disputed_settlements(self) -> dict[str, int]:
+        counts = {
+            "disp_adopted_released": 0,
+            "disp_adopted_refunded": 0,
+            "disp_unchanged": 0,
+            "disp_ambiguous": 0,
+            "disp_unreachable": 0,
+        }
+        with self._session_factory() as session:
+            candidates = [p for p in self._find_disputed_settlements(session) if getattr(p, "job_id", None)]
+            if not candidates:
+                return counts
+            from . import payments as _pm
+
+            rpc = _pm.settings.blockchain_rpc_url.rstrip("/")
+            async with httpx.AsyncClient(timeout=10.0) as client:
+                for payment in candidates:
+                    if not self._audit_due(payment, stamp_key="disputed_chain_audit_at"):
+                        continue
+                    await self._audit_one_disputed(client, rpc, session, payment, counts)
         return counts
 
     # --- #3007: refunded-payment tx-hash audit ---------------------------------
@@ -824,6 +1020,7 @@ class SettlementReconciler:
         counts.update(await self._audit_release_hashes())
         counts.update(await self._audit_refund_hashes())
         counts.update(await self._audit_failed_settlements())
+        counts.update(await self._audit_disputed_settlements())
         # Heartbeat. A pass with nothing to do logs nothing else, so at info level
         # "ran clean" and "the task died" are indistinguishable. Debug so a normal
         # deployment stays quiet but an operator can prove the loop is alive.

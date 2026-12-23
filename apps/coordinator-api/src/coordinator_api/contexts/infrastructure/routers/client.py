@@ -738,7 +738,13 @@ async def reject_job(
             detail=f"job has no payment awaiting acceptance (payment_status={payment.status if payment else job.payment_status})",
         )
     if not await run_in_threadpool(PaymentService(session).dispute_payment, user["sub"], job.id, job.payment_id, req.reason):
-        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="payment could not be disputed")
+        # #5183: a gate refusal is not a transient failure — the buyer deserves
+        # the reason (window ended / release in flight) rather than a bare 409.
+        gate = PaymentService.dispute_gate_refusal(payment.meta_data if payment else None)
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=f"payment could not be disputed: {gate}" if gate else "payment could not be disputed",
+        )
     job.payment_status = payment.status
     session.add(job)
     await run_in_threadpool(session.commit)

@@ -71,6 +71,15 @@ class _FakeClient:
 
     async def get(self, url, params=None):
         self.calls.append((url, params))
+        tx_type = (params or {}).get("transaction_type")
+        if tx_type and "/rpc/transactions" in url:
+            # #5183: the scan now probes both settlement types, so the mock
+            # chain must answer type-aware like the real one — rows keyed by
+            # type name, a missing key is a verifiable empty answer.
+            outcome = self.routes.get(tx_type, _FakeResp(200, []))
+            if isinstance(outcome, Exception):
+                raise outcome
+            return outcome
         for needle, outcome in self.routes.items():
             if needle in url:
                 if isinstance(outcome, Exception):
@@ -100,7 +109,7 @@ async def test_the_seven_hour_case_ends_released_with_the_hash():
     payment = _failed_payment()
     job = SimpleNamespace(id="job-1", payment_status="settlement_failed")
     reconciler = SettlementReconciler(session_factory=lambda: _factory([payment], {"job-1": job}))
-    p1, p2, _ = _patch_rpc_and_client({"/rpc/transactions": _FakeResp(200, [_sealed("0xsealedrelease")])})
+    p1, p2, _ = _patch_rpc_and_client({"ESCROW_RELEASE": _FakeResp(200, [_sealed("0xsealedrelease")])})
     with p1, p2:
         counts = await reconciler._audit_failed_settlements()
 
@@ -118,7 +127,7 @@ async def test_no_sealed_release_stays_failed():
     settlement_failed (the money did not move); only the audit stamp moves."""
     payment = _failed_payment()
     reconciler = SettlementReconciler(session_factory=lambda: _factory([payment]))
-    p1, p2, _ = _patch_rpc_and_client({"/rpc/transactions": _FakeResp(200, [])})
+    p1, p2, _ = _patch_rpc_and_client({"ESCROW_RELEASE": _FakeResp(200, [])})
     with p1, p2:
         counts = await reconciler._audit_failed_settlements()
 
@@ -133,7 +142,7 @@ async def test_multiple_sealed_releases_never_guesses():
     """Two sealed releases is genuinely ambiguous — adopt neither, loudly."""
     payment = _failed_payment()
     reconciler = SettlementReconciler(session_factory=lambda: _factory([payment]))
-    p1, p2, _ = _patch_rpc_and_client({"/rpc/transactions": _FakeResp(200, [_sealed("0xaaa"), _sealed("0xbbb")])})
+    p1, p2, _ = _patch_rpc_and_client({"ESCROW_RELEASE": _FakeResp(200, [_sealed("0xaaa"), _sealed("0xbbb")])})
     with p1, p2:
         counts = await reconciler._audit_failed_settlements()
 
@@ -148,7 +157,7 @@ async def test_unreachable_chain_leaves_the_row_untouched():
     cadence rather than frozen by a transient outage."""
     payment = _failed_payment()
     reconciler = SettlementReconciler(session_factory=lambda: _factory([payment]))
-    p1, p2, _ = _patch_rpc_and_client({"/rpc/transactions": _FakeResp(503)})
+    p1, p2, _ = _patch_rpc_and_client({"ESCROW_RELEASE": _FakeResp(503)})
     with p1, p2:
         counts = await reconciler._audit_failed_settlements()
 
@@ -165,7 +174,7 @@ async def test_a_pending_mempool_view_is_not_adoption_evidence():
     payment = _failed_payment()
     reconciler = SettlementReconciler(session_factory=lambda: _factory([payment]))
     p1, p2, _ = _patch_rpc_and_client(
-        {"/rpc/transactions": _FakeResp(200, [{"transaction_hash": "0xpending", "status": "confirmed", "block_height": None}])}
+        {"ESCROW_RELEASE": _FakeResp(200, [{"transaction_hash": "0xpending", "status": "confirmed", "block_height": None}])}
     )
     with p1, p2:
         counts = await reconciler._audit_failed_settlements()

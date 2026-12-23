@@ -1,8 +1,9 @@
 from __future__ import annotations
 
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Annotated, Any
 
+import httpx
 from fastapi import APIRouter, Depends, HTTPException, Request
 from sqlalchemy import desc, func
 from sqlmodel import Session, col, select
@@ -16,7 +17,15 @@ from aitbc_shared import JobPayment
 
 from ....auth import AdminDep  # NEW: JWT auth
 from ....config import settings
-from ...payments.acceptance import DISPUTED, META_RELEASE_ATTEMPTS, META_RELEASE_BLOCKED_AT, SETTLEMENT_FAILED
+from ...payments.acceptance import (
+    DISPUTED,
+    META_RELEASE_425_FIRST_AT,
+    META_RELEASE_ATTEMPTS,
+    META_RELEASE_BLOCKED_AT,
+    META_RELEASE_INFLIGHT_FIRST_AT,
+    SETTLEMENT_FAILED,
+    max_release_425_seconds,
+)
 from ...payments.services.payments import PaymentService
 
 # from ..deps import require_admin_key  # OLD: API key auth (deprecated)
@@ -570,6 +579,75 @@ def get_system_status(
 # ============================================================================
 
 
+# The release markers double as in-flight evidence for a 'release' ruling; the
+# refund side stamps its own (#5183). A marker younger than the mempool-TTL
+# bound means the transaction is plausibly still waiting; older means it almost
+# certainly dropped and the operator's correction must not stay locked out.
+_INFLIGHT_KEYS = {
+    "release": (META_RELEASE_INFLIGHT_FIRST_AT, META_RELEASE_425_FIRST_AT),
+    "refund": ("refund_inflight_first_at",),
+}
+
+
+def _fresh_inflight_marker(meta: dict[str, Any], keys: tuple[str, ...], now: datetime) -> str | None:
+    bound = timedelta(seconds=max_release_425_seconds())
+    for key in keys:
+        raw = meta.get(key)
+        if not raw:
+            continue
+        try:
+            stamped = datetime.fromisoformat(str(raw))
+        except (TypeError, ValueError):
+            continue
+        if stamped.tzinfo is None:
+            stamped = stamped.replace(tzinfo=UTC)
+        if now - stamped <= bound:
+            return key
+    return None
+
+
+def ruling_replacement_verdict(
+    meta: dict[str, Any] | None,
+    *,
+    requested: str,
+    sealed_releases: set[str],
+    sealed_refunds: set[str],
+) -> str | None:
+    """Why a ruling must be refused, or None when it may proceed (#5183).
+
+    The chain's final state is out of the operator's hands entirely: once a
+    release or refund has sealed, any ruling is fiction — the reconciler
+    adopts the chain's answer onto the record, and a contradictory ruling
+    stored meanwhile would only be evidence noise.
+
+    Replacing a ruling while ITS settlement is in flight is the audit's
+    attack: the first transaction wins the chain race and the record then
+    carries a ruling the operator never meant to make. Re-issuing the same
+    ruling is the documented retry path and stays open, and replacing a
+    ruling whose drive definitively failed — no fresh in-flight evidence —
+    stays open too: that is the correction path, not the attack.
+    """
+    if sealed_releases or sealed_refunds:
+        return (
+            "the chain has already settled this escrow; no ruling can change that — "
+            "the reconciler adopts the chain's answer onto the record"
+        )
+    meta = meta if isinstance(meta, dict) else {}
+    ruling = meta.get("operator_ruling")
+    if not isinstance(ruling, dict):
+        return None
+    existing = ruling.get("outcome")
+    if existing == requested or existing not in _INFLIGHT_KEYS:
+        return None
+    key = _fresh_inflight_marker(meta, _INFLIGHT_KEYS[existing], datetime.now(UTC))
+    if key is not None:
+        return (
+            f"the {existing} ruling's settlement is in flight; replacing it now races the transaction "
+            "already waiting — the first one sealed wins and the record would contradict the chain"
+        )
+    return None
+
+
 @router.post("/disputes/{job_id}/resolve", summary="Resolve a disputed job payment")
 @rate_limit(rate=20, per=60)
 async def resolve_dispute(
@@ -599,6 +677,27 @@ async def resolve_dispute(
             status_code=409,
             detail=f"job has no disputed payment to resolve (payment_status={payment.status if payment else job.payment_status})",
         )
+    # #5183: refuse a ruling the chain has already overtaken, and refuse to
+    # REPLACE a ruling while that ruling's settlement is in flight — the
+    # first transaction sent wins the chain race, and replacing mid-flight is
+    # how the record ends up carrying a ruling the operator never meant to
+    # make. An unreachable node degrades the probe to the record's own
+    # in-flight evidence: the settlement drive POSTs to the same node, so a
+    # ruling issued during the outage cannot move money in this call either.
+    from ...payments.services.settlement_reconciler import SettlementReconciler
+
+    rpc = settings.blockchain_rpc_url.rstrip("/")
+    async with httpx.AsyncClient(timeout=10.0) as probe_client:
+        sealed_releases = await SettlementReconciler._sealed_settlement_hashes(probe_client, rpc, job_id, "ESCROW_RELEASE")
+        sealed_refunds = await SettlementReconciler._sealed_settlement_hashes(probe_client, rpc, job_id, "ESCROW_REFUND")
+    refusal = ruling_replacement_verdict(
+        dict(payment.meta_data or {}),
+        requested=req.outcome,
+        sealed_releases=sealed_releases or set(),
+        sealed_refunds=sealed_refunds or set(),
+    )
+    if refusal is not None:
+        raise HTTPException(status_code=409, detail=refusal)
     # #5100: persist the ruling BEFORE driving the settlement. The drive does
     # not always finish synchronously — an admitted-but-unsealed leg answers
     # 502 with the payment still disputed — and an unstored ruling meant the

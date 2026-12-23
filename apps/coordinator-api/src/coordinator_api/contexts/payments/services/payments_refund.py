@@ -368,6 +368,31 @@ class PaymentRefundMixin(PaymentCoreMixin):
             return False
         return None
 
+    def _stamp_refund_inflight(self, payment_id: str) -> None:
+        """Record that a refund leg was admitted-but-unsealed (#5183).
+
+        First-at semantics parallel to the release side's deferral markers:
+        a retry dedups to the same chain transaction, so the first admission
+        is when the leg entered the mempool — the timestamp the mempool-TTL
+        reasoning in the resolve-dispute gate measures against. Meta-only
+        write by id, deliberately not status-gated: the row is mid-drive and
+        the CAS belongs to the settlement write, not to this evidence.
+        """
+        payment = self.session.get(JobPayment, payment_id)
+        if payment is None:
+            return
+        meta = dict(payment.meta_data or {})
+        if meta.get("refund_inflight_first_at"):
+            return
+        meta["refund_inflight_first_at"] = datetime.now(UTC).isoformat()
+        self.session.execute(
+            update(JobPayment)
+            .where(col(JobPayment.id) == payment_id)
+            .values(meta_data=meta, updated_at=datetime.now(UTC))
+            .execution_options(synchronize_session=False)
+        )
+        self.session.commit()
+
     async def _submit_refund(
         self,
         client: AsyncAITBCHTTPClient,
@@ -395,6 +420,7 @@ class PaymentRefundMixin(PaymentCoreMixin):
                     job_id,
                     refund_data.get("message"),
                 )
+                await run_in_threadpool(self._stamp_refund_inflight, payment_id)
                 return RefundInflight(job_id, dict(refund_data))
             if not refund_data or not refund_data.get("success"):
                 logger.error("Blockchain escrow refund failed for %s: %s", job_id, refund_data)

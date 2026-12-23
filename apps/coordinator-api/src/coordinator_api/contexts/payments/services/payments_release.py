@@ -30,6 +30,7 @@ from ..acceptance import (
     PENDING_ACCEPTANCE,
     SETTLEMENT_FAILED,
     deadline_from,
+    deadline_passed,
     max_release_425_seconds,
     max_release_attempts,
     opened_window,
@@ -99,6 +100,21 @@ class PaymentReleaseMixin(PaymentCoreMixin):
         logger.info("Payment %s held for acceptance on job %s until %s", payment_id, job_id, deadline)
         return deadline
 
+    @staticmethod
+    def dispute_gate_refusal(meta: dict[str, Any] | None, now: datetime | None = None) -> str | None:
+        """Why a dispute is refused although the payment still awaits acceptance (#5183).
+
+        None means no gate objection — the ordinary in-window dispute proceeds.
+        The deadline check deliberately shares the sweeper's own semantics: a
+        held payment carrying no readable deadline is treated as expired there,
+        so it is treated as expired here rather than dispute-able.
+        """
+        if deadline_passed(meta, now):
+            return "the review time has ended"
+        if isinstance(meta, dict) and (meta.get(META_RELEASE_INFLIGHT_FIRST_AT) or meta.get(META_RELEASE_425_FIRST_AT)):
+            return "a release of this payment is already in flight"
+        return None
+
     def dispute_payment(self, client_id: str, job_id: str, payment_id: str, reason: str) -> bool:
         """Record a customer's rejection of the result (G3).
 
@@ -119,6 +135,14 @@ class PaymentReleaseMixin(PaymentCoreMixin):
         if payment.status != PENDING_ACCEPTANCE:
             return False
         now = datetime.now(UTC)
+        # #5183: the rejection right expires with the review window and while a
+        # release is in flight. Past the deadline the sweeper may release at any
+        # moment, so a dispute accepted then is inherently racy — and once a
+        # release leg is admitted the provider's money is already on its way.
+        # Either way the buyer would be told a dispute is open although the
+        # payment can no longer be governed by it.
+        if self.dispute_gate_refusal(payment.meta_data, now=now) is not None:
+            return False
         meta = dict(payment.meta_data or {})
         meta[META_DISPUTE_REASON] = reason
         meta[META_DISPUTED_AT] = now.isoformat()
