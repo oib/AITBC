@@ -223,3 +223,71 @@ async def _sell_first_release_restore_gate(row: dict, amount_eth: Decimal) -> No
         scan.get("detail"),
     )
     raise ReserveHeldError(f"sell lock {ait_tx_hash} held for review — restore scan verdict {scan['verdict']}")
+
+
+async def _exchange_first_release_restore_gate(row: dict, seller_eth: str, amount_eth: Decimal) -> None:
+    """#5092 case 4 (ETH half): chain truth before any automatic first ETH
+    release of an exchange settlement. Same shape as the sell lane: a
+    restored ledger re-creates the settlement row without an intent, so
+    nothing local proves the original timeline's payment to the seller.
+    The horizon is the inbound lock's own chain time — the row's
+    ``lock_tx_hash`` anchor (#2888) survives the restore because the lane
+    re-reads it off the chain trade; the lock's block timestamp comes from
+    the AIT chain. Recipient+amount evidence is HOLD-only, never adopt;
+    scan failures are the transient-reserve shape the lane retries.
+    """
+    from . import bridge_withdraw_monitor as wdm  # deferred — circular with the monitor (#3803 pattern)
+    from . import sell_escrow_monitor as sellmon  # chain-generic AIT-chain reads
+
+    row_id = str(row["id"])
+    lock_tx_hash = row.get("lock_tx_hash")
+    amount_wei = int(amount_eth * Decimal(10**18))
+
+    async def _hold(reason: str) -> None:
+        from .exchange_settlement_driver import _update_with_retry
+
+        await _update_with_retry(row_id, "needs_review", error=reason, expected_statuses=None)
+        logger.critical(
+            "ALERT: exchange settlement %s first release held — %s; reconcile per the restore runbook",
+            row_id,
+            reason,
+        )
+        raise ReserveHeldError(f"exchange settlement {row_id} held for review — {reason}")
+
+    if not lock_tx_hash:
+        await _hold("first-release restore scan has no lock_tx_hash horizon — held for operator reconciliation")
+    try:
+        lock_tx = await sellmon._fetch_tx_by_hash(str(lock_tx_hash))
+        if not lock_tx or lock_tx.get("block_height") is None:
+            raise RuntimeError(f"lock tx {lock_tx_hash} unreadable or unsealed")
+        lock_block = await sellmon._fetch_block_by_height(int(lock_tx["block_height"]))
+        if not lock_block:
+            raise RuntimeError(f"lock block {lock_tx['block_height']} unreadable")
+        lock_dt = parse_stored(str(lock_block.get("timestamp") or ""))
+        lock_ts = int(lock_dt.timestamp())
+        head = int(await wdm._eth_rpc("eth_blockNumber", []), 16)
+        scan = await scan_first_release_evidence(
+            wdm._eth_rpc,
+            wallet=str(wdm.ETH_WALLET_ADDRESS or ""),
+            dest=str(seller_eth),
+            amount_wei=amount_wei,
+            # since the inbound lock, generous clock margin — the payment
+            # can never precede the lock the trade is built on
+            since_ts=lock_ts - 3600,
+            exclude=frozenset(h.lower() for h in _first_release_exclusion_set("")),
+            head=head,
+        )
+    except _OPS_ERRORS as exc:
+        # inconclusive proves nothing either way — the transient-read-fault
+        # shape the lane already retries honestly; never sign.
+        raise ReserveUnknownError(f"first-release restore scan unreachable for settlement {row_id}: {exc}") from exc
+    if scan["verdict"] == "clean":
+        return
+    if scan["verdict"] == "inconclusive":
+        raise ReserveUnknownError(f"first-release restore scan inconclusive for settlement {row_id}: {scan.get('detail')}")
+    # match or cap_hit — both hold-shaped.
+    await _hold(
+        f"first-release restore scan verdict {scan['verdict']}"
+        + (f" — sealed payment {scan.get('tx_hash')} to {seller_eth} already exists" if scan["verdict"] == "match" else "")
+        + "; held for operator reconciliation"
+    )

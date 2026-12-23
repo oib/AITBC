@@ -34,6 +34,7 @@ from aitbc.utils import ait_to_units, units_to_ait
 from aitbc.utils.units import DEFAULT_TX_FEE_AIT
 
 from . import bridge_withdraw_monitor as wdm
+from .bridge_release_gate import ReserveHeldError
 from . import sell_escrow_monitor as sellmon
 from .bridge_db import (
     get_exchange_eth_committed_since,
@@ -656,6 +657,18 @@ async def _release_eth_for_settlement(cfg: ExchangeCfg, row: dict[str, Any]) -> 
                     expected_statuses=prior_status,
                 )
                 return
+            # #5092 case 4 (ETH half): chain truth before any automatic
+            # first release. A restored ledger re-creates the settlement
+            # row without an intent — nothing local proves the original
+            # timeline's payment to the seller. The scan is recipient+
+            # amount since the inbound lock's chain time, hold-only; it
+            # runs inside the flock with the float gates because it is
+            # part of the admission decision. The exchange lane has no
+            # operator re-release path — every release here is a first
+            # release.
+            from .bridge_release_gate import _exchange_first_release_restore_gate
+
+            await _exchange_first_release_restore_gate(row, seller_eth, amount_eth)
             nonce = await wdm._eth_nonce(wdm.ETH_WALLET_ADDRESS)
             raw, eth_tx_hash = wdm._sign_release_tx(account, seller_eth, amount_eth, nonce, gas_price, gas_limit)
             persisted = await _update_with_retry(
@@ -1624,6 +1637,12 @@ async def _handle_locked(cfg: ExchangeCfg, row: dict[str, Any]) -> None:
         return
     try:
         await _release_eth_for_settlement(cfg, row)
+    except ReserveHeldError:
+        # #5092: the restore scan parked the row needs_review with its own
+        # critical alert — pre-flight, nothing signed. Never resolve as a
+        # release failure: the resolver would read 'not_sent' and refund
+        # the lock for a payment the chain may already carry.
+        return
     except wdm.ReserveUnknownError:
         # #3072: pre-flight reserve fault — nothing was signed or
         # broadcast. The refund resolver would verify 'not_sent' and pay

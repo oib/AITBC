@@ -53,9 +53,20 @@ def _escrow_address() -> str:
     return eth_keys.PrivateKey(bytes.fromhex("22" * 32)).public_key.to_checksum_address()
 
 
-def _eth_rpc_stub(receipts: dict[str, Any] | None = None, nonces: dict[str, int] | None = None, block: int = 500):
+def _eth_rpc_stub(
+    receipts: dict[str, Any] | None = None,
+    nonces: dict[str, int] | None = None,
+    block: int = 500,
+    blocks: dict[int, Any] | None = None,
+    block_fetch_errors: bool = False,
+):
+    # #5092: ``eth_getBlockByNumber`` serves realistically timestamped EMPTY
+    # blocks by default — a clean chain the first-release restore scan walks
+    # honestly in every release drive. ``blocks`` scripts evidence per
+    # height; ``block_fetch_errors`` simulates mid-scan rpc failure.
     receipts = receipts if receipts is not None else {}
     nonces = nonces if nonces is not None else {"latest": 0, "pending": 0}
+    blocks = blocks if blocks is not None else {}
 
     async def _stub(method: str, params: list[Any]) -> Any:
         if method == "eth_getTransactionReceipt":
@@ -68,9 +79,31 @@ def _eth_rpc_stub(receipts: dict[str, Any] | None = None, nonces: dict[str, int]
             return hex(nonces.get(params[1], 0))
         if method == "eth_estimateGas":
             return hex(21_000)
+        if method == "eth_getBlockByNumber":
+            if block_fetch_errors:
+                raise RuntimeError("block fetch failed")
+            return _eth_block_view(blocks, block, params)
         raise AssertionError(f"unexpected eth_rpc call {method}")
 
     return _stub
+
+
+def _eth_block_view(blocks: dict[int, Any], head: int, params: list[Any]) -> dict:
+    """One block view for the eth rpc stub — unscripted heights exist and
+    are empty, with deterministic timestamps dense enough that the
+    first-release scan's horizon arithmetic terminates inside the harness
+    chain (#5092)."""
+    import time
+
+    num = int(params[0], 16)
+    scripted = blocks.get(num)
+    default_ts = int(time.time()) - (head - num) * 12
+    if scripted is None:
+        return {"timestamp": hex(default_ts), "transactions": []}
+    return {
+        "timestamp": hex(scripted.get("timestamp", default_ts)),
+        "transactions": scripted.get("transactions", []),
+    }
 
 
 def _sell_lock_tx_stub(state: dict[str, Any]):
@@ -101,6 +134,18 @@ def _escrow_scan_page_stub(state):
         return sorted(rows, key=lambda t: -t["transaction_id"])[:limit]
 
     return _transfers_page
+
+
+async def _default_chain_block(height: int):
+    # #5092: the first-release restore scan reads the inbound lock
+    # block's timestamp as its chain-truth horizon — the realistic
+    # default is that the block exists with a current timestamp.
+    # Never leave this seam unstubbed: an httpx call to the
+    # "localhost:0" dead URL is NOT dead on live nodes (port 0 is
+    # falsy — httpx connects to port 80, proxying the real chain RPC).
+    from datetime import UTC, datetime
+
+    return {"height": height, "hash": "0x" + "bb" * 32, "timestamp": datetime.now(UTC).isoformat()}
 
 
 @pytest.fixture
@@ -201,6 +246,8 @@ def exchange_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setattr(sellmon, "_fetch_transfers_page", _escrow_scan_page_stub(state))
     monkeypatch.setattr(sellmon, "_fetch_escrow_below", _no_escrow_below)
     monkeypatch.setattr(sellmon, "_fetch_tx_by_hash", _sell_lock_tx_stub(state))
+
+    monkeypatch.setattr(sellmon, "_fetch_block_by_height", _default_chain_block)
     monkeypatch.setattr(sellmon, "_chain_height", _height)
     monkeypatch.setattr(esm, "_post_event", _post_event)
     monkeypatch.setattr(esm, "_db_initialized", False)
