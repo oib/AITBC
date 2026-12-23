@@ -270,8 +270,51 @@ class GovernanceService(_VotesMixin, _ExecutionMixin):
         result = await self.session.execute(stmt)
         proposal = result.scalars().first()
         if proposal is not None:
+            await self._reconcile_missing_height_onchain(proposal)
             await self._reconcile_executed_onchain(proposal)
         return proposal
+
+    async def _reconcile_missing_height_onchain(self, proposal: Proposal) -> None:
+        """Read a lost PROPOSE answer back from the chain (#5127).
+
+        A submit that times out counts as failed although the PROPOSE may
+        still seal — the record then has no block height and the timelock
+        refuses execution for good. When a heightless record is read, probe
+        the canonical sealed-proposal view once: if the PROPOSE did seal,
+        backfill tx_hash/block_height/voting_ends_block and the proposal
+        lives normally. A genuine never-sealed submission probes empty and
+        stays heightless — that refusal is deliberate. Failure-soft like
+        the execute reconcile: a sick node must not break a read, and the
+        negative/failure caches (shared with the execute probe — same
+        endpoint, same key) keep a sick node from being hammered.
+        """
+        if proposal.block_height is not None:
+            return
+        key = (proposal.chain_id, proposal.proposal_id)
+        if self._reconcile_probe_cached(key):
+            return
+        try:
+            sealed = await self._blockchain.get_sealed_governance_proposal(proposal.proposal_id, proposal.chain_id)
+        except _OPS_ERRORS as e:
+            logger.warning("chain height read-back probe failed for %s: %s", proposal.proposal_id, e)
+            type(self)._reconcile_fail_cache[key] = time.monotonic() + _RECONCILE_FAIL_CACHE_SECONDS
+            return
+        if not sealed or sealed.get("block_height") is None:
+            type(self)._reconcile_neg_cache[key] = time.monotonic() + _RECONCILE_NEG_CACHE_SECONDS
+            return
+        proposal.block_height = sealed["block_height"]
+        proposal.tx_hash = proposal.tx_hash or sealed.get("tx_hash")
+        if proposal.voting_ends_block is None:
+            is_emergency = proposal.proposal_type == "emergency"
+            voting_period = settings.emergency_voting_period_blocks if is_emergency else settings.voting_period_blocks
+            proposal.voting_ends_block = sealed["block_height"] + voting_period
+        self.session.add(proposal)
+        await self.session.commit()
+        logger.info(
+            "Read lost PROPOSE answer back from chain for %s: height=%s",
+            proposal.proposal_id,
+            proposal.block_height,
+        )
 
     _reconcile_neg_cache: dict[tuple[str | None, str], float] = {}
     _reconcile_fail_cache: dict[tuple[str | None, str], float] = {}
@@ -688,6 +731,35 @@ class GovernanceService(_VotesMixin, _ExecutionMixin):
                 verb = "has ended" if too_late else "has not started"
                 raise ValueError(f"Voting period {verb} for proposal {vote_proposal_id}")
 
+    def _verify_signed_propose_tx(self, proposal: Proposal, proposal_data: dict[str, Any], signed_tx: Any) -> None:
+        """Pure verification of a client-signed PROPOSE against the record
+        (#5119 binding, #5127 ordering).
+
+        Runs BEFORE the record is committed: a mismatch is caller error and
+        refuses the creation with nothing stored. Kept free of chain/DB IO
+        so the ordering 'verify, then commit, then relay' holds — the relay
+        is the only fallible step and it happens after the record exists.
+        """
+        from aitbc.governance.onchain import resolve_execution_payload
+
+        proposer_address = proposal_data.get("proposer_address", "")
+        expected_parameters = proposal.proposal_value if isinstance(proposal.proposal_value, dict) else {}
+        self._verify_client_signed_tx(
+            signed_tx,
+            "GOVERNANCE_PROPOSE",
+            proposer_address,
+            {
+                "proposal_id": proposal.proposal_id,
+                "proposer": proposer_address,
+                "chain_id": proposal.chain_id,
+                "title": proposal.title,
+                "description": proposal.description,
+                "proposal_type": proposal.proposal_type,
+                "parameters": expected_parameters,
+                "execution_payload": resolve_execution_payload(proposal.proposal_type, proposal.execution_payload),
+            },
+        )
+
     async def _submit_proposal_onchain(
         self, proposal: Proposal, proposal_data: dict[str, Any], signed_tx: Any, is_emergency: bool
     ) -> bool:
@@ -696,32 +768,6 @@ class GovernanceService(_VotesMixin, _ExecutionMixin):
         if not settings.enable_onchain_submission:
             return False
         if signed_tx is not None:
-            # #5119: the signature verify is caller-error, not a chain
-            # hiccup — it runs OUTSIDE the best-effort try so a payload that
-            # differs from the record refuses the creation outright instead
-            # of being swallowed as 'submission failed' (ValueError is in
-            # _OPS_ERRORS) and storing a record that diverges from what the
-            # chain seals. Every voter-visible field is bound: the sealed
-            # payload IS what voters see, or nothing is sealed at all.
-            proposer_address = proposal_data.get("proposer_address", "")
-            from aitbc.governance.onchain import resolve_execution_payload
-
-            expected_parameters = proposal.proposal_value if isinstance(proposal.proposal_value, dict) else {}
-            self._verify_client_signed_tx(
-                signed_tx,
-                "GOVERNANCE_PROPOSE",
-                proposer_address,
-                {
-                    "proposal_id": proposal.proposal_id,
-                    "proposer": proposer_address,
-                    "chain_id": proposal.chain_id,
-                    "title": proposal.title,
-                    "description": proposal.description,
-                    "proposal_type": proposal.proposal_type,
-                    "parameters": expected_parameters,
-                    "execution_payload": resolve_execution_payload(proposal.proposal_type, proposal.execution_payload),
-                },
-            )
             try:
                 result = await self._blockchain.submit_signed_governance_tx(signed_tx)
                 proposal.tx_hash = result.get("tx_hash") or result.get("transaction_hash")
@@ -977,6 +1023,20 @@ class GovernanceService(_VotesMixin, _ExecutionMixin):
         # require_execution_timelock). Both routes bind ``proposer_id`` to
         # the request-signing caller, so it is the actor address here.
         proposal_data["proposer_address"] = proposal.proposer_id or ""
+        # #5127: verify FIRST (pure — a mismatch refuses with nothing
+        # stored, the #5119 contract), then commit the record, then relay.
+        # The pre-#5127 order — relay first, commit at the end — meant a
+        # hard stop in between left a sealed PROPOSE no record exists for:
+        # nobody can vote on it, close it, or find it in the service. The
+        # inverse gap this ordering opens (a committed record whose PROPOSE
+        # never went out) is visible, votable, closeable — and heightless,
+        # so the timelock refuses its execution until the read-back heals it.
+        if signed_tx is not None:
+            self._verify_signed_propose_tx(proposal, proposal_data, signed_tx)
+
+        self.session.add(proposal)
+        await self.session.commit()
+
         submission_failed = await self._submit_proposal_onchain(proposal, proposal_data, signed_tx, is_emergency)
 
         # V23-18 off-chain fallback: the mempool-admission response carries no
@@ -1004,6 +1064,10 @@ class GovernanceService(_VotesMixin, _ExecutionMixin):
                     e,
                 )
 
+        # Chain fields (tx_hash/block_height/voting_ends_block) were set on
+        # the ORM object after the record commit — persist them in a second
+        # write. A hard stop before this commit still leaves the record
+        # committed, heightless — the read-back in the reconcile heals it.
         self.session.add(proposal)
         await self.session.commit()
         await self.session.refresh(proposal)
