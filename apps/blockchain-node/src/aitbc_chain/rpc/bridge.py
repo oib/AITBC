@@ -474,7 +474,7 @@ def list_pending_transfers(request: Request, chain_id: str | None = None) -> lis
         raise HTTPException(status_code=500, detail="Internal server error") from e
 
 
-_BRIDGE_TRANSFER_STATUSES = frozenset({"pending", "locked", "confirmed", "completed", "failed", "refunded"})
+_BRIDGE_TRANSFER_STATUSES = frozenset({"pending", "locked", "confirmed", "completed", "failed", "refunded", "refunding"})
 
 
 def _parse_transfer_cursor(cursor: str | None) -> tuple[Any, str] | None:
@@ -650,6 +650,14 @@ def bridge_unlock(request: Request, unlock_data: dict[str, Any]) -> dict[str, An
             raise HTTPException(status_code=403, detail="Invalid sender signature")
 
         transfer = bridge.refund_transfer(transfer_id, cast(str, sender).lower())
+        # #5008: a block-scoped refund moves the funds only when the credit
+        # seals — report the submission truthfully instead of claiming the
+        # refund completed; the legacy path already moved the balance.
+        message = (
+            "Bridge transfer refund submitted — funds return when the refund seals"
+            if transfer.status.value == "refunding"
+            else "Bridge transfer refunded successfully"
+        )
         return {
             "success": True,
             "transfer_id": transfer.transfer_id,
@@ -657,7 +665,7 @@ def bridge_unlock(request: Request, unlock_data: dict[str, Any]) -> dict[str, An
             "source_chain": transfer.source_chain,
             "sender": transfer.sender,
             "amount": transfer.amount,
-            "message": "Bridge transfer refunded successfully",
+            "message": message,
         }
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e)) from e

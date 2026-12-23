@@ -816,6 +816,10 @@ class TestBlockScopedRefund:
         from aitbc_chain.config import settings
 
         monkeypatch.setattr(settings, "block_scoped_preregistered_transactions", True)
+        # #5008: the block-scoped refund path refuses on a keyless host by
+        # design — arm a throwaway key the way #4037 did for the lock gate.
+        monkeypatch.setenv("BRIDGE_RELEASE_PRIVATE_KEY", "0x" + "11" * 32)
+        monkeypatch.setattr(settings, "bridge_release_private_key", "")
         monkeypatch.setattr(mempool_mod, "_MEMPOOL", None)
         mempool_mod.init_mempool(backend="memory")
 
@@ -859,7 +863,8 @@ class TestBlockScopedRefund:
         with Session(engine) as session:
             record = session.get(CrossChainTransfer, transfer_id)
             assert record is not None
-            assert record.status == "refunded"
+            # #5008: the row waits in 'refunding' until the credit seals.
+            assert record.status == "refunding"
 
         entries = mempool_mod.get_mempool().list_transactions("chain-a")
         assert entries, "refund tx must be queued on the source chain mempool"
@@ -1083,9 +1088,15 @@ class TestV26RungCallSites2186:
     @pytest.mark.parametrize(("armed", "queued"), [(True, True), (False, False)])
     def test_refund_site(self, engine, bridge: CrossChainBridge, monkeypatch, armed, queued) -> None:
         from aitbc_chain import mempool as mempool_mod
+        from aitbc_chain.config import settings
         from aitbc_chain.models import Transaction
 
         self._arm(monkeypatch, armed)
+        # #5008: the block-scoped refund path refuses on a keyless host by
+        # design — arm a throwaway key so the armed variant still reaches
+        # the mempool queue under test. Harmless on the legacy variant.
+        monkeypatch.setenv("BRIDGE_RELEASE_PRIVATE_KEY", "0x" + "11" * 32)
+        monkeypatch.setattr(settings, "bridge_release_private_key", "")
         transfer_id, sender = self._seed_transfer(engine)
         with Session(engine) as session:
             session.add(

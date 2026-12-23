@@ -518,7 +518,7 @@ def test_refund_refused_on_remote_rejected_verdict():
             bridge.refund_transfer(TID, SENDER, chain_id=SOURCE)
 
 
-def test_refund_allowed_after_target_record_exhausted():
+def test_refund_allowed_after_target_record_exhausted(monkeypatch):
     """Target record 'failed' (re-drive program exhausted on this host) +
     aged stamps + clear mempool -> the refund proceeds."""
     bridge, eng_s, eng_t = _two_store()
@@ -532,14 +532,21 @@ def test_refund_allowed_after_target_record_exhausted():
         session.commit()
     mempool = _FakeMempool()
 
+    # #5008: the block-scoped refund path refuses on a keyless host by
+    # design — these tests exercise a signing-capable host, so arm a
+    # throwaway key the way #4037 did for the lock intake gate.
+    monkeypatch.setenv("BRIDGE_RELEASE_PRIVATE_KEY", "0x" + "11" * 32)
+    monkeypatch.setattr("aitbc_chain.config.settings.bridge_release_private_key", "")
     with _block_scoped(), patch("aitbc_chain.mempool.get_mempool", lambda: mempool):
         refunded = bridge.refund_transfer(TID, SENDER, chain_id=SOURCE)
 
-    assert refunded.status == BridgeStatus.refunded
-    assert _get(eng_s).status == "refunded"
+    # #5008: a block-scoped refund now waits in 'refunding' until the credit
+    # seals; the seal-flip is the finalizer's pin-file coverage.
+    assert refunded.status == BridgeStatus.refunding
+    assert _get(eng_s).status == "refunding"
 
 
-def test_refund_not_wedged_by_legacy_release_path():
+def test_refund_not_wedged_by_legacy_release_path(monkeypatch):
     """#4460 interplay: a 'legacy'-stamped target record is never re-driven,
     so attempts=0 must NOT read as an armed program — the refund proceeds
     instead of wedging behind a retry that cannot run."""
@@ -553,13 +560,18 @@ def test_refund_not_wedged_by_legacy_release_path():
         session.commit()
     mempool = _FakeMempool()
 
+    # #5008: the block-scoped refund path refuses on a keyless host by
+    # design — these tests exercise a signing-capable host, so arm a
+    # throwaway key the way #4037 did for the lock intake gate.
+    monkeypatch.setenv("BRIDGE_RELEASE_PRIVATE_KEY", "0x" + "11" * 32)
+    monkeypatch.setattr("aitbc_chain.config.settings.bridge_release_private_key", "")
     with _block_scoped(), patch("aitbc_chain.mempool.get_mempool", lambda: mempool):
         refunded = bridge.refund_transfer(TID, SENDER, chain_id=SOURCE)
 
-    assert refunded.status == BridgeStatus.refunded
+    assert refunded.status == BridgeStatus.refunding
 
 
-def test_refund_not_wedged_by_prestamp_legacy_anchor():
+def test_refund_not_wedged_by_prestamp_legacy_anchor(monkeypatch):
     """#4460 fallback: a pre-stamp row (release_path NULL) whose
     BRIDGE_RELEASE anchor persisted value=0 is the legacy signature —
     the finalizer will not re-drive it, so the armed check must skip."""
@@ -584,10 +596,15 @@ def test_refund_not_wedged_by_prestamp_legacy_anchor():
         session.commit()
     mempool = _FakeMempool()
 
+    # #5008: the block-scoped refund path refuses on a keyless host by
+    # design — these tests exercise a signing-capable host, so arm a
+    # throwaway key the way #4037 did for the lock intake gate.
+    monkeypatch.setenv("BRIDGE_RELEASE_PRIVATE_KEY", "0x" + "11" * 32)
+    monkeypatch.setattr("aitbc_chain.config.settings.bridge_release_private_key", "")
     with _block_scoped(), patch("aitbc_chain.mempool.get_mempool", lambda: mempool):
         refunded = bridge.refund_transfer(TID, SENDER, chain_id=SOURCE)
 
-    assert refunded.status == BridgeStatus.refunded
+    assert refunded.status == BridgeStatus.refunding
 
 
 def test_refund_refused_when_storeless_remote_unreachable():

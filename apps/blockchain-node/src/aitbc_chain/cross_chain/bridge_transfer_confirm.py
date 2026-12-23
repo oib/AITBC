@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import hashlib
 import json
-import time
 from datetime import UTC, datetime
 from typing import Any
 
@@ -797,6 +796,30 @@ class BridgeTransferConfirmMixin(BridgeBase):
         max_attempts = int(getattr(settings, "bridge_release_redrive_max_attempts", 5))
         return attempts < max_attempts
 
+    @staticmethod
+    def _enforce_refund_signing_key(record: CrossChainTransfer, transfer_id: str, block_scoped: bool) -> None:
+        """#5008: refuse a block-scoped refund this host cannot sign.
+
+        A host that cannot sign the credit emits a refund that v5+
+        consensus can never seal — yet the row used to be marked 'refunded'
+        all the same, stranding the sender's lock with no recovery (the
+        keyless shape on node0/node2). Refuse before anything mutates —
+        including before the ledger claim, so a refused refund never holds
+        the mutex: the row keeps its prior status and the sender can refund
+        from a keyed host. The legacy path needs no refusal — it moves the
+        balance synchronously, so no strand can occur there.
+        """
+        if not block_scoped:
+            return
+        from ..state.bridge_credit import bridge_credit_private_key
+
+        if not bridge_credit_private_key(record.source_chain):
+            raise ValueError(
+                f"Transfer {transfer_id} cannot be refunded on this host: no bridge credit signing key "
+                "(BRIDGE_RELEASE_PRIVATE_KEY/BRIDGE_RELEASE_KEYS_JSON/ESCROW_RELEASE_PRIVATE_KEY) — "
+                "the refund would be rejected at apply and strand the lock; refund from a keyed host"
+            )
+
     def _refund_credit_legacy_nonce(self, session: Any, record: CrossChainTransfer, block_scoped: bool) -> int:
         """Return the locked amount to the sender on the legacy path.
 
@@ -1001,12 +1024,16 @@ class BridgeTransferConfirmMixin(BridgeBase):
 
             # Return the locked amount to the sender (fee was already deducted at lock time)
             block_scoped = block_scoped_preregistered_for_next_block(session, record.source_chain)
+            self._enforce_refund_signing_key(record, transfer_id, block_scoped)
             refund_nonce = self._refund_credit_legacy_nonce(session, record, block_scoped)
 
-            # Create a BRIDGE_REFUND transaction record
-            refund_tx_hash = hashlib.sha256(
-                f"{transfer_id}:refund:{record.source_chain}:{int(time.time())}".encode()
-            ).hexdigest()
+            # Create a BRIDGE_REFUND transaction record. #5008: the hash is
+            # deterministic (like the release credit's) so a re-drive is
+            # indistinguishable from the original submission — mempool.add
+            # dedups by hash and _persist_rejected_txs flips a rejected row
+            # back when the resubmission seals. The claim below then anchors
+            # the exact credit hash as its death-proof input.
+            refund_tx_hash = hashlib.sha256(f"{transfer_id}:refund:{record.source_chain}".encode()).hexdigest()
             # #5006: before the refund leg is emitted, claim the transfer in
             # the shared ledger — the same first-claim-wins mutex the release
             # lane takes. A conflict means a release is claimed or the
@@ -1016,13 +1043,17 @@ class BridgeTransferConfirmMixin(BridgeBase):
             self._claim_lane_or_raise(transfer_id, "refund", refund_tx_hash)
             self._apply_legacy_refund_row(session, record, transfer_id, refund_tx_hash, refund_nonce, block_scoped)
             self._submit_refund_mempool_credit(record, transfer_id, refund_tx_hash, refund_nonce, block_scoped)
-            record.status = "refunded"
+            # #5008: block-scoped credits move the funds only when the refund
+            # SEALS at apply — the row is 'refunding' until the finalizer sees
+            # the sealed tx (or re-drives a dead one). The legacy path already
+            # moved the sender balance above, so it keeps the terminal mark.
+            record.status = "refunding" if block_scoped else "refunded"
             session.add(record)
             session.commit()
 
             transfer = self._pending_transfers.pop(transfer_id, None)
             if transfer:
-                transfer.status = BridgeStatus.refunded
+                transfer.status = BridgeStatus.refunding if block_scoped else BridgeStatus.refunded
             else:
                 transfer = self._build_transfer_from_record(record)
             logger.info(

@@ -104,6 +104,11 @@ class BridgeConfig(BaseModel):
     # refundable).
     bridge_release_redrive_max_attempts: int = 5
     bridge_release_redrive_interval_seconds: int = 300
+    # #5008: same cap/spacing for the refund leg's re-drive — exhaustion
+    # reopens the row to pending rather than marking it terminal (the
+    # sender's funds stay locked; terminal would brick them).
+    bridge_refund_redrive_max_attempts: int = 5
+    bridge_refund_redrive_interval_seconds: int = 300
     # Maximum per-lock amount in compute units. 0 = unlimited in
     # development only: production nodes refuse locks when this is unset
     # (fail-closed, see BridgeTransferMixin._enforce_lock_cap). The

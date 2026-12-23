@@ -31,6 +31,9 @@ class BridgeStatus(Enum):
     completed = "completed"
     failed = "failed"
     refunded = "refunded"
+    # #5008: a block-scoped refund was emitted but the credit has not sealed
+    # yet — the row waits for the finalizer's seal-flip (or re-drive).
+    refunding = "refunding"
 
 
 @dataclass

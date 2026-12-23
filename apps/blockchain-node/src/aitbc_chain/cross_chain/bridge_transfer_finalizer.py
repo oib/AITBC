@@ -180,6 +180,182 @@ class BridgeTransferFinalizerMixin(BridgeBase):
             return True
         return False
 
+    def _finalize_refunding_transfers(self, chain_id: str, deadline: float | None = None) -> int:
+        """Move 'refunding' transfers to 'refunded' once the refund tx seals.
+
+        #5008: a block-scoped refund only moves the sender's funds when the
+        BRIDGE_REFUND seals at apply, so the row waits in 'refunding'. A
+        credit rejected at apply or lost before sealing is re-driven under
+        the same deterministic hash; exhaustion reopens the row to
+        'pending' — terminal marks would brick the sender's locked funds
+        with no recourse, and 'pending' restores the pre-refund gates. The
+        seal-flip also writes 'refunded' to the shared ledger (the terminal
+        write the claim mutex enforces lane-consistency on), and the refund
+        claim is renewed while the leg is in flight so the lease cannot
+        lapse underneath a live credit.
+        """
+        flipped = 0
+        unsealed = 0
+        with self._session_for(chain_id) as session:
+            records = session.exec(
+                select(CrossChainTransfer).where(
+                    CrossChainTransfer.source_chain == chain_id,
+                    CrossChainTransfer.status == "refunding",
+                )
+            ).all()
+            sealed = self._sealed_transfer_index(chain_id, "BRIDGE_REFUND", {r.transfer_id for r in records})
+            for record in records:
+                if deadline is not None and time.monotonic() >= deadline:
+                    logger.info(
+                        "Bridge refund-finalize for %s hit the pass deadline after %s flipped; deferring the rest",
+                        chain_id,
+                        flipped,
+                    )
+                    break
+                if record.transfer_id in sealed:
+                    record.status = "refunded"
+                    session.add(record)
+                    session.commit()
+                    flipped += 1
+                    refund_tx_hash = hashlib.sha256(f"{record.transfer_id}:refund:{record.source_chain}".encode()).hexdigest()
+                    # #5008: the terminal writeback the claim mutex is built
+                    # around — once 'refunded' lands on the shared ledger the
+                    # release lane can never claim again, closing the lapse
+                    # window at the source (#5059 consumes this).
+                    self._ledger_writeback(record.transfer_id, "refunded", target_tx_hash=refund_tx_hash)
+                    logger.info(
+                        "Bridge refund for %s sealed on %s — transfer marked refunded",
+                        record.transfer_id[:16],
+                        chain_id,
+                    )
+                    continue
+                unsealed += 1
+                self._maybe_redrive_rejected_refund(session, record, chain_id)
+        metrics_registry.set_gauge(f"bridge_transfers_refunding_unsealed_{chain_id}", float(unsealed))
+        return flipped
+
+    def _renew_refund_claim(self, record: CrossChainTransfer, chain_id: str, refund_tx_hash: str) -> bool:
+        """Renew the refund claim before re-emitting; False means skip this pass (#5008).
+
+        Mirror of ``_renew_release_claim``: the lease only lapses when the
+        lane went quiet, so a live re-drive loop renewing keeps the mutex
+        held for the whole retry window — and a conflict here means the
+        release lane fairly claimed after a lapse, in which case re-emitting
+        the credit is exactly the double-pay the mutex exists to prevent.
+        Unreachable skips the pass fail-closed; the next one retries.
+        Unconfigured keeps pre-ledger behaviour.
+        """
+        try:
+            from .bridge_ledger import claim_transfer, ledger_enabled
+
+            if not ledger_enabled():
+                return True
+            verdict, _row = claim_transfer(record.transfer_id, "refund", tx_hash=refund_tx_hash)
+            if verdict == "conflict":
+                logger.error(
+                    "Bridge refund re-drive for %s on %s stopped: the shared ledger shows the transfer "
+                    "claimed for the release lane — re-emitting could double-pay",
+                    record.transfer_id[:16],
+                    chain_id,
+                )
+                return False
+            if verdict == "unreachable":
+                logger.warning(
+                    "Bridge refund re-drive for %s on %s deferred: shared ledger unreachable (fail-closed)",
+                    record.transfer_id[:16],
+                    chain_id,
+                )
+                return False
+            return True
+        except Exception:  # noqa: BLE001
+            logger.exception("Bridge refund re-drive claim renewal failed for %s", record.transfer_id)
+            return False
+
+    def _maybe_redrive_rejected_refund(self, session: Any, record: CrossChainTransfer, chain_id: str) -> None:
+        """#5008: re-drive a refunding transfer whose refund credit died at apply.
+
+        Mirrors ``_maybe_redrive_rejected_release``: the deterministic hash
+        makes the resubmission indistinguishable from the original credit,
+        attempts are capped and spaced, and only the block-scoped path is
+        eligible — legacy refunds moved the sender balance at refund time.
+        Exhaustion reopens the row to 'pending' rather than marking it
+        terminal: the sender's funds are still locked, and a terminal row
+        could never be refunded again. While the credit is alive in the
+        mempool the refund claim is renewed so the lease cannot lapse
+        mid-flight; before re-emitting, the claim is renewed as the gate —
+        a conflict means the release lane fairly claimed after a lapse and
+        re-emitting would double-pay.
+        """
+        refund_tx_hash = hashlib.sha256(f"{record.transfer_id}:refund:{record.source_chain}".encode()).hexdigest()
+        if not block_scoped_preregistered_for_next_block(session, chain_id):
+            return
+        anchor = session.exec(
+            select(Transaction).where(
+                Transaction.chain_id == chain_id,
+                Transaction.tx_hash == refund_tx_hash,
+            )
+        ).first()
+        row_status = anchor.status if anchor is not None else None
+        dead = row_status == "rejected" if row_status is not None else not self._mempool_has_tx_hash(chain_id, refund_tx_hash)
+        if not dead:
+            # The credit is alive in the mempool: renew the claim so the
+            # 600s lease cannot lapse underneath a live leg — a lapse is
+            # exactly the window the release lane could slip a claim into.
+            # The result only drives logging here: the credit is already
+            # emitted and cannot be un-sent either way.
+            self._renew_refund_claim(record, chain_id, refund_tx_hash)
+            return
+        attempts = int(record.refund_attempts or 0)
+        max_attempts = int(getattr(settings, "bridge_refund_redrive_max_attempts", 5))
+        if attempts >= max_attempts:
+            record.status = "pending"
+            session.add(record)
+            session.commit()
+            metrics_registry.increment("bridge_finalizer_refund_redrive_exhausted_total")
+            logger.critical(
+                "ALERT: bridge refund for %s on %s rejected or lost %d times — row reopened to pending; "
+                "the sender's funds remain locked and the refund can be retried, but the rejection cause "
+                "(signing key, lock binding) needs operator attention",
+                record.transfer_id[:16],
+                chain_id,
+                attempts,
+            )
+            return
+        interval = float(getattr(settings, "bridge_refund_redrive_interval_seconds", 300))
+        last = record.refund_last_attempt_at
+        if last is not None:
+            if last.tzinfo is None:
+                last = last.replace(tzinfo=UTC)
+            if (datetime.now(UTC) - last).total_seconds() < interval:
+                return
+        if not self._renew_refund_claim(record, chain_id, refund_tx_hash):
+            return
+        from ..state.bridge_credit import bridge_credit_private_key
+
+        if not bridge_credit_private_key(record.source_chain):
+            logger.warning(
+                "Bridge refund for %s on %s is dead but this host cannot sign the re-drive "
+                "(no bridge credit key) — row stays refunding until a keyed pass can resubmit",
+                record.transfer_id[:16],
+                chain_id,
+            )
+            return
+        record.refund_attempts = attempts + 1
+        record.refund_last_attempt_at = datetime.now(UTC)
+        session.add(record)
+        # Same deterministic inputs as refund_transfer: identical payload,
+        # signature and tx_hash — the resubmission is indistinguishable
+        # from the original credit.
+        self._submit_refund_mempool_credit(record, record.transfer_id, refund_tx_hash, 0, True)
+        session.commit()
+        logger.warning(
+            "Re-drove rejected bridge refund for %s on %s (attempt %d/%d)",
+            record.transfer_id[:16],
+            chain_id,
+            attempts + 1,
+            max_attempts,
+        )
+
     def _maybe_redrive_rejected_release(self, session: Any, record: CrossChainTransfer, chain_id: str) -> None:
         """#4443: re-drive a confirmed transfer whose release credit died at apply.
 
@@ -995,8 +1171,20 @@ class BridgeTransferFinalizerMixin(BridgeBase):
                     logger.info("Finalized %s bridge transfers on chain %s", count, chain_id)
             except _OPS_ERRORS:
                 logger.exception("Bridge finalizer failed for chain %s", chain_id)
+        self._finalize_refunding_step(chain_id, deadline)
         if not _expired():
             self._reconcile_phase(chain_id, deadline)  # type: ignore[attr-defined]
+
+    def _finalize_refunding_step(self, chain_id: str, deadline: float | None) -> None:
+        """Refund seal-flip/re-drive phase of a pass, gated on the shared deadline."""
+        if deadline is not None and time.monotonic() >= deadline:
+            return
+        try:
+            flipped = self._finalize_refunding_transfers(chain_id, deadline)
+            if flipped:
+                logger.info("Finalized %s bridge refunds on chain %s", flipped, chain_id)
+        except _OPS_ERRORS:
+            logger.exception("Bridge refund finalizer failed for chain %s", chain_id)
 
     @staticmethod
     def _aware_utc(value: Any) -> Any:

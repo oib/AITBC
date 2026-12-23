@@ -63,6 +63,12 @@ class CrossChainTransfer(ChainBase, table=True):
     claim_kind: str | None = Field(default=None)
     claim_expires_at: datetime | None = None
     claim_tx_hash: str | None = Field(default=None)
+    # #5008: re-drive bookkeeping for a 'refunding' record whose refund
+    # credit died at apply or was lost before sealing. Mirrors the release
+    # columns above; auto-added to existing chain.db files by
+    # _migrate_existing_columns.
+    refund_attempts: int = Field(default=0)
+    refund_last_attempt_at: datetime | None = None
 
 
 class CrossChainSwap(ChainBase, table=True):

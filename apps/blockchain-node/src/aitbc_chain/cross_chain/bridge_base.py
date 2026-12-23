@@ -99,3 +99,11 @@ class BridgeBase(Protocol):
         target_tx_hash: str,
         block_scoped: bool,
     ) -> None: ...
+    def _submit_refund_mempool_credit(
+        self,
+        record: CrossChainTransfer,
+        transfer_id: str,
+        refund_tx_hash: str,
+        refund_nonce: int,
+        block_scoped: bool,
+    ) -> None: ...
