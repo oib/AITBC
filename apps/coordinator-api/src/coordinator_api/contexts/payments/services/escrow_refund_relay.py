@@ -48,6 +48,7 @@ from aitbc_shared import JobPayment
 from ....custom_types import JobState
 from ....storage import get_session
 from ....utils.client_resolver import resolve_client
+from ....config import settings
 from ...infrastructure.domain.job import Job
 from ..acceptance import REFUNDABLE_STATES
 from ..domain.escrow_refund_relay import EscrowRefundRelay
@@ -251,12 +252,19 @@ class EscrowRefundRelayService(EscrowRelayService):
         the buyer cannot omit. Operators keep the break-glass; the
         buyer-facing path enforces the hire window unconditionally of the
         mirror job's state."""
-        market_bound = False
+        market_job_id: str | None = None
+        hire_window_open = False
         if not is_admin:
-            market_bound = await self._escrow_lock_market_bound(client, job_id, escrow)
-        await run_in_threadpool(self._check_job_refundable, canonical_client_id, is_admin, job_id, escrow, market_bound)
+            market_job_id = await self._escrow_lock_market_job_id(client, job_id, escrow)
+        if market_job_id:
+            hire_window_open = await self._market_hire_window_open(client, market_job_id)
+        await run_in_threadpool(
+            self._check_job_refundable, canonical_client_id, is_admin, job_id, escrow, bool(market_job_id), hire_window_open
+        )
 
-    async def _escrow_lock_market_bound(self, client: AsyncAITBCHTTPClient, job_id: str, escrow: dict[str, Any]) -> bool:
+    async def _escrow_lock_market_job_id(
+        self, client: AsyncAITBCHTTPClient, job_id: str, escrow: dict[str, Any]
+    ) -> str | None:
         """#5137: whether the chain escrow's signed ESCROW_LOCK binds a market job.
 
         This is the recognition the client cannot leave out: the market
@@ -271,7 +279,7 @@ class EscrowRefundRelayService(EscrowRelayService):
         """
         lock_tx_hash = (escrow or {}).get("lock_tx_hash")
         if not lock_tx_hash:
-            return False
+            return None
         try:
             tx = await client.get(f"{self.blockchain_rpc_url}/rpc/transaction/{lock_tx_hash}")
         except HTTPException:
@@ -290,10 +298,90 @@ class EscrowRefundRelayService(EscrowRelayService):
                 detail="the escrow refund relay could not verify the escrow lock binding; the request can be retried",
             ) from exc
         payload = (tx or {}).get("payload") if isinstance(tx, dict) else None
-        return bool(isinstance(payload, dict) and payload.get("market_job_id"))
+        if isinstance(payload, dict) and payload.get("market_job_id"):
+            return str(payload["market_job_id"])
+        return None
+
+    async def _market_hire_window_open(self, client: AsyncAITBCHTTPClient, market_job_id: str) -> bool:
+        """#5191: whether the authoritative hire window still runs for a bound rental.
+
+        The mirror job's ``expires_at`` cannot carry the hire length — the
+        submit cap clamps every ttl to ``job_ttl_seconds`` (900 s), and the
+        buyer-shaped ttl must never be trusted either way: an attacking
+        buyer would simply choose a short one. The market service is the
+        authority — its job record is the same settlement clock the rental
+        sweeper settles on, so the protection window and the settlement
+        window cannot diverge by construction. A buyer shaping the market
+        record's expiry gains nothing: shorter settles the escrow earlier
+        (the provider is paid when confirmed), longer only extends their
+        own lockup.
+
+        Failure semantics follow the relay doctrine — a lookup that cannot
+        prove the hire ended is a refusal, never a pass:
+
+        - unreachable/unparseable market → 502 (retryable), no chain call;
+        - a bound job the market has never heard of (404) → no rental ever
+          existed, so there is nothing to protect — ordinary rules apply;
+        - a record without ``expires_at`` cannot prove the hire end → 409.
+        """
+        url = f"{settings.market_api_url.rstrip('/')}/v1/market/jobs/{market_job_id}"
+        try:
+            record = await client.get(url)
+        except HTTPException:
+            raise
+        except Exception as exc:
+            status_error = _find_http_status_error(exc)
+            if status_error is not None and status_error.response.status_code == 404:
+                return False
+            logger.warning(
+                "Escrow refund refused: market lookup for rental %s failed (%s); cannot prove the hire ended",
+                market_job_id,
+                type(exc).__name__,
+            )
+            raise HTTPException(
+                status_code=status.HTTP_502_BAD_GATEWAY,
+                detail="the escrow refund relay could not verify the rental's hire window with the market service; the request can be retried",
+            ) from exc
+        if not isinstance(record, dict) or record.get("error"):
+            logger.warning("Escrow refund refused: market lookup for rental %s returned an unexpected payload", market_job_id)
+            raise HTTPException(
+                status_code=status.HTTP_502_BAD_GATEWAY,
+                detail="the market service returned an unexpected rental payload; the request can be retried",
+            )
+        raw_expiry = record.get("expires_at")
+        expiry: datetime | None = None
+        if isinstance(raw_expiry, str) and raw_expiry:
+            try:
+                expiry = _to_utc(datetime.fromisoformat(raw_expiry))
+            except ValueError:
+                expiry = None
+        if expiry is None:
+            logger.warning(
+                "Escrow refund refused: market rental %s carries no usable expires_at; cannot prove the hire ended",
+                market_job_id,
+            )
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail=f"the market record for rental {market_job_id} carries no hire end; the hire window cannot be proven over",
+            )
+        protected_until = expiry.timestamp() + settings.rental_settle_margin_seconds
+        if protected_until > datetime.now(UTC).timestamp():
+            logger.warning(
+                "Escrow refund refused: rental %s is within its hire window (market expires %s + settle margin)",
+                market_job_id,
+                raw_expiry,
+            )
+            return True
+        return False
 
     def _check_job_refundable(
-        self, client_id: str, is_admin: bool, job_id: str, escrow: dict[str, Any] | None = None, market_bound: bool = False
+        self,
+        client_id: str,
+        is_admin: bool,
+        job_id: str,
+        escrow: dict[str, Any] | None = None,
+        market_bound: bool = False,
+        hire_window_open: bool = False,
     ) -> None:
         """The coordinator job-state gate — phase-1 scope enforcement.
 
@@ -353,8 +441,11 @@ class EscrowRefundRelayService(EscrowRelayService):
         if job.state not in _TERMINAL_UNPAID_STATES:
             # QUEUED/RUNNING (or an unrecognised state): refundable only once
             # the job's own expiry has passed — the same bound the
-            # agent-coordinator sweeper refunds on.
-            if within_window:
+            # agent-coordinator sweeper refunds on. #5191: a market-bound row
+            # is additionally protected for the market's authoritative hire
+            # window (measured before this gate) — the capped mirror expiry
+            # ends 15 minutes after booking whatever the hire length.
+            if within_window or hire_window_open:
                 logger.warning(
                     "Escrow refund refused: job_id=%s is %s and not past expires_at (client_id=%s)",
                     job_id,
@@ -365,7 +456,7 @@ class EscrowRefundRelayService(EscrowRelayService):
                     status_code=status.HTTP_409_CONFLICT,
                     detail=f"job_id={job_id} is {job.state} and has not expired",
                 )
-        elif market_bound and within_window:
+        elif market_bound and (hire_window_open or within_window):
             # #5137: a terminal mirror row does not open a market rental.
             # The buyer's cancel-first attack reaches exactly here —
             # CANCELED is terminal-unpaid, so the window check above never
@@ -373,7 +464,11 @@ class EscrowRefundRelayService(EscrowRelayService):
             # market_job_id binding is the recognition the client cannot
             # omit; while the hire window runs, the job row's state is
             # buyer-shaped noise. Past the window the custody-safe expiry
-            # refund stays open, as designed.
+            # refund stays open, as designed. #5191: the window is the
+            # market's authoritative hire end plus the settle margin — the
+            # mirror job's capped expires_at ends 15 minutes after booking
+            # whatever the hire length, and the buyer's own ttl claim could
+            # never be trusted either way.
             logger.warning(
                 "Escrow refund refused: job_id=%s is %s but market-bound within its hire window (expires %s)",
                 job_id,

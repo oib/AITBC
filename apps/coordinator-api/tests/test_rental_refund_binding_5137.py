@@ -283,11 +283,22 @@ def _relay_job(
     db_session.commit()
 
 
-def _relay_client_mock(mock_cls, escrow, lock_payload, refund_answer):
-    """Wire the chain mock: escrow fetch, lock-tx fetch, refund post."""
+def _relay_client_mock(mock_cls, escrow, lock_payload, refund_answer, market_answer=None):
+    """Wire the chain mock: escrow fetch, lock-tx fetch, refund post — plus the
+    market rental lookup the relay consults for bound escrows (#5191). The
+    default answers a live hire, the production-reachable shape for a rental
+    in progress; the valve control passes an ended hire explicitly."""
+    if market_answer is None:
+        market_answer = {
+            "job_id": "mktjob_1",
+            "expires_at": (datetime.now(UTC) + timedelta(days=20)).isoformat(),
+            "state": "in_use",
+        }
     client = AsyncMock()
 
     def _get(url, *a, **kw):
+        if "/v1/market/jobs/" in url:
+            return market_answer
         if "/rpc/transaction/" in url:
             return {"tx_hash": "0xlocktx", "type": "ESCROW_LOCK", "payload": lock_payload, "block_height": 10}
         return escrow
@@ -355,6 +366,11 @@ def test_relay_market_bound_past_expiry_stays_refundable(client, db_session):
             escrow,
             {"market_job_id": "mktjob_1", "job_id": "job-relayexpired"},
             {"success": True, "refund_tx_hash": "0xref1", "contract_id": "0xc1"},
+            market_answer={
+                "job_id": "mktjob_1",
+                "expires_at": (datetime.now(UTC) - timedelta(days=2)).isoformat(),
+                "state": "completed",
+            },
         )
         response = client.post("/v1/escrow/refund", json={"job_id": "job-relayexpired"}, headers=headers)
 

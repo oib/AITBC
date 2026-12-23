@@ -311,6 +311,18 @@ class Settings(BaseAITBCConfig):
 
     # Blockchain RPC
     blockchain_rpc_url: str = Field(default="http://localhost:8202", description="Blockchain RPC URL")
+    # #5191: the market service is the authority for a hosted rental's hire
+    # end — the escrow refund relay consults it before refunding a
+    # market-bound escrow, because the mirror job's capped expires_at cannot
+    # carry the hire length. Same default the market binds (MARKET_BIND_PORT).
+    market_api_url: str = Field(default="http://localhost:8102", description="Market service base URL")
+    # Settle margin added to the market-recorded hire end before a market-bound
+    # escrow becomes refundable through the relay: the market sweeper settles
+    # at the hire end and must never race a relayed refund at the boundary.
+    # Matches the one-day slack the booking flow itself designs for.
+    rental_settle_margin_seconds: int = Field(
+        default=86400, description="Margin after a rental's hire end before relay refunds open"
+    )
     # AI engine upstream for the /v1/multi-modal-rl proxy (#2712). Same env
     # name/default as AI_SERVICE_URL used by the portfolio aggregator.
     ai_service_url: str = Field(default="http://localhost:8005", description="AI engine service URL")
