@@ -385,6 +385,11 @@ def _cases() -> list[dict[str, Any]]:
         BUYER_KEY,
     )
     add(
+        "agent_session_accept",
+        lambda: _tx(PROVIDER, PROVIDER, 0, "AGENT_SESSION_ACCEPT", {"session_id": "s-par-1"}),
+        PROVIDER_KEY,
+    )
+    add(
         "governance_propose",
         lambda: _tx(
             BUYER,
