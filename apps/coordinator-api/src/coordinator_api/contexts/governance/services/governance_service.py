@@ -557,6 +557,19 @@ class GovernanceService:
             raise ValueError(f"Proposal {proposal_id} not found")
         if proposal.status != ProposalStatus.ACTIVE:
             raise ValueError(f"Proposal is not active: {proposal.status.value}")
+        # #5129: the window check cast_governance_vote already had — a vote
+        # after voting_ends (or before voting_starts) is outside the window
+        # whatever the status says; without it the vote was accepted and
+        # counted until something else moved the status off active.
+        now = _utc_now()
+        voting_starts = proposal.voting_starts
+        voting_ends = proposal.voting_ends
+        if voting_starts is not None and voting_starts.tzinfo is not None:
+            voting_starts = voting_starts.replace(tzinfo=None)
+        if voting_ends is not None and voting_ends.tzinfo is not None:
+            voting_ends = voting_ends.replace(tzinfo=None)
+        if (voting_starts is not None and now < voting_starts) or (voting_ends is not None and now > voting_ends):
+            raise ValueError(f"Proposal {proposal_id} is outside its voting window")
         voter = self.get_or_create_profile(voter_address)
         existing = self._session_factory.execute(
             sm_select(DomainVote).where(DomainVote.proposal_id == proposal_id, DomainVote.voter_id == voter.profile_id)
