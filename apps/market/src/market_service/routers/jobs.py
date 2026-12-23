@@ -56,7 +56,7 @@ from ..services.market_service import (
     operator_job_view,
     public_job_view,
 )
-from ..services.market_service.job_settlement import EscrowReleaseInflight
+from ..services.market_service.job_settlement import EscrowRefundInflight, EscrowReleaseInflight
 
 # Keep the historic logger name: caplog filters and log-schema checks key on
 # "market_service.main".
@@ -714,6 +714,11 @@ async def refund_market_job_payment(
             return gate
         result = await svc.refund_market_job_payment(job_id, reason=refund_data.get("reason", ""), refund_data=refund_data)
         return result
+    except EscrowRefundInflight as e:
+        # #5110: the chain admitted the leg — answer 202 with the inflight
+        # payload, never a 400. Mirror of the release twin (#4491): the
+        # client retries and the dedup adopts the same in-flight hash.
+        return JSONResponse(status_code=202, content=e.payload)
     except ValueError as e:
         return JSONResponse(status_code=400, content={"error": str(e)})
     except Exception as e:

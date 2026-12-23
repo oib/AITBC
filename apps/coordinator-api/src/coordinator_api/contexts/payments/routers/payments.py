@@ -14,8 +14,11 @@ from ....auth import AdminOrClientDep  # NEW: JWT auth
 # from ....deps import require_client_key  # OLD: API key auth (deprecated)
 from ....schemas import EscrowRelease, JobPaymentCreate, JobPaymentView, PaymentReceipt, RefundRequest
 from ....storage import get_session
+from fastapi.responses import JSONResponse
+
 from ..operations import begin_operation, complete_operation, fail_operation, record_rejection
 from ..services.payments import PaymentService
+from ..services.payments_refund import RefundInflight
 
 router = APIRouter(tags=["payments"])
 
@@ -183,6 +186,16 @@ async def refund_payment(
         success = await service.refund_payment(
             client_id, refund_data.job_id, payment_id, refund_data.reason, is_admin=is_admin
         )
+
+        if isinstance(success, RefundInflight):
+            # #5110: the chain admitted the refund leg but it has not sealed —
+            # with 60 s blocks the usual first answer to a normal refund, not a
+            # failure. Answer 202 with the inflight payload (the hash), and —
+            # critical — do NOT memoize a rejection: the attempt is failed as
+            # retryable so a keyed retry re-executes and answers 'refunded'
+            # once the leg has sealed (the reconcile adopts the chain state).
+            await fail_operation(key, attempt, "refund inflight")
+            return JSONResponse(status_code=status.HTTP_202_ACCEPTED, content=success.payload)
 
         if not success:
             await record_rejection(key, attempt, status.HTTP_400_BAD_REQUEST, {"detail": "Failed to refund payment"})

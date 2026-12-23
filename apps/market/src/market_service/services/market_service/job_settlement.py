@@ -66,6 +66,22 @@ class EscrowReleaseInflight(Exception):
 logger = get_logger(__name__)
 
 
+class EscrowRefundInflight(Exception):
+    """The chain admitted the refund leg but it has not sealed yet (#5110).
+
+    Twin of EscrowReleaseInflight: carries the chain's inflight payload so
+    the endpoint can answer 202 truthfully. Not a failure: the mutation is
+    in flight exactly once, and a retry dedups to the same hash.
+    """
+
+    def __init__(self, job_id: str, payload: dict) -> None:
+        super().__init__(
+            f"escrow refund for job {job_id} is in flight (tx {payload.get('refund_tx_hash') or payload.get('tx_hash')})"
+        )
+        self.job_id = job_id
+        self.payload = payload
+
+
 class EscrowReleaseNotYetSealed(Exception):
     """The chain refused escrow release with 425 — the lock is not yet
     sealed deeply enough. Retryable by definition: carries the chain's
@@ -970,6 +986,42 @@ class _JobsSettlementMixin(_JobsMixin):
             logger.error("Error in release_market_job_payment: %s: %s", type(e).__name__, e)
             raise
 
+    async def _obtain_refund_verdict(
+        self,
+        job: MarketJob,
+        payment: MarketJobPayment | None,
+        job_id: str,
+        refund_data: dict[str, Any],
+    ) -> tuple[Any, Any]:
+        """The chain refund verdict: (tx_hash, refunded_amount).
+
+        Either the caller supplies a tx_hash to a confirmed settle tx — the
+        on-chain value is authoritative, never the caller-supplied figure
+        (#1584) — or the refund is fired through the RPC client here. A
+        truthful inflight answer raises EscrowRefundInflight (#5110): the
+        endpoint answers 202 exactly like the release twin (#4491) and
+        nothing is marked on an unsealed leg.
+        """
+        # The caller-supplied refunded_amount is never read: the on-chain
+        # value is authoritative (#1584).
+        tx_hash = refund_data.get("tx_hash")
+        if tx_hash:
+            tx = await self._require_confirmed_settle_tx(tx_hash, job, "ESCROW_REFUND")
+            settled = self._settled_amount_ait(tx)
+            # #2858: a refund must return the full lock — anything less
+            # strands the remainder behind a terminal job.
+            self._refuse_under_settled(tx_hash, settled, payment.amount if payment is not None else None, "refund")
+            return tx_hash, settled
+        # Same alias-aware key as release (#2851).
+        escrow_key = resolve_escrow_key(job)
+        result = await self._rpc_client.refund_escrow(escrow_key)
+        if result is not None and result.get("inflight") and not result.get("success"):
+            raise EscrowRefundInflight(job_id, result)
+        if not (result and result.get("success")):
+            raise ValueError(f"Escrow refund failed for job {job_id}: {result}")
+        # #3976: the chain keys the refund leg ``refund_tx_hash``.
+        return result.get("refund_tx_hash") or result.get("tx_hash") or None, result.get("refunded_amount")
+
     async def refund_market_job_payment(
         self, job_id: str, reason: str = "", refund_data: dict[str, Any] | None = None
     ) -> dict[str, Any]:
@@ -990,26 +1042,7 @@ class _JobsSettlementMixin(_JobsMixin):
             if replay is not None:
                 return replay
 
-            tx_hash = refund_data.get("tx_hash")
-            refunded_amount = refund_data.get("refunded_amount")
-            if tx_hash:
-                tx = await self._require_confirmed_settle_tx(tx_hash, job, "ESCROW_REFUND")
-                # Same rule as release: the on-chain value is authoritative,
-                # never the caller-supplied figure (#1584).
-                settled = self._settled_amount_ait(tx)
-                # #2858: a refund must return the full lock — anything less
-                # strands the remainder behind a terminal job.
-                self._refuse_under_settled(tx_hash, settled, payment.amount if payment is not None else None, "refund")
-                refunded_amount = settled
-            else:
-                # Same alias-aware key as release (#2851).
-                escrow_key = resolve_escrow_key(job)
-                result = await self._rpc_client.refund_escrow(escrow_key)
-                if not (result and result.get("success")):
-                    raise ValueError(f"Escrow refund failed for job {job_id}: {result}")
-                # #3976: the chain keys the refund leg ``refund_tx_hash``.
-                tx_hash = result.get("refund_tx_hash") or result.get("tx_hash") or None
-                refunded_amount = result.get("refunded_amount")
+            tx_hash, refunded_amount = await self._obtain_refund_verdict(job, payment, job_id, refund_data)
 
             now = datetime.now(UTC).replace(tzinfo=None)
             # #1835 F2: same CAS treatment as release — the refundable state
@@ -1059,6 +1092,13 @@ class _JobsSettlementMixin(_JobsMixin):
             await self.session.refresh(job)
 
             return self._job_to_dict(job)
+        except EscrowRefundInflight:
+            # Not a fault — a normal waiting state (#5110). Roll back any
+            # partial settle write (there is none on this path, but the
+            # session contract matches the generic handler) and re-raise
+            # without the ERROR noise the generic handler would log.
+            await self.session.rollback()
+            raise
         except Exception as e:
             await self.session.rollback()
             logger.error("Error in refund_market_job_payment: %s: %s", type(e).__name__, e)

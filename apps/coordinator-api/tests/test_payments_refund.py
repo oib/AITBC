@@ -190,7 +190,14 @@ class TestPaymentServiceRefund:
         with caplog.at_level(logging.WARNING):
             result = asyncio.run(service.refund_payment("client-1", job_id, payment_id, "test"))
 
-        assert result is False
+        # #5110: no longer plain False — the falsy RefundInflight sentinel, so
+        # the route can tell the waiting leg apart from a definitive refusal
+        # while every truthiness caller keeps reading 'not settled yet'.
+        from coordinator_api.contexts.payments.services.payments_refund import RefundInflight
+
+        assert isinstance(result, RefundInflight)
+        assert not result
+        assert result.payload["refund_tx_hash"] == "0xinflightrefund"
         payment = payment_session.get(JobPayment, payment_id)
         assert payment.status == "escrowed"
         assert not [r for r in caplog.records if r.levelno >= logging.ERROR]

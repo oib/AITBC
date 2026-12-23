@@ -39,6 +39,27 @@ from .payments_core import PaymentCoreMixin
 
 logger = get_logger(__name__)
 
+
+class RefundInflight:
+    """The chain admitted the refund leg but it has not sealed yet (#5110).
+
+    Carries the chain's inflight payload so the refund route can answer 202
+    truthfully. Deliberately **falsy**: for every money-movement caller
+    (sweepers, admin adjudication, the dispute resolver) an unsealed leg is
+    "not settled yet" — exactly the semantics the pre-#5110 plain ``False``
+    carried — so legacy truthiness checks keep working unchanged, while the
+    route can ``isinstance``-detect it and answer 202 with the hash instead
+    of a memoized 400.
+    """
+
+    def __init__(self, job_id: str, payload: dict) -> None:
+        self.job_id = job_id
+        self.payload = payload
+
+    def __bool__(self) -> bool:
+        return False
+
+
 # Result payload ``status`` values that report the job produced no usable
 # output. The miner posts ``{"status": "failed", "error": ...}`` through the
 # /result endpoint; storing that payload must not count as delivery for the
@@ -291,7 +312,7 @@ class PaymentRefundMixin(PaymentCoreMixin):
         payment_id: str,
         job_id: str,
         reason: str,
-    ) -> bool:
+    ) -> bool | RefundInflight:
         # V23-47: refund is an escrow contract operation, not a wallet endpoint.
         try:
             refund_data = await client.post(
@@ -301,14 +322,16 @@ class PaymentRefundMixin(PaymentCoreMixin):
             )
             # An admitted-but-unsealed leg (#4861 inflight, HTTP 202) is a
             # normal pending-seal state, not a failure — ERROR here fired
-            # AITBCJournalErrors on routine refunds (#4920).
+            # AITBCJournalErrors on routine refunds (#4920). Since #5110 the
+            # answer is the RefundInflight sentinel so the route can tell a
+            # waiting leg apart from a definitive refusal and answer 202.
             if _chain_settlement_inflight(refund_data):
                 logger.warning(
                     "Blockchain escrow refund for %s admitted but not yet sealed: %s",
                     job_id,
                     refund_data.get("message"),
                 )
-                return False
+                return RefundInflight(job_id, dict(refund_data))
             if not refund_data or not refund_data.get("success"):
                 logger.error("Blockchain escrow refund failed for %s: %s", job_id, refund_data)
                 return False
@@ -352,8 +375,15 @@ class PaymentRefundMixin(PaymentCoreMixin):
 
     async def refund_payment(
         self, client_id: str, job_id: str, payment_id: str, reason: str, *, is_admin: bool = False
-    ) -> bool:
-        """Refund payment to client"""
+    ) -> bool | RefundInflight:
+        """Refund payment to client.
+
+        Returns True when the refund is recorded, False on a definitive
+        refusal, and the falsy RefundInflight sentinel when the chain
+        admitted the leg but it has not sealed (#5110) — truthiness callers
+        read the sentinel as 'not settled yet', the route isinstance-detects
+        it for the 202 answer.
+        """
         payment = await run_in_threadpool(self.session.get, JobPayment, payment_id)
         if payment is None or payment.job_id != job_id:
             return False
