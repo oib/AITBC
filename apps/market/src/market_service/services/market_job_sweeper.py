@@ -280,13 +280,19 @@ class MarketJobSweeper(VerdictMirrorMixin):
             # an aware datetime (#1575).
             release_cutoff = (now - timedelta(seconds=self.refund_grace_seconds)).replace(tzinfo=None)
 
+            # #5176: a stored provider ruling overrides the COMPLETED-only
+            # shape — the operator's adjudication is itself the delivery
+            # evidence the expiry/cancel heuristic assumes missing, so a
+            # ruled job releases even from EXPIRED/CANCELED. The expiry and
+            # cancel paths leave the payment escrowed exactly for this pass.
+            ruled_provider_clause = col(MarketJob.receipt)["_dispute_resolution"].as_string() == "provider"
             release_stmt = (
                 select(MarketJob, MarketJobPayment)
                 .join(MarketJobPayment, col(MarketJob.payment_id) == MarketJobPayment.id)
                 .where(col(MarketJobPayment.status) == "escrowed")
                 .where(col(MarketJobPayment.escrowed_at).is_not(None))
                 .where(_settleable_job_clause())
-                .where(col(MarketJob.state).in_({"COMPLETED"}))
+                .where(or_(col(MarketJob.state).in_({"COMPLETED"}), ruled_provider_clause))
                 .where(_release_due_clause(release_cutoff))
                 .limit(self.batch_size)
             )
@@ -420,6 +426,12 @@ class MarketJobSweeper(VerdictMirrorMixin):
             .where(col(MarketJob.state).in_({"QUEUED", "RUNNING"}))
             .where(col(MarketJob.expires_at).is_not(None))
             .where(col(MarketJob.expires_at) < now_naive)
+            # #5176: the dispute freeze covers the lifecycle too — expiring
+            # under an open dispute flipped the payment to refund_pending
+            # and voided any provider ruling before it landed. The job
+            # stays overdue while the operator decides; expiry resumes in
+            # the first pass after the dispute clears.
+            .where(_settleable_job_clause())
             .limit(self.batch_size)
         )
         expire_result = await session.execute(expire_stmt)
@@ -436,7 +448,14 @@ class MarketJobSweeper(VerdictMirrorMixin):
                         covered = (
                             pay is not None and pay.status == "escrowed" and await active_rental_token_covers(session, job.id)
                         )
-                        if pay is not None and pay.status == "escrowed" and not covered:
+                        # #5176: a stored provider ruling binds the payment
+                        # to the release rail even as the job expires — the
+                        # operator's adjudication is exactly the delivery
+                        # evidence the expiry-is-unfinished heuristic lacks.
+                        # The job still expires (access ends); the money
+                        # stays escrowed for the extended release pass.
+                        ruled_provider = (job.receipt or {}).get("_dispute_resolution") == "provider"
+                        if pay is not None and pay.status == "escrowed" and not covered and not ruled_provider:
                             pay_flipped = await self._cas_payment_status(
                                 session,
                                 pay.id,

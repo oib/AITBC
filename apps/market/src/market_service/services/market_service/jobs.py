@@ -1343,6 +1343,12 @@ class _JobsMixin(_CoreMixin):
             if job.state in {"CANCELED", "REFUNDED", "RELEASED", "COMPLETED"}:
                 return self._job_to_dict(job)
 
+            # #5176: a dispute freezes the lifecycle too, not just settlement —
+            # pre-fix the buyer cancelled mid-dispute and the payment flipped
+            # to refund_pending before the operator ever ruled, voiding any
+            # provider ruling in advance. The dispute must resolve first.
+            if job.disputed_at is not None and job.dispute_cleared_at is None:
+                raise ValueError(f"Cannot cancel job {job_id}: a dispute is open — resolve the dispute first")
             # #2609: once the provider attested delivery (signed pin-confirm),
             # a buyer cancel would skip the acceptance window and the dispute
             # path — resolution is dispute or expiry only.
@@ -1354,7 +1360,11 @@ class _JobsMixin(_CoreMixin):
             # #1790: payment flip is a CAS too — only an escrowed payment
             # moves to refund_pending; rowcount is the truth, not the read.
             payment_flipped = False
-            if job.payment_id:
+            # #5176: a stored provider ruling binds the payment to the
+            # release rail — the cancel may proceed (lifecycle), but the
+            # money stays escrowed for the provider the operator ruled for.
+            ruled_provider = (job.receipt or {}).get("_dispute_resolution") == "provider"
+            if job.payment_id and not ruled_provider:
                 payment_flipped = await self._cas_payment_status(
                     job.payment_id, "escrowed", {"status": "refund_pending", "updated_at": now}
                 )
@@ -1499,10 +1509,27 @@ class _JobsMixin(_CoreMixin):
                 raise ValueError(f"Job not found: {job_id}")
             if job.disputed_at is not None and job.dispute_cleared_at is None:
                 now = datetime.now(UTC).replace(tzinfo=None)
+                # #5176: a ruling that cannot be carried out must not answer
+                # 200 — pre-fix the provider ruling silently meant nothing
+                # once the payment had left the escrowed rail. Terminal-
+                # opposite states are refused outright; the matching
+                # terminal state is the ruling already satisfied.
+                payment = await self.session.get(MarketJobPayment, job.payment_id) if job.payment_id else None
+                pstatus = payment.status if payment is not None else None
+                if resolution == "provider" and pstatus == "refunded":
+                    raise ValueError(
+                        f"Cannot adjudicate job {job_id} for the provider: the payment is already refunded to the buyer"
+                    )
+                if resolution == "buyer" and pstatus == "released":
+                    raise ValueError(
+                        f"Cannot adjudicate job {job_id} for the buyer: the payment is already released to the provider"
+                    )
                 job.dispute_cleared_at = now
                 job.updated_at = now
                 if resolution == "buyer":
                     await self._adjudicate_dispute_refund(job, now)
+                else:
+                    await self._adjudicate_dispute_release(job, payment, now)
                 # #5182: the resolution is recorded in either direction — a
                 # later correction attempt must be able to say what was
                 # ruled, and the buyer path's own marker can no longer be
@@ -1527,6 +1554,34 @@ class _JobsMixin(_CoreMixin):
             await self.session.rollback()
             logger.error("Error in resolve_market_job_dispute: %s: %s", type(e).__name__, e)
             raise
+
+    async def _adjudicate_dispute_release(self, job: MarketJob, payment: MarketJobPayment | None, now: datetime) -> None:
+        """#5176: operator adjudicated for the provider — store the ruling
+        so the expiry/cancel flips and the sweeper's release pass follow it
+        (the buyer half already stored ``_dispute_resolution``; the provider
+        half stored nothing, which is exactly why the ruling meant nothing).
+
+        A payment already flipped to refund_pending — the dispute was opened
+        on an expired/cancelled job, or predates the lifecycle freeze — is
+        reversed back onto the escrowed rail: the refund has not executed,
+        so the ruling can still be carried out. The CAS is the truth — if
+        the refund pass won the race in between, the row is no longer
+        refund_pending and the reversal is a no-op; the terminal-state
+        refusal above already answered for a completed refund."""
+        receipt = dict(job.receipt or {})
+        receipt["_dispute_resolution"] = "provider"
+        job.receipt = receipt
+        if payment is None or payment.status != "refund_pending":
+            return
+        claim = await self.session.execute(
+            update(MarketJobPayment)
+            .where(col(MarketJobPayment.id) == payment.id, col(MarketJobPayment.status) == "refund_pending")
+            .values(status="escrowed", updated_at=now)
+            .execution_options(synchronize_session=False)
+        )
+        if getattr(claim, "rowcount", 0) == 1:
+            payment.status = "escrowed"
+            job.payment_status = "escrowed"
 
     async def _adjudicate_dispute_refund(self, job: MarketJob, now: datetime) -> None:
         """#2852: operator adjudicated for the buyer — CAS the escrowed
@@ -1556,6 +1611,12 @@ class _JobsMixin(_CoreMixin):
         refund_pending). The state predicate makes the loser a no-op; the
         payment flip is likewise conditional on the row still being
         escrowed."""
+        # #5176: the dispute freeze covers the lifecycle — expiring under an
+        # open dispute flipped the payment to refund_pending and voided any
+        # provider ruling before it landed. The job simply stays overdue
+        # while the operator decides; expiry resumes once the dispute clears.
+        if job.disputed_at is not None and job.dispute_cleared_at is None:
+            return
         now = datetime.now(UTC).replace(tzinfo=None)
         claim = await self.session.execute(
             update(MarketJob)
@@ -1579,7 +1640,10 @@ class _JobsMixin(_CoreMixin):
             covered = (
                 payment is not None and payment.status == "escrowed" and await active_rental_token_covers(self.session, job.id)
             )
-            if payment is not None and payment.status == "escrowed" and not covered:
+            # #5176: a stored provider ruling binds the payment to the
+            # release rail — expiry must not reroute it to the buyer.
+            ruled_provider = (job.receipt or {}).get("_dispute_resolution") == "provider"
+            if payment is not None and payment.status == "escrowed" and not covered and not ruled_provider:
                 flip = await self.session.execute(
                     update(MarketJobPayment)
                     .where(
