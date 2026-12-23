@@ -29568,6 +29568,11 @@
             "minimum": 0.0,
             "title": "Fee",
             "default": 36000000
+          },
+          "forfeit_fixed_apy": {
+            "type": "boolean",
+            "title": "Forfeit Fixed Apy",
+            "default": false
           }
         },
         "type": "object",

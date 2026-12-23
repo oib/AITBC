@@ -472,9 +472,22 @@ class InMemoryMempool:
         with self._lock:
             for chain_id, chain_transactions in self._transactions.items():
                 stale = [h for h, t in chain_transactions.items() if t.received_at < cutoff]
+                now = time.time()
                 for tx_hash in stale:
                     entry = chain_transactions.get(tx_hash)
                     if entry is not None:
+                        # #5105: an expired entry must stay answerable — the
+                        # memory backend has no durable store, so the WARNING
+                        # naming hash/type/sender/nonce is the only trace.
+                        logger.warning(
+                            "[MEMPOOL] evicted expired entry %s on %s type=%s sender=%s nonce=%s age=%.0fs",
+                            tx_hash,
+                            chain_id,
+                            entry.content.get("type", "?"),
+                            _tx_sender(entry.content),
+                            entry.content.get("nonce"),
+                            now - entry.received_at,
+                        )
                         self._drop_entry(chain_id, entry)
                     metrics_registry.increment(f"mempool_evictions_total_{chain_id}")
                 removed += len(stale)

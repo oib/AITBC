@@ -565,21 +565,45 @@ class _DbReservationMixin:
                 # Delete per-chain with the reserved exclusion applied.
                 total_removed = 0
                 removed_by_chain: dict[str, int] = {}
+                evicted_log_entries: list[tuple[str, str, str, str | None, int | None, float]] = []
                 for cid in set(stale_chains):
                     keep = reserved_by_chain.get(cid, set())
                     cid_rows = session.exec(
-                        select(MempoolEntry.tx_hash).where(
+                        select(MempoolEntry).where(
                             MempoolEntry.chain_id == cid,
                             MempoolEntry.received_at < cutoff,
                         )
                     ).all()
-                    # exec() on a single-column select yields scalars, not
-                    # rows — r[0] here reduced every hash to "0" and the
-                    # delete matched nothing, so TTL eviction never fired
-                    # on the database backend (#2649).
-                    cid_hashes = [r for r in cid_rows if r not in keep]
-                    if not cid_hashes:
+                    evicting = [r for r in cid_rows if r.tx_hash not in keep]
+                    if not evicting:
                         continue
+                    cid_hashes = [r.tx_hash for r in evicting]
+                    # #5105: an expired entry must stay answerable — pre-fix the
+                    # delete below was the only trace, so "what happened to
+                    # transaction X" had no answer (the #5084 releases died
+                    # this way). Archive each row into the dead-letter store
+                    # the operator surface already inspects, content intact,
+                    # in the same transaction as the delete.
+                    archived_at = time.time()
+                    for entry in evicting:
+                        session.execute(
+                            text(
+                                "INSERT INTO mempool_requeue_dead_letter "
+                                "(chain_id, tx_hash, content, created_at, attempts, last_error, terminal_reason, archived_at) "
+                                "VALUES (:chain_id, :tx_hash, :content, :created_at, 0, :last_error, 'expired', :archived_at) "
+                                "ON CONFLICT(chain_id, tx_hash) DO UPDATE SET "
+                                "content=excluded.content, attempts=excluded.attempts, last_error=excluded.last_error, "
+                                "terminal_reason=excluded.terminal_reason, archived_at=excluded.archived_at"
+                            ),
+                            {
+                                "chain_id": cid,
+                                "tx_hash": entry.tx_hash,
+                                "content": entry.content,
+                                "created_at": entry.received_at,
+                                "last_error": f"aged past mempool TTL {max_age:.0f}s without sealing",
+                                "archived_at": archived_at,
+                            },
+                        )
                     res = session.exec(
                         delete(MempoolEntry).where(
                             MempoolEntry.chain_id == cid,  # type: ignore[arg-type]
@@ -589,11 +613,29 @@ class _DbReservationMixin:
                     n = res.rowcount if res.rowcount is not None else len(cid_hashes)
                     total_removed += n
                     removed_by_chain[cid] = n
+                    evicted_log_entries.extend(
+                        (cid, entry.tx_hash, entry.content, entry.sender, entry.nonce, archived_at - entry.received_at)
+                        for entry in evicting
+                    )
                 session.commit()
                 removed = total_removed
             for chain_id in removed_by_chain:
                 metrics_registry.increment(f"mempool_evictions_total_{chain_id}", float(removed_by_chain[chain_id]))
                 self._update_gauge(chain_id)
+        for cid, tx_hash, content, sender, nonce, age in evicted_log_entries:
+            try:
+                tx_type = json.loads(content).get("type", "?")
+            except Exception:  # noqa: BLE001
+                tx_type = "?"
+            logger.warning(
+                "[MEMPOOL] evicted expired entry %s on %s type=%s sender=%s nonce=%s age=%.0fs — archived to dead-letter",
+                tx_hash,
+                cid,
+                tx_type,
+                sender,
+                nonce,
+                age,
+            )
         return removed
 
     def size(self, chain_id: str | None = None) -> int:
