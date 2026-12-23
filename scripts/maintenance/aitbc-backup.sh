@@ -333,6 +333,74 @@ if [ -d "$SVC_DB_DIR" ]; then
     done
 fi
 
+# ── ops-signer ledger + audit log (#5098) ─────────────────────────────────────
+# The cap/dedupe ledger lives in the root-only state dir /var/lib/aitbc-ops-signer
+# (#3496: deliberately OUTSIDE the aitbc-writable /var/lib/aitbc tree) — the svc
+# sweep above never sees it. The audit log path is deployment-configured
+# (OPS_AUDIT_LOG in the unit env file; the fleet points it at a .log under
+# /var/lib/aitbc, which the *.db sweep never matches either). Both are the
+# signing path's cap/dedupe/audit record: a restore without them resets the
+# daily cap, erases the #2827/#3491 dedupe rows, and drops the audit trail.
+# Resolution order for each artifact: BACKUP_ override > unit env file > state
+# dir default. Hosts without the ops-signer skip quietly — absence is normal on
+# most of the fleet, not an error.
+OPS_SIGNER_STATE_DIR="${BACKUP_OPS_SIGNER_STATE_DIR:-/var/lib/aitbc-ops-signer}"
+OPS_SIGNER_ENV_FILE="${BACKUP_OPS_SIGNER_ENV:-${ETC_AITBC_DIR:-/etc/aitbc}/ops-signer.env}"
+
+_ops_env_value() {
+    # KEY=value from the unit env file (last wins, quotes stripped); nothing
+    # if the file or the key is absent.
+    [ -f "$OPS_SIGNER_ENV_FILE" ] || return 0
+    sed -n "s/^$1=//p" "$OPS_SIGNER_ENV_FILE" | tail -1 | tr -d "\"'"
+}
+
+OPS_LEDGER="${BACKUP_OPS_LEDGER_PATH:-$(_ops_env_value OPS_LEDGER_PATH)}"
+OPS_LEDGER="${OPS_LEDGER:-${OPS_SIGNER_STATE_DIR}/ledger.db}"
+OPS_AUDIT="${BACKUP_OPS_AUDIT_LOG:-$(_ops_env_value OPS_AUDIT_LOG)}"
+OPS_AUDIT="${OPS_AUDIT:-${OPS_SIGNER_STATE_DIR}/audit.log}"
+
+if [ -s "$OPS_LEDGER" ]; then
+    dest="${BACKUP_DIR}/svc_ops-signer-ledger.db"
+    _ops_ok=false
+    for ((_attempt = 1; _attempt <= BACKUP_DB_ATTEMPTS; _attempt++)); do
+        if sqlite3 -cmd ".timeout ${BACKUP_DB_SQLITE_TIMEOUT_MS}" -readonly "$OPS_LEDGER" ".backup '${dest}'" 2>/dev/null \
+            && gzip -f "$dest"; then
+            _ops_ok=true
+            break
+        fi
+        if [ "$_attempt" -lt "$BACKUP_DB_ATTEMPTS" ]; then
+            warn "SQLite svc ops-signer ledger backup attempt $_attempt/$BACKUP_DB_ATTEMPTS failed — retrying in ${BACKUP_DB_RETRY_SLEEP}s"
+            sleep "$BACKUP_DB_RETRY_SLEEP"
+        fi
+    done
+    if [ "$_ops_ok" = true ]; then
+        chmod 600 "${dest}.gz"
+        # svc_* prefix is load-bearing beyond consistency: backup-verify.py
+        # discovers svc_*.gz artifacts and opens them as sqlite, so the ledger
+        # leg is verified by the nightly verify with no change there.
+        log "SQLite svc ops-signer ledger: OK ($(du -sh "${dest}.gz" | cut -f1))"
+    else
+        rm -f "$dest" "${dest}.gz"
+        error "SQLite svc ops-signer ledger FAILED"
+    fi
+else
+    log "ops-signer ledger not present at ${OPS_LEDGER} — skipping (absent on hosts without the signer)"
+fi
+
+if [ -s "$OPS_AUDIT" ]; then
+    # Plain copy, not sqlite: the audit trail is append-only text. No svc_
+    # prefix — backup-verify.py would try to open it as a database.
+    if gzip -c "$OPS_AUDIT" > "${BACKUP_DIR}/ops-signer-audit.log.gz" 2>/dev/null; then
+        chmod 600 "${BACKUP_DIR}/ops-signer-audit.log.gz"
+        log "ops-signer audit log: OK ($(du -sh "${BACKUP_DIR}/ops-signer-audit.log.gz" | cut -f1))"
+    else
+        rm -f "${BACKUP_DIR}/ops-signer-audit.log.gz"
+        error "ops-signer audit log backup FAILED"
+    fi
+else
+    log "ops-signer audit log not present at ${OPS_AUDIT} — skipping"
+fi
+
 # ── Keystore ──────────────────────────────────────────────────────────────────
 KEYSTORE_DIR="${KEYSTORE_DIR:-/var/lib/aitbc/keystore}"
 if [ -d "$KEYSTORE_DIR" ]; then
