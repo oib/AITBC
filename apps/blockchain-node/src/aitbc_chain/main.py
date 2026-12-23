@@ -519,9 +519,25 @@ class BlockchainNode:
             # validation and mempool.add would each re-serialize the body.
             from .mempool import compute_tx_hash
 
-            tx_hash = compute_tx_hash(tx_data)
-            _validate_transaction_admission(tx_data, mempool, tx_hash=tx_hash)
-            mempool.add(tx_data, chain_id=chain_id, tx_hash=tx_hash)
+            def _validate_and_admit() -> None:
+                tx_hash = compute_tx_hash(tx_data)
+                _validate_transaction_admission(tx_data, mempool, tx_hash=tx_hash)
+                mempool.add(tx_data, chain_id=chain_id, tx_hash=tx_hash)
+
+            # #5001 (DRILL2-LOAD-STALL-1): never on the loop thread. Admission
+            # writes to the mempool store — sqlite-backed inside chain.db on
+            # the drill topology — and sqlite's busy-wait is a C-level sleep
+            # that never yields: one gossiped tx arriving while the proposer's
+            # write transaction is open froze the whole node for a full
+            # busy-timeout (measured 30.0s in every drill2 leg), the freeze
+            # that starved attestation collects, tore down websocket
+            # keepalives and degraded rotation into the stall cascade. The
+            # wait itself is unavoidable and correct — admission *must*
+            # serialize behind the write lock — but it belongs in a worker
+            # thread, same as the #1290/#1278 block-import/evidence-save
+            # offloads. Ordering is preserved: process_txs awaits each
+            # message before pulling the next.
+            await asyncio.to_thread(_validate_and_admit)
         except ValueError as exc:
             gossip_tx_rejected_total.labels(reason="admission").inc()
             logger.debug(

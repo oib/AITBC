@@ -793,12 +793,21 @@ class P2PNetworkService:
         from .rpc.transactions import _validate_transaction_admission
 
         mempool = get_mempool_instance()
-        _validate_transaction_admission(tx_data, mempool, tx_hash=tx_hash)
+
+        def _validate_and_admit() -> None:
+            _validate_transaction_admission(tx_data, mempool, tx_hash=tx_hash)
+            # The hash was computed once above for the seen-key; hand it to
+            # the pool so admission does not serialize+sha256 the body a
+            # second time (#3875).
+            mempool.add(tx_data, chain_id=chain_id, tx_hash=tx_hash)
+
+        # #5001 (DRILL2-LOAD-STALL-1): same offload as the gossip intake —
+        # admission writes the sqlite mempool store and a busy-wait here
+        # would freeze the loop thread for the whole busy-timeout. The TCP
+        # mesh is dormant in the fleet, but the defect shape is identical
+        # and the path wakes the moment the transport is enabled.
+        await asyncio.to_thread(_validate_and_admit)
         logger.info("Received new P2P transaction: %s", tx_hash)
-        # The hash was computed once above for the seen-key; hand it to the
-        # pool so admission does not serialize+sha256 the body a second
-        # time (#3875).
-        mempool.add(tx_data, chain_id=chain_id, tx_hash=tx_hash)
         # Mark seen only after a successful add: a
         # transient rejection (e.g. mempool full)
         # stays retryable on the next relay.
