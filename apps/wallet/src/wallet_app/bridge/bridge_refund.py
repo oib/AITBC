@@ -304,6 +304,94 @@ async def _finish_recorded_refund(
     return recorded
 
 
+_REFUND_SCAN_PAGE = 500
+_REFUND_SCAN_MAX_PAGES = 20
+
+
+async def _refund_scan_page(wdm: Any, sender: str, before_id: int | None) -> list[dict[str, Any]]:
+    """One newest-first page of the refund sender's chain transfers.
+    Raises RuntimeError on any transport or shape failure — the scan's
+    completeness proof depends on every page answering."""
+    params: dict[str, Any] = {"sender": sender, "limit": _REFUND_SCAN_PAGE}
+    if before_id is not None:
+        params["before_id"] = before_id
+    try:
+        async with httpx.AsyncClient(timeout=10.0) as client:
+            resp = await client.get(f"{wdm.BLOCKCHAIN_RPC_URL}/rpc/transactions", params=params)
+            if resp.status_code != 200:
+                raise RuntimeError(f"refund scan page query status {resp.status_code}")
+            body = resp.json()
+    except (httpx.HTTPError, ValueError, TypeError) as e:
+        raise RuntimeError(f"refund scan page query failed: {e}") from e
+    rows = body.get("transactions") if isinstance(body, dict) else None
+    if not isinstance(rows, list):
+        rows = body if isinstance(body, list) else []
+    return rows
+
+
+def _refund_scan_row_verdict(row: dict[str, Any], ait_tx_hash: str, sender: str) -> str:
+    """What one chain row means for the refund scan: 'match' (the proven
+    sealed-confirmed refund), 'inconclusive' (a reference-carrying row
+    whose seal state is undecidable — the scan must fail closed), or
+    'skip' (wrong reference, foreign sender, or sealed-failed — no value
+    moved).
+
+    The sender check is defense in depth beyond the server-side filter:
+    only a transfer FROM the refund account can be this row's refund — a
+    user-crafted transfer carrying someone else's withdrawal reference
+    must never be adopted (the victim would never be refunded).
+    Case-insensitive, like the chain's own matching.
+    """
+    payload = row.get("payload") or {}
+    if str(payload.get("withdrawal") or "") != ait_tx_hash:
+        return "skip"
+    row_sender = str(row.get("sender") or row.get("from") or "")
+    if row_sender.lower() != sender.lower():
+        return "skip"
+    if row.get("block_height") is None or str(row.get("status") or "").lower() in ("pending", ""):
+        return "inconclusive"
+    if str(row.get("status") or "").lower() == "confirmed":
+        return "match"
+    return "skip"  # sealed-failed: no value moved
+
+
+async def _scan_sealed_refund(wdm: Any, ait_tx_hash: str) -> str | None:
+    """Exact-reference scan of the refund sender's chain history for a
+    sealed-confirmed refund of this withdrawal (#5092). Returns the chain
+    tx hash on a proven match, None when absence is proven within the scan
+    budget. RAISES on transport failure, budget exhaustion, or a
+    reference-carrying row whose seal state is undecidable — absence must
+    be proven, never assumed: a restored ledger's rows are exactly the
+    intent-less shape that reaches the fresh-sign path, and signing there
+    without proof is the double refund.
+
+    A sealed-FAILED reference match is not payment (no value moved) and
+    does not count; an unsealed one may still land and is inconclusive.
+    """
+    sender = (wdm.GENESIS_WALLET_ADDRESS or "").lower()
+    before_id: int | None = None
+    for _page in range(_REFUND_SCAN_MAX_PAGES):
+        rows = await _refund_scan_page(wdm, sender, before_id)
+        if not rows:
+            return None  # empty page — bottom proven
+        ids: list[int] = []
+        for row in rows:
+            tx_id = row.get("transaction_id")
+            if isinstance(tx_id, int):
+                ids.append(tx_id)
+            verdict = _refund_scan_row_verdict(row, ait_tx_hash, sender)
+            if verdict == "inconclusive":
+                raise RuntimeError(f"refund scan: reference-carrying tx {row.get('tx_hash')} is not sealed — inconclusive")
+            if verdict == "match":
+                return str(row.get("tx_hash") or row.get("hash") or "")
+        if len(rows) < _REFUND_SCAN_PAGE:
+            return None  # short page at the bottom of history
+        if not ids:
+            raise RuntimeError("refund scan page lacks transaction_id cursors — completeness unproven")
+        before_id = min(ids)
+    raise RuntimeError(f"refund scan exceeded {_REFUND_SCAN_MAX_PAGES} pages — absence unproven, refusing")
+
+
 async def _adopt_probed_refund(
     wdm: Any,
     chain_probe: Any,
@@ -328,6 +416,64 @@ async def _adopt_probed_refund(
             ait_tx_hash,
             found,
         )
+    return True
+
+
+async def _sign_fresh_refund(
+    wdm: Any, ait_tx_hash: str, user: str, gross_ait: Decimal, expected_statuses: Collection[str] | None
+) -> str:
+    """Sign and broadcast a fresh refund for a row proven unpaid on chain.
+
+    #5011: the intent write carries the full signed envelope beside its
+    hash, overwriting any dead predecessor — the only overwriter is this
+    lane's own nonce-refusal retry or the operator's deliberate
+    replacement, both after the earlier envelope provably never entered
+    the mempool.
+    """
+
+    def _persist_refund_intent(tx_hash: str, envelope: dict[str, Any]) -> bool:
+        written: bool = wdm.set_withdrawal_refund_intent(
+            ait_tx_hash,
+            tx_hash,
+            json.dumps(envelope, sort_keys=True),
+            expected_statuses=expected_statuses,
+        )
+        return written
+
+    submitted: str = await wdm._submit_bridge_refund(user, gross_ait, on_intent=_persist_refund_intent, withdrawal=ait_tx_hash)
+    return submitted
+
+
+async def _adopt_chain_sealed_refund(
+    wdm: Any, ait_tx_hash: str, reason: str, expected_statuses: Collection[str] | None
+) -> bool:
+    """#5092: scan chain truth before a fresh refund signature. True means
+    the caller must stop — either the refund is proven sealed and the row
+    adopted it (critical alert: the adoption is the restore detector), or
+    the scan is inconclusive and signing is refused (fail closed). False
+    means absence is proven and the fresh-sign path may proceed.
+
+    The reference is exact (payload.withdrawal), so chain truth decides.
+    """
+    try:
+        existing = await _scan_sealed_refund(wdm, ait_tx_hash)
+    except RuntimeError as e:
+        logger.error("Withdrawal %s refund scan inconclusive — refusing to sign fresh: %s", ait_tx_hash, e)
+        return True
+    if not existing:
+        return False
+    if wdm.update_withdrawal_status(
+        ait_tx_hash, "refunded", refund_tx_hash=existing, error=reason, expected_statuses=expected_statuses
+    ):
+        logger.critical(
+            "ALERT: withdrawal %s refund already sealed on chain as %s — adopted instead of "
+            "re-paying; the ledger was restored from before the refund. Hold and reconcile "
+            "per the restore runbook",
+            ait_tx_hash,
+            existing,
+        )
+    else:
+        logger.warning("Withdrawal %s refund adoption (%s) lost CAS — row moved on", ait_tx_hash, existing)
     return True
 
 
@@ -385,17 +531,12 @@ async def _refund_withdrawal(
                 # operator's deliberate replacement, both after the earlier
                 # envelope provably never entered the mempool.
 
-                def _persist_refund_intent(tx_hash: str, envelope: dict[str, Any]) -> bool:
-                    return wdm.set_withdrawal_refund_intent(
-                        ait_tx_hash,
-                        tx_hash,
-                        json.dumps(envelope, sort_keys=True),
-                        expected_statuses=expected_statuses,
-                    )
-
-                refund_tx_hash = await wdm._submit_bridge_refund(
-                    user, gross_ait, on_intent=_persist_refund_intent, withdrawal=ait_tx_hash
-                )
+                # #5092: an intent-less row is not proof the refund never
+                # started — a restored ledger is exactly that shape with the
+                # refund already sealed on chain.
+                if await _adopt_chain_sealed_refund(wdm, ait_tx_hash, reason, expected_statuses):
+                    return
+                refund_tx_hash = await _sign_fresh_refund(wdm, ait_tx_hash, user, gross_ait, expected_statuses)
         if wdm.update_withdrawal_status(
             ait_tx_hash, "refunded", refund_tx_hash=refund_tx_hash, error=reason, expected_statuses=expected_statuses
         ):

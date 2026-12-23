@@ -90,6 +90,22 @@ def _stub_network(monkeypatch: pytest.MonkeyPatch, admin, wdm, state: dict) -> N
     monkeypatch.setattr(wdm, "ETH_WITHDRAW_GAS", "")
 
 
+@pytest.fixture(autouse=True)
+def _clean_chain_refund_scan(monkeypatch):
+    """#5092 seam: the restore-scan gate executes inside every automatic
+    refund drive. The pins in this file target orthogonal behavior
+    (release/refund flow mechanics) — a clean-chain scan stub keeps their
+    harnesses exact. The scan's own behavior is pinned decisively in
+    test_restore_double_refund_5092.py, including fail-closed directions."""
+
+    async def _clean(wdm, ait_tx_hash):
+        return None
+
+    from wallet_app.bridge import bridge_refund
+
+    monkeypatch.setattr(bridge_refund, "_scan_sealed_refund", _clean)
+
+
 @pytest.fixture
 def admin_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     """Env file + seeded bridge DB + fully stubbed network seams."""
