@@ -50,6 +50,18 @@ block height. Rung N subsumes every lower rung, so:
    head-equality between hosts.
 6. Pre-activation snapshot: latest `aitbc-backup.timer` generation < 26h
    old on every host (R13-00 verified daily coverage).
+7. Re-render the public join file on every host that serves one (hub and
+   hub1 today): `bash /opt/aitbc/scripts/genesis/render-bootstrap-env.sh`,
+   then read back the *served* file —
+   `curl -s https://<host>/agent/bootstrap.env` — and diff its
+   `STATE_TRANSITION_V*_HEIGHT` lines against `/etc/aitbc/blockchain.env`;
+   they must be identical. A joining node copies that file verbatim into
+   its own canonical env, so a rung absent there is a rung the follower
+   never resolves — it replays the activation under the old rules and
+   forks (#5154: the file carried zero heights for two months after the
+   renderer was fixed, because nothing made re-rendering part of the
+   height-change procedure). This step applies to every pin change —
+   arming, moving, or removing a height.
 
 ## At activation
 

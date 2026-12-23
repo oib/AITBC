@@ -11,7 +11,10 @@
 # Usage (on the hub, as root):
 #   bash /opt/aitbc/scripts/genesis/render-bootstrap-env.sh
 #
-# Re-run after rotating FOLLOWER_API_KEY or changing chain endpoints, then
+# Re-run after rotating FOLLOWER_API_KEY, changing chain endpoints, or any
+# STATE_TRANSITION_V*_HEIGHT pin change — the version-gated activation
+# runbook carries it as a checklist step (a follower copies this file
+# verbatim, so a rung absent here is a rung the follower never resolves).
 # `systemctl reload nginx` is not needed — the file is read per request.
 
 set -euo pipefail
