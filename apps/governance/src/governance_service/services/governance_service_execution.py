@@ -168,7 +168,7 @@ class _ExecutionMixin:
 
             tx_hash, block_height = await self._relay_execute_tx(proposal, proposal_id, executor_address, signed_tx)
             reverted, block_height = await self._confirm_execute_seal(
-                proposal_id, proposal, execution_log, tx_hash, block_height
+                proposal_id, proposal, execution_log, tx_hash, block_height, automation_result=automation_result
             )
             if reverted is not None:
                 return reverted
@@ -241,6 +241,8 @@ class _ExecutionMixin:
         execution_log: ProposalExecutionLog,
         tx_hash: str | None,
         block_height: int | None,
+        *,
+        automation_result: dict[str, Any] | None = None,
     ) -> tuple[Proposal | None, int | None]:
         """Wait for the chain verdict on the EXECUTE tx (#4767).
 
@@ -254,7 +256,9 @@ class _ExecutionMixin:
             return None, block_height
         sealed = await self._await_execute_seal(tx_hash, proposal.chain_id, proposal_id)
         if sealed is None:
-            reverted = await self._revert_unconfirmed_execute(proposal_id, proposal, execution_log, tx_hash=tx_hash)
+            reverted = await self._revert_unconfirmed_execute(
+                proposal_id, proposal, execution_log, tx_hash=tx_hash, automation_result=automation_result
+            )
             return reverted, None
         sealed_height = sealed.get("block_height")
         if isinstance(sealed_height, int) and not isinstance(sealed_height, bool):
@@ -300,6 +304,7 @@ class _ExecutionMixin:
         execution_log: ProposalExecutionLog,
         *,
         tx_hash: str,
+        automation_result: dict[str, Any] | None = None,
     ) -> Proposal:
         """Release the EXECUTING claim when the EXECUTE tx never confirmed.
 
@@ -307,6 +312,12 @@ class _ExecutionMixin:
         reconcile probe stamps EXECUTED on a later read. Recording the hash
         on the reverted SUCCEEDED row keeps the in-flight execute visible
         without claiming a result the chain has not produced (#4767).
+        #5121: the parameter apply evidence rides along exactly as on the
+        success path — the apply already ran before the relay (#3249), and
+        without it in the log the reconcile's stamp gate
+        (_has_successful_parameter_apply) can never verify the late seal,
+        stranding the row 'succeeded' forever with the change applied and
+        the EXECUTE on chain.
         """
         await self.session.execute(
             update(Proposal)
@@ -322,6 +333,7 @@ class _ExecutionMixin:
         execution_log.result = {
             "tx_hash": tx_hash,
             "confirmed": False,
+            "parameter_automation": automation_result,
             "note": (
                 "EXECUTE admitted to mempool but not sealed within "
                 "execute_confirm_timeout_seconds; reconcile stamps EXECUTED if it lands"
