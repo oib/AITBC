@@ -133,7 +133,7 @@ class _ExecutionMixin:
                 col(Proposal.proposal_id) == proposal_id,
                 col(Proposal.status) == ProposalStatus.SUCCEEDED,
             )
-            .values(status=ProposalStatus.EXECUTING)
+            .values(status=ProposalStatus.EXECUTING, execution_claimed_at=datetime.now(UTC))
         )
         await self.session.commit()
         if getattr(claim, "rowcount", None) == 0:
@@ -165,6 +165,23 @@ class _ExecutionMixin:
                 automation_result = await self._apply_parameter_change_converged(proposal_id, proposal, execution_log)
 
             tx_hash, block_height = await self._relay_execute_tx(proposal, proposal_id, executor_address, signed_tx)
+            if tx_hash:
+                # #5126: persist the relayed hash IMMEDIATELY — pre-fix the row
+                # only learned it at stamp time, so a crash after the relay
+                # left a stranded EXECUTING row with no way to probe the chain
+                # precisely. With the hash on the row, recovery can tell a
+                # still-pending EXECUTE (never rolled back) from an evicted or
+                # never-sealed one (released for retry).
+                await self.session.execute(
+                    update(Proposal)
+                    .where(
+                        col(Proposal.proposal_id) == proposal_id,
+                        col(Proposal.status) == ProposalStatus.EXECUTING,
+                    )
+                    .values(execution_tx_hash=tx_hash)
+                )
+                await self.session.commit()
+                proposal.execution_tx_hash = tx_hash
             reverted, block_height = await self._confirm_execute_seal(
                 proposal_id, proposal, execution_log, tx_hash, block_height, automation_result=automation_result
             )

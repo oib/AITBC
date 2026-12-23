@@ -215,6 +215,9 @@ async def _proposal_expiry_loop() -> None:
             async with get_session() as session:
                 svc = GovernanceService(session=session)
                 await svc.expire_stale_proposals()
+                # #5126: executions claimed by a process that died mid-flight
+                # never come back on their own — release or stamp them.
+                await svc.recover_stranded_executions()
                 # #3894: delegations past expires_at flip is_active off so
                 # the append-only table stops accumulating dead rows.
                 await svc.expire_stale_delegations()

@@ -160,6 +160,13 @@ class Settings(ServiceSettings):
     # proposals EXPIRED. Tallies are frozen at voting_ends regardless, so a
     # longer interval only delays the status label, never a result.
     proposal_expiry_sweep_interval_seconds: int = Field(default=300)
+    # #5126: how old an EXECUTING claim must be before the recovery sweep may
+    # probe the chain and release the row. The bound is the mempool: a
+    # relayed-but-never-sealed EXECUTE can sit pooled up to the node's
+    # mempool_entry_ttl (3600 s) — longer with defer-requeue refreshes — so
+    # the default is 2x that. Rows carrying the relayed hash probe precisely
+    # and are never rolled back while still pending, whatever the limit.
+    execution_claim_recovery_seconds: int = Field(default=7200)
 
 
 @lru_cache(maxsize=1)

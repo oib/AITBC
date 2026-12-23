@@ -94,6 +94,13 @@ class Proposal(GovernanceBase, table=True):
     no_votes: Decimal = Field(default=Decimal("0"), sa_column=Column(Numeric(20, 8)))
     execution_tx_hash: str | None = None
     execution_timestamp: datetime | None = None
+    # #5126: when the execution claim (#2874) flipped the row to EXECUTING.
+    # A crash mid-execute used to strand the row forever — close, execute and
+    # the sweeps all leave EXECUTING alone. The recovery sweep reads this:
+    # past the recovery limit it checks the chain and either stamps the row
+    # (sealed) or releases it back to SUCCEEDED. NULL on pre-fix rows — they
+    # are the stranded backlog the recovery exists to heal.
+    execution_claimed_at: datetime | None = Field(default=None, sa_column=Column(DateTime(timezone=True)))
     proposal_metadata: dict[str, Any] = Field(default_factory=dict, sa_column=Column(JSON))
 
     # v0.7.3 on-chain governance fields

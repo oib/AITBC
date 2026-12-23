@@ -1449,6 +1449,111 @@ class GovernanceService(_VotesMixin, _ExecutionMixin):
         proposal.votes_abstain = backing["abstain"]
         await self.session.commit()
 
+    async def recover_stranded_executions(self) -> dict[str, int]:
+        """Release or stamp EXECUTING rows whose execute died mid-flight (#5126).
+
+        The #2874 claim flips a row to EXECUTING before any side effect; only
+        the in-flight exception path flips it back. A kill, crash or cancelled
+        request never reaches that path and the row stranded forever — close,
+        execute and the expiry sweep all leave EXECUTING alone. Past
+        ``settings.execution_claim_recovery_seconds`` this pass checks the
+        chain and settles every outcome:
+
+        - EXECUTE sealed -> stamp EXECUTED through the same machinery the
+          read-path reconcile uses (sealed-truth wins, always);
+        - relayed hash still pending in the mempool -> leave the row alone,
+          whatever the age — the execution may yet seal;
+        - nothing anywhere (never relayed, or evicted without sealing) ->
+          release the claim back to SUCCEEDED so a retry can run, recording
+          the release in the execution log.
+
+        Pre-fix rows carry NULL ``execution_claimed_at`` — they are the
+        stranded backlog this recovery exists to heal, so NULL is immediately
+        eligible; every outcome is probe-gated, so a live mid-execution row
+        is never touched (its hash is pending or its execute seals). A probe
+        failure skips the row — unknown never rolls back.
+        """
+        stats = {"scanned": 0, "stamped": 0, "released": 0, "pending": 0, "probe_errors": 0, "skipped": 0}
+        try:
+            rows = (
+                (await self.session.execute(select(Proposal).where(col(Proposal.status) == ProposalStatus.EXECUTING)))
+                .scalars()
+                .all()
+            )
+        except Exception as e:  # a sweep must never crash the loop
+            logger.warning("execution recovery scan failed: %s", e)
+            stats["probe_errors"] += 1
+            return stats
+        now = datetime.now(UTC)
+        limit = settings.execution_claim_recovery_seconds
+        for proposal in rows:
+            claimed_at = proposal.execution_claimed_at
+            if claimed_at is not None:
+                if claimed_at.tzinfo is None:
+                    claimed_at = claimed_at.replace(tzinfo=UTC)
+                if (now - claimed_at).total_seconds() < limit:
+                    stats["skipped"] += 1
+                    continue
+            stats["scanned"] += 1
+            try:
+                sealed = await self._blockchain.get_sealed_governance_proposal(proposal.proposal_id, proposal.chain_id)
+            except _OPS_ERRORS as e:
+                logger.warning("execution recovery probe failed for %s: %s", proposal.proposal_id, e)
+                stats["probe_errors"] += 1
+                continue
+            if sealed and sealed.get("executed"):
+                await self._stamp_executed_from_chain(proposal, sealed)
+                stats["stamped"] += 1
+                continue
+            tx_hash = proposal.execution_tx_hash
+            if tx_hash:
+                try:
+                    tx = await self._blockchain.get_transaction(tx_hash, proposal.chain_id)
+                except _OPS_ERRORS as e:
+                    logger.warning("execution recovery tx probe failed for %s: %s", proposal.proposal_id, e)
+                    stats["probe_errors"] += 1
+                    continue
+                if tx is not None and tx.get("state") == "pending":
+                    stats["pending"] += 1
+                    continue
+                if tx is not None and tx.get("status") == "confirmed":
+                    # Sealed but absent from the sealed-proposal view — a
+                    # race or a cross-submission; the next pass's probe
+                    # converges it, never a rollback candidate.
+                    stats["pending"] += 1
+                    continue
+            # Nothing anywhere: never relayed, or evicted without sealing.
+            await self._release_stranded_execution(proposal)
+            stats["released"] += 1
+        return stats
+
+    async def _release_stranded_execution(self, proposal: Proposal) -> None:
+        """Flip a stranded EXECUTING row back to SUCCEEDED — the conditional
+        UPDATE only fires when the row is still EXECUTING, so a concurrent
+        stamp always wins."""
+        result = await self.session.execute(
+            update(Proposal)
+            .where(
+                col(Proposal.proposal_id) == proposal.proposal_id,
+                col(Proposal.status) == ProposalStatus.EXECUTING,
+            )
+            .values(status=ProposalStatus.SUCCEEDED)
+        )
+        if getattr(result, "rowcount", None) == 0:
+            await self.session.refresh(proposal)
+            return
+        proposal.status = ProposalStatus.SUCCEEDED
+        self.session.add(
+            ProposalExecutionLog(
+                proposal_id=proposal.proposal_id,
+                execution_step="recovery",
+                status="completed",
+                result={"source": "execution recovery sweep — no sealed or pending EXECUTE anywhere"},
+            )
+        )
+        await self.session.commit()
+        logger.warning("execution recovery released stranded EXECUTING proposal %s back to succeeded", proposal.proposal_id)
+
     async def expire_stale_proposals(self) -> int:
         """Mark ACTIVE proposals whose voting window has ended as EXPIRED (#1646).
 
