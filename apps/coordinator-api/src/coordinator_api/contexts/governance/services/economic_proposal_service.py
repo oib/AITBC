@@ -140,12 +140,26 @@ class EconomicProposalService:
         if existing is not None:
             raise ValueError("voter has already voted on this proposal")
 
-        if normalised == "for":
-            proposal.votes_for += voting_power
-        elif normalised == "against":
-            proposal.votes_against += voting_power
-        else:
-            proposal.votes_abstain += voting_power
+        # #5128: the tally bump must evaluate INSIDE the database — the
+        # #4408 fix applied to this left-over path. The pre-fix shape
+        # (``proposal.votes_for += voting_power`` on the in-session copy)
+        # was a read-modify-write: two voters whose sessions both read the
+        # row before either committed each wrote their own total back, and
+        # the later writer silently overwrote the earlier one's increment
+        # — both vote rows stored, the tally counting only one.
+        from sqlalchemy import update as sa_update
+        from sqlmodel import col
+
+        tally_column = {
+            "for": "votes_for",
+            "against": "votes_against",
+        }.get(normalised, "votes_abstain")
+        self.session.execute(
+            sa_update(EconomicParameterProposal)
+            .where(col(EconomicParameterProposal.id) == proposal_id)
+            .values({tally_column: col(getattr(EconomicParameterProposal, tally_column)) + voting_power})
+            .execution_options(synchronize_session=False)
+        )
 
         self.session.add(
             EconomicProposalVote(
@@ -155,8 +169,11 @@ class EconomicProposalService:
                 voting_power=voting_power,
             )
         )
-        self.session.add(proposal)
         self.session.commit()
+        # The atomic UPDATE bypassed the in-session copy — expire it so the
+        # refresh (and any caller read) sees the database tally, not the
+        # stale pre-vote snapshot this session loaded.
+        self.session.expire(proposal)
         self.session.refresh(proposal)
         return proposal
 
