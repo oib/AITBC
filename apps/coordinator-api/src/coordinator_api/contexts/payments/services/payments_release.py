@@ -5,7 +5,7 @@ from __future__ import annotations
 
 from aitbc_shared import JobPayment, PaymentEscrow
 from datetime import UTC, datetime
-from typing import Any
+from typing import Any, cast
 
 from starlette.concurrency import run_in_threadpool
 from sqlmodel import col, select, update
@@ -24,6 +24,7 @@ from ..acceptance import (
     META_DISPUTE_REASON,
     META_DISPUTED_AT,
     META_RELEASE_425_FIRST_AT,
+    META_RELEASE_INFLIGHT_FIRST_AT,
     META_RELEASE_ATTEMPTS,
     META_RELEASE_BLOCKED_AT,
     PENDING_ACCEPTANCE,
@@ -47,6 +48,17 @@ from .payments_helpers import (
 from .payments_core import PaymentCoreMixin
 
 logger = get_logger(__name__)
+
+
+# #5099: return sentinel for an admitted-but-unsealed release leg. The mutation
+# is in flight exactly once and a retry dedups to the same hash — a "not yet",
+# not a failure, so the caller restores the attempt budget within a time bound
+# instead of burning the cap on chain congestion alone.
+class _ReleaseInflight:
+    """Sentinel type for the admitted-but-unsealed release answer (#5099)."""
+
+
+_RELEASE_INFLIGHT = _ReleaseInflight()
 
 
 class PaymentReleaseMixin(PaymentCoreMixin):
@@ -281,24 +293,26 @@ class PaymentReleaseMixin(PaymentCoreMixin):
         )
         return True
 
-    def _release_425_within_bound(
+    def _release_deferral_within_bound(
         self,
         meta: dict[str, Any],
         job_id: str,
         payment_id: str,
+        marker_key: str,
         now: datetime | None = None,
     ) -> bool:
-        """Whether a 425 'not yet' may still restore the release-attempt budget.
+        """Whether a 'not yet' deferral streak may still restore the budget.
 
-        Stamps the first 425 into meta on first sight so a lock that never
-        seals cannot suspend the attempt cap forever: inside the bound this
-        returns True and the caller restores the spent attempt; past it this
-        logs an error naming the job and payment and returns False so the
-        normal attempt cap applies and the payment can still go terminal.
+        Stamps the first deferral into ``marker_key`` on first sight so a
+        streak that never ends cannot suspend the attempt cap forever: inside
+        the bound this returns True and the caller restores the spent attempt;
+        past it this logs an error naming the job and payment and returns
+        False so the normal attempt cap applies and the payment can still go
+        terminal.
         """
         now = now or datetime.now(UTC)
         first_at: datetime | None = None
-        raw = meta.get(META_RELEASE_425_FIRST_AT)
+        raw = meta.get(marker_key)
         if raw is not None:
             try:
                 first_at = datetime.fromisoformat(str(raw))
@@ -312,29 +326,113 @@ class PaymentReleaseMixin(PaymentCoreMixin):
                 # as evidence rather than silently rewritten.
                 logger.error(
                     "Escrow release for job %s payment %s carries an unparseable "
-                    "425 deferral marker %r; the streak cannot be timed, so the "
+                    "deferral marker %s=%r; the streak cannot be timed, so the "
                     "release attempt stays spent",
                     job_id,
                     payment_id,
+                    marker_key,
                     raw,
                 )
                 return False
         if first_at is None:
             first_at = now
-            meta[META_RELEASE_425_FIRST_AT] = now.isoformat()
+            meta[marker_key] = now.isoformat()
         elapsed = (now - first_at).total_seconds()
         limit = max_release_425_seconds()
         if elapsed <= limit:
             return True
         logger.error(
-            "Escrow release for job %s payment %s deferred by 425 'lock not sealed' "
+            "Escrow release for job %s payment %s deferred under %s "
             "for %.0fs -- past the %ss bound; the release attempt stays spent "
             "and the normal attempt cap now applies",
             job_id,
             payment_id,
+            marker_key,
             elapsed,
             limit,
         )
+        return False
+
+    def _release_425_within_bound(
+        self,
+        meta: dict[str, Any],
+        job_id: str,
+        payment_id: str,
+        now: datetime | None = None,
+    ) -> bool:
+        """The 425 'lock not sealed yet' deferral streak, against the shared bound."""
+        return self._release_deferral_within_bound(meta, job_id, payment_id, META_RELEASE_425_FIRST_AT, now)
+
+    def _release_inflight_within_bound(
+        self,
+        meta: dict[str, Any],
+        job_id: str,
+        payment_id: str,
+        now: datetime | None = None,
+    ) -> bool:
+        """The inflight 'admitted, awaiting seal' deferral streak, against the shared bound.
+
+        Same bound as 425 deliberately: the mempool TTL is one hour, so an
+        envelope still unsealed after six hours is dropped, not slow -- the
+        normal cap applies and the payment can still reach terminal.
+        """
+        return self._release_deferral_within_bound(meta, job_id, payment_id, META_RELEASE_INFLIGHT_FIRST_AT, now)
+
+    async def _persist_deferral_meta(
+        self,
+        payment: JobPayment,
+        payment_id: str,
+        meta: dict[str, Any],
+    ) -> None:
+        """CAS-write the deferral meta while the row is held, then commit.
+
+        #1797: the CAS arbiter — only write the meta while the row is still
+        held; a settled row keeps its own meta. #1824: the deferral exits
+        return without any other commit, so an uncommitted write here would
+        silently drop the restored attempt count and the streak marker — the
+        bound's clock would never start.
+        """
+        await run_in_threadpool(
+            self._cas_payment_transition,
+            payment_id,
+            HELD_STATES,
+            {"meta_data": meta, "updated_at": datetime.now(UTC)},
+        )
+        await run_in_threadpool(self.session.commit)
+        await run_in_threadpool(self.session.refresh, payment)
+
+    async def _release_deferral_exit(
+        self,
+        submitted: Any,
+        payment: JobPayment,
+        job_id: str,
+        payment_id: str,
+        meta: dict[str, Any],
+        attempts: int,
+    ) -> bool:
+        """True when the chain answer was a 'not yet' deferral, fully handled.
+
+        Both deferral kinds restore the attempt budget within their streak's
+        time bound — burning the cap on a not-yet is how chain congestion alone
+        used to strand a payment terminally (#5099):
+
+        - 425 'lock not yet sealed': the lock tx has not landed. Time-bounded
+          so a dropped lock cannot suspend the cap forever.
+        - inflight (admitted but unsealed, #4491): the mutation is in flight
+          exactly once and a retry dedups to the same hash. The answer also
+          proves the lock sealed, so any 425 streak in progress ends here.
+        """
+        if submitted is None:
+            if self._release_425_within_bound(meta, job_id, payment_id):
+                meta[META_RELEASE_ATTEMPTS] = attempts
+            await self._persist_deferral_meta(payment, payment_id, meta)
+            return True
+        if isinstance(submitted, _ReleaseInflight):
+            if self._release_inflight_within_bound(meta, job_id, payment_id):
+                meta[META_RELEASE_ATTEMPTS] = attempts
+            meta.pop(META_RELEASE_425_FIRST_AT, None)
+            await self._persist_deferral_meta(payment, payment_id, meta)
+            return True
         return False
 
     def _build_release_body(self, reason: str | None, payment: JobPayment, job: Job | None) -> dict[str, Any]:
@@ -446,10 +544,13 @@ class PaymentReleaseMixin(PaymentCoreMixin):
         payment_id: str,
         job_id: str,
         reason: str | None,
-    ) -> bool | None:
+    ) -> bool | None | _ReleaseInflight:
         """Submit the on-chain release. Returns True settled, False failed on a
         definitive non-425 answer, None when the node answered 425 'lock not
-        sealed yet' -- a 'not yet', not a failure. Transport errors and
+        sealed yet' -- a 'not yet', not a failure -- and the _RELEASE_INFLIGHT
+        sentinel when the leg was admitted but has not sealed (#4491): also a
+        'not yet', since the mutation is in flight exactly once and retrying
+        only dedups to the same hash. Transport errors and
         ambiguous post-send failures (no response received) are re-raised so
         the caller can keep the 425-deferral marker: an unreachable node says
         nothing about the lock, so it must not end the deferral streak."""
@@ -472,7 +573,7 @@ class PaymentReleaseMixin(PaymentCoreMixin):
                     release_data.get("message"),
                     payment_id,
                 )
-                return False
+                return _RELEASE_INFLIGHT
             # The RPC reports success only once the ESCROW_RELEASE transaction is
             # accepted on-chain. Leave the payment escrowed otherwise, so it can be
             # retried rather than recorded as paid with no settlement behind it.
@@ -516,7 +617,8 @@ class PaymentReleaseMixin(PaymentCoreMixin):
         past-bound. Transport errors and raised exceptions are *no* answer
         and deliberately do not come through here.
         """
-        if meta.pop(META_RELEASE_425_FIRST_AT, None) is not None:
+        inflight_gone = meta.pop(META_RELEASE_INFLIGHT_FIRST_AT, None) is not None
+        if meta.pop(META_RELEASE_425_FIRST_AT, None) is not None or inflight_gone:
             # #1797: meta-only write by id — deliberately NOT status-gated:
             # this runs after the outcome write, so the row is often already
             # terminal (released/settlement_failed) and the stale deferral
@@ -626,29 +728,10 @@ class PaymentReleaseMixin(PaymentCoreMixin):
 
             client = _pm.AsyncAITBCHTTPClient(timeout=30.0, api_key=self.blockchain_rpc_api_key)
             submitted = await self._submit_release(client, payment, job, payment_id, job_id, reason)
-            if submitted is None:
-                # 425 'lock not yet sealed' is a 'not yet', not a failure:
-                # restore the attempt budget so a long seal delay cannot burn
-                # the bound and land the payment in settlement_failed while the
-                # escrow is still safely funded. The restoration is itself
-                # time-bounded -- a lock that never seals (e.g. the lock tx
-                # was dropped) cannot keep the budget suspended forever.
-                if self._release_425_within_bound(meta, job_id, payment_id):
-                    meta[META_RELEASE_ATTEMPTS] = attempts
-                # #1797: same CAS arbiter — only write the meta while the row
-                # is still held; a settled row keeps its own meta.
-                await run_in_threadpool(
-                    self._cas_payment_transition,
-                    payment_id,
-                    HELD_STATES,
-                    {"meta_data": meta, "updated_at": datetime.now(UTC)},
-                )
-                # #1824: persist the restored attempt count and the 425
-                # deferral marker -- this exit returns False without any
-                # other commit, so an uncommitted write here silently drops
-                # both and the bound's clock never starts.
-                await run_in_threadpool(self.session.commit)
-                await run_in_threadpool(self.session.refresh, payment)
+            # A 'not yet' deferral (425 lock-unsealed, or inflight admitted-but-
+            # unsealed) restores the attempt budget within its streak bound and
+            # exits False — see _release_deferral_exit for the full contract.
+            if await self._release_deferral_exit(submitted, payment, job_id, payment_id, meta, attempts):
                 return False
             # True or False: both are definitive answers (False can only be an
             # HTTP answer that was not 425 -- transport errors re-raise below),
@@ -656,7 +739,8 @@ class PaymentReleaseMixin(PaymentCoreMixin):
             # the ORM copy: _record_release_outcome may have just merged
             # reinvest keys into it that the local `meta` does not have.
             await run_in_threadpool(self._end_425_streak, payment_id, dict(payment.meta_data or {}))
-            return submitted
+            # Past the deferral exit the answer is definitive — True or False.
+            return cast(bool, submitted)
         except _ops_error_types() as e:
             # No definitive outcome (transport failure, ambiguous post-send
             # error): the attempt already counted, but the 425-deferral marker

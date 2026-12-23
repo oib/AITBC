@@ -70,6 +70,7 @@ META_DISPUTED_AT = "disputed_at"
 META_RELEASE_ATTEMPTS = "release_attempts"
 META_RELEASE_BLOCKED_AT = "release_blocked_at"
 META_RELEASE_425_FIRST_AT = "release_425_first_at"
+META_RELEASE_INFLIGHT_FIRST_AT = "release_inflight_first_at"
 
 
 def _env_int(name: str, default: int) -> int:
@@ -173,6 +174,7 @@ __all__ = [
     "META_DISPUTE_REASON",
     "META_OPENED_AT",
     "META_RELEASE_425_FIRST_AT",
+    "META_RELEASE_INFLIGHT_FIRST_AT",
     "META_RELEASE_ATTEMPTS",
     "META_RELEASE_BLOCKED_AT",
     "PENDING_ACCEPTANCE",
