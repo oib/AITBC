@@ -51,6 +51,7 @@ from .payments import (
     _lookup_chain_lock,
     _lookup_escrow_record,
 )
+from .payments_helpers import _chain_settlement_inflight
 from .payments_refund import _result_is_delivered
 
 logger = get_logger(__name__)
@@ -1099,7 +1100,12 @@ class StrandedEscrowRefundSweeper:
         instead of submitting a second refund. Everything else is skipped.
         Returns the counts key.
         """
-        if payment.status == SETTLEMENT_FAILED and _escrow_record_is_refunded(record):
+        if payment.status in ("failed", SETTLEMENT_FAILED) and _escrow_record_is_refunded(record):
+            # Chain truth: the refund already paid the buyer back, whoever
+            # drove it. For ``settlement_failed`` the audit's "dead" verdict
+            # was wrong (a rebroadcast can seal late); for a plain ``failed``
+            # row an earlier in-flight leg sealed between passes (#5102).
+            # Either way the row must record reality — refunded, with the hash.
             refund_tx_hash = record.get("refund_tx_hash") if isinstance(record, dict) else None
             if self._mark_stranded_refunded(session, payment, job, refund_tx_hash, record):
                 return "refunded"
@@ -1131,6 +1137,13 @@ class StrandedEscrowRefundSweeper:
                 return "deferred"
             logger.error("Stranded-escrow refund failed for job %s: %s", payment.job_id, e)
             return "failed"
+        if _chain_settlement_inflight(refund_data):
+            # Admitted-but-unsealed (#4861): the envelope is in flight exactly
+            # once — with 60 s blocks this is the usual first answer, not a
+            # refusal. Nothing is marked; the next pass's chain read adopts
+            # the seal with its hash (#5102).
+            logger.info("Stranded-escrow refund for job %s in flight; the chain read adopts the seal", payment.job_id)
+            return "deferred"
         if not isinstance(refund_data, dict) or refund_data.get("success") is not True:
             logger.error("Stranded-escrow refund refused for job %s: %s", payment.job_id, refund_data)
             return "failed"

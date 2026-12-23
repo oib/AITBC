@@ -218,12 +218,16 @@ class TestStrandedEscrowRefundSweeper:
         [
             None,  # no escrow on chain — nothing was ever locked
             _locked_record("job-x", state="released", released_at="2026-01-02T00:00:00+00:00"),
-            _locked_record("job-x", state="refunded", refunded_at="2026-01-02T00:00:00+00:00"),
             _locked_record("job-x", released_amount="0.1"),
         ],
     )
     def test_failed_payment_with_settled_or_absent_escrow_is_untouched(self, sweep_session, record):
-        """Chain says refunded/released/absent/paid-out → no refund POST, row stays failed."""
+        """Chain says released/absent/paid-out → no refund POST, row stays failed.
+
+        A chain-``refunded`` record is NOT in this list since #5102: the buyer
+        already has the money back, so the row adopts the chain truth
+        (refunded, with the hash) instead of staying failed for good.
+        """
         _make_failed_payment(sweep_session, "job-settled", "pay-settled", meta_data={})
         client = _chain_client(record=record)
         sweeper = StrandedEscrowRefundSweeper(session_factory=lambda: sweep_session, grace_seconds=900)
