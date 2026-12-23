@@ -53,6 +53,7 @@ from .escrow_lifecycle import (
     sealed_escrow_txs_for_job,
 )
 from .market_service.shared import (
+    direct_lock_ownership_proven,
     active_rental_token_covers,
     alias_lock_binds_market_job,
     escrow_addresses_match,
@@ -591,6 +592,12 @@ class MarketJobSweeper(VerdictMirrorMixin):
                 await self._dead_end_pending_payment(session, job, payment, now_naive, escrow_key)
             return ""
         if escrow_key != job.id and not await self._alias_adoption_proven(session, job, escrow_key, escrow):
+            return ""
+        # #5165: the direct-key half — a job wearing a foreign escrow's key
+        # must not adopt it either. Pre-fix the stranger shape copied the
+        # public terms, the adoption armed expiry->refund, and the victim's
+        # locked escrow was cancelled out from under its own rail.
+        if escrow_key == job.id and not await direct_lock_ownership_proven(self._rpc_client, escrow, job):
             return ""
         async with session.begin_nested():
             flipped = await self._cas_payment_status(

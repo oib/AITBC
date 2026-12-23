@@ -52,13 +52,28 @@ class _EscrowStub:
 
     async def verify_escrow(self, job_id: str):
         self.calls.append(job_id)
-        return self.escrows.get(job_id)
+        row = self.escrows.get(job_id)
+        # #5165: a healthy node always knows the lock tx of a locked escrow —
+        # rows planted without one get the coherent default so direct-key
+        # ownership proofs read the shape the chain really serves; tests
+        # exercising the proof plant explicit lock_tx_hash/binding shapes.
+        if row and str(row.get("state") or "").lower() in {"locked", "funded"} and not row.get("lock_tx_hash"):
+            row = dict(row)
+            row["lock_tx_hash"] = "0xautolock_" + job_id
+        return row
 
     async def get_transaction(self, tx_hash: str, chain_id: str | None = None):
         market_job_id = self.bindings.get(tx_hash)
-        if market_job_id is None:
-            return None
-        return {"payload": {"market_job_id": market_job_id}}
+        if market_job_id is not None:
+            return {"payload": {"market_job_id": market_job_id}, "block_height": 1}
+        if tx_hash.startswith("0xautolock_"):
+            return {"tx_hash": tx_hash, "block_height": 1, "payload": {}}
+        return None
+
+    async def get_block_timestamp(self, height: int, chain_id=None):
+        import time as _time
+
+        return _time.time()
 
 
 def _locked_escrow(
@@ -154,13 +169,22 @@ async def test_pending_payment_with_locked_escrow_is_allowed() -> None:
     assert tok["job_id"] == job_id
 
 
-async def test_escrowed_payment_passes_without_rpc() -> None:
-    """DB 'escrowed' was only ever written after the on-chain proof."""
-    _, ak, secret = await _seed_access_job(tag="dbesc", payment_status="escrowed")
+async def test_escrowed_payment_reproves_ownership_at_access_time() -> None:
+    """#5165: the escrowed fast-path is gone. Pre-fix the status write needed
+    no real ownership proof, so copy-attack rows armed before the fix would
+    otherwise keep shop access forever — re-proving is the only eviction,
+    and honest rows pass trivially (the job necessarily predates its lock).
+    The token now verifies through the live read, never blind."""
+    job_id, ak, secret = await _seed_access_job(tag="dbesc", payment_status="escrowed")
+    # nothing on chain -> denied even with the escrowed status
     rpc = _EscrowStub({})
-    tok = await _verify(ak, secret, rpc)
+    assert await _verify(ak, secret, rpc) is None
+    assert rpc.calls == [job_id]
+    # the coherent locked shape -> verifies
+    rpc2 = _EscrowStub({job_id: _locked_escrow()})
+    tok = await _verify(ak, secret, rpc2)
     assert tok is not None
-    assert rpc.calls == []
+    assert rpc2.calls == [job_id]
 
 
 async def test_released_payment_with_released_escrow_is_denied() -> None:

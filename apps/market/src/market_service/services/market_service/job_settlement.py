@@ -24,6 +24,7 @@ from ...domain.market import MarketJob, MarketJobPayment
 from .shared import (
     ESCROW_LOCKED_STATES,
     alias_lock_binds_market_job,
+    direct_lock_ownership_proven,
     escrow_addresses_match,
     escrow_key_claimed_by_job,
     locked_escrow_matches,
@@ -326,6 +327,13 @@ class _JobsSettlementMixin(_JobsMixin):
         escrow = await self._fetch_locked_escrow(job, payment, escrow_key)
         if escrow_key != job.id:
             await self._require_alias_escrow_binding(job, escrow)
+        elif not await direct_lock_ownership_proven(self._rpc_client, escrow, job):
+            # #5165: the direct key is caller-chosen — without proof the job
+            # may simply wear a foreign escrow's key. The proof is the
+            # signed binding when the lock carries it, temporal ordering
+            # for older locks. Everything caller-supplied was already
+            # copyable; this is the first check the attacker cannot pass.
+            raise ValueError(f"On-chain escrow is not proven to belong to job {job.id}")
 
     async def _fetch_locked_escrow(self, job: MarketJob, payment: MarketJobPayment, escrow_key: str) -> dict[str, Any]:
         """Fetch + validate the locked on-chain escrow for ``escrow_key``.
@@ -391,11 +399,7 @@ class _JobsSettlementMixin(_JobsMixin):
 
         Shop access tokens (``GET /v1/market/access/{key}``) authorize paid
         shop work, so lifecycle state (QUEUED/RUNNING + TTL) is not enough —
-        the escrow must be locked. ``payment.status == "escrowed"`` is itself
-        only ever written after ``_require_locked_escrow``'s on-chain proof of
-        the escrow keyed by ``job.id``, so it passes directly for
-        self-bound jobs (an ``escrow_job_id`` alias record never proved that
-        key — it takes the live verify). Every other status — above all ``pending``,
+        the escrow must be locked. Every payment status — above all ``pending``,
         which is what ``create_market_job`` writes and what the paid
         whisper/ffmpeg/ollama and ``ai submit`` flows keep for the life of
         the token (their escrow lives on-chain but nothing flips the DB row)
@@ -432,8 +436,17 @@ class _JobsSettlementMixin(_JobsMixin):
         escrow_key = resolve_escrow_key(job)
         if not await self._escrow_key_claimed_by_this_job(job, escrow_key):
             return False
-        if payment.status == "escrowed" and escrow_key == job.id:
-            return True
+        # #5165: no escrowed fast-path for direct-keyed jobs. Pre-fix the
+        # escrowed write needed no real ownership proof, so rows armed by
+        # the copy-attack before this fix deployed would otherwise keep
+        # shop access forever — re-proving at access time is the only way
+        # to evict them, and the temporal leg catches exactly their shape
+        # (the copy job postdates the victim's lock). Honest rows pass the
+        # proof trivially — the job necessarily predates its own lock —
+        # and pay the same handful of local node reads alias rows always
+        # paid. The live verify below is also strictly more correct: a
+        # job-active payment whose escrow is no longer locked has no
+        # business serving shop access.
         try:
             escrow = await self._rpc_client.verify_escrow(escrow_key)
         # unverifiable escrow must deny, not 500
@@ -455,6 +468,11 @@ class _JobsSettlementMixin(_JobsMixin):
         ):
             return False
         if (job.payload or {}).get("escrow_job_id") and not await self._alias_lock_binds_market_job(escrow, job):
+            return False
+        # #5165: shop access on a direct-keyed escrow needs the same
+        # ownership proof as everywhere else — pre-fix a stranger copied
+        # the public terms and read shop access off the victim's payment.
+        if resolve_escrow_key(job) == job.id and not await direct_lock_ownership_proven(self._rpc_client, escrow, job):
             return False
         return True
 

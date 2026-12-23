@@ -68,7 +68,20 @@ class KeyedFakeRPC:
         return {"success": True, "refund_tx_hash": f"0xrefund_{job_id}"}
 
     async def verify_escrow(self, job_id: str) -> dict[str, Any] | None:
-        return self.escrow_rows.get(job_id)
+        row = self.escrow_rows.get(job_id)
+        # #5165: a healthy node always knows the lock tx of a locked escrow —
+        # rows planted without one get the coherent default so the direct-key
+        # ownership proof reads the shape the chain really serves; pins that
+        # exercise the proof plant explicit lock_tx_hash shapes.
+        if row and str(row.get("state") or "").lower() in {"locked", "funded"} and not row.get("lock_tx_hash"):
+            row = dict(row)
+            row["lock_tx_hash"] = "0xautolock_" + job_id
+        return row
+
+    async def get_block_timestamp(self, height: int, chain_id=None):
+        import time as _time
+
+        return _time.time()
 
     async def find_escrow_lock(self, job_id: str):
         return "0xlock_" + job_id if job_id in self.escrow_rows else None

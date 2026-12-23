@@ -203,7 +203,19 @@ async def test_confirm_pin_persists_provider_confirmed(service: MarketService) -
                 "amount": "0.1",
                 "buyer": "0x" + "11" * 20,
                 "provider": "0x" + "22" * 20,
+                # #5165: the healthy-node shape — locked escrows carry their lock tx
+                "lock_tx_hash": "0xautolock_" + job_id,
             }
+
+        async def get_transaction(self, tx_hash: str, chain_id=None):
+            if tx_hash.startswith("0xautolock_"):
+                return {"tx_hash": tx_hash, "block_height": 1, "payload": {}}
+            return None
+
+        async def get_block_timestamp(self, height: int, chain_id=None):
+            import time as _time
+
+            return _time.time()
 
     service._rpc_client = StubRPC()  # type: ignore[assignment]
 
@@ -233,7 +245,24 @@ class _EscrowStub:
 
     async def verify_escrow(self, job_id: str):
         self.calls += 1
-        return self._escrow
+        row = self._escrow
+        # #5165: a healthy node always knows the lock tx of a locked escrow —
+        # rows planted without one get the coherent default so direct-key
+        # ownership proofs read the shape the chain really serves.
+        if row and str(row.get("state") or "").lower() in {"locked", "funded"} and not row.get("lock_tx_hash"):
+            row = dict(row)
+            row["lock_tx_hash"] = "0xautolock_" + job_id
+        return row
+
+    async def get_transaction(self, tx_hash: str, chain_id=None):
+        if tx_hash.startswith("0xautolock_"):
+            return {"tx_hash": tx_hash, "block_height": 1, "payload": {}}
+        return None
+
+    async def get_block_timestamp(self, height: int, chain_id=None):
+        import time as _time
+
+        return _time.time()
 
 
 def _job_fields(**overrides):

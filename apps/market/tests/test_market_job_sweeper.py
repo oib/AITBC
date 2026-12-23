@@ -27,7 +27,23 @@ class StubRPC:
         self.omit_tx_hash = False
 
     async def verify_escrow(self, job_id: str):
-        return self.escrow_rows.get(job_id)
+        row = self.escrow_rows.get(job_id)
+        # #5165: a healthy node always knows the lock tx of a locked escrow —
+        # rows planted without one get the coherent default so direct-key
+        # ownership proofs read the shape the chain really serves. Tests
+        # exercising the proof plant explicit lock_tx_hash/tx shapes.
+        if row and row.get("state") in {"locked", "funded"} and not row.get("lock_tx_hash"):
+            row = dict(row)
+            row["lock_tx_hash"] = "0xautolock_" + job_id
+            self.txs.setdefault(
+                row["lock_tx_hash"], {"tx_hash": row["lock_tx_hash"], "status": "confirmed", "block_height": 1, "payload": {}}
+            )
+        return row
+
+    async def get_block_timestamp(self, height: int, chain_id=None):
+        import time as _time
+
+        return _time.time()
 
     async def find_escrow_lock(self, job_id: str):
         return self.lock_txs.get(job_id)

@@ -29,7 +29,19 @@ class _LockedEscrow:
             "amount": "1.0",
             "buyer": _BUYER,
             "provider": _PROVIDER,
+            # #5165: the healthy-node shape — locked escrows carry their lock tx
+            "lock_tx_hash": "0xautolock_" + job_id,
         }
+
+    async def get_transaction(self, tx_hash: str, chain_id=None):
+        if tx_hash.startswith("0xautolock_"):
+            return {"tx_hash": tx_hash, "block_height": 1, "payload": {}}
+        return None
+
+    async def get_block_timestamp(self, height: int, chain_id=None):
+        import time as _time
+
+        return _time.time()
 
 
 async def _seed_access_job(session, *, tag: str, state: str) -> tuple[str, str]:

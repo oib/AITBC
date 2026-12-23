@@ -302,6 +302,46 @@ class BlockchainRPCClient:
             resp.raise_for_status()
             return cast(dict[str, Any], resp.json())
 
+    async def get_block_timestamp(self, height: int, chain_id: str | None = None) -> float | None:
+        """The sealing block's consensus timestamp as a unix float, or None.
+
+        Calls GET /rpc/block/{height}. This is the proposer-written,
+        consensus-bound chain time — the only timestamp on a sealed tx that
+        neither the submitter nor a rebuilding node can rewrite, which is
+        why ownership proofs that compare chain time against local records
+        (#5165) anchor here rather than at row or tx write times.
+        """
+        params: dict[str, Any] = {}
+        if chain_id:
+            params["chain_id"] = chain_id
+        async with self._client() as client:
+            resp = await client.get(f"{self._rpc_url}/rpc/block/{height}", params=params)
+            if resp.status_code == 404:
+                return None
+            resp.raise_for_status()
+            body = resp.json() or {}
+        raw = body.get("timestamp")
+        if raw is None:
+            return None
+        if isinstance(raw, (int, float)):
+            return float(raw)
+        try:
+            from datetime import UTC, datetime
+
+            text = str(raw)
+            if text.endswith("Z"):
+                text = text[:-1] + "+00:00"
+            parsed = datetime.fromisoformat(text)
+            # a naive ISO string must read as UTC, not host-local — chain
+            # time is UTC by consensus, and .timestamp() on a naive datetime
+            # silently mis-ages by the host offset (#5165's comparison
+            # inherits whatever this returns).
+            if parsed.tzinfo is None:
+                parsed = parsed.replace(tzinfo=UTC)
+            return parsed.timestamp()
+        except (ValueError, TypeError):
+            return None
+
     async def verify_escrow(self, job_id: str, *, escrow_id: str | None = None) -> dict[str, Any] | None:
         """Verify escrow status on blockchain.
 

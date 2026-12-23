@@ -56,13 +56,28 @@ class _EscrowStub:
 
     async def verify_escrow(self, job_id: str):
         self.calls.append(job_id)
-        return self.escrows.get(job_id)
+        row = self.escrows.get(job_id)
+        # #5165: a healthy node always knows the lock tx of a locked escrow —
+        # rows planted without one get the coherent default so direct-key
+        # ownership proofs read the shape the chain really serves; tests
+        # exercising the proof plant explicit lock_tx_hash/binding shapes.
+        if row and str(row.get("state") or "").lower() in {"locked", "funded"} and not row.get("lock_tx_hash"):
+            row = dict(row)
+            row["lock_tx_hash"] = "0xautolock_" + job_id
+        return row
 
     async def get_transaction(self, tx_hash: str, chain_id: str | None = None):
         market_job_id = self.bindings.get(tx_hash)
-        if market_job_id is None:
-            return None
-        return {"payload": {"market_job_id": market_job_id}}
+        if market_job_id is not None:
+            return {"payload": {"market_job_id": market_job_id}, "block_height": 1}
+        if tx_hash.startswith("0xautolock_"):
+            return {"tx_hash": tx_hash, "block_height": 1, "payload": {}}
+        return None
+
+    async def get_block_timestamp(self, height: int, chain_id=None):
+        import time as _time
+
+        return _time.time()
 
 
 def _locked_escrow(
@@ -261,11 +276,22 @@ async def test_escrowed_payment_does_not_skip_alias_verify() -> None:
     assert rpc2.calls == ["coord_alias_paid"]
 
 
-async def test_self_bound_escrowed_payment_still_skips_rpc() -> None:
-    """Regression: the escrowed fast-path is unchanged for jobs whose escrow
-    key IS the market job id (the #2322 pin-confirm proof)."""
+async def test_self_bound_escrowed_payment_reproves_ownership() -> None:
+    """#5165: the escrowed fast-path is gone — a self-bound job re-proves
+    ownership at access time. The pre-fix fast path trusted a status write
+    that needed no real proof, so copy-attack rows armed before the fix
+    would otherwise keep shop access forever; the temporal leg of the
+    re-proof is exactly what evicts them. Honest rows pass trivially: the
+    job necessarily predates its own lock (the seeded job's created_at is
+    hours before the stub's 'now' seal time), so the token verifies — but
+    only through the live read, never blind."""
     job_id, ak, secret = await _seed_access_job(tag="selfesc", payment_status="escrowed")
+    # no escrow on chain at all -> denied, even with the escrowed status
     rpc = _EscrowStub({})
-    tok = await _verify(ak, secret, rpc)
+    assert await _verify(ak, secret, rpc) is None
+    assert rpc.calls == [job_id]
+    # the coherent locked shape -> the honest row verifies
+    rpc2 = _EscrowStub({job_id: _locked_escrow()})
+    tok = await _verify(ak, secret, rpc2)
     assert tok is not None and tok["job_id"] == job_id
-    assert rpc.calls == []
+    assert rpc2.calls == [job_id]

@@ -931,3 +931,110 @@ async def alias_lock_binds_market_job(rpc_client: Any, escrow: dict, job: Market
         return False
     payload = (tx or {}).get("payload") or {}
     return payload.get("market_job_id") == job.id
+
+
+# Cross-host clock skew the temporal ownership proof tolerates. The market
+# service and the chain node usually share a host (zero skew); fleet NTP
+# keeps the rest within seconds. 120s covers outliers without meaningfully
+# widening the copy-after-seal window — the attacks this defends against
+# copy escrows minutes to days after the lock.
+DIRECT_LOCK_TIME_SKEW_SECONDS = 120
+
+
+async def direct_lock_ownership_proven(rpc_client: Any, escrow: dict, job: MarketJob) -> bool:
+    """#5165: ownership proof for a DIRECT-keyed escrow (key == job.id).
+
+    The direct key is caller-chosen at ``POST /v1/market/jobs``, so a job
+    can wear the key of any escrow visible on chain, and every compared
+    field (amount, buyer, provider) is caller-supplied — self-consistent
+    forgery (#2325's own docstring names this). What cannot be forged:
+
+    1. **The signed binding.** A lock whose payload carries
+       ``market_job_id`` is chain evidence: naming THIS job proves
+       ownership; naming a DIFFERENT one disproves it outright — the
+       escrow belongs to that other job whatever the timing says.
+    2. **Temporal ordering, for locks too old to carry the binding.** An
+       honest direct lock is keyed by the job id, so the job necessarily
+       exists before the lock seals — the buyer needs the id to key the
+       lock. A copy attack creates the job after seeing the escrow, i.e.
+       after the lock. The comparison anchors on the sealing block's
+       consensus timestamp (proposer-written, neither the locker's
+       client-supplied tx fields nor a rebuilding node's row write times
+       can rewrite it) against the job's server-side ``created_at`` (the
+       creation route allowlist strips caller-supplied timestamps), with
+       ``DIRECT_LOCK_TIME_SKEW_SECONDS`` for cross-host clock skew.
+
+    The residual, documented honestly: a determined attacker who watches
+    the mempool can create the job in the seconds before the victim's
+    lock seals, and the escrow's own provider may know the key early —
+    temporal ordering reduces the attack to that race rather than
+    eliminating it. Every unreadable step (no lock hash, tx or block
+    fetch failure, missing timestamps) fails closed: ownership unproven.
+    """
+    from ...config import settings
+
+    lock_tx_hash = escrow.get("lock_tx_hash")
+    if not lock_tx_hash:
+        logger.warning("Direct-lock proof for job %s: escrow carries no lock_tx_hash", job.id)
+        return False
+    try:
+        from aitbc.utils.chain_id import resolve_chain_id
+
+        chain_id = settings.default_chain_id or resolve_chain_id()
+        tx = await rpc_client.get_transaction(str(lock_tx_hash), chain_id=chain_id)
+    # undecidable must deny, not 500
+    except Exception as e:  # noqa: BLE001
+        logger.warning("Direct-lock proof for job %s: lock tx read failed: %s", job.id, e)
+        return False
+    if not tx:
+        logger.warning("Direct-lock proof for job %s: lock tx not readable", job.id)
+        return False
+    binding = (tx.get("payload") or {}).get("market_job_id") or None
+    if binding is not None:
+        if binding != job.id:
+            logger.warning(
+                "Direct-lock proof for job %s: the signed ESCROW_LOCK names %s — proven foreign",
+                job.id,
+                binding,
+            )
+            return False
+        return True
+    height = tx.get("block_height")
+    if not isinstance(height, int) or isinstance(height, bool):
+        logger.warning("Direct-lock proof for job %s: lock tx carries no seal height", job.id)
+        return False
+    return await _direct_lock_temporal_proven(rpc_client, job, height, chain_id)
+
+
+async def _direct_lock_temporal_proven(rpc_client: Any, job: MarketJob, height: int, chain_id: Any) -> bool:
+    """The bindingless legacy leg: the job must predate the lock's seal.
+
+    Split from ``direct_lock_ownership_proven`` for the complexity ratchet —
+    the comparisons, log shapes, and fail-closed posture are identical to
+    the inline form."""
+    try:
+        block_ts = await rpc_client.get_block_timestamp(height, chain_id=chain_id)
+    except Exception as e:  # noqa: BLE001
+        logger.warning("Direct-lock proof for job %s: block read failed: %s", job.id, e)
+        return False
+    if block_ts is None:
+        logger.warning("Direct-lock proof for job %s: seal block time unreadable", job.id)
+        return False
+    if not isinstance(block_ts, (int, float)) or isinstance(block_ts, bool):
+        logger.warning("Direct-lock proof for job %s: seal block time is not numeric", job.id)
+        return False
+    # created_at is non-nullable with a default factory — the type system
+    # already guarantees it. It is naive-UTC (the model writes
+    # datetime.now(UTC) stripped) — .timestamp() on a naive datetime reads
+    # it as host-local, mis-aging the comparison by the host offset. Pin
+    # the domain explicitly.
+    created = job.created_at
+    job_ts = created.replace(tzinfo=UTC).timestamp()
+    proven = job_ts <= block_ts + DIRECT_LOCK_TIME_SKEW_SECONDS
+    if not proven:
+        logger.warning(
+            "Direct-lock proof for job %s: job created %ss after the lock sealed — the copy-attack shape",
+            job.id,
+            int(job_ts - block_ts),
+        )
+    return proven

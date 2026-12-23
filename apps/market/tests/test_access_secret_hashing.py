@@ -209,7 +209,19 @@ async def test_job_payload_secret_hashed(session: AsyncSession) -> None:
                 "amount": "1.0",
                 "buyer": "0xab0797Ae8cfF09B313c71cAb2f894B342b6e1d76",
                 "provider": "0x241D3e44d42b6d4c270d0231780913f14386d90C",
+                # #5165: the healthy-node shape — locked escrows carry their lock tx
+                "lock_tx_hash": "0xautolock_" + job_id,
             }
+
+        async def get_transaction(self, tx_hash: str, chain_id=None):
+            if tx_hash.startswith("0xautolock_"):
+                return {"tx_hash": tx_hash, "block_height": 1, "payload": {}}
+            return None
+
+        async def get_block_timestamp(self, height: int, chain_id=None):
+            import time as _time
+
+            return _time.time()
 
     svc._rpc_client = _LockedEscrow()  # type: ignore[assignment]
     assert await svc.get_market_job_access_token(jak, "job-secret") is not None
@@ -256,6 +268,31 @@ async def test_migrate_access_secrets_upgrades_plaintext_rows(session: AsyncSess
     assert is_hashed_secret(job.payload["access_secret"])
 
     svc = MarketService(session)
+
+    # #5165: the job access check re-proves escrow ownership live — the
+    # migrated row verifies against the coherent healthy-node shape.
+    class _MigratedEscrow:
+        async def verify_escrow(self, job_id: str):
+            return {
+                "job_id": job_id,
+                "state": "locked",
+                "amount": "1.0",
+                "buyer": "0xab0797Ae8cfF09B313c71cAb2f894B342b6e1d76",
+                "provider": "0x241D3e44d42b6d4c270d0231780913f14386d90C",
+                "lock_tx_hash": "0xautolock_" + job_id,
+            }
+
+        async def get_transaction(self, tx_hash: str, chain_id=None):
+            if tx_hash.startswith("0xautolock_"):
+                return {"tx_hash": tx_hash, "block_height": 1, "payload": {}}
+            return None
+
+        async def get_block_timestamp(self, height: int, chain_id=None):
+            import time as _time
+
+            return _time.time()
+
+    svc._rpc_client = _MigratedEscrow()  # type: ignore[assignment]
     assert await svc.get_ipfs_rental_token(akm, "old-plaintext") is not None
     assert await svc.get_market_job_access_token(jakm, "old-job-secret") is not None
 

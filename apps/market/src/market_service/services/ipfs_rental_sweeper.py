@@ -41,7 +41,7 @@ from aitbc.utils.tx_status import tx_sealed_for_money
 from ..config import settings
 from ..domain.market import IpfsRentalToken, MarketJob, MarketJobPayment
 from ..storage import get_session_context
-from .market_service.shared import resolve_escrow_key
+from .market_service.shared import direct_lock_ownership_proven, resolve_escrow_key
 
 logger = get_logger(__name__)
 
@@ -122,6 +122,39 @@ class IpfsRentalSweeper:
                 )
             except asyncio.TimeoutError:
                 pass
+
+    async def _direct_key_settle_proven(self, token: Any, job: Any, settle_key: str) -> bool:
+        """#5165: the direct-key half of the ownership class — a market job
+        whose caller-chosen id names a foreign escrow must not settle it
+        through the rental rail either. Pre-fix the escrow's provider
+        (self-signed delivery attestation) and complete strangers alike
+        collected or cancelled the victim's locked escrow this way. The
+        proof is the same as the market rail's: the signed binding when
+        the lock carries it, temporal ordering for older locks. Unproven
+        rows are left alone and retried, mirroring the dispute freeze;
+        an unreadable escrow row fails closed. (The alias half of the
+        class is #5166 — the two gates are complementary branches of
+        this same decision point.) Returns True when there is nothing to
+        gate (alias/contract-keyed shapes) or when ownership is proven.
+        """
+        if job is None or token.escrow_contract_id or settle_key != str(job.id):
+            return True
+        escrow_row = None
+        try:
+            escrow_row = await self._rpc_client.verify_escrow(settle_key)
+        except _OPS_ERRORS as e:
+            logger.info("Direct-lock proof read for %s failed: %s — deferring", settle_key, e)
+            return False
+        if not escrow_row or not await direct_lock_ownership_proven(self._rpc_client, escrow_row, job):
+            logger.warning(
+                "Rental %s: escrow %s is not proven to belong to job %s — "
+                "leaving it alone (neither refund nor release) until ownership is proven",
+                token.access_key,
+                settle_key,
+                job.id,
+            )
+            return False
+        return True
 
     async def sweep_once(self) -> tuple[int, int, int]:
         """Run a single sweep and return (expired, released, refunded) counts."""
@@ -263,6 +296,9 @@ class IpfsRentalSweeper:
             # and the next pass re-checks. Deliberate freezes must not burn
             # the settle_max_seconds deferral bound.
             logger.info("Rental %s under open dispute; escrow settlement deferred", job_id)
+            return False, False
+
+        if not await self._direct_key_settle_proven(token, job, settle_key):
             return False, False
 
         should_refund = refund_flagged or adjudicated_refund or not token.pinned or not delivered
