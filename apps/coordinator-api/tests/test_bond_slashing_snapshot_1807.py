@@ -119,7 +119,20 @@ async def _confirm_executing(db_session, client) -> dict[str, int]:
         }
         for r in rows
     ]
-    with patch.object(BlockchainService, "get_bond", lambda self, bond_id: {"bond_id": bond_id}):
+    # #5139: sealing alone no longer settles the row — the chain bond must
+    # show the burn. Halve each row's pre-slash snapshot so the amount-drop
+    # evidence arm fires for every executing row.
+    halved = {r.bond_id: r.pre_slash_amount_units // 2 for r in rows}
+
+    def _burned_bond(self, bond_id):
+        return {
+            "success": True,
+            "bond_id": bond_id,
+            "amount": halved.get(bond_id, 0),
+            "status": "active",
+        }
+
+    with patch.object(BlockchainService, "get_bond", _burned_bond):
         return await BondSlashingService(db_session).execute_due_pending()
 
 

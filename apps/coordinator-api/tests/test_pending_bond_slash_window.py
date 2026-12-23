@@ -181,7 +181,20 @@ async def _confirm_executing(db_session, client) -> None:
         }
         for r in rows
     ]
-    with patch.object(BlockchainService, "get_bond", lambda self, bond_id: {"bond_id": bond_id}):
+    # #5139: sealing alone no longer settles the row — the chain bond must
+    # show the burn. Halve each row's pre-slash snapshot so the amount-drop
+    # evidence arm fires for every executing row.
+    halved = {r.bond_id: r.pre_slash_amount_units // 2 for r in rows}
+
+    def _burned_bond(self, bond_id):
+        return {
+            "success": True,
+            "bond_id": bond_id,
+            "amount": halved.get(bond_id, 0),
+            "status": "active",
+        }
+
+    with patch.object(BlockchainService, "get_bond", _burned_bond):
         await BondSlashingService(db_session).execute_due_pending()
 
 
@@ -200,7 +213,20 @@ async def _confirm_counts(db_session, client) -> dict[str, int]:
         }
         for r in rows
     ]
-    with patch.object(BlockchainService, "get_bond", lambda self, bond_id: {"bond_id": bond_id}):
+    # #5139: sealing alone no longer settles the row — the chain bond must
+    # show the burn. Halve each row's pre-slash snapshot so the amount-drop
+    # evidence arm fires for every executing row.
+    halved = {r.bond_id: r.pre_slash_amount_units // 2 for r in rows}
+
+    def _burned_bond(self, bond_id):
+        return {
+            "success": True,
+            "bond_id": bond_id,
+            "amount": halved.get(bond_id, 0),
+            "status": "active",
+        }
+
+    with patch.object(BlockchainService, "get_bond", _burned_bond):
         return await BondSlashingService(db_session).execute_due_pending()
 
 
@@ -1161,9 +1187,11 @@ async def test_reclaim_sibling_tagged_slash_does_not_execute_row(db_session, sla
 
 @pytest.mark.asyncio
 async def test_reclaim_own_tagged_tx_executes_with_own_hash(db_session, slash_env, monkeypatch):
-    """#4447: a sealed BOND_SLASH carrying THIS row's pending_id is definitive
-    proof of landing — it settles the row even when the bond point-read
-    shows no amount drop (e.g. amount unreadable or a later top-up)."""
+    """#4447 (refined by #5139): a sealed BOND_SLASH carrying THIS row's
+    pending_id settles the row even when the point-read shows no amount
+    drop (a later top-up restored the amount) — because the chain bond
+    carries the burn's own ``slashed_tx_hash``. Sealing alone is no longer
+    sufficient: #5139 showed the apply can skip with nothing burned."""
     miner = _miner(db_session)
     job = _bonded_job(db_session)
     job.assigned_miner_id = miner.id
@@ -1178,15 +1206,17 @@ async def test_reclaim_own_tagged_tx_executes_with_own_hash(db_session, slash_en
     db_session.add(pending)
     db_session.commit()
 
-    # No drop, no recorded hash — the old heuristic would resubmit; the
-    # tagged sealed tx is the proof the slash DID land.
+    # No amount drop — a top-up restored the bond after the burn — but the
+    # chain carries this tx's own slash hash: effect evidence the drop
+    # cannot give. (Pre-#5139 this pin carried NO hash and proved landing
+    # from sealing alone — exactly the hole #5139 closed.)
     chain_record = {
         "success": True,
         "bond_id": "bond-test",
         "provider": PROVIDER_WALLET,
         "amount": int(Decimal("10") * UNITS_PER_AIT),
         "status": "active",
-        "slashed_tx_hash": None,
+        "slashed_tx_hash": "0xownslash",
     }
     monkeypatch.setattr(BlockchainService, "get_bond", lambda self, bond_id: chain_record)
 
@@ -1215,7 +1245,6 @@ async def test_reclaim_untagged_legacy_tx_keeps_amount_drop_heuristic(db_session
     """#4447: rows whose tx predates the pending_id tag have no per-row
     identity — an untagged sealed BOND_SLASH matching bond+amount keeps the
     bond-level amount-drop heuristic as the only available evidence."""
-    from aitbc.utils.units import ait_to_units
 
     miner = _miner(db_session)
     job = _bonded_job(db_session)

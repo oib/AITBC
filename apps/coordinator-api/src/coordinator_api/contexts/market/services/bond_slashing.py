@@ -1279,6 +1279,102 @@ class BondSlashingService:
         )
         return False
 
+    def _sealed_own_verdict(self, chain: Any, row: PendingBondSlash, scan_own: str) -> str:
+        """#5139 verdict for a row whose own tagged tx sealed confirmed.
+
+        Sealed-confirmed is not itself the burn — when the bond is unknown,
+        released, or used up at apply time the chain effect handler skips
+        the burn, yet fee+nonce still seal the tx 'confirmed'. ``landed``
+        only when the chain bond shows the effect; ``moot`` when a readable
+        bond carries no effect evidence; ``skipped`` when the point-read
+        cannot tell — 'cannot tell' must not guess in either direction.
+        """
+        if not isinstance(chain, dict) or chain.get("success") is not True:
+            logger.info(
+                "Pending slash %s sealed but the bond point-read is inconclusive; staying executing",
+                row.id,
+            )
+            return "skipped"
+        if self._chain_shows_slash(chain, row, own_hash=scan_own):
+            return "landed"
+        return "moot"
+
+    def _finish_moot_reclaim(self, row: PendingBondSlash, observed: str) -> str:
+        """Terminal moot write for a slash that sealed without effect: the
+        row ends CANCELLED — never executed, no bond write — with the
+        effectless tx hash preserved as evidence."""
+        now = utcnow()
+        result = self.session.execute(
+            sa_update(PendingBondSlash)
+            .where(col(PendingBondSlash.id) == row.id)
+            .where(col(PendingBondSlash.status) == PendingBondSlashStatus.EXECUTING.value)
+            .values(
+                status=PendingBondSlashStatus.CANCELLED.value,
+                submitted_tx_hash=observed or row.submitted_tx_hash,
+                claimed_at=None,
+                last_error="sealed confirmed without bond effect — moot",
+                updated_at=now,
+            )
+            .execution_options(synchronize_session=False)
+        )
+        if getattr(result, "rowcount", 0) != 1:
+            return "skipped"
+        # sync Session (sqlmodel)
+        self.session.commit()  # ratchet: unawaited-async
+        logger.warning(
+            "Pending slash %s sealed as %s but the chain bond shows no burn — moot, no bond write",
+            row.id,
+            observed,
+        )
+        return "moot"
+
+    def _finish_executed_reclaim(self, row: PendingBondSlash, observed: str) -> str:
+        """Terminal EXECUTED write for a slash whose effect the chain bond
+        shows: the CAS transition, then the #5045 bond write — the book
+        moves only here, at chain-confirmed execution, never at submit.
+        Failure is loud but not blocking: the chain burn is authoritative
+        either way."""
+        now = utcnow()
+        result = self.session.execute(
+            sa_update(PendingBondSlash)
+            .where(col(PendingBondSlash.id) == row.id)
+            .where(col(PendingBondSlash.status) == PendingBondSlashStatus.EXECUTING.value)
+            .values(
+                status=PendingBondSlashStatus.EXECUTED.value,
+                submitted_tx_hash=observed or row.submitted_tx_hash,
+                claimed_at=None,
+                updated_at=now,
+            )
+            .execution_options(synchronize_session=False)
+        )
+        if getattr(result, "rowcount", 0) != 1:
+            return "skipped"
+        # sync Session (sqlmodel)
+        self.session.refresh(row)  # ratchet: unawaited-async
+        self._apply_confirmed_bond_write(row, observed or row.submitted_tx_hash)
+        # sync Session (sqlmodel)
+        self.session.commit()  # ratchet: unawaited-async
+        self._post_execute_pending(row)
+        logger.info("Pending slash %s reconciled as executed from chain state (tx %s)", row.id, observed)
+        return "reconciled"
+
+    def _return_reclaim_to_pending(self, row: PendingBondSlash) -> str:
+        """Back to PENDING for a fresh submit: the row's own tx neither
+        sealed nor sits in the mempool, so nothing of it can still land."""
+        now = utcnow()
+        result = self.session.execute(
+            sa_update(PendingBondSlash)
+            .where(col(PendingBondSlash.id) == row.id)
+            .where(col(PendingBondSlash.status) == PendingBondSlashStatus.EXECUTING.value)
+            .values(status=PendingBondSlashStatus.PENDING.value, claimed_at=None, updated_at=now)
+            .execution_options(synchronize_session=False)
+        )
+        if getattr(result, "rowcount", 0) == 1:
+            # sync Session (sqlmodel)
+            self.session.commit()  # ratchet: unawaited-async
+            return "retried"
+        return "skipped"
+
     async def _reclaim_stale_executing(self, row: PendingBondSlash) -> str:
         """Confirm or recover an executing row from chain truth. Serves both
         halves of the row's life: the #5045 confirmation pass (submit finished,
@@ -1308,39 +1404,22 @@ class BondSlashingService:
                 row.id,
             )
             return "skipped"
-        observed = str(scan.get("own_hash") or "")
-        landed = bool(observed)
-        if not landed and scan.get("untagged_for_bond") and self._chain_shows_slash(chain, row):
+        scan_own = str(scan.get("own_hash") or "")
+        observed = scan_own
+        landed = False
+        if scan_own:
+            verdict = self._sealed_own_verdict(chain, row, scan_own)
+            if verdict == "skipped":
+                return "skipped"
+            if verdict == "moot":
+                return self._finish_moot_reclaim(row, scan_own)
+            landed = True
+        elif scan.get("untagged_for_bond") and self._chain_shows_slash(chain, row):
             landed = True
             if isinstance(chain, dict):
                 observed = str(chain.get("slashed_tx_hash") or "")
         if landed:
-            now = utcnow()
-            result = self.session.execute(
-                sa_update(PendingBondSlash)
-                .where(col(PendingBondSlash.id) == row.id)
-                .where(col(PendingBondSlash.status) == PendingBondSlashStatus.EXECUTING.value)
-                .values(
-                    status=PendingBondSlashStatus.EXECUTED.value,
-                    submitted_tx_hash=observed or row.submitted_tx_hash,
-                    claimed_at=None,
-                    updated_at=now,
-                )
-                .execution_options(synchronize_session=False)
-            )
-            if getattr(result, "rowcount", 0) != 1:
-                return "skipped"
-            # sync Session (sqlmodel)
-            self.session.refresh(row)  # ratchet: unawaited-async
-            # #5045: the bond book moves only here — at chain-confirmed
-            # execution — never at submit. Failure is loud but not blocking:
-            # the chain burn is authoritative either way.
-            self._apply_confirmed_bond_write(row, observed or row.submitted_tx_hash)
-            # sync Session (sqlmodel)
-            self.session.commit()  # ratchet: unawaited-async
-            self._post_execute_pending(row)
-            logger.info("Pending slash %s reconciled as executed from chain state (tx %s)", row.id, observed)
-            return "reconciled"
+            return self._finish_executed_reclaim(row, observed)
         # The chain shows no slash — but an ambiguous submit's tx may still
         # sit in the mempool and land later. The payload's pending_id is the
         # per-violation identity: only THIS row's in-flight tx keeps the row
@@ -1352,19 +1431,7 @@ class BondSlashingService:
             )
             return "skipped"
         # The submit never landed — safe to resubmit.
-        now = utcnow()
-        result = self.session.execute(
-            sa_update(PendingBondSlash)
-            .where(col(PendingBondSlash.id) == row.id)
-            .where(col(PendingBondSlash.status) == PendingBondSlashStatus.EXECUTING.value)
-            .values(status=PendingBondSlashStatus.PENDING.value, claimed_at=None, updated_at=now)
-            .execution_options(synchronize_session=False)
-        )
-        if getattr(result, "rowcount", 0) == 1:
-            # sync Session (sqlmodel)
-            self.session.commit()  # ratchet: unawaited-async
-            return "retried"
-        return "skipped"
+        return self._return_reclaim_to_pending(row)
 
     def _sealed_slash_scan(self, row: PendingBondSlash) -> dict[str, Any] | None:
         """Scan the slash authority's sealed ``BOND_SLASH`` txs for THIS row.
@@ -1533,7 +1600,7 @@ class BondSlashingService:
         return False
 
     @staticmethod
-    def _chain_shows_slash(chain: Any, row: PendingBondSlash) -> bool:
+    def _chain_shows_slash(chain: Any, row: PendingBondSlash, own_hash: str = "") -> bool:
         """Heuristic: did THIS bond's slash land on-chain?
 
         ``status == "slashed"`` is definitive; otherwise a recorded
@@ -1546,11 +1613,19 @@ class BondSlashingService:
             return False
         if chain.get("status") == "slashed":
             return True
+        slash_hash = str(chain.get("slashed_tx_hash") or "")
+        if own_hash and slash_hash == own_hash:
+            # #5139: the chain effect handler sets slashed_tx_hash only when
+            # a burn truly applies — a match with this row's own tx is
+            # definitive even if a later release zeroed the amount.
+            return True
         amount = chain.get("amount")
         amount_units = amount if isinstance(amount, int) and not isinstance(amount, bool) else None
         dropped = amount_units is not None and row.pre_slash_amount_units > 0 and amount_units < row.pre_slash_amount_units
-        if dropped:
+        # #5139: a release zeroes the amount without burning anything — the
+        # drop is burn evidence only while the bond is unreleased.
+        if dropped and chain.get("status") != "released":
             return True
         # A recorded slash hash with an unreadable amount still counts as
         # landed; with a readable amount it must accompany the drop above.
-        return bool(chain.get("slashed_tx_hash")) and amount_units is None
+        return bool(slash_hash) and amount_units is None
