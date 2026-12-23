@@ -111,7 +111,10 @@ class TestAutoGrantBudget:
 
     def test_manual_approvals_do_not_spend_auto_budget(self, session, monkeypatch):
         """Operator-approved grants are outside the automatic budget."""
-        monkeypatch.setenv("COIN_REQUEST_AUTO_BUDGET_PER_HOUR", "6")
+        # 7 AIT leaves room for the automatic row's grant plus the per-grant
+        # fee the window now counts (#5170) — the pin is about manual rows
+        # being invisible to the auto budget, not about fee arithmetic.
+        monkeypatch.setenv("COIN_REQUEST_AUTO_BUDGET_PER_HOUR", "7")
         _grant(session, "manual-1", _wallet(1))
         row = session.query(CoinRequest).filter(CoinRequest.id == "manual-1").one()
         row.approval_mode = "manual"

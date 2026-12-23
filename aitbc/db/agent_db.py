@@ -171,6 +171,14 @@ def init_db() -> None:
     engine = get_engine()
     Base.metadata.create_all(bind=engine)
     with engine.begin() as conn:
+        # #5170: create_all never ALTERs — a pre-existing coin_requests table
+        # lacks executed_at, and the budget window SQL reads it on every
+        # registration and execute. Same PRAGMA+ALTER pattern as the WS
+        # writer's _ensure_agent_db_columns (the raw schema and the ORM table
+        # are the same file, so either path converges the other).
+        columns = {row[1] for row in conn.exec_driver_sql("PRAGMA table_info(coin_requests)")}
+        if "executed_at" not in columns:
+            conn.exec_driver_sql("ALTER TABLE coin_requests ADD COLUMN executed_at DATETIME")
         conn.exec_driver_sql(NORMALIZE_COIN_REQUEST_TIMESTAMPS_SQL)
         try:
             conn.exec_driver_sql(TASK_ESCROWS_ACTIVE_TASK_UNIQUE_SQL)

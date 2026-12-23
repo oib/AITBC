@@ -110,17 +110,24 @@ class TestWalletBinding:
         assert status is CoinRequestStatus.PENDING
 
 
-class TestUnpaidRowsDoNotConsumeBudget:
+class TestCommittedRowsConsumeBudget:
     """#3401: junk approved rows must not squat the shared auto-grant budget."""
 
-    def test_unpaid_approvals_leave_the_budget_untouched(self, session, monkeypatch):
+    def test_unpaid_approvals_count_while_open(self, session, monkeypatch):
+        """#5170 INVERTS the #3401 accounting this class name still carries:
+        approved-and-still-open rows count as committed money — otherwise a
+        batch registered early and executed late drains the window it was
+        never registered in. The junk-registration squatting #3401 feared is
+        still bounded, by expiry: rows that never execute stop counting once
+        their TTL lapses (pinned in test_coin_budget_window_5170 P5)."""
         monkeypatch.setenv("COIN_REQUEST_AUTO_BUDGET_PER_HOUR", "6")
-        # Far more unpaid auto-approved value than the hourly budget — under
-        # the old accounting this parked every later request for 24h.
+        # Far more unpaid auto-approved value than the hourly budget — the
+        # committed figure trips the admission gate.
         for i in range(10):
             _auto_row(session, f"junk-{i}", paid=False)
         status, reason = coin_request_policy.decide(session, "agent-0", GRANT, BOUND_WALLET)
-        assert status is CoinRequestStatus.APPROVED, reason
+        assert status is CoinRequestStatus.PENDING
+        assert "hourly" in reason
 
     def test_paid_grants_still_trip_the_budget(self, session, monkeypatch):
         monkeypatch.setenv("COIN_REQUEST_AUTO_BUDGET_PER_HOUR", "6")

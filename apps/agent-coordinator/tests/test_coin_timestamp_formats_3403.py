@@ -41,7 +41,7 @@ def _insert_raw(
         "CREATE TABLE IF NOT EXISTS coin_requests (id TEXT, sender TEXT, recipient TEXT, amount INTEGER, "
         "wallet_address TEXT, status TEXT, approval_mode TEXT, approved_by TEXT, approved_at TEXT, "
         "created_at TEXT, expires_at TEXT, transaction_hash TEXT, audit_log TEXT, "
-        "rejection_reason TEXT, signed_transaction TEXT)"
+        "rejection_reason TEXT, signed_transaction TEXT, executed_at TEXT)"
     )
     conn.execute(
         "INSERT INTO coin_requests (id, sender, recipient, amount, wallet_address, status, approval_mode, "
@@ -108,8 +108,12 @@ def test_mixed_encodings_count_in_ws_budget_gate(tmp_path):
         conn.close()
 
     gauge = metrics_registry.gauge("coin_request_auto_granted_window", "", ["window"])
-    assert gauge.get_value(window="hourly") == 300.0
-    assert gauge.get_value(window="daily") == 300.0
+    # #5170: each counted row also contributes the per-grant transaction fee.
+    from aitbc.utils.units import DEFAULT_TX_FEE_UNITS
+
+    expected = float(300 + 2 * int(DEFAULT_TX_FEE_UNITS))
+    assert gauge.get_value(window="hourly") == expected
+    assert gauge.get_value(window="daily") == expected
 
 
 def test_mixed_encodings_count_in_orm_budget_gate(monkeypatch, tmp_path):
@@ -148,7 +152,10 @@ def test_mixed_encodings_count_in_orm_budget_gate(monkeypatch, tmp_path):
 
     with agent_db.get_db_session() as session:
         spent = coin_request_policy._auto_granted_since(session, now - timedelta(hours=1))
-    assert spent == 300
+    # #5170: plus the per-grant transaction fee on each counted row.
+    from aitbc.utils.units import DEFAULT_TX_FEE_UNITS
+
+    assert spent == 300 + 2 * int(DEFAULT_TX_FEE_UNITS)
 
 
 def test_unexpired_sees_t_encoded_expiry(monkeypatch, tmp_path):

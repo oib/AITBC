@@ -42,7 +42,7 @@ from sqlalchemy.orm import Session
 from aitbc.aitbc_logging import get_logger
 from aitbc.crypto.signature_recovery import canonical_address
 from aitbc.models import CoinRequest, CoinRequestStatus
-from aitbc.utils.units import ait_to_units, format_ait
+from aitbc.utils.units import DEFAULT_TX_FEE_UNITS, ait_to_units, format_ait
 
 from ..monitoring.prometheus_metrics import metrics_registry
 
@@ -135,38 +135,75 @@ def _unexpired() -> ColumnElement[bool]:
 
 
 # #4223: ONE predicate for "automatic grants that count against the rolling
-# budget" — approved, automatic, paid or in-flight (``transaction_hash``
-# set: a settled hash or the WS ``claiming:`` marker both mean money
-# committed or committing) and unexpired. The HTTP policy session and the
-# WebSocket first-grant claim gate execute this exact SQL through the
-# sqlite driver so the two paths can never drift apart again — #3401's
-# ``transaction_hash`` rule now binds the WS budget too, and unpaid
-# ``/register`` approvals stop squatting it.
-# Params: (since_iso, now_iso) — both julianday-parseable timestamps.
-AUTO_GRANTED_SPEND_SQL = (
-    "SELECT COALESCE(SUM(amount), 0) FROM coin_requests WHERE "
+# budget" — the HTTP policy session and the WebSocket first-grant claim gate
+# execute this exact SQL through the sqlite driver so the two paths can never
+# drift apart again.
+#
+# #5170: the window counts money by when it LEAVES, not by when the request
+# was registered. Two disjoint row classes count:
+#   1. paid or in-flight rows (``transaction_hash`` set — a settled hash or a
+#      ``claiming:`` marker) whose payment time falls inside the window.
+#      Payment time is ``executed_at`` — written when the claim first lands —
+#      falling back to ``created_at`` for rows paid before the column existed.
+#      Expiry does NOT lift a payment out of the window: expires_at is the
+#      execution deadline, meaningless once money has moved.
+#   2. approved, still-open, unpaid rows — money committed but not yet moving.
+#      They count in full while open so a batch of approvals cannot all pay at
+#      once through a window none of them was registered in; an approved row
+#      that expires unpaid can never be spent and stops counting (#1579).
+
+# The two window modes share the per-row fee accounting and differ in exactly
+# one clause: whether approved-open-unpaid rows count. The admission gate
+# (decide, WS first-grant claim) counts them — the auditor's window — so
+# commitments can never over-approve the budget; the pay-time gate counts only
+# money moving, because open rows have not cost anything yet and counting them
+# there would deadlock every over-committed legacy state without making a
+# single payment safer (#5170 analysis: admission already bounds what can be
+# committed, so payments of admitted rows can never overspend).
+# The fee multiplier binds as a parameter like every other value in this
+# query — nothing is interpolated into the SQL text at all.
+_AUTO_GRANTED_WINDOW_CORE = (
+    "SELECT COALESCE(SUM(amount) + COUNT(*) * ?, 0) FROM coin_requests WHERE "
     "status = 'APPROVED' AND approval_mode = 'automatic' "
-    "AND julianday(created_at) >= julianday(?) "
-    "AND transaction_hash IS NOT NULL "
-    "AND (expires_at IS NULL OR julianday(expires_at) > julianday(?))"
 )
 
+# Paid-or-in-flight rows whose payment time falls inside the window — shared
+# by both modes. Expiry does NOT lift a payment out: expires_at is the
+# execution deadline, meaningless once money has moved.
+_PAID_IN_WINDOW_CLAUSE = "(transaction_hash IS NOT NULL AND julianday(COALESCE(executed_at, created_at)) >= julianday(?))"
 
-def _auto_granted_since(session: Session, since: datetime) -> int:
-    """Total amount auto-approved *and paid* since `since` (naive-UTC created_at).
+# Approved, still-open, unpaid rows — committed money not yet moving.
+_OPEN_CLAUSE = "(transaction_hash IS NULL AND (expires_at IS NULL OR julianday(expires_at) > julianday(?)))"
 
-    #3401: only rows with ``transaction_hash`` set count — a settled tx hash or
-    # an in-flight ``claiming:`` marker both mean money committed or committing.
-    # Approved rows nobody ever executes are junk registrations squatting the
-    # budget; they no longer consume it. The pay-time gate in
-    # ``auto_execute_budget_allows`` keeps the drain bounded.
+# The auditor's window (#5170): what was paid in it, plus what is approved and
+# still open. Params: (fee_units, since_iso, now_iso) — julianday-parseable timestamps.
+AUTO_GRANTED_SPEND_SQL = _AUTO_GRANTED_WINDOW_CORE + "AND (" + _PAID_IN_WINDOW_CLAUSE + " OR " + _OPEN_CLAUSE + ")"
+
+# The pay-time window: what was paid in it, nothing else. Params as above.
+AUTO_GRANTED_PAID_SQL = _AUTO_GRANTED_WINDOW_CORE + "AND " + _PAID_IN_WINDOW_CLAUSE
+
+
+def _auto_granted_since(session: Session, since: datetime, paid_only: bool = False) -> int:
+    """What the rolling window counts against the auto-grant budget since `since`.
+
+    #5170: payments count by their payment time (``executed_at``, falling back
+    to ``created_at`` for pre-column rows) — plus the per-grant transaction
+    fee. ``paid_only=False`` is the admission window: it adds what is approved
+    and still open (the auditor's window), so commitments can never
+    over-approve the budget. ``paid_only=True`` is the pay-time window —
+    money moving only; open rows have not cost anything yet, and counting
+    them at payment time would deadlock over-committed legacy states without
+    making a single payment safer.
     """
     now = datetime.now(UTC).replace(tzinfo=None)
     total = (
         session.connection()
         .exec_driver_sql(
-            AUTO_GRANTED_SPEND_SQL,
-            (since.replace(tzinfo=None).isoformat(), now.isoformat()),
+            AUTO_GRANTED_PAID_SQL if paid_only else AUTO_GRANTED_SPEND_SQL,
+            # the pay-time window has no expiry clause — `since` is its only time slot
+            (int(DEFAULT_TX_FEE_UNITS), since.replace(tzinfo=None).isoformat())
+            if paid_only
+            else (int(DEFAULT_TX_FEE_UNITS), since.replace(tzinfo=None).isoformat(), now.isoformat()),
         )
         .scalar()
     )
@@ -283,7 +320,7 @@ def wallet_binding_block_reason(wallet_address: str) -> str | None:
     return None
 
 
-def _budget_trip_reason(session: Session, amount: int) -> str | None:
+def _budget_trip_reason(session: Session, amount: int, paid_only: bool = False) -> str | None:
     """``None`` when ``amount`` fits both rolling auto-grant budgets.
 
     Shared by ``decide`` (advisory, at registration) and
@@ -291,8 +328,8 @@ def _budget_trip_reason(session: Session, amount: int) -> str | None:
     metrics and warnings are emitted here exactly once per check.
     """
     now = datetime.now(UTC).replace(tzinfo=None)
-    hour_spent = _auto_granted_since(session, now - timedelta(hours=1))
-    day_spent = _auto_granted_since(session, now - timedelta(hours=24))
+    hour_spent = _auto_granted_since(session, now - timedelta(hours=1), paid_only)
+    day_spent = _auto_granted_since(session, now - timedelta(hours=24), paid_only)
     # Expose the running totals — alerting watches these rather than journals.
     metrics_registry.gauge("coin_request_auto_granted_window", "Automatic coin grants in the rolling window", ["window"]).set(
         float(hour_spent), window="hourly"
@@ -332,13 +369,15 @@ def _budget_trip_reason(session: Session, amount: int) -> str | None:
 def auto_execute_budget_allows(session: Session, amount: int) -> tuple[bool, str]:
     """Pay-time budget gate for ``approval_mode='automatic'`` rows (#3401).
 
-    ``decide`` approves cheaply — approval reserves nothing, so unpaid rows
-    cannot squat the budget — which moves the real bound here, where the
-    payment happens. Only grants that paid (or are paying) count, per
-    ``_auto_granted_since``. Operator-approved (``manual``) rows never reach
-    this gate: a human already said pay.
+    ``decide`` approves cheaply, which moves the real bound here, where the
+    payment happens. This gate reads the paid-only window (#5170): payments
+    count by payment time, and since the admission gate never lets
+    commitments exceed the budget, bounding money-in-motion is the complete
+    enforcement — no payment of an admitted row can overspend, and no
+    over-committed legacy state deadlocks. Operator-approved (``manual``)
+    rows never reach this gate: a human already said pay.
     """
-    reason = _budget_trip_reason(session, amount)
+    reason = _budget_trip_reason(session, amount, paid_only=True)
     if reason is not None:
         return False, reason
     return True, "within the automatic budget"

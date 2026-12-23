@@ -32,7 +32,10 @@ from .conftest import API_KEY, PAYOUT, TX_HASH, signed_transactions
 
 
 N_RACERS = 6
-HOURLY_BUDGET = PAYOUT * 2  # exactly two 1-AIT payouts fit
+# #5170: the window counts each payment's transaction fee too, so "exactly
+# two payouts fit" means two amount+fee pairs — the third payment's probe
+# then reads two settled rows and breaks the cap.
+HOURLY_BUDGET = (PAYOUT + 360000) * 2  # exactly two payouts with their fees fit
 
 
 def _seed_automatic_requests(ids: list[str]) -> None:
@@ -115,8 +118,9 @@ def _budget(monkeypatch) -> None:
 
 
 def test_concurrent_executes_never_exceed_auto_budget(coin_request_env, monkeypatch):
-    """6 racers x 1 AIT against a 2-AIT hourly budget: exactly 2 payouts,
-    4 budget refusals — the pre-fix check-then-claim gap paid all 6."""
+    """6 racers against an hourly budget fitting exactly two payouts with
+    their fees: exactly 2 payouts, 4 budget refusals — the pre-fix
+    check-then-claim gap paid all 6."""
     _budget(monkeypatch)
     ids = [f"req-race-{i}" for i in range(N_RACERS)]
     _seed_automatic_requests(ids)

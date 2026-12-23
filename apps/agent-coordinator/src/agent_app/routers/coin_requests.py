@@ -524,7 +524,14 @@ def _claim_for_execution(request_id: str, amount: int, approval_mode: str | None
                 (CoinRequest.expires_at.is_(None))
                 | (func.julianday(CoinRequest.expires_at) > func.julianday(datetime.now(UTC).replace(tzinfo=None))),
             )
-            .update({"transaction_hash": claim}, synchronize_session=False)
+            .update(
+                # #5170: the claim is the money-commitment moment — the
+                # budget windows count payments by this time, so a row
+                # registered early and executed late still lands in the
+                # window it drains.
+                {"transaction_hash": claim, "executed_at": datetime.now(UTC).replace(tzinfo=None)},
+                synchronize_session=False,
+            )
         )
         if not claimed:
             logger.warning("Execute refused: request %s was claimed by a concurrent call", request_id)
@@ -800,7 +807,11 @@ def _release_claim(request_id: str, claim: str) -> None:
     try:
         with get_db_session() as session:
             session.query(CoinRequest).filter(CoinRequest.id == request_id, CoinRequest.transaction_hash == claim).update(
-                {"transaction_hash": None}, synchronize_session=False
+                # The payment did not happen — the commitment is undone, so
+                # the payment time goes with it (#5170): a released row must
+                # not keep counting as paid in the window.
+                {"transaction_hash": None, "executed_at": None},
+                synchronize_session=False,
             )
     except _OPS_ERRORS:
         logger.exception("Could not release execution claim on %s; clear %s by hand to retry", request_id, claim)

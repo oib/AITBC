@@ -158,13 +158,13 @@ _AGENT_DB_SCHEMA = (
     "CREATE TABLE IF NOT EXISTS coin_requests (id TEXT, sender TEXT, recipient TEXT, amount INTEGER, "
     "wallet_address TEXT, status TEXT, approval_mode TEXT, approved_by TEXT, approved_at TEXT, "
     "created_at TEXT, expires_at TEXT, transaction_hash TEXT, audit_log TEXT, "
-    "rejection_reason TEXT, signed_transaction TEXT)"
+    "rejection_reason TEXT, signed_transaction TEXT, executed_at TEXT)"
 )
 
 # Columns the ORM model declares that the historical raw schema lacked. Only nullable
 # columns may be ALTER-added; anything else missing means the file is not a coin-request
 # ledger at all and the caller's park-on-unreadable path takes over.
-_AGENT_DB_COMPAT_COLUMNS = {"rejection_reason": "TEXT", "signed_transaction": "TEXT"}
+_AGENT_DB_COMPAT_COLUMNS = {"rejection_reason": "TEXT", "signed_transaction": "TEXT", "executed_at": "TEXT"}
 
 # #1658: bounded retries for the fresh-file first-open lock race — 10 attempts
 # with 50–500 ms linear backoff covers the schema-create window without
@@ -261,16 +261,15 @@ def _claim_budget_gate(conn, amount: int, hour_since: str, day_since: str) -> st
     from ..services import coin_request_policy as policy
 
     # #4223: count the SAME rows the HTTP policy budgets count — the shared
-    # AUTO_GRANTED_SPEND_SQL adds transaction_hash IS NOT NULL (paid or
-    # in-flight only; unpaid /register approvals no longer squat the budget)
-    # and the unexpired check, so this gate cannot drift from
-    # coin_request_policy._auto_granted_since again.
+    # AUTO_GRANTED_SPEND_SQL, so this gate cannot drift from
+    # coin_request_policy._auto_granted_since again. Params follow the SQL:
+    # the bound fee multiplier first (#5170), then the time slots.
     now_iso = datetime.now(UTC).replace(tzinfo=None).isoformat()
 
     def _spent(since_iso: str) -> int:
         row = conn.execute(
             policy.AUTO_GRANTED_SPEND_SQL,  # static SQL, param tuple
-            (since_iso, now_iso),
+            (int(policy.DEFAULT_TX_FEE_UNITS), since_iso, now_iso),
         ).fetchone()
         return int(row[0] or 0)
 
@@ -341,8 +340,8 @@ def _budgeted_claim_coin_request(
         request_id = f"auto-{sender}-{uuid4().hex[:12]}"
         insert_sql = (
             "INSERT INTO coin_requests (id, sender, recipient, amount, wallet_address, status, "
-            "approval_mode, approved_by, approved_at, created_at, expires_at, transaction_hash, audit_log) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
+            "approval_mode, approved_by, approved_at, created_at, expires_at, transaction_hash, audit_log, executed_at) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
         )
         insert_params = (
             request_id,
@@ -358,6 +357,9 @@ def _budgeted_claim_coin_request(
             _sqlite_ts(now + timedelta(hours=24)),
             f"claiming:{now.isoformat()}",
             json.dumps({"action": "initial_coin_grant", "auto_approved": True}),
+            # #5170: the claim lands in the INSERT — money is committed from
+            # this moment, and the budget windows count payments by it.
+            _sqlite_ts(now),
         )
 
         # BEGIN IMMEDIATE takes the sqlite write lock up front, so the budget

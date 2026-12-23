@@ -77,14 +77,16 @@ def test_concurrent_first_grants_single_winner(tmp_path, monkeypatch):
 
 
 def test_concurrent_grants_never_exceed_budget(tmp_path, monkeypatch):
-    """6 threads x amount 5 against a 12-unit hourly budget: at most two
-    claims commit (0->5->10 fit, the third would make 15 > 12)."""
+    """6 threads x amount 5 against a budget fitting exactly two claims with
+    their per-grant fees (#5170): at most two commit — each inserted claim
+    counts amount+fee, so the third probe reads the first two and breaks
+    the cap."""
     db = _fresh_db(tmp_path)
     monkeypatch.setenv("AGENT_DB_PATH", db)
     monkeypatch.delenv("HERMES_DB_PATH", raising=False)
     from agent_app.services import coin_request_policy as policy
 
-    monkeypatch.setattr(policy, "auto_budget_per_hour", lambda: 12)
+    monkeypatch.setattr(policy, "auto_budget_per_hour", lambda: (5 + 360000) * 2)
     monkeypatch.setattr(policy, "auto_budget_per_day", lambda: 1_000_000)
 
     def attempt(i: int):

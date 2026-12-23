@@ -49,6 +49,13 @@ class CoinRequest(Base):
     # identical value without the DeprecationWarning.
     created_at = Column(DateTime, default=lambda: datetime.now(UTC).replace(tzinfo=None), nullable=False, index=True)
     expires_at = Column(DateTime, nullable=False, index=True)
+    # Written once, at the moment the payment claim first lands — the rolling
+    # auto-grant budget windows count payments by THIS time, not by the
+    # registration time (#5170: rows registered early and executed late used
+    # to fall out of the window before they were paid). NULL for rows nobody
+    # has begun paying; pre-#5170 paid rows read as their created_at through
+    # the window SQL's COALESCE fallback.
+    executed_at = Column(DateTime, nullable=True)
     signed_transaction = Column(Text, nullable=True)
     transaction_hash = Column(String, nullable=True, index=True)
     audit_log = Column(Text, nullable=True)

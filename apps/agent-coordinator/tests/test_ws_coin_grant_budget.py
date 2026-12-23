@@ -141,14 +141,17 @@ def test_old_grants_outside_the_window_do_not_trip(monkeypatch, tmp_path):
     fake_tx.generate_signed_transaction.assert_called_once()
 
 
-def test_unpaid_register_approvals_do_not_consume_the_budget(monkeypatch, tmp_path):
-    """#4223: approved automatic rows with no transaction_hash — unpaid
-    /register approvals — must not exhaust the WS first-grant budget."""
+def test_unpaid_register_approvals_consume_the_budget_while_open(monkeypatch, tmp_path):
+    """#5170 INVERTS #4223 here: approved-and-still-open rows ARE committed
+    money — the auditor's window counts "what is approved and still open" —
+    so unpaid /register approvals exhaust the WS first-grant budget until
+    they execute or expire. Without it a batch registered early and executed
+    late pays through a window none of it was registered in."""
     now = datetime.now(UTC).replace(tzinfo=None)
     db = _db(
         tmp_path,
         grants=[
-            # Enough unpaid approvals to blow both budgets if they counted.
+            # Enough unpaid open approvals to blow both budgets — and they count.
             (coin_request_policy.auto_budget_per_hour(), now.isoformat(), None),
             (coin_request_policy.auto_budget_per_day(), now.isoformat(), None),
         ],
@@ -167,27 +170,32 @@ def test_unpaid_register_approvals_do_not_consume_the_budget(monkeypatch, tmp_pa
             _msg("agent-1", json.dumps({"amount": 1, "wallet_address": "0xw"})), _cm(), MagicMock()
         )
     )
-    assert result["action"] == "coins_transferred"
-    fake_tx.generate_signed_transaction.assert_called_once()
+    # parked at manual review — the budget is committed, nothing signs
+    assert result["action"] == "coin_request_received"
+    fake_tx.generate_signed_transaction.assert_not_called()
 
 
-def test_expired_paid_grants_do_not_consume_the_budget(monkeypatch, tmp_path):
-    """#4223: the shared predicate also carries the unexpired check — a paid
-    grant past its expires_at no longer blocks the window."""
+def test_expired_paid_grants_count_by_payment_time(monkeypatch, tmp_path):
+    """#5170 INVERTS the #4223 expiry clause for PAID rows: expires_at is the
+    execution deadline — meaningless once money has moved. A payment counts
+    in the window containing its payment time regardless of expiry;
+    otherwise every grant would roll out of the window 24h after
+    registration even when it was paid at hour 23 — the auditor's re-drain.
+    This row predates the executed_at column, so its payment time reads as
+    created_at through the COALESCE fallback — 2h ago, inside the day
+    window, counting in full."""
     now = datetime.now(UTC).replace(tzinfo=None)
-    # created 2h ago — inside the daily window — but expires_at already
-    # passed, so the shared predicate must not count it.
     recent_created = (now - timedelta(hours=2)).isoformat()
     db = tmp_path / "agent.db"
     conn = sqlite3.connect(db)
     conn.execute(
         "CREATE TABLE coin_requests (id TEXT, sender TEXT, recipient TEXT, amount INTEGER, "
         "wallet_address TEXT, status TEXT, approval_mode TEXT, approved_by TEXT, approved_at TEXT, "
-        "created_at TEXT, expires_at TEXT, transaction_hash TEXT, audit_log TEXT)"
+        "created_at TEXT, expires_at TEXT, transaction_hash TEXT, audit_log TEXT, executed_at TEXT)"
     )
     expired_at = (now - timedelta(hours=1)).isoformat()
     conn.execute(
-        "INSERT INTO coin_requests VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
+        "INSERT INTO coin_requests VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
         (
             "g-exp",
             "s",
@@ -202,6 +210,7 @@ def test_expired_paid_grants_do_not_consume_the_budget(monkeypatch, tmp_path):
             expired_at,
             "0x",
             "{}",
+            None,
         ),
     )
     conn.commit()
@@ -220,8 +229,9 @@ def test_expired_paid_grants_do_not_consume_the_budget(monkeypatch, tmp_path):
             _msg("agent-1", json.dumps({"amount": 1, "wallet_address": "0xw"})), _cm(), MagicMock()
         )
     )
-    assert result["action"] == "coins_transferred"
-    fake_tx.generate_signed_transaction.assert_called_once()
+    # the payment counts in the day window — the new claim parks on the budget
+    assert result["action"] == "coin_request_received"
+    fake_tx.generate_signed_transaction.assert_not_called()
 
 
 @pytest.mark.parametrize("bad", [0, -5, "100", 3.7, None, True])
