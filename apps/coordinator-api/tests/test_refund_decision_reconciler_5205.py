@@ -146,9 +146,20 @@ async def test_reconciler_finishes_the_refund_instead_of_releasing():
 
 
 @pytest.mark.asyncio
-async def test_reconciler_still_releases_without_a_decision():
+async def test_reconciler_still_releases_without_a_decision(monkeypatch):
     """Control — the audit's first repro row keeps its meaning: no decision,
-    the release runs."""
+    the release runs.
+
+    #5135 respin: the window is switched off explicitly so this control
+    isolates decision logic from window logic. With the deployment-default
+    window on, a never-windowed escrowed row is now correctly handed to the
+    acceptance sweeper before release logic ever runs — that composed truth
+    is pinned in test_reconciler_window_skip_5135.py. (Pre-stamping deadline
+    evidence is NOT an alternative here: #5135 hands evidence-bearing rows
+    to the sweeper as well, preserving their deadline — release from the
+    reconciler only happens with the window off.)
+    """
+    monkeypatch.setenv("COORDINATOR_ACCEPTANCE_WINDOW_SECONDS", "0")
     job = _recon_job("job-ctl", "pay-ctl")
     payment = SimpleNamespace(id="pay-ctl", job_id="job-ctl", status="escrowed", meta_data={})
     reconciler = SettlementReconciler(session_factory=lambda: _fake_session([job], payment))
@@ -164,9 +175,13 @@ async def test_reconciler_still_releases_without_a_decision():
 
 
 @pytest.mark.asyncio
-async def test_reconciler_releases_past_a_withdrawn_decision():
+async def test_reconciler_releases_past_a_withdrawn_decision(monkeypatch):
     """Want 3 at the reconciler: a withdrawn decision stops owning the row —
-    the release runs again, and no refund is re-driven on every sweep."""
+    the release runs again, and no refund is re-driven on every sweep.
+
+    #5135 respin: window explicitly off — see the companion control above.
+    """
+    monkeypatch.setenv("COORDINATOR_ACCEPTANCE_WINDOW_SECONDS", "0")
     job = _recon_job("job-wd", "pay-wd")
     payment = SimpleNamespace(
         id="pay-wd",

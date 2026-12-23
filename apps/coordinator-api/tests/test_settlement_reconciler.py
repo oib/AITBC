@@ -23,6 +23,17 @@ def _factory(jobs):
     return lambda: _fake_session(jobs)
 
 
+@pytest.fixture(autouse=True)
+def _window_off(monkeypatch):
+    """#5135: these tests exercise the reconciler's retry/settle machinery,
+    so the acceptance window is switched off — with it on (the deployment
+    default) a never-windowed escrowed row is correctly handed to the
+    acceptance sweeper instead of released, which is what these tests used
+    to encode. The window-on behavior is pinned in
+    test_reconciler_window_skip_5135.py."""
+    monkeypatch.setenv("COORDINATOR_ACCEPTANCE_WINDOW_SECONDS", "0")
+
+
 def _job(job_id="job-1", payment_id="pay-1"):
     return SimpleNamespace(id=job_id, client_id="client-1", payment_id=payment_id, payment_status="escrowed")
 
@@ -52,6 +63,7 @@ async def test_successful_retry_marks_the_job_released():
         # #5205: refund-finish keys joined the counts — zero in decision-free rows
         "refunded": 0,
         "deferred": 0,
+        "opened": 0,
         "hash_ok": 0,
         "hash_readopted": 0,
         "hash_unbacked": 0,
@@ -83,6 +95,7 @@ async def test_failed_retry_leaves_the_job_escrowed():
         # #5205: refund-finish keys joined the counts — zero in decision-free rows
         "refunded": 0,
         "deferred": 0,
+        "opened": 0,
         "hash_ok": 0,
         "hash_readopted": 0,
         "hash_unbacked": 0,
@@ -112,6 +125,7 @@ async def test_a_raising_job_does_not_abort_the_batch():
         "failed": 1,
         "refunded": 0,
         "deferred": 0,
+        "opened": 0,
         "hash_ok": 0,
         "hash_readopted": 0,
         "hash_unbacked": 0,
@@ -141,6 +155,7 @@ async def test_jobs_without_a_payment_are_skipped():
         "failed": 0,
         "refunded": 0,
         "deferred": 0,
+        "opened": 0,
         "hash_ok": 0,
         "hash_readopted": 0,
         "hash_unbacked": 0,

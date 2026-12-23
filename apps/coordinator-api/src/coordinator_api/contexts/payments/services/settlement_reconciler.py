@@ -33,7 +33,13 @@ from aitbc.exceptions import AITBCError
 
 from ....storage.db import get_engine
 from ...infrastructure.domain.job import Job
-from ..acceptance import SETTLEMENT_FAILED
+from ..acceptance import (
+    PENDING_ACCEPTANCE,
+    SETTLEMENT_FAILED,
+    deadline_from,
+    opened_window,
+    window_seconds_for,
+)
 from aitbc_shared import JobPayment, PaymentEscrow
 
 logger = get_logger(__name__)
@@ -620,7 +626,7 @@ class SettlementReconciler:
         """One reconciliation pass. Returns counts for logging and tests."""
         from .payments import PaymentService
 
-        counts = {"retried": 0, "settled": 0, "failed": 0, "refunded": 0, "deferred": 0}
+        counts = {"retried": 0, "settled": 0, "failed": 0, "refunded": 0, "deferred": 0, "opened": 0}
         scanned = 0
         with self._session_factory() as session:
             candidates = self._find_unsettled(session)
@@ -647,6 +653,35 @@ class SettlementReconciler:
                         session.commit()  # ratchet: unawaited-async — sqlmodel Session.commit is sync
                     counts[outcome] += 1
                     continue
+                # #5135: the acceptance window applies here too. A completed
+                # job whose payment is still ``escrowed`` never got its
+                # window — releasing now would end the buyer's review right
+                # minutes after completion, which is what the window exists
+                # to prevent (#5082 fixed this only for rows already
+                # pending_acceptance). With the window switched on, hand the
+                # row to the acceptance sweeper instead: stamp a fresh window
+                # when none ever opened, preserve recorded evidence when it
+                # did. One sweep cycle later the sweeper settles it — release
+                # is never urgent enough to skip the buyer's pause.
+                window = window_seconds_for(getattr(job, "constraints", None))
+                if window > 0:
+                    if payment_row is not None and getattr(payment_row, "status", None) == "escrowed":
+                        meta = payment_row.meta_data if isinstance(payment_row.meta_data, dict) else {}
+                        if deadline_from(meta) is None:
+                            payment_row.meta_data = opened_window(meta, window)
+                        payment_row.status = PENDING_ACCEPTANCE
+                        payment_row.updated_at = datetime.now(UTC).replace(tzinfo=None)
+                        session.add(payment_row)
+                        job.payment_status = PENDING_ACCEPTANCE
+                        session.add(job)
+                        session.commit()  # ratchet: unawaited-async
+                        counts["opened"] += 1
+                        logger.info(
+                            "Reconciler opened the never-opened acceptance window for job %s instead of releasing payment %s",
+                            job.id,
+                            job.payment_id,
+                        )
+                        continue
                 counts["retried"] += 1
                 try:
                     settled = await PaymentService(session).release_payment(
