@@ -146,7 +146,25 @@ def bound_agent_addresses(session: Session, chain_id: str, senders: set[str]) ->
     return set(rows)
 
 
-def _grant_payload_verdict(payload: dict[str, Any], block_height: int | None) -> str | None:
+def _grant_v44_strict_error(payload: dict[str, Any], block_version: int | None) -> str | None:
+    """v44 (#5164): strict typing + storage-domain bounds. Pre-rung the
+    int() coercion in the shape checks accepts bool/float/numeric strings
+    and any magnitude — a 2**63 expiry then raises OverflowError at the
+    SQLite bind — and the isinstance/len agent_id check passes lone
+    surrogates, which raise UnicodeEncodeError at the flush. The strictness
+    runs after the pre-rung checks so their verdicts keep their exact text
+    for shapes both regimes refuse."""
+    if block_version is None or block_version < 44:
+        return None
+    from .pure_state_transition_compute import _agent_session_grant_v44_field_error
+
+    strict_error = _agent_session_grant_v44_field_error(payload)
+    if strict_error is not None:
+        return f"AGENT_SESSION_GRANT refused: {strict_error}"
+    return None
+
+
+def _grant_payload_verdict(payload: dict[str, Any], block_height: int | None, block_version: int | None = None) -> str | None:
     """Shape checks on the grant payload — everything except the duplicate-id
     lookup (that one needs the DB)."""
     session_id = payload.get("session_id")
@@ -175,7 +193,7 @@ def _grant_payload_verdict(payload: dict[str, Any], block_height: int | None) ->
             return "AGENT_SESSION_GRANT refused: expires_at_height must be an integer height"
         if block_height is not None and expires <= block_height:
             return "AGENT_SESSION_GRANT refused: expires_at_height is not in the future"
-    return None
+    return _grant_v44_strict_error(payload, block_version)
 
 
 def _grant_verdict(
@@ -184,8 +202,9 @@ def _grant_verdict(
     sender: str,
     payload: dict[str, Any],
     block_height: int | None,
+    block_version: int | None = None,
 ) -> str | None:
-    shape_error = _grant_payload_verdict(payload, block_height)
+    shape_error = _grant_payload_verdict(payload, block_height, block_version)
     if shape_error:
         return shape_error
     session_id = payload["session_id"]
@@ -253,6 +272,8 @@ def agent_spend_verdict(
     payload: dict[str, Any] | None,
     value: Any,
     block_height: int | None,
+    *,
+    block_version: int | None = None,
 ) -> str | None:
     """v21 policy verdict for one transaction, or None when it may proceed.
 
@@ -265,7 +286,7 @@ def agent_spend_verdict(
         return None
     payload = payload if isinstance(payload, dict) else {}
     if tx_type == AGENT_SESSION_GRANT:
-        return _grant_verdict(session, chain_id, sender, payload, block_height)
+        return _grant_verdict(session, chain_id, sender, payload, block_height, block_version)
     if tx_type == AGENT_SESSION_REVOKE:
         return _revoke_verdict(session, chain_id, sender, payload)
     if tx_type in SPEND_GATED_TX_TYPES:

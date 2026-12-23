@@ -38,6 +38,9 @@ class _ValidationGpuMixin:
             return (False, "GPU_REGISTER payload must include model")
         if not isinstance(ctx.payload.get("memory_gb"), int):
             return (False, "GPU_REGISTER payload must include integer memory_gb")
+        v44_verdict = self._vt_gpu_register_fields_v44(ctx)
+        if v44_verdict is not None:
+            return v44_verdict
         try:
             gpu_price = Decimal(str(ctx.payload.get("price_per_hour", 0)))
         except (ArithmeticError, TypeError, ValueError):
@@ -143,6 +146,27 @@ class _ValidationGpuMixin:
             return verdict
         if ctx.value != 0:
             return (False, "GPU_ALLOCATE must have value=0")
+        return None
+
+    @staticmethod
+    def _vt_gpu_register_fields_v44(ctx: _TxValidationCtx) -> tuple[bool, str] | None:
+        """v44 (#5164): strict typing + storage-domain bounds. Pre-rung
+        isinstance(int) passes bool and any magnitude — 2**63 raises
+        OverflowError at the SQLite bind — and the truthy check on
+        model passes lone surrogates and non-string truthy values,
+        the surrogate raising UnicodeEncodeError at the flush. Runs
+        after the pre-rung presence checks so shapes both regimes
+        refuse keep their exact pre-rung verdict text. The strictness
+        covers every text field of the type, not only the audit's
+        named two — the part-3 fuzz harness proved the same class on
+        the siblings."""
+        if ctx.block_version < 44:
+            return None
+        from .pure_state_transition_compute import _gpu_register_v44_field_error
+
+        strict_error = _gpu_register_v44_field_error(ctx.payload)
+        if strict_error is not None:
+            return (False, strict_error)
         return None
 
     @staticmethod

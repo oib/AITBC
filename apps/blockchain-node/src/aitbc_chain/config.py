@@ -558,6 +558,17 @@ class ChainSettings(ConsensusConfig, InfraConfig, BridgeConfig, SyncConfig, Node
     # bookings; replacement is the coherent approximation (the expiry merge
     # is untouched — the time side is #5038's row). ``None`` (the default)
     # keeps the rung dormant.
+    # v44 (#5164, AUDIT-BC-PAYLOAD-BLOCK-DROP-1): at or above this height
+    # validation applies strict typing and overflow/text safety to the four
+    # payload fields whose apply-time failure class killed block proposals
+    # pre-#5164-part-1 — AGENT_SESSION_GRANT ``expires_at_height``/``agent_id``
+    # and GPU_REGISTER ``memory_gb``/``model``. Strictly-typed integers must
+    # fit the int64 storage domain (2**63 raised OverflowError at the SQLite
+    # bind), text fields must be UTF-8 encodable (a lone surrogate raised
+    # UnicodeEncodeError at the flush) and stay within the 128-char bound the
+    # session module already documents. Pre-rung shapes replay byte-identical:
+    # the verdicts return None below the rung exactly like v37. ``None`` (the
+    # default) keeps the rung dormant.
     state_transition_v44_height: int | None = None
 
     # #2257: node-local reconciler for stale ``pending`` bridge transfer rows.

@@ -1321,6 +1321,7 @@ class _ValidationMixin(_ValidationGpuMixin):
             ctx.tx_data.get("payload"),
             ctx.value,
             ctx.block_height,
+            block_version=ctx.block_version,
         )
         if spend_error:
             return (False, spend_error)

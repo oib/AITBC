@@ -447,6 +447,101 @@ def _ipfs_subscription_v37_field_error(payload: dict[str, Any]) -> str | None:
     return None
 
 
+# v44 (#5164) strict-typing/overflow/text-safety bounds for the four fields
+# of AUDIT-BC-PAYLOAD-BLOCK-DROP-1. Same shape as the v37 bounds above: not
+# policy limits but the storage domain — an int outside int64 raises
+# OverflowError at the SQLite bind and a lone-surrogate str raises
+# UnicodeEncodeError at the flush. Pre-part-1 either raise aborted the whole
+# block proposal; the rung keeps the shapes out of the pool entirely.
+V44_INT64_MAX = 2**63 - 1
+V44_TEXT_FIELD_MAX_LEN = 128
+
+
+def _v44_text_error(value: Any, field: str, tx_type: str) -> str | None:
+    """UTF-8 encodability + length bound for one text field, or None.
+
+    A lone surrogate is a valid ``str`` (passes every isinstance/len check
+    the pre-rung verdicts run) and then raises UnicodeEncodeError the moment
+    the SQLite driver encodes it at flush. ``str.encode`` is the exact
+    predicate the driver applies."""
+    if not isinstance(value, str):
+        return f"{tx_type} {field} must be a string"
+    try:
+        value.encode("utf-8")
+    except UnicodeEncodeError:
+        return f"{tx_type} {field} must be UTF-8 encodable"
+    if len(value) > V44_TEXT_FIELD_MAX_LEN:
+        return f"{tx_type} {field} must be at most {V44_TEXT_FIELD_MAX_LEN} chars"
+    return None
+
+
+def _agent_session_grant_v44_field_error(payload: dict[str, Any]) -> str | None:
+    """v44 (#5164): strict typing + storage-domain bounds for the two
+    AGENT_SESSION_GRANT payload fields whose bad shapes raised in apply.
+
+    ``expires_at_height`` pre-rung passes any int()-convertible value —
+    including bool, float, numeric strings, and ints past int64 — and the
+    overflow raises at flush. ``agent_id`` passes any str of at most 128
+    chars — including lone surrogates — and the encode raises at flush.
+    ``expires_at_height`` stays optional; ``agent_id`` keeps its pre-rung
+    empty-string default. Everything knowable from the envelope only."""
+    expires = payload.get("expires_at_height")
+    if expires is not None:
+        if isinstance(expires, bool) or not isinstance(expires, int):
+            return "AGENT_SESSION_GRANT expires_at_height must be an integer"
+        if not 0 < expires <= V44_INT64_MAX:
+            return "AGENT_SESSION_GRANT expires_at_height out of range"
+    agent_id = payload.get("agent_id", "")
+    text_error = _v44_text_error(agent_id, "agent_id", "AGENT_SESSION_GRANT")
+    if text_error is not None:
+        return text_error
+    # session_id joins the strictness even though the audit named only the
+    # four fields: the part-3 fuzz harness proved a lone-surrogate session_id
+    # crashes validation itself — the duplicate-id SELECT binds it before any
+    # verdict — so the same defect class lives on this sibling field and the
+    # harness cannot honestly pass without covering it. agent_address needs
+    # none: the canonical-address check already refuses every non-address
+    # pre-rung, and a valid 0x address cannot carry a surrogate.
+    return _v44_text_error(payload.get("session_id"), "session_id", "AGENT_SESSION_GRANT")
+
+
+def _gpu_register_v44_field_error(payload: dict[str, Any]) -> str | None:
+    """v44 (#5164): strict typing + storage-domain bounds for the two
+    GPU_REGISTER payload fields whose bad shapes raised in apply.
+
+    ``memory_gb`` pre-rung passes isinstance(int) — which includes bool —
+    with no upper bound, so 2**63 overflows at the bind. ``model`` pre-rung
+    needs only be truthy, so a lone surrogate (or a non-string truthy value)
+    passes and the encode/coercion happens inside apply. ``model`` stays
+    mandatory, mirroring the pre-rung presence check."""
+    memory_gb = payload.get("memory_gb")
+    if isinstance(memory_gb, bool) or not isinstance(memory_gb, int):
+        return "GPU_REGISTER memory_gb must be an integer"
+    if not 0 <= memory_gb <= V44_INT64_MAX:
+        return "GPU_REGISTER memory_gb out of range"
+    model = payload.get("model")
+    text_error = _v44_text_error(model, "model", "GPU_REGISTER")
+    if text_error is not None:
+        return text_error
+    if not model:
+        return "GPU_REGISTER model must be non-empty"
+    # gpu_id/miner_id/cuda_version/region join the strictness beyond the
+    # audit's named four for the same reason session_id does on the grant:
+    # the part-3 fuzz harness proved a lone-surrogate gpu_id crashes
+    # validation itself (the ownership SELECT binds it) and surrogates in
+    # miner_id/cuda_version/region pass validation and raise in apply —
+    # the same defect class on sibling fields of the same type. All four
+    # are optional-or-present pre-rung; strictness applies to whatever is
+    # present, with presence semantics unchanged.
+    for field in ("gpu_id", "miner_id", "cuda_version", "region"):
+        value = payload.get(field)
+        if value is not None:
+            text_error = _v44_text_error(value, field, "GPU_REGISTER")
+            if text_error is not None:
+                return text_error
+    return None
+
+
 def _ipfs_subscription_field_error(payload: dict[str, Any], value: int, block_version: int = 2) -> str | None:
     """Field validation for an IPFS_SUBSCRIPTION payload; error string or None."""
     if not payload.get("island_id"):

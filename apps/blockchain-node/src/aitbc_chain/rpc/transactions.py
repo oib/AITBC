@@ -466,9 +466,31 @@ def _admission_agent_spend_gate(session: Any, chain_id: str, tx_data: dict[str, 
             tx_data.get("payload"),
             tx_data.get("amount", 0),
             next_height,
+            block_version=_gbv_v21(next_height),
         )
         if spend_error:
             raise ValueError(spend_error)
+
+
+def _admission_gpu_register_gate(session: Any, chain_id: str, tx_data: dict[str, Any], tx_type: str) -> None:
+    if tx_type != "GPU_REGISTER":
+        return
+    # v44 (#5164): refuse at the door the strict-typing/overflow/surrogate
+    # shapes the consensus verdict refuses at the same rung — one poisoned
+    # registration should never reach the pool. Deliberately narrow: only
+    # the v44 shapes, not the older presence checks — admission strictness
+    # beyond the consensus verdict is out of scope here.
+    from ..state.state_transition import get_block_version_for_height
+
+    next_height = _admission_next_height(session, chain_id)
+    if get_block_version_for_height(next_height) < 44:
+        return
+    from ..state.pure_state_transition_compute import _gpu_register_v44_field_error
+
+    payload = tx_data.get("payload")
+    strict_error = _gpu_register_v44_field_error(payload if isinstance(payload, dict) else {})
+    if strict_error:
+        raise ValueError(strict_error)
 
 
 def _admission_message_gate(tx_data: dict[str, Any], tx_type: str) -> None:
@@ -567,6 +589,7 @@ def _validate_transaction_admission(tx_data: dict[str, Any], mempool: Any, *, tx
         _admission_bond_lock_gate(session, chain_id, tx_data, tx_type)
         _admission_bond_verdict_gate(session, chain_id, tx_data, tx_type)
         _admission_agent_spend_gate(session, chain_id, tx_data, tx_type)
+        _admission_gpu_register_gate(session, chain_id, tx_data, tx_type)
         _admission_message_gate(tx_data, tx_type)
         # Last, like the authority gate: every earlier rejection keeps its message. Off unless GPU_RETIRED_IDS is set.
         _refuse_retired_gpu(tx_type, tx_data.get("payload"))
