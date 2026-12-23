@@ -20,12 +20,14 @@ from decimal import Decimal
 from unittest.mock import AsyncMock
 
 import pytest
+from sqlmodel import Session
 
 from coordinator_api.contexts.payments import acceptance
 from coordinator_api.contexts.payments.acceptance import PENDING_ACCEPTANCE
 from coordinator_api.contexts.payments.services.acceptance_sweeper import AcceptanceSweeper
 from coordinator_api.contexts.payments.services.payments import PaymentService
 from coordinator_api.models import JobPayment
+from coordinator_api.contexts.infrastructure.domain.job import Job
 from coordinator_api.schemas import JobCreate
 
 
@@ -93,6 +95,46 @@ def _decision_meta() -> dict:
             "decided_by": "admin-op",
         }
     }
+
+
+def _make_job_and_payment(session: Session, job_id: str, payment_id: str) -> None:
+    """Create a job, payment and escrow row in the test DB."""
+    from aitbc_shared import JobPayment, PaymentEscrow
+
+    client_id = "client-1"
+    job = Job(
+        id=job_id,
+        client_id=client_id,
+        state="QUEUED",
+        payload={},
+        payment_id=payment_id,
+        payment_status="escrowed",
+        error="TEE attestation required before escrow release",
+    )
+    payment = JobPayment(
+        id=payment_id,
+        job_id=job_id,
+        client_id=client_id,
+        amount=5,
+        currency="AITBC",
+        status="escrowed",
+        payment_method="aitbc_token",
+        escrow_address="escrow_abc123",
+        escrowed_at=datetime.now(UTC),
+    )
+    escrow = PaymentEscrow(
+        payment_id=payment_id,
+        amount=5,
+        currency="AITBC",
+        address="escrow_address_for_payment",
+        is_active=True,
+        is_released=False,
+        is_refunded=False,
+    )
+    session.add(job)
+    session.add(payment)
+    session.add(escrow)
+    session.commit()
 
 
 # ---------------------------------------------------------------- attack pins
@@ -194,7 +236,6 @@ async def test_refund_payment_stores_the_decision_before_the_send(db_engine):
     from sqlmodel import Session
 
     from coordinator_api.contexts.infrastructure.domain.job import Job
-    from test_payments_refund import _make_job_and_payment
 
     with Session(db_engine) as session:
         _make_job_and_payment(session, "job-5160-w", "pay-5160-w")

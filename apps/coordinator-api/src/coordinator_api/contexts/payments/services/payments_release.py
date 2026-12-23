@@ -687,6 +687,22 @@ class PaymentReleaseMixin(PaymentCoreMixin):
         # on-chain operation. Anything outside HELD_STATES has already settled.
         if payment.status not in HELD_STATES:
             return False
+        # #5205: a stored operator refund decision owns the row — the money is
+        # the buyer's by ruling, and every way of releasing must respect it,
+        # not just the acceptance sweeper. Refuse BEFORE the attempt budget is
+        # claimed: a decision-blocked release is not a release failure and must
+        # not walk the row toward settlement_failed. The operator withdraws a
+        # decision refused for good through the admin route; withdrawn
+        # decisions are inactive here by construction.
+        from .payments_refund import active_refund_decision
+
+        if active_refund_decision(payment.meta_data) is not None:
+            logger.error(
+                "Escrow release blocked for job %s payment %s: an operator refund decision is stored — finish the refund or withdraw the decision",
+                job_id,
+                payment_id,
+            )
+            return False
         # A held payment that keeps failing release is retried by every sweeper at
         # every interval forever. Count attempts in meta_data (reassigned, not
         # mutated -- the column is plain JSON) and, past the bound, move the

@@ -449,6 +449,14 @@ class DisputeResolution(BaseModel):
     reason: str = Field(min_length=1, max_length=500, description="The ruling, recorded on the settlement")
 
 
+class RefundDecisionWithdrawal(BaseModel):
+    """#5205: an operator's withdrawal of a stored refund decision that was
+    refused for good — the reason is required because the withdrawal
+    re-enables release paths over a recorded ruling."""
+
+    reason: str = Field(min_length=1, max_length=500, description="Why the decision is withdrawn")
+
+
 class JobResult(BaseModel):
     result: dict[str, Any] | None = None
     receipt: dict[str, Any] | None = None

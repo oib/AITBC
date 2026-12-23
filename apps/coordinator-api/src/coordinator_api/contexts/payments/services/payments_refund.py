@@ -72,6 +72,52 @@ _FAILED_RESULT_STATUSES = frozenset({"failed", "failure", "error"})
 _RESULT_OUTPUT_KEYS = ("output", "result", "response", "text", "transcription", "stdout")
 
 
+def active_refund_decision(meta: dict | None) -> dict | None:
+    """#5205: the stored operator refund decision that still owns the row —
+    a dict without ``withdrawn_at``. The withdraw mechanism keeps the
+    decision as audit evidence, so readers everywhere must go through this
+    helper rather than key-checking ``refund_decision`` directly."""
+    decision = (meta or {}).get("refund_decision")
+    if isinstance(decision, dict) and not decision.get("withdrawn_at"):
+        return decision
+    return None
+
+
+async def finish_refund_decision(session, job, payment, decision: dict) -> str:
+    """#5205: re-drive a decided refund; returns the counts key for the
+    outcome — shared by the acceptance sweeper and the settlement
+    reconciler so both finish the refund the same way.
+
+    True means the refund is recorded (settled or adopted); the
+    RefundInflight sentinel and a definitive refusal both leave the row
+    held — the money moving nowhere is the correct error side, and the
+    next pass tries again. Extracted from the acceptance sweeper.
+    """
+    from .payments import PaymentService
+
+    _OPS = _ops_error_types()
+    try:
+        refunded = await PaymentService(session).refund_payment(
+            job.client_id,
+            job.id,
+            payment.id,
+            str(decision.get("reason") or "refund decided"),
+            is_admin=True,
+        )
+    except _OPS as e:
+        logger.error("Refund-decision re-drive raised for job %s: %s", job.id, e)
+        return "failed"
+    if refunded is True:
+        logger.info("Finished the decided refund for job %s", job.id)
+        return "refunded"
+    logger.warning(
+        "Could not finish the decided refund for job %s (%s); retrying next sweep",
+        job.id,
+        "deferred" if isinstance(refunded, RefundInflight) else "failed",
+    )
+    return "deferred" if isinstance(refunded, RefundInflight) else "failed"
+
+
 def _is_failure_result(result: dict) -> bool:
     """True when a stored result payload reports failure with no usable output."""
     has_output = any(result.get(key) for key in _RESULT_OUTPUT_KEYS)

@@ -1118,6 +1118,97 @@
         }
       }
     },
+    "/v1/admin/payments/{payment_id}/withdraw-refund-decision": {
+      "post": {
+        "tags": [
+          "admin"
+        ],
+        "summary": "Withdraw a stored refund decision",
+        "description": "#5205: withdraw an operator refund decision that was refused for good.\n\nWithout this the decision is re-driven on every sweep forever and every\nrelease path stays blocked \u2014 the row can never settle even when the\nrefund provably cannot happen. The withdrawal is stamped INTO the\ndecision (audit evidence kept \u2014 the row once carried a ruling), and\n``active_refund_decision`` treats withdrawn decisions as inactive\neverywhere: release paths reopen and sweepers stop re-driving.\n\nRefused while money may still move: a payment already settled is moot,\nand a refund leg with a live hash or in-flight marker must resolve\nfirst \u2014 withdrawing there and releasing is the double payment.",
+        "operationId": "withdraw_refund_decision_v1_admin_payments__payment_id__withdraw_refund_decision_post",
+        "parameters": [
+          {
+            "name": "payment_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Payment Id"
+            }
+          },
+          {
+            "name": "Authorization",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RefundDecisionWithdrawal"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Withdraw Refund Decision V1 Admin Payments  Payment Id  Withdraw Refund Decision Post"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "payment not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "the payment is already {payment.status} \u2014 nothing to withdraw / no active refund decision on this payment / a refund transaction hash is recorded \u2014 the leg may still seal; let the refund-hash audit resolve it first / a refund is in flight on-chain \u2014 withdrawing now and releasing is the double payment; let it resolve first",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/v1/admin/debug-settings": {
       "get": {
         "tags": [
@@ -46136,6 +46227,23 @@
           "status"
         ],
         "title": "ReceiptSummary"
+      },
+      "RefundDecisionWithdrawal": {
+        "properties": {
+          "reason": {
+            "type": "string",
+            "maxLength": 500,
+            "minLength": 1,
+            "title": "Reason",
+            "description": "Why the decision is withdrawn"
+          }
+        },
+        "type": "object",
+        "required": [
+          "reason"
+        ],
+        "title": "RefundDecisionWithdrawal",
+        "description": "#5205: an operator's withdrawal of a stored refund decision that was\nrefused for good \u2014 the reason is required because the withdrawal\nre-enables release paths over a recorded ruling."
       },
       "RefundRequest": {
         "properties": {

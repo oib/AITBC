@@ -3760,6 +3760,13 @@
           ]
         },
         {
+          "public": "/api/v2/coordinator/v1/admin/payments/{payment_id}/withdraw-refund-decision",
+          "upstream": "/v1/admin/payments/{payment_id}/withdraw-refund-decision",
+          "methods": [
+            "POST"
+          ]
+        },
+        {
           "public": "/api/v2/coordinator/v1/admin/stats",
           "upstream": "/v1/admin/stats",
           "methods": [

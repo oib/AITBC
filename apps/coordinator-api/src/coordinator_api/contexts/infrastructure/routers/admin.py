@@ -20,7 +20,7 @@ from ...payments.acceptance import DISPUTED, META_RELEASE_ATTEMPTS, META_RELEASE
 from ...payments.services.payments import PaymentService
 
 # from ..deps import require_admin_key  # OLD: API key auth (deprecated)
-from ....schemas import DisputeResolution, PruneOrphanPaymentsBody
+from ....schemas import DisputeResolution, PruneOrphanPaymentsBody, RefundDecisionWithdrawal
 from ....services import JobService, MinerService
 from ....storage import get_session
 from ....utils.cache import cached, get_cache_config
@@ -164,6 +164,67 @@ async def _adjudicate_one_dispute(
         "outcome": "refund",
         "bond_slashed": bond_was_required,
         "evidence": evidence,
+    }
+
+
+@router.post("/payments/{payment_id}/withdraw-refund-decision", summary="Withdraw a stored refund decision")
+@rate_limit(rate=20, per=60)
+async def withdraw_refund_decision(
+    request: Request,
+    payment_id: str,
+    req: RefundDecisionWithdrawal,
+    session: Annotated[Session, Depends(get_session)],
+    user: AdminDep,
+) -> dict[str, Any]:
+    """#5205: withdraw an operator refund decision that was refused for good.
+
+    Without this the decision is re-driven on every sweep forever and every
+    release path stays blocked — the row can never settle even when the
+    refund provably cannot happen. The withdrawal is stamped INTO the
+    decision (audit evidence kept — the row once carried a ruling), and
+    ``active_refund_decision`` treats withdrawn decisions as inactive
+    everywhere: release paths reopen and sweepers stop re-driving.
+
+    Refused while money may still move: a payment already settled is moot,
+    and a refund leg with a live hash or in-flight marker must resolve
+    first — withdrawing there and releasing is the double payment.
+    """
+    import copy as _copy
+
+    from ...payments.services.payments_refund import active_refund_decision
+
+    payment = await run_in_threadpool(session.get, JobPayment, payment_id)
+    if payment is None:
+        raise HTTPException(status_code=404, detail="payment not found")
+    if payment.status in ("refunded", "released"):
+        raise HTTPException(status_code=409, detail=f"the payment is already {payment.status} — nothing to withdraw")
+    decision = active_refund_decision(payment.meta_data)
+    if decision is None:
+        raise HTTPException(status_code=409, detail="no active refund decision on this payment")
+    if payment.refund_transaction_hash:
+        raise HTTPException(
+            status_code=409,
+            detail="a refund transaction hash is recorded — the leg may still seal; let the refund-hash audit resolve it first",
+        )
+    meta = payment.meta_data or {}
+    if meta.get("refund_inflight_first_at"):
+        raise HTTPException(
+            status_code=409,
+            detail="a refund is in flight on-chain — withdrawing now and releasing is the double payment; let it resolve first",
+        )
+    new_meta = _copy.deepcopy(meta)
+    new_meta["refund_decision"]["withdrawn_at"] = datetime.now(UTC).isoformat()
+    new_meta["refund_decision"]["withdrawn_by"] = user["sub"]
+    new_meta["refund_decision"]["withdraw_reason"] = req.reason
+    payment.meta_data = new_meta
+    session.add(payment)
+    await run_in_threadpool(session.commit)
+    logger.info("Admin %s withdrew the refund decision on payment %s: %s", user["sub"], payment_id, req.reason)
+    return {
+        "payment_id": payment_id,
+        "withdrawn_at": new_meta["refund_decision"]["withdrawn_at"],
+        "withdrawn_by": user["sub"],
+        "reason": req.reason,
     }
 
 

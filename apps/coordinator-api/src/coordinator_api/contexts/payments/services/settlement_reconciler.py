@@ -620,13 +620,32 @@ class SettlementReconciler:
         """One reconciliation pass. Returns counts for logging and tests."""
         from .payments import PaymentService
 
-        counts = {"retried": 0, "settled": 0, "failed": 0}
+        counts = {"retried": 0, "settled": 0, "failed": 0, "refunded": 0, "deferred": 0}
         scanned = 0
         with self._session_factory() as session:
             candidates = self._find_unsettled(session)
             scanned = len(candidates)
             for job in candidates:
                 if not job.payment_id:
+                    continue
+                # #5205: a stored operator refund decision owns the row. The
+                # jobs this reconciler sees never pass through the acceptance
+                # sweeper (window 0/disabled/failed-to-open), so without this
+                # the release pays the provider over the operator's ruling —
+                # and if the refund leg is then dropped, the release is the
+                # only one left. Finish the refund instead; the withdraw
+                # route is the operator's way back to a normal release.
+                from .payments_refund import active_refund_decision, finish_refund_decision
+
+                payment_row = session.get(JobPayment, job.payment_id)
+                decision = active_refund_decision(getattr(payment_row, "meta_data", None))
+                if decision is not None:
+                    outcome = await finish_refund_decision(session, job, payment_row, decision)
+                    if outcome == "refunded":
+                        job.payment_status = "refunded"
+                        session.add(job)
+                        session.commit()  # ratchet: unawaited-async — sqlmodel Session.commit is sync
+                    counts[outcome] += 1
                     continue
                 counts["retried"] += 1
                 try:
