@@ -743,7 +743,11 @@ class ChainSettings(ConsensusConfig, InfraConfig, BridgeConfig, SyncConfig, Node
         """
         import logging
 
-        pinned = {v: getattr(self, f"state_transition_v{v}_height") for v in range(3, 34)}
+        # #5134: the scan covers every rung the model knows (v2 excepted — its
+        # semantics invert, heights below its threshold run v1) — pre-fix
+        # ``range(3, 34)`` left v34+ invisible, so a v35 pin masked by a
+        # mistaken v39 pin warned nobody.
+        pinned = {v: getattr(self, f"state_transition_v{v}_height") for v in state_transition_rung_versions() if v >= 3}
         pinned = {v: h for v, h in pinned.items() if h}
         masked = []
         for v, height in pinned.items():
@@ -1120,6 +1124,28 @@ class ChainSettings(ConsensusConfig, InfraConfig, BridgeConfig, SyncConfig, Node
     def gpu_retired_id_set(self) -> frozenset[str]:
         """Parsed ``GPU_RETIRED_IDS`` (empty entries dropped)."""
         return frozenset(i.strip() for i in self.gpu_retired_ids.split(",") if i.strip())
+
+
+def state_transition_rung_versions() -> list[int]:
+    """Every state-transition rung version the settings model knows, derived
+    from the field names themselves (#5134).
+
+    Both consumers of the rung set — the version cascade in
+    ``get_block_version_for_height`` and the masked-pin startup warning —
+    iterated hand-bumped magic ranges that drifted independently of the
+    fields (the warning stopped at v33 while the cascade reached v43).
+    Deriving from ``model_fields`` ends the drift structurally: a new
+    ``state_transition_vN_height`` field is in range for both consumers the
+    moment it exists, and there is no ceiling left to forget.
+    """
+    import re
+
+    versions = []
+    for name in ChainSettings.model_fields:
+        m = re.fullmatch(r"state_transition_v(\d+)_height", name)
+        if m:
+            versions.append(int(m.group(1)))
+    return sorted(versions)
 
 
 settings = ChainSettings()

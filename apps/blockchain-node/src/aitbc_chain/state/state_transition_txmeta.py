@@ -14,7 +14,7 @@ from typing import Any
 from sqlmodel import Session, col, func, select
 
 from ..base_models import _to_ait_address
-from ..config import settings
+from ..config import settings, state_transition_rung_versions
 from ..logger import get_logger
 from ..metrics import metrics_registry
 from ..models import Account, Block, Transaction
@@ -191,7 +191,7 @@ def get_block_version_for_height(height: int) -> int:
     # v9+ thresholds treat any configured value as active; v3-v8 additionally
     # require a positive threshold (their getattr default is 0). v2 inverts:
     # heights *below* its threshold run v1 rules.
-    for version in range(43, 2, -1):
+    for version in range(max(state_transition_rung_versions()), 2, -1):
         threshold = getattr(settings, f"state_transition_v{version}_height", None)
         if not threshold:
             continue
