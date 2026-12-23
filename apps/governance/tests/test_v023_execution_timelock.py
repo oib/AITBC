@@ -87,6 +87,11 @@ def make_proposal(
         voting_ended_height=voting_ended_height,
         voting_starts=now - timedelta(hours=8),
         voting_ends=now - timedelta(hours=4),
+        # #5194: the execute paths now compare the sealed payload against the
+        # record on every path — the harness models the consistent real world
+        # (record == sealed by construction), these tests exercise timelock
+        # mechanics, not payload divergence.
+        execution_payload=dict(SEALED_EXECUTION_PAYLOAD),
     )
 
 

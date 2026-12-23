@@ -1030,6 +1030,29 @@ class GovernanceService(_VotesMixin, _ExecutionMixin):
             )
 
     @staticmethod
+    def _validate_parameter_change_has_value(proposal_data: dict[str, Any]) -> None:
+        """#5194: a parameter_change naming no value is refused at creation.
+
+        The resolved payload of a valueless parameter_change is ``{}`` — and
+        an empty record is what skipped every execute-path consistency check
+        (the audit's way 2). Runs after canonicalization so every value
+        source counts: an explicit ``execution_payload.value``,
+        ``proposal_value.new_value`` resolved into the chain contract, zero
+        and false included. Only a missing or null value refuses — both are
+        builder-rejected at EXECUTE anyway, so nothing legitimate is lost.
+        """
+        if proposal_data.get("proposal_type") != "parameter_change":
+            return
+        payload = proposal_data.get("execution_payload")
+        payload = payload if isinstance(payload, dict) else {}
+        if "value" not in payload or payload["value"] is None:
+            raise ValueError(
+                "parameter_change requires a value — execution_payload.value or "
+                "proposal_value.new_value (zero/false are values; missing or null is not). "
+                "A parameter change nothing can execute is not a proposal (#5194)"
+            )
+
+    @staticmethod
     def _validate_execution_payload_type_consistency(proposal_data: dict[str, Any]) -> None:
         """#5119: a chain parameter change must always be shown as one.
 
@@ -1128,6 +1151,7 @@ class GovernanceService(_VotesMixin, _ExecutionMixin):
         # sees record == sealed by construction, and what voters read is what
         # executes. Idempotent: an explicit chain-shape payload passes through.
         proposal_data["execution_payload"] = _canonicalize_execution_payload(proposal_data)
+        self._validate_parameter_change_has_value(proposal_data)
         caller_set_window = bool({"voting_starts", "voting_ends"} & set(proposal_data))
         # Required model fields with no default must exist before
         # Proposal(**data); mirror the defaults applied below.

@@ -245,15 +245,18 @@ class _ExecutionMixin:
             # approved — v13 would reject a divergence at apply, and an honest
             # relay refuses rather than relaying it.
             await self._verify_sealed_execute_consistency(proposal, proposal_id)
+            # #5194: an empty record is not a match — the guard this replace
+            # keyed on ``if record_payload`` let an empty-record proposal skip
+            # the comparison entirely, so empty-record + stranger-payload
+            # relayed freely. Empty + empty is the only empty case that passes.
             record_payload = proposal.execution_payload or {}
-            if record_payload:
-                signed_payload = (signed_tx.get("payload") or {}).get("execution_payload")
-                if signed_payload != record_payload:
-                    raise ValueError(
-                        f"Refusing to relay EXECUTE for proposal {proposal_id}: the signed execution_payload "
-                        "diverges from the payload voters approved — either a re-proposal attack or a "
-                        "post-voting amendment. Both require human review; a legitimate amendment deserves a fresh vote."
-                    )
+            signed_payload = (signed_tx.get("payload") or {}).get("execution_payload")
+            if signed_payload != record_payload:
+                raise ValueError(
+                    f"Refusing to relay EXECUTE for proposal {proposal_id}: the signed execution_payload "
+                    "diverges from the payload voters approved — either a re-proposal attack or a "
+                    "post-voting amendment. Both require human review; a legitimate amendment deserves a fresh vote."
+                )
             try:
                 result = await self._blockchain.submit_signed_governance_tx(signed_tx)
             except httpx.HTTPStatusError as e:
@@ -388,8 +391,9 @@ class _ExecutionMixin:
         amendment; both need human review, a legitimate amendment deserves a
         fresh vote). Lineage fields absent (pre-#5118 node) fail open — the
         consensus gate is the real refusal there, this layer is defence in
-        depth — and an empty record payload carries no reference, so the
-        lineage alone decides.
+        depth. An empty record is not a match (#5194): a record carrying no
+        reference means nothing was voted on, so a non-empty sealed payload
+        diverges by definition — only empty + empty passes.
         """
         sealed = await self._blockchain.get_sealed_governance_proposal(proposal_id, proposal.chain_id)
         sealed_payload = (sealed or {}).get("execution_payload")
@@ -406,7 +410,7 @@ class _ExecutionMixin:
                 "original proposer's (AUDIT-BN-REPROPOSE-REPLACES-PAYLOAD-1). Investigate before executing manually."
             )
         record_payload = proposal.execution_payload or {}
-        if record_payload and sealed_payload != record_payload:
+        if sealed_payload != record_payload:
             raise ValueError(
                 f"Refusing to sign EXECUTE for proposal {proposal_id}: the sealed execution_payload diverges "
                 "from the payload voters approved — either a re-proposal attack or a post-voting amendment. "

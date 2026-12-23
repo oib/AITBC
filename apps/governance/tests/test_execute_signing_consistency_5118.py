@@ -114,11 +114,21 @@ def test_absent_lineage_fields_fail_open():
     assert submit.called
 
 
-def test_empty_record_payload_skips_equality_check():
-    """Control: proposals with no recorded on-chain payload (legacy/off-chain
-    actions) keep their pre-fix semantics — there is no reference to compare
-    against, so the lineage fields alone decide."""
+def test_empty_record_payload_refuses_on_nonempty_sealed():
+    """#5194 inverts the skip this pin documented (the auditor overruled the
+    empty-record fail-open explicitly): an empty record carries no reference,
+    which means nothing was voted on — a non-empty sealed payload diverges by
+    definition. Refuse rather than sign."""
     svc, submit = _service({"execution_payload": {"action": "parameter_change", "parameter": "p", "value": "x"}})
+    with pytest.raises(ValueError, match="diverges"):
+        _run(svc._submit_service_signed_execute(_proposal(payload={}), "prop-1", "0xexecutor"))
+    assert not submit.called
+
+
+def test_empty_record_empty_sealed_signs():
+    """Control: empty record + empty sealed — symmetric, nothing diverges;
+    the only empty case that still signs."""
+    svc, submit = _service({"execution_payload": {}})
     tx_hash, _ = _run(svc._submit_service_signed_execute(_proposal(payload={}), "prop-1", "0xexecutor"))
     assert tx_hash == "0xabc"
     assert submit.called

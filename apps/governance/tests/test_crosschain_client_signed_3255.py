@@ -70,6 +70,11 @@ def _create_proposal(client: TestClient) -> str:
             "title": "propagate me",
             "description": "cross-chain pin",
             "category": "general",
+            # #5194: without an explicit type the record never canonicalizes
+            # (resolve reads the input dict, not the model default) — the
+            # payload stays empty and every execute path now refuses it as a
+            # divergence. Real proposals carry the type that stamps the record.
+            "proposal_type": "general",
             "voting_starts": now.isoformat(),
             "voting_ends": (now + timedelta(days=8)).isoformat(),  # 8d: inside merged #3246 bounds (min = 7200 blocks x 81s)
         }
@@ -272,7 +277,11 @@ def test_execute_cross_chain_relays_signed_executes(client: TestClient, test_dat
 
     pid = _create_proposal(client)
     _set_proposal_succeeded(test_database_path, pid, ["ait-side-1"])
-    sealed_payload = {"sealed": True}
+    # #5194: the sealed payload must equal the record — a general-type
+    # proposal canonicalizes to this stamp — or the route refuses as a
+    # divergence. (Pre-#5194 this test sealed {"sealed": True}, which only
+    # passed because the route compared nothing with the record.)
+    sealed_payload = {"action": "general"}
     submitted: list[dict] = []
     _patch_submit(monkeypatch, submitted)
 

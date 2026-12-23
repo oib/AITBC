@@ -152,9 +152,11 @@ def test_refuses_honest_signer_when_sealed_diverges(monkeypatch):
     submit.assert_not_called()
 
 
-def test_empty_record_payload_fails_open(monkeypatch):
-    """Control: a record with no execution_payload carries no reference to
-    compare against — the #5118-established semantics: lineage alone decides."""
+def test_empty_record_payload_refuses_on_nonempty_sealed(monkeypatch):
+    """#5194 inverts the fail-open this pin documented at #5155 (the auditor
+    overruled it explicitly): an empty record carries no reference, which
+    means nothing was voted on — a non-empty sealed payload diverges by
+    definition. Refuse rather than relay."""
     svc, submit = _service(
         {
             "execution_payload": {"action": "parameter_change", "parameter": "p", "value": "x"},
@@ -162,9 +164,22 @@ def test_empty_record_payload_fails_open(monkeypatch):
             "propose_count": 1,
         }
     )
-    tx_hash, _ = _run(
-        _drive(svc, _proposal(payload={}), {"action": "parameter_change", "parameter": "p", "value": "x"}, monkeypatch)
+    with pytest.raises(ValueError):
+        _run(_drive(svc, _proposal(payload={}), {"action": "parameter_change", "parameter": "p", "value": "x"}, monkeypatch))
+    submit.assert_not_called()
+
+
+def test_empty_record_empty_sealed_relays(monkeypatch):
+    """Control: empty record + empty sealed — symmetric, nothing diverges;
+    the only empty case that still relays."""
+    svc, submit = _service(
+        {
+            "execution_payload": {},
+            "reproposal_sender_consistent": None,
+            "propose_count": 1,
+        }
     )
+    tx_hash, _ = _run(_drive(svc, _proposal(payload={}), {}, monkeypatch))
     assert tx_hash == "0xabc"
     submit.assert_called_once()
 

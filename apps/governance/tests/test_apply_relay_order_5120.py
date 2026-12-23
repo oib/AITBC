@@ -153,6 +153,11 @@ def make_proposal() -> Proposal:
         voting_ended_height=10**9 - 100,
         quorum_required=Decimal("0"),
         proposal_value={"target_service": "market", "parameter_name": "p", "old_value": "1", "new_value": "2"},
+        # #5194: the execute paths now compare the sealed payload against the
+        # record — align the harness with the consistent real world (the stub
+        # chain seals exactly this dict) since these tests exercise
+        # apply/relay ordering, not payload divergence.
+        execution_payload={"action": "parameter_change", "parameter": "p", "value": "v"},
         voting_starts=(now - timedelta(hours=8)).replace(tzinfo=None),
         voting_ends=(now - timedelta(hours=4)).replace(tzinfo=None),
     )

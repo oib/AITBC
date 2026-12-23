@@ -164,6 +164,12 @@ def test_execute_cross_chain_is_idempotent_per_chain(client: TestClient, test_da
     addr = _address(PRIVKEY)
     sealed_payload = {"param": "value"}
     pid = _succeeded_proposal(client, test_database_path, ["ait-side-1", "ait-side-2"])
+    # #5194: the route now refuses any sealed payload diverging from the
+    # record — align the harness with the consistent real world (record ==
+    # sealed by construction), this test exercises per-chain idempotency.
+    import json as _json
+
+    _set_proposal(test_database_path, pid, execution_payload=_json.dumps(sealed_payload))
 
     async def _head(self, chain_id=None):
         return 10**9

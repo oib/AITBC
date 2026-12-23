@@ -1371,6 +1371,20 @@ async def execute_cross_chain(
                     f"no sealed execution_payload for proposal {proposal_id} on {chain_id} — "
                     "propagate the proposal to that chain first"
                 )
+            # #5194: the check this route ran compared the signed tx only
+            # against the same sealed payload it had just read — circular, so
+            # a chain carrying only a stranger's PROPOSE relayed the stranger's
+            # payload with the honest proposer's signature. Compare against
+            # the record — what voters approved. An empty record is not a
+            # match: empty + non-empty diverges by definition; only
+            # empty + empty passes.
+            record_payload = proposal.execution_payload or {}
+            if sealed_payload != record_payload:
+                raise ValueError(
+                    f"the sealed execution_payload for proposal {proposal_id} on {chain_id} diverges "
+                    "from the payload voters approved — either a re-proposal attack or a post-voting "
+                    "amendment. Both require human review; a legitimate amendment deserves a fresh vote."
+                )
             result = await _submit_signed_cross_chain_tx(
                 svc,
                 signed_txs.get(chain_id),
