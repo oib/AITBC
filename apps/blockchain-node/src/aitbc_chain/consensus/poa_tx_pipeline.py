@@ -81,9 +81,13 @@ class _TxPipelineMixin(_PoaBaseMixin):
         """Sequential transaction processing — the fallback for the parallel path.
 
         Same contract as ``_process_txs_parallel``: returns
-        ``(processed_txs, changed_addresses, ok)``. On a per-transaction
-        exception the session is rolled back and ``ok=False`` is returned so the
-        caller can abort the proposal with a clean session.
+        ``(processed_txs, changed_addresses, ok)``. A per-transaction
+        exception is contained at that transaction's savepoint (#5164):
+        the tx is rejected with a terminal reason and the loop continues —
+        one poisoned payload can no longer drop the whole block. The tuple
+        shape is unchanged for the parallel path's sake, but ``ok`` is now
+        always ``True`` on return: the only exception source inside the loop
+        is per-transaction processing, and that is contained.
 
         ``rejected``, when given, collects ``(tx, reason)`` for every drained
         tx the loop refuses so the caller can persist a terminal status (#669).
@@ -101,14 +105,25 @@ class _TxPipelineMixin(_PoaBaseMixin):
             rejected=rejected,
         )
         for tx in pending_txs:
+            # #5164: per-tx savepoint containment. One transaction whose apply
+            # raises (oversized field, invalid text — the validation surface is
+            # unbounded) must not drop the whole block: roll back only this
+            # tx's mutations, record the rejection, keep building. The savepoint
+            # is left open on success for the same reason apply_transaction_guarded
+            # documents: committing it would let the writes survive a later outer
+            # rollback under the pysqlite driver. Mutations escape neither the
+            # guarded apply nor the pipeline region outside it (pre-registered
+            # stamping, gates) because the savepoint brackets the whole iteration.
+            if not session.in_transaction():
+                session.begin()
+            tx_savepoint = session.begin_nested()
             try:
                 self._process_tx_sequential(ctx, tx)
             # per-tx containment must roll back on ANY apply failure; the state-transition surface is unbounded
             except Exception as e:  # noqa: BLE001
-                session.rollback()
+                tx_savepoint.rollback()
                 self._logger.warning("Failed to process transaction %s: %s", tx.tx_hash, e)
                 _seq_reject(ctx, tx, f"processing exception: {e}")
-                return [], set(), False
         # Add transaction records only after all state transitions for
         # this block have succeeded. This keeps them inside the outer
         # transaction so a subsequent PBFT or attestation failure rolls
