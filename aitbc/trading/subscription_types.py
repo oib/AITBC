@@ -19,6 +19,7 @@ Consumers:
 
 from __future__ import annotations
 
+import logging
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from decimal import Decimal
@@ -26,6 +27,8 @@ from enum import StrEnum
 from typing import Any
 
 from .offer_types import SyncedOffer
+
+logger = logging.getLogger(__name__)
 
 
 class SubscriptionStatus(StrEnum):
@@ -220,3 +223,32 @@ class OfferNotification:
             "batch_size": self.batch_size,
             "timestamp": self.timestamp,
         }
+
+    @classmethod
+    def from_dict(cls, data: dict[str, Any]) -> OfferNotification:
+        """Deserialize a batch notification from the WebSocket wire shape.
+
+        Mirror of :meth:`to_dict` — the client and server agree on one
+        message format through this pair (#5172: the client used to parse
+        only bare single events and silently dropped every batch, which
+        is the only shape the server sends). Tolerant per entry: one
+        malformed event must not sink the well-formed events sharing its
+        batch — they are independent facts.
+        """
+        events: list[OfferEvent] = []
+        events_raw = data.get("events")
+        if isinstance(events_raw, list):
+            for entry in events_raw:
+                if not isinstance(entry, dict):
+                    logger.debug("Dropping non-dict event entry in batch: %r", type(entry).__name__)
+                    continue
+                try:
+                    events.append(OfferEvent.from_dict(entry))
+                except (ValueError, TypeError, KeyError) as e:
+                    logger.debug("Dropping malformed event entry in batch: %s", e)
+        return cls(
+            events=events,
+            chain_id=str(data.get("chain_id", "")),
+            batch_size=len(events),
+            timestamp=str(data.get("timestamp", "")),
+        )

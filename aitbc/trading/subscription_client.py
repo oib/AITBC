@@ -41,6 +41,7 @@ from .offer_client import OfferSyncClient
 from .offer_types import OfferDiscoveryRequest, SyncedOffer
 from .subscription_types import (
     OfferEvent,
+    OfferNotification,
     OfferSubscription,
     SubscriptionStatus,
 )
@@ -420,8 +421,7 @@ class OfferSubscriptionClient:
         async for raw in websocket:
             await self._reply_pong_on_ping(websocket, raw)
             self._adopt_ws_lease_token(raw)
-            event = self._parse_message(raw)
-            if event is not None:
+            for event in self._parse_message(raw):
                 yield event
 
     @staticmethod
@@ -536,11 +536,14 @@ class OfferSubscriptionClient:
         finally:
             await poll_client.close()
 
-    def _parse_message(self, raw: Any) -> OfferEvent | None:
-        """Parse a raw WebSocket message into an OfferEvent.
+    def _parse_message(self, raw: Any) -> list[OfferEvent]:
+        """Parse a raw WebSocket message into the events it carries.
 
-        Tolerates str (JSON), bytes (JSON), or dict payloads. Returns
-        None for malformed messages (logged at debug level).
+        Tolerates str (JSON), bytes (JSON), or dict payloads. The server
+        sends ``OfferNotification`` batches (``events``/``batch_size``/…),
+        which unpack to their events in order; a bare single event parses
+        as a one-element list. Returns an empty list for messages carrying
+        no usable events (logged at debug level).
         """
         data: Any
         if isinstance(raw, str):
@@ -548,24 +551,33 @@ class OfferSubscriptionClient:
                 data = json.loads(raw)
             except json.JSONDecodeError:
                 logger.debug("Skipping non-JSON WebSocket message: %r", raw[:80])
-                return None
+                return []
         elif isinstance(raw, bytes):
             try:
                 data = json.loads(raw.decode())
             except (json.JSONDecodeError, UnicodeDecodeError):
                 logger.debug("Skipping non-JSON WebSocket message: %r", raw[:80])
-                return None
+                return []
         elif isinstance(raw, dict):
             data = raw
         else:
             logger.debug("Skipping unknown WebSocket message type: %s", type(raw).__name__)
-            return None
+            return []
         if not isinstance(data, dict):
-            return None
-        if "event_type" not in data:
-            logger.debug("Skipping WebSocket message without event_type: %s", list(data.keys()))
-            return None
-        return OfferEvent.from_dict(data)
+            return []
+        if "event_type" in data:
+            # Bare single event — mixed-version tolerance; the server
+            # always batches (#5172).
+            try:
+                return [OfferEvent.from_dict(data)]
+            except (ValueError, TypeError, KeyError) as e:
+                logger.debug("Skipping malformed single-event WebSocket message: %s", e)
+                return []
+        if isinstance(data.get("events"), list):
+            # The server's real wire shape — OfferNotification.to_dict().
+            return OfferNotification.from_dict(data).events
+        logger.debug("Skipping WebSocket message without event_type or events: %s", list(data.keys()))
+        return []
 
     # ------------------------------------------------------------------
     # Teardown

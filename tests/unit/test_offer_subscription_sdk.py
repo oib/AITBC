@@ -500,46 +500,46 @@ class TestOfferSubscriptionClientParseMessage:
                 "offer": _sample_offer().to_dict(),
             }
         )
-        event = client._parse_message(msg)
-        assert event is not None
-        assert event.event_type == "created"
-        assert event.offer is not None
+        events = client._parse_message(msg)
+        assert len(events) == 1
+        assert events[0].event_type == "created"
+        assert events[0].offer is not None
 
     def test_parse_dict(self) -> None:
         client = OfferSubscriptionClient()
-        event = client._parse_message(
+        events = client._parse_message(
             {
                 "event_type": "deleted",
                 "offer_id": "o1",
                 "chain_id": "ait-hub",
             }
         )
-        assert event is not None
-        assert event.event_type == "deleted"
-        assert event.offer is None
+        assert len(events) == 1
+        assert events[0].event_type == "deleted"
+        assert events[0].offer is None
 
     def test_parse_bytes(self) -> None:
         client = OfferSubscriptionClient()
         msg = json.dumps({"event_type": "updated", "offer_id": "o1", "chain_id": "c"}).encode()
-        event = client._parse_message(msg)
-        assert event is not None
-        assert event.event_type == "updated"
+        events = client._parse_message(msg)
+        assert len(events) == 1
+        assert events[0].event_type == "updated"
 
     def test_parse_invalid_json_returns_none(self) -> None:
         client = OfferSubscriptionClient()
-        assert client._parse_message("not json") is None
+        assert client._parse_message("not json") == []
 
     def test_parse_non_dict_returns_none(self) -> None:
         client = OfferSubscriptionClient()
-        assert client._parse_message(json.dumps([1, 2, 3])) is None
+        assert client._parse_message(json.dumps([1, 2, 3])) == []
 
     def test_parse_missing_event_type_returns_none(self) -> None:
         client = OfferSubscriptionClient()
-        assert client._parse_message({"offer_id": "o1"}) is None
+        assert client._parse_message({"offer_id": "o1"}) == []
 
     def test_parse_unknown_type_returns_none(self) -> None:
         client = OfferSubscriptionClient()
-        assert client._parse_message(12345) is None
+        assert client._parse_message(12345) == []
 
 
 class TestOfferSubscriptionClientUnsubscribe:
