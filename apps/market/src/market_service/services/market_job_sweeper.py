@@ -146,11 +146,20 @@ class MarketJobSweeper(VerdictMirrorMixin):
         min_age_seconds: int | None = None,
         refund_grace_seconds: int | None = None,
         settle_max_seconds: int | None = None,
+        operator_escalation_seconds: int | None = None,
         rpc_client: BlockchainRPCClient | None = None,
         session_factory: Callable[[], AbstractAsyncContextManager[AsyncSession]] | None = None,
     ) -> None:
         self.settle_max_seconds = settle_max_seconds or _env_int(
             "MARKET_JOB_SWEEP_SETTLE_MAX_SECONDS", DEFAULT_SETTLE_DEFERRAL_MAX_SECONDS
+        )
+        # #5150: how long an inconclusive lock lookup may defer before the
+        # row escalates to the operator (surfaced once, probing stopped).
+        # Default 4x the proof bound — long enough that a genuinely slow
+        # chain never escalates falsely, short enough that a broken lookup
+        # cannot spin for days.
+        self.operator_escalation_seconds = operator_escalation_seconds or _env_int(
+            "MARKET_JOB_SWEEP_OPERATOR_ESCALATION_SECONDS", 4 * self.settle_max_seconds
         )
         self.interval_seconds = interval_seconds or _env_int("MARKET_JOB_SWEEP_INTERVAL_SECONDS", 300)
         self.batch_size = batch_size or _env_int("MARKET_JOB_SWEEP_BATCH_SIZE", 50)
@@ -588,7 +597,14 @@ class MarketJobSweeper(VerdictMirrorMixin):
             # #2442: only a confirmed-absent escrow feeds the dead-end
             # bound — a present-but-mismatched row is real locked money
             # and must keep probing for an operator, never expire.
-            if not escrow and job.state in _TERMINAL_JOB_STATES:
+            # #5150: only a PENDING row enters the dead-end at all. Expired
+            # rows ride this scan for verdict adoption (#5076); the
+            # dead-end's terminal write is CAS-gated on pending, so engaging
+            # it for an expired row re-stamps the deferral marker, re-probes
+            # past the bound, and can never complete — the eternal spin of
+            # the live incident. For an expired row an absent escrow is
+            # simply nothing to do.
+            if not escrow and job.state in _TERMINAL_JOB_STATES and payment.status == "pending":
                 await self._dead_end_pending_payment(session, job, payment, now_naive, escrow_key)
             return ""
         if escrow_key != job.id and not await self._alias_adoption_proven(session, job, escrow_key, escrow):
@@ -657,6 +673,12 @@ class MarketJobSweeper(VerdictMirrorMixin):
         """
         now = datetime.now(UTC)
         meta = dict(payment.meta_data or {})
+        # #5150: once escalated, the operator owns the row — probing stops
+        # entirely. The scan's other arms (lock/verdict adoption) still pick
+        # up a real escrow the moment the chain shows one; what ends here is
+        # only the absence-proof loop and its five-minute error paging.
+        if meta.get("operator_resolution_needed"):
+            return False
         first_at = self._deferral_first_at(meta)
         if first_at is None:
             meta[META_SETTLE_DEFERRAL_FIRST_AT] = now.isoformat()
@@ -673,6 +695,32 @@ class MarketJobSweeper(VerdictMirrorMixin):
             return False
         elapsed = (now - first_at).total_seconds()
         if elapsed <= self.settle_max_seconds:
+            return False
+        # #5150: bounded escalation. The phantom probe failing 'unknown' is
+        # correct money-truth caution — but uncapped it is an eternal error
+        # loop with no resolution path. Past the escalation bound the row is
+        # stamped and surfaced once (the needs-resolution listing carries it
+        # from here); the operator resolves it with the write-off command,
+        # never manual db edits.
+        escalation_seconds = self.operator_escalation_seconds or self.settle_max_seconds * 4
+        if elapsed > escalation_seconds:
+            meta["operator_resolution_needed"] = {
+                "since": now.isoformat(),
+                "deferral_age_seconds": elapsed,
+                "detail": "lock lookup inconclusive past the escalation bound — resolve with the operator write-off command",
+            }
+            payment.meta_data = meta
+            payment.updated_at = now_naive
+            session.add(payment)
+            await session.commit()
+            logger.critical(
+                "Pending payment %s on terminal job %s needs operator resolution: lock lookup inconclusive "
+                "for %.0fs (escalation bound %.0fs) — surfaced, probing stopped; resolve with the write-off command",
+                payment.id,
+                job.id,
+                elapsed,
+                escalation_seconds,
+            )
             return False
         phantom = await phantom_lock_check(self._rpc_client, job, escrow_key)
         if phantom is not True:

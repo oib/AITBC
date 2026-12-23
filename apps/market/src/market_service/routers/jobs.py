@@ -461,6 +461,61 @@ async def dispute_market_job(
         raise
 
 
+@router.get("/v1/market/admin/payments/needs-resolution", dependencies=[Depends(require_market_operator_key)])
+async def list_payments_needing_resolution(
+    svc: Annotated[MarketService, Depends(get_market_service)],
+) -> Any:
+    """#5150: the escalation surface — pending payments the sweep stamped
+    ``operator_resolution_needed`` after the lock lookup stayed
+    inconclusive past the escalation bound. The sweep stops probing them;
+    this listing is where they wait for the write-off command."""
+    from sqlmodel import col as _col
+    from sqlmodel import select as _select
+
+    from ..domain.market import MarketJobPayment
+
+    stmt = _select(MarketJobPayment).where(_col(MarketJobPayment.status) == "pending")
+    rows = list((await svc.session.execute(stmt)).scalars().all())
+    out = []
+    for payment in rows:
+        marker = (payment.meta_data or {}).get("operator_resolution_needed")
+        if marker:
+            out.append(
+                {
+                    "payment_id": payment.id,
+                    "job_id": payment.job_id,
+                    "amount": str(payment.amount),
+                    "operator_resolution_needed": marker,
+                }
+            )
+    return {"payments": out, "count": len(out)}
+
+
+@router.post("/v1/market/admin/payments/{payment_id}/write-off", dependencies=[Depends(require_market_operator_key)])
+async def write_off_payment(
+    payment_id: str,
+    svc: Annotated[MarketService, Depends(get_market_service)],
+    body: dict[str, Any] | None = None,
+    operator: str = "operator",
+) -> Any:
+    """#5150: ledger-first write-off of an unresolvable pending payment.
+
+    The resolution path the escalation surfaces for — never manual db
+    edits. The write-off record (operator, reason, time) lands in the
+    payment meta in the same transaction as the flip to ``expired``.
+    """
+    body = body or {}
+    try:
+        result = await svc.write_off_pending_payment(
+            payment_id,
+            reason=str(body.get("reason", "")),
+            operator=str(body.get("operator") or operator),
+        )
+        return result
+    except ValueError as e:
+        return JSONResponse(status_code=409, content={"error": str(e)})
+
+
 @router.post("/v1/market/jobs/{job_id}/dispute/resolve", dependencies=[Depends(require_market_operator_key)])
 async def resolve_market_job_dispute(
     job_id: str,

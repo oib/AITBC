@@ -7241,6 +7241,20 @@
           ]
         },
         {
+          "public": "/api/v2/market/v1/market/admin/payments/needs-resolution",
+          "upstream": "/v1/market/admin/payments/needs-resolution",
+          "methods": [
+            "GET"
+          ]
+        },
+        {
+          "public": "/api/v2/market/v1/market/admin/payments/{payment_id}/write-off",
+          "upstream": "/v1/market/admin/payments/{payment_id}/write-off",
+          "methods": [
+            "POST"
+          ]
+        },
+        {
           "public": "/api/v2/market/v1/market/analytics",
           "upstream": "/v1/market/analytics",
           "methods": [
