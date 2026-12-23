@@ -138,6 +138,29 @@ def _parse_utc(raw: Any) -> datetime | None:
         return None
 
 
+def _operator_ruling(meta_data: dict[str, Any] | None) -> str | None:
+    """The outcome of the stored operator ruling, if one is recorded (#5100).
+
+    Returns "release"/"refund" for a well-formed ruling, the empty string for
+    a present-but-corrupt one (evidence, not a verdict — the caller skips the
+    row rather than guessing which side to pay), and None when no ruling is
+    recorded at all.
+    """
+    if not meta_data:
+        return None
+    ruling = meta_data.get("operator_ruling")
+    if ruling is None:
+        return None
+    if not isinstance(ruling, dict):
+        logger.error("Stored operator ruling is not a dict: %r — skipping the row rather than guessing", ruling)
+        return ""
+    outcome = ruling.get("outcome")
+    if outcome in ("release", "refund"):
+        return str(outcome)
+    logger.error("Stored operator ruling carries an unknown outcome %r — skipping the row rather than guessing", outcome)
+    return ""
+
+
 def _disputed_at(meta_data: dict[str, Any] | None) -> datetime | None:
     """Parse the disputed-at timestamp from payment metadata, if present."""
     if not meta_data:
@@ -210,6 +233,16 @@ class StuckEscrowSweeper:
         # Disputed payments stay in held state until an operator rules. If no
         # ruling is issued within the longer grace period, refund the buyer.
         if payment.status == DISPUTED:
+            # #5100: a recorded ruling IS the resolution — the grace period
+            # exists to give the operator time to rule, and once the ruling is
+            # stored there is nothing left to wait for. The row becomes a
+            # candidate immediately so the ruled direction re-drives now; a
+            # corrupt ruling is skipped loudly rather than guessed at.
+            ruling = _operator_ruling(payment.meta_data)
+            if ruling in ("release", "refund"):
+                return True, f"operator ruled {ruling}; re-driving the ruled direction"
+            if ruling is not None:
+                return False, ""
             disputed_at = _to_utc(_disputed_at(payment.meta_data)) or _to_utc(payment.updated_at)
             if disputed_at and disputed_at < now - timedelta(seconds=self.disputed_min_age_seconds):
                 return True, "dispute not resolved and escrow not released"
@@ -265,9 +298,31 @@ class StuckEscrowSweeper:
                 out.append((job, payment, reason))
         return out
 
+    async def _redrive_ruled_release(self, session: Any, job: Job) -> str:
+        """Re-drive a ruled release; returns the counts key for the outcome.
+
+        release_payment is idempotent (chain-side dedup adopts or re-issues
+        the envelope) and carries its own attempt cap, so re-driving every
+        sweep is safe; a False answer leaves the row disputed for the next
+        pass.
+        """
+        if not job.payment_id:
+            return "failed"
+        try:
+            released = await PaymentService(session).release_payment(
+                job.client_id, job.id, job.payment_id, "operator ruled release"
+            )
+        except _OPS_ERRORS as e:
+            logger.error("Stuck escrow ruled-release re-drive raised for job %s: %s", job.id, e)
+            return "failed"
+        if released:
+            return "released"
+        logger.warning("Job %s ruled release did not settle; retrying next sweep", job.id)
+        return "failed"
+
     async def run_once(self) -> dict[str, int]:
         """One sweep. Returns counts for logging and tests."""
-        counts = {"candidates": 0, "refunded": 0, "failed": 0, "deferred": 0, "demoted": 0}
+        counts = {"candidates": 0, "refunded": 0, "failed": 0, "deferred": 0, "demoted": 0, "released": 0}
         with self._session_factory() as session:
             for job, _payment, reason in self._find_candidates(session):
                 counts["candidates"] += 1
@@ -281,6 +336,17 @@ class StuckEscrowSweeper:
                         reason,
                     )
                     counts["refunded"] += 1
+                    continue
+                # #5100: a stored 'release' ruling re-drives the RELEASE, never
+                # the refund — without this the sweep paid the exact side the
+                # operator ruled against once the in-flight envelope dropped.
+                # release_payment is idempotent (chain-side dedup adopts or
+                # re-issues the envelope) and carries its own attempt cap, so
+                # re-driving every sweep is safe; a ruled refund falls through
+                # to the refund path the sweep was already taking.
+                ruling = _operator_ruling(_payment.meta_data) if _payment.status == DISPUTED else None
+                if ruling == "release":
+                    counts[await self._redrive_ruled_release(session, job)] += 1
                     continue
                 try:
                     refunded = await PaymentService(session).refund_payment(

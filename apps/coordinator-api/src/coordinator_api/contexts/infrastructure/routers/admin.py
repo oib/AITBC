@@ -446,6 +446,23 @@ async def resolve_dispute(
             status_code=409,
             detail=f"job has no disputed payment to resolve (payment_status={payment.status if payment else job.payment_status})",
         )
+    # #5100: persist the ruling BEFORE driving the settlement. The drive does
+    # not always finish synchronously — an admitted-but-unsealed leg answers
+    # 502 with the payment still disputed — and an unstored ruling meant the
+    # stuck-escrow sweeper later auto-refunded the exact side the operator
+    # ruled against once the in-flight envelope dropped. The stored ruling is
+    # what the sweeper re-drives. Durability order matters: the ruling must be
+    # committed before money moves, or a crash between seal and write loses it.
+    ruling_meta = dict(payment.meta_data or {})
+    ruling_meta["operator_ruling"] = {
+        "outcome": req.outcome,
+        "reason": req.reason,
+        "ruled_at": datetime.now(UTC).isoformat(),
+        "ruled_by": user["sub"],
+    }
+    payment.meta_data = ruling_meta
+    session.add(payment)
+    await run_in_threadpool(session.commit)
     payment_service = PaymentService(session)
     if req.outcome == "refund":
         settled = await payment_service.refund_payment(job.client_id, job.id, job.payment_id, reason=req.reason, is_admin=True)
