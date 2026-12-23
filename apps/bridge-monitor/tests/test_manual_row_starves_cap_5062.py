@@ -53,7 +53,12 @@ def monitor(tmp_path, monkeypatch):
     monkeypatch.setenv("BRIDGE_MIN_DEPOSIT_AIT", "1")
     with patch("bridge_monitor.main.EthereumRPCClient"), patch("bridge_monitor.main.get_price_oracle"):
         m = BridgeMonitor()
-    m._db_path = db_path
+    m._db_path = db_path  # #5091: the chain-dedup scan now gates every payout construction. This
+    # file pins the cap/accounting semantics, not the scan — a clean chain
+    # is the honest default; the scan itself is pinned end-to-end in
+    # test_restored_ledger_repays_5091.py.
+    m._payout_account_txs = lambda need_nonce=None: []
+
     return m
 
 

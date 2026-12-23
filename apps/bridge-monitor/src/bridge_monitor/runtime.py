@@ -27,6 +27,7 @@ from .storage import (
     create_deposit,
     fail_stale_manual_pending,
     get_cursor,
+    get_deposit,
     get_monitor_state,
     get_stranded_deposits,
     get_submitted_deposits,
@@ -62,6 +63,21 @@ class BridgeMonitorRuntime:
     if TYPE_CHECKING:
         # Provided by ``BridgeMonitor`` itself (main.py).
         def _rpc_http(self) -> httpx.Client: ...
+
+        _last_post_rejection: str | None
+        _float_alert_last: dict[str, float]
+
+        def process_deposit(self, tx_hash: str, from_address: str, eth_amount: Any, tx_data: str) -> None: ...
+
+        def _payout_account_txs(self, need_nonce: int | None = None) -> list[dict] | None: ...
+        def _payout_in_flight(self) -> bool: ...
+        def _head_height(self) -> int | None: ...
+        def _post_signed_tx(self, transaction: dict) -> str | None: ...
+        def _adopt_posted_hash(self, tx_hash: str, posted: str | None, derived: str) -> None: ...
+        def _resolve_build_failure(self, tx_hash: str, mark_message: str, **defer_fields: str) -> None: ...
+        def _build_signed_transfer(self, to_address: str, amount: Any, deposit_ref: str | None = None) -> dict | None: ...
+        def _envelope_tx_hash(self, transaction: dict) -> str: ...
+        def _post_rejection_is_nonce_conflict(self) -> bool: ...
 
     def _fail_orphaned_manual_payouts(self) -> None:
         """Fail stale ``manual-*`` rows stuck in PENDING (#1433).
@@ -416,7 +432,11 @@ class BridgeMonitorRuntime:
     def _float_alert(self, key: str, message: str) -> None:
         """Emit a CRITICAL alert at most once per float_alert_interval."""
         now = time.monotonic()
-        if now - self._float_alert_last.get(key, -self.float_alert_interval) >= self.float_alert_interval:
+        # a never-alerted key always fires (monotonic() is non-negative, so
+        # the old get-default arithmetic was exactly "last is None") — the
+        # explicit form types cleanly; behaviour is identical.
+        last = self._float_alert_last.get(key)
+        if last is None or now - last >= self.float_alert_interval:
             logger.critical(message)
             self._float_alert_last[key] = now
 
@@ -1131,3 +1151,197 @@ class BridgeMonitorRuntime:
                     )
                 next_poll = time.monotonic() + interval
             await asyncio.sleep(1.0)
+
+    # ---- #5091: chain-evidence dedup (restore double-pay protection) ----
+
+    @staticmethod
+    def _chain_row_deposit_ref(row: dict) -> str | None:
+        payload = row.get("payload")
+        if not isinstance(payload, dict):
+            return None
+        ref = payload.get("deposit")
+        return ref if isinstance(ref, str) and ref else None
+
+    def _classify_ref_match(self, row: dict, tx_hash: str, ait_recipient: str) -> str | None:
+        """One scan row against this deposit: ``paid`` / ``anomaly`` /
+        ``in_flight`` — or None when the row is not a match or is a
+        sealed-failure (a reverted payout moved no value; it is correctly
+        invisible here). Extracted for the complexity ratchet.
+        """
+        if self._chain_row_deposit_ref(row) != tx_hash:
+            return None
+        if row.get("block_height") is None:
+            return "in_flight"
+        if str(row.get("status") or "").lower() not in ("confirmed", "success"):
+            return None
+        recipient = str(row.get("recipient") or "").lower()
+        return "paid" if recipient == str(ait_recipient or "").lower() else "anomaly"
+
+    def _deposit_chain_verdict(self, tx_hash: str, ait_recipient: str) -> tuple[str, dict | None]:
+        """What the payout account's chain history says about this deposit.
+
+        The scan is complete-history or nothing — ``_payout_account_txs``
+        returns None on failure/incompleteness and this probe fails closed
+        (``inconclusive``). A sealed-success transfer carrying the deposit
+        reference is irrefutable proof of payment (the reference is signed
+        into the envelope): ``paid`` when the recipient matches the row —
+        the money reached the depositor — ``anomaly`` when it went anywhere
+        else, which honest operation cannot produce. ``in_flight`` for an
+        unsealed match (money possibly in motion — parallel construction is
+        exactly how double-pays happen). Sealed-failed matches moved no
+        value and are correctly ignored. Legacy payouts carry no reference
+        at all, so nothing here can false-positive on them — and no
+        recipient+amount heuristic substitutes for the missing proof.
+        Priority when several rows match: paid > anomaly > in_flight —
+        sealed evidence outweighs unsealed.
+        """
+        rows = self._payout_account_txs()
+        if rows is None:
+            return "inconclusive", None
+        best: dict[str, dict] = {}
+        for row in rows:
+            cls = self._classify_ref_match(row, tx_hash, ait_recipient)
+            if cls is not None and cls not in best:
+                best[cls] = row
+        for verdict in ("paid", "anomaly", "in_flight"):
+            if verdict in best:
+                return verdict, best[verdict]
+        return "unpaid", None
+
+    def _adopt_chain_payout(self, tx_hash: str, chain_row: dict) -> None:
+        """Record the chain truth: this deposit was already paid — by a
+        ledger generation a restore erased. COMPLETED with the chain hash
+        as evidence; never a second payout. The critical alert is the
+        restore detector: adoption should never happen in normal operation.
+        """
+        chain_hash = str(chain_row.get("tx_hash") or "")
+        evidence = (
+            f"adopted: payout for this deposit already sealed on chain as {chain_hash} "
+            "(ledger-restore indicator — investigate before resuming normal operation)"
+        )
+        adopted = update_deposit(
+            tx_hash,
+            status=BridgeDepositStatus.COMPLETED,
+            ait_tx_hash=chain_hash,
+            error_message=evidence,
+            expected_statuses={BridgeDepositStatus.PENDING, BridgeDepositStatus.PENDING_RETRY},
+        )
+        if adopted:
+            logger.critical(
+                "ALERT: deposit %s was already paid on chain (%s) — adopted instead of re-paying. "
+                "This means the ledger was restored from an older backup; reconcile before resuming (#5096/#5097)",
+                tx_hash,
+                chain_hash,
+            )
+        else:
+            logger.warning("Deposit %s chain adoption lost CAS — row moved on; no payout posted", tx_hash)
+
+    def _chain_dedup_intercept(self, tx_hash: str, ait_recipient: str, **priced_fields: str) -> bool:
+        """True when construction must NOT proceed: the deposit is already
+        paid on chain (adopted), the evidence is anomalous or in motion
+        (deferred), or the scan could not prove cleanliness (fail closed).
+        Priced fields (ait_amount, price snapshots) ride the deferral so the
+        retry path never recomputes — the first computed amount stays THE
+        amount, exactly like the slot deferral's field carry.
+        """
+        verdict, chain_row = self._deposit_chain_verdict(tx_hash, ait_recipient)
+        if verdict == "unpaid":
+            return False
+        if verdict == "paid" and chain_row is not None:
+            self._adopt_chain_payout(tx_hash, chain_row)
+            return True
+        if verdict == "anomaly" and chain_row is not None:
+            marker = "chain-evidence anomaly"
+            row = get_deposit(tx_hash)
+            held = marker in ((row or {}).get("error_message") or "")
+            self._defer_for_slot(
+                tx_hash,
+                reason=(
+                    f"{marker}: payout carrying this deposit's reference sealed on chain "
+                    f"to a different recipient ({chain_row.get('tx_hash')}) — held for operator review"
+                ),
+                **priced_fields,
+            )
+            if not held:
+                logger.critical(
+                    "ALERT: deposit %s payout reference sealed on chain to a DIFFERENT recipient (%s) — "
+                    "held for review; honest operation cannot produce this",
+                    tx_hash,
+                    chain_row.get("tx_hash"),
+                )
+            return True
+        if verdict == "in_flight":
+            self._defer_for_slot(
+                tx_hash,
+                reason="a payout carrying this deposit's reference is unsealed on chain — awaiting its verdict",
+                **priced_fields,
+            )
+            return True
+        # inconclusive — the scan could not prove the deposit unpaid; fail closed
+        self._defer_for_slot(
+            tx_hash,
+            reason="chain dedup scan inconclusive — failing closed rather than risking a re-pay",
+            **priced_fields,
+        )
+        return True
+
+    def _submit_retry_payout(self, d: dict, tx_hash: str, ait_recipient: str, ait_amount) -> None:
+        """Build, CAS-record, and post one retry payout. Runs under the admin
+        lock; every failure path re-queues or keeps SUBMITTED for the sweep —
+        nothing here broadcasts twice. (Moved to runtime.py for #5091 — the
+        chain-dedup intercept lives beside it; main.py sat at the module-size
+        ceiling.)"""
+        if self._payout_in_flight():
+            self._defer_for_slot(tx_hash)
+            return
+        if self._chain_dedup_intercept(tx_hash, ait_recipient, ait_amount=str(ait_amount)):
+            return
+        logger.info("Retrying deposit %s: %s AIT to %s", tx_hash, ait_amount, ait_recipient)
+        try:
+            transaction = self._build_signed_transfer(ait_recipient, ait_amount, deposit_ref=tx_hash)
+            payout_hash = self._envelope_tx_hash(transaction) if transaction else None
+        except Exception:
+            # One bad row must not kill the queue — re-queue it and
+            # continue with the rest. Nothing was broadcast, so a fresh
+            # attempt next pass is safe.
+            logger.exception("Retry %s: payout build failed unexpectedly", tx_hash)
+            transaction, payout_hash = None, None
+        if not transaction or not payout_hash:
+            self._resolve_build_failure(tx_hash, "Retry: failed to build signed payout")
+            return
+        if not update_deposit(
+            tx_hash,
+            signed_tx=json.dumps(transaction),
+            envelope_hash=payout_hash,
+            submitted_height=self._head_height(),
+            rebroadcast_count=0,
+            ait_tx_hash=payout_hash,
+            status=BridgeDepositStatus.SUBMITTED,
+            retry_count=d.get("retry_count", 0),
+            expected_statuses={BridgeDepositStatus.PENDING_RETRY},
+        ):
+            # Lost the CAS — the row moved on (write-off, wallet-side
+            # completion, …). Posting now would pay a row another
+            # writer already settled or killed.
+            logger.warning("Retry deposit %s SUBMITTED write lost CAS — row moved on; not posting", tx_hash)
+            return
+        posted = self._post_signed_tx(transaction)
+        # Same fix-up as _submit_payout: the seal probe keys on
+        # ait_tx_hash, so it must hold the hash the chain reported.
+        self._adopt_posted_hash(tx_hash, posted, payout_hash)
+        if posted:
+            logger.info("Retry payout for deposit %s broadcast as %s", tx_hash, posted)
+        else:
+            # Stay SUBMITTED — the sweep rebroadcasts the same envelope.
+            update_deposit(
+                tx_hash,
+                error_message="Retry submit failed — awaiting rebroadcast",
+                expected_statuses={BridgeDepositStatus.SUBMITTED},
+            )
+            if self._post_rejection_is_nonce_conflict():
+                self._float_alert(
+                    f"retry_nonce:{tx_hash}",
+                    f"ALERT: retry payout {payout_hash} for deposit {tx_hash} rejected — "
+                    f"nonce slot occupied ({(self._last_post_rejection or '')[:160]}). "
+                    "The sweep's auto-abandon proof owns recovery",
+                )

@@ -50,7 +50,13 @@ def monitor(tmp_path, monkeypatch):
     monkeypatch.setenv("BRIDGE_MIN_DEPOSIT_AIT", "1")
     with patch("bridge_monitor.main.EthereumRPCClient"), patch("bridge_monitor.main.get_price_oracle"):
         m = BridgeMonitor()
-    m._payout_wallet_balance = lambda: 10**15
+    m._payout_wallet_balance = lambda: 10**15  # #5091: the chain-dedup scan now gates every payout construction. These
+    # tests pin pre-scan behaviors (pricing, serialization, budget, cap) and
+    # their harnesses cannot serve realistic full-chain history — a clean
+    # chain is the honest default here; the scan itself is pinned end-to-end
+    # in test_restored_ledger_repays_5091.py and test_payout_txs_paging_3697.py.
+    m._payout_account_txs = lambda need_nonce=None: []
+
     return m
 
 

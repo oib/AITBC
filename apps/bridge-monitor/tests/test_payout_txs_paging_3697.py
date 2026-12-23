@@ -133,14 +133,33 @@ def test_short_page_returns_complete_history(monitor):
     assert len(calls) == 1
 
 
-def test_full_page_without_need_nonce_still_fails_closed(monitor):
-    """Legacy caller contract: a full page with no target nonce is
-    unproven → None."""
-    page = [_tx(600 - i, 4000 - i) for i in range(500)]
-    fake_get, calls = _mock_pages([page])
+def test_full_page_without_need_nonce_pages_back_to_completion(monitor):
+    """#5091 contract refinement: complete-history callers (the chain-dedup
+    scan) no longer fail on a full first page — the walk pages back and a
+    short closing page proves completeness. Fail-closed now means budget
+    exhaustion or missing cursors, never a partial guess."""
+    page1 = [_tx(600 - i, 4000 - i) for i in range(500)]
+    page2 = [_tx(50, 3500)]  # short page closes the history
+    fake_get, calls = _mock_pages([page1, page2])
+    with patch("httpx.Client.get", side_effect=fake_get):
+        rows = monitor._payout_account_txs()
+    assert rows is not None and len(rows) == 501
+    assert len(calls) == 2
+    assert calls[1].get("before_id") == 3501
+
+
+def test_complete_history_budget_exhaustion_still_fails_closed(monitor):
+    """The safety invariant is unchanged: deeper than the page budget the
+    complete-history caller gets None too — never a partial guess."""
+
+    def fresh(i):
+        return [_tx(5000, 90000 - i * 500 - j) for j in range(500)]
+
+    pages = [fresh(i) for i in range(monitor._PAYOUT_TX_MAX_PAGES + 2)]
+    fake_get, calls = _mock_pages(pages)
     with patch("httpx.Client.get", side_effect=fake_get):
         assert monitor._payout_account_txs() is None
-    assert len(calls) == 1
+    assert len(calls) == monitor._PAYOUT_TX_MAX_PAGES
 
 
 def test_page_budget_exhaustion_fails_closed(monitor):

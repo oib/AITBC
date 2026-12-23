@@ -48,7 +48,12 @@ def monitor(tmp_path, monkeypatch):
     monkeypatch.setenv("BRIDGE_MIN_DEPOSIT_AIT", "1")
 
     with patch("bridge_monitor.main.EthereumRPCClient"), patch("bridge_monitor.main.get_price_oracle"):
-        return BridgeMonitor()
+        m = BridgeMonitor()
+    # #5091: the chain-dedup scan now gates payout construction. This file
+    # pins the resurrection CAS, not the scan — a clean chain is the honest
+    # default; the scan itself is pinned in test_restored_ledger_repays_5091.py.
+    m._payout_account_txs = lambda need_nonce=None: []
+    return m
 
 
 RECIPIENT = "0x" + "d" * 40

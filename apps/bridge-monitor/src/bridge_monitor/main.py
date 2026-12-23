@@ -478,7 +478,7 @@ class BridgeMonitor(BridgeMonitorRuntime):
         canonical = json.dumps(transaction, sort_keys=True, separators=(",", ":")).encode()
         return "0x" + hashlib.sha256(canonical).hexdigest()
 
-    def _build_signed_transfer(self, to_address: str, amount: Decimal) -> dict | None:
+    def _build_signed_transfer(self, to_address: str, amount: Decimal, deposit_ref: str | None = None) -> dict | None:
         """Build and sign the payout TRANSFER envelope (no network submit)."""
         if not self.genesis_private_key:
             logger.error("Cannot build payout - no private key")
@@ -518,7 +518,9 @@ class BridgeMonitor(BridgeMonitorRuntime):
                 "amount": tx_amount,
                 "nonce": nonce,
                 "fee": DEFAULT_TX_FEE_UNITS,
-                "payload": {"amount": tx_amount},
+                # #5091: the deposit reference is signed into the envelope — after a
+                # ledger restore the chain itself proves which deposits were paid.
+                "payload": {"amount": tx_amount, **({"deposit": deposit_ref} if deposit_ref else {})},
             }
             private_key_hex = self.genesis_private_key.removeprefix("0x")
             private_key = keys.PrivateKey(bytes.fromhex(private_key_hex))
@@ -931,7 +933,10 @@ class BridgeMonitor(BridgeMonitorRuntime):
         rebroadcasts this exact envelope instead of re-signing. Returns
         False when no transaction could be built (caller decides retry).
         """
-        transaction = self._build_signed_transfer(ait_recipient, ait_amount)
+        priced = {k: v for k, v in price_fields.items() if v is not None}
+        if self._chain_dedup_intercept(tx_hash, ait_recipient, ait_amount=str(ait_amount), **priced):
+            return True
+        transaction = self._build_signed_transfer(ait_recipient, ait_amount, deposit_ref=tx_hash)
         if not transaction:
             return False
         ait_tx_hash = self._envelope_tx_hash(transaction)
@@ -1243,63 +1248,6 @@ class BridgeMonitor(BridgeMonitorRuntime):
         )
         return ait_amount_str
 
-    def _submit_retry_payout(self, d: dict, tx_hash: str, ait_recipient: str, ait_amount: Decimal) -> None:
-        """Build, CAS-record, and post one retry payout. Runs under the admin
-        lock; every failure path re-queues or keeps SUBMITTED for the sweep —
-        nothing here broadcasts twice."""
-        if self._payout_in_flight():
-            self._defer_for_slot(tx_hash)
-            return
-        logger.info("Retrying deposit %s: %s AIT to %s", tx_hash, ait_amount, ait_recipient)
-        try:
-            transaction = self._build_signed_transfer(ait_recipient, ait_amount)
-            payout_hash = self._envelope_tx_hash(transaction) if transaction else None
-        except Exception:
-            # One bad row must not kill the queue — re-queue it and
-            # continue with the rest. Nothing was broadcast, so a fresh
-            # attempt next pass is safe.
-            logger.exception("Retry %s: payout build failed unexpectedly", tx_hash)
-            transaction, payout_hash = None, None
-        if not transaction or not payout_hash:
-            self._resolve_build_failure(tx_hash, "Retry: failed to build signed payout")
-            return
-        if not update_deposit(
-            tx_hash,
-            signed_tx=json.dumps(transaction),
-            envelope_hash=payout_hash,
-            submitted_height=self._head_height(),
-            rebroadcast_count=0,
-            ait_tx_hash=payout_hash,
-            status=BridgeDepositStatus.SUBMITTED,
-            retry_count=d.get("retry_count", 0),
-            expected_statuses={BridgeDepositStatus.PENDING_RETRY},
-        ):
-            # Lost the CAS — the row moved on (write-off, wallet-side
-            # completion, …). Posting now would pay a row another
-            # writer already settled or killed.
-            logger.warning("Retry deposit %s SUBMITTED write lost CAS — row moved on; not posting", tx_hash)
-            return
-        posted = self._post_signed_tx(transaction)
-        # Same fix-up as _submit_payout: the seal probe keys on
-        # ait_tx_hash, so it must hold the hash the chain reported.
-        self._adopt_posted_hash(tx_hash, posted, payout_hash)
-        if posted:
-            logger.info("Retry payout for deposit %s broadcast as %s", tx_hash, posted)
-        else:
-            # Stay SUBMITTED — the sweep rebroadcasts the same envelope.
-            update_deposit(
-                tx_hash,
-                error_message="Retry submit failed — awaiting rebroadcast",
-                expected_statuses={BridgeDepositStatus.SUBMITTED},
-            )
-            if self._post_rejection_is_nonce_conflict():
-                self._float_alert(
-                    f"retry_nonce:{tx_hash}",
-                    f"ALERT: retry payout {payout_hash} for deposit {tx_hash} rejected — "
-                    f"nonce slot occupied ({(self._last_post_rejection or '')[:160]}). "
-                    "The sweep's auto-abandon proof owns recovery",
-                )
-
     def process_submitted_deposits(self) -> None:
         """Confirm or rebroadcast payouts whose deposits are SUBMITTED.
 
@@ -1605,15 +1553,10 @@ class BridgeMonitor(BridgeMonitorRuntime):
             if len(page) < self._PAYOUT_TX_PAGE_SIZE:
                 # Short or empty page: the account's whole history is fetched.
                 return rows
-            if need_nonce is None:
-                # Caller needs complete history and the page is full — the
-                # slot occupant may sit on an unfetched page.
-                logger.warning("payout account tx query hit the 500-row page cap — slot proof incomplete")
-                return None
             sealed_nonces = [
                 n for r in rows if r.get("block_height") is not None for n in [self._row_nonce(r)] if n is not None
             ]
-            if sealed_nonces and min(sealed_nonces) <= need_nonce:
+            if need_nonce is not None and sealed_nonces and min(sealed_nonces) <= need_nonce:
                 return rows
             ids = [r.get("transaction_id") for r in page]
             ids = [i for i in ids if isinstance(i, int)]

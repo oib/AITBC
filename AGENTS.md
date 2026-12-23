@@ -158,6 +158,17 @@ committed-aware float — every non-terminal row counts there, because
 conservatism is correct for a warning signal even though it is wrong for
 admission control; the two accountings must not unify.
 
+Ledger restores and the chain-evidence dedup: every payout envelope signs
+the deposit hash into its payload, and before any first send the monitor
+scans the payout account's chain history for a sealed payout already
+carrying that hash. A match is adopted — the row goes COMPLETED with the
+chain hash as evidence and a critical alert fires — instead of paying
+again; an inconclusive scan defers (fail closed), never guesses. Adoption
+or a scan-inconclusive deferral after a restore means: stop, hold payouts,
+and reconcile per the restore runbook before resuming. Payouts written
+before this protection carry no reference — a restore that reaches back
+into that era still needs the manual hold, exactly as the runbook says.
+
 `BRIDGE_FUNDING_SOURCES` is a comma-separated allowlist of Ethereum-side
 sender addresses whose inflows are float top-ups, not deposits: they are
 recorded as `FUNDING` ledger rows (deduplicated, never paid out). The match
