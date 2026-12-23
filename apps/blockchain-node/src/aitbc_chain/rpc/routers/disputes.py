@@ -15,6 +15,8 @@ from ...logger import get_logger
 from ...models.dispute import (
     AuthorizeArbitratorRequest,
     AuthorizeArbitratorResponse,
+    ResolveEscalatedRequest,
+    ResolveEscalatedResponse,
     RevokeArbitratorRequest,
     RevokeArbitratorResponse,
     FileDisputeRequest,
@@ -42,6 +44,7 @@ verify_evidence: Callable[..., Any] | None = None
 submit_arbitration_vote: Callable[..., Any] | None = None
 authorize_arbitrator: Callable[..., Any] | None = None
 revoke_arbitrator: Callable[..., Any] | None = None
+resolve_escalated: Callable[..., Any] | None = None
 get_active_disputes: Callable[..., Any] | None = None
 get_authorized_arbitrators: Callable[..., Any] | None = None
 get_arbitrator_disputes: Callable[..., Any] | None = None
@@ -61,6 +64,7 @@ try:
         get_dispute,
         get_dispute_evidence,
         get_user_disputes,
+        resolve_escalated,
         revoke_arbitrator,
         submit_arbitration_vote,
         submit_evidence,
@@ -146,6 +150,19 @@ def revoke_arbitrator_route(
     if revoke_arbitrator is None:
         raise HTTPException(status_code=503, detail="Disputes module not available")
     return revoke_arbitrator(request, http_request, credentials)  # type: ignore[no-any-return]
+
+
+@router.post("/resolve-escalated", summary="Owner ruling on an escalated dispute (admin only)")
+@rate_limit(rate=20, per=60)
+def resolve_escalated_route(
+    request: ResolveEscalatedRequest,
+    http_request: Request,
+    credentials: Annotated[HTTPAuthorizationCredentials | None, Depends(security)],
+) -> ResolveEscalatedResponse:
+    """Owner ruling on an escalated dispute (#5186)"""
+    if resolve_escalated is None:
+        raise HTTPException(status_code=503, detail="Disputes module not available")
+    return resolve_escalated(request, http_request, credentials)  # type: ignore[no-any-return]
 
 
 @router.get("/active", summary="Get all active disputes")

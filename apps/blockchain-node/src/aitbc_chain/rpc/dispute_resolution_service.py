@@ -315,6 +315,39 @@ class DisputeResolutionService:
             logger.error("Error revoking arbitrator: %s", e)
             return {"success": False, "error": str(e)}
 
+    def resolve_escalated_dispute(
+        self,
+        dispute_id: int,
+        in_favor_of_initiator: bool,
+        resolution_reason: str,
+        owner_address: str,
+        owner_signature: str | None = None,
+    ) -> dict[str, Any]:
+        """
+        Owner ruling on an escalated dispute (#5186)
+
+        Args:
+            dispute_id: ID of the escalated dispute
+            in_favor_of_initiator: True to rule for the filer, False for the respondent
+            resolution_reason: free-text rationale stored with the ruling
+            owner_address: Address of the contract owner
+            owner_signature: Signature from the owner proving authorization
+
+        Returns:
+            Dictionary with success status
+        """
+        try:
+            return dispute_resolution_contract.resolve_escalated_dispute(
+                dispute_id=dispute_id,
+                in_favor_of_initiator=in_favor_of_initiator,
+                resolution_reason=resolution_reason,
+                owner_address=owner_address,
+                owner_signature=owner_signature,
+            )
+        except (LookupError, ValueError, TypeError, AttributeError) as e:
+            logger.error("Error resolving escalated dispute: %s", e)
+            return {"success": False, "error": str(e)}
+
     def get_dispute(self, dispute_id: int) -> dict[str, Any]:
         """
         Get details of a specific dispute

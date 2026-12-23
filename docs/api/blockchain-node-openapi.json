@@ -353,6 +353,64 @@
         ]
       }
     },
+    "/rpc/disputes/resolve-escalated": {
+      "post": {
+        "tags": [
+          "rpc",
+          "disputes"
+        ],
+        "summary": "Owner ruling on an escalated dispute (admin only)",
+        "description": "Owner ruling on an escalated dispute (#5186)",
+        "operationId": "resolve_escalated_route_rpc_disputes_resolve_escalated_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ResolveEscalatedRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ResolveEscalatedResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Disputes module not available",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ]
+      }
+    },
     "/rpc/disputes/active": {
       "get": {
         "tags": [
@@ -14247,6 +14305,64 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/RevokeArbitratorResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Disputes module not available",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ]
+      }
+    },
+    "/v1/disputes/resolve-escalated": {
+      "post": {
+        "tags": [
+          "v1",
+          "disputes"
+        ],
+        "summary": "Owner ruling on an escalated dispute (admin only)",
+        "description": "Owner ruling on an escalated dispute (#5186)",
+        "operationId": "resolve_escalated_route_v1_disputes_resolve_escalated_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ResolveEscalatedRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ResolveEscalatedResponse"
                 }
               }
             }
@@ -30846,6 +30962,102 @@
           "tx_hash"
         ],
         "title": "RequeueDeadLetterRequest"
+      },
+      "ResolveEscalatedRequest": {
+        "properties": {
+          "signature": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Signature"
+          },
+          "issued_at": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Issued At"
+          },
+          "nonce": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Nonce"
+          },
+          "dispute_id": {
+            "type": "integer",
+            "title": "Dispute Id"
+          },
+          "winner": {
+            "type": "string",
+            "title": "Winner"
+          },
+          "resolution_reason": {
+            "type": "string",
+            "title": "Resolution Reason"
+          },
+          "owner_signature": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Owner Signature"
+          }
+        },
+        "type": "object",
+        "required": [
+          "dispute_id",
+          "winner",
+          "resolution_reason"
+        ],
+        "title": "ResolveEscalatedRequest"
+      },
+      "ResolveEscalatedResponse": {
+        "properties": {
+          "status": {
+            "type": "string",
+            "title": "Status"
+          },
+          "winner": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Winner"
+          },
+          "message": {
+            "type": "string",
+            "title": "Message",
+            "default": ""
+          }
+        },
+        "type": "object",
+        "required": [
+          "status"
+        ],
+        "title": "ResolveEscalatedResponse"
       },
       "RevokeArbitratorRequest": {
         "properties": {

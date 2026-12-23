@@ -97,6 +97,19 @@ class AuthorizeArbitratorResponse(BaseModel):
     status: str
 
 
+class ResolveEscalatedRequest(_SignedDisputeMutation):
+    dispute_id: int
+    winner: str  # "plaintiff" (initiator) or "defendant" (respondent) — the vote route's vocabulary
+    resolution_reason: str
+    owner_signature: str | None = None
+
+
+class ResolveEscalatedResponse(BaseModel):
+    status: str
+    winner: str | None = None
+    message: str = ""
+
+
 class RevokeArbitratorRequest(_SignedDisputeMutation):
     arbitrator_address: str
     owner_signature: str | None = None

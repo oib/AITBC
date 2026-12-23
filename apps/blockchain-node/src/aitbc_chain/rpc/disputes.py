@@ -10,6 +10,7 @@ from pydantic import BaseModel
 
 from aitbc.blockchain.dispute_auth import (
     ACTION_AUTHORIZE_ARBITRATOR,
+    ACTION_RESOLVE_ESCALATED,
     ACTION_REVOKE_ARBITRATOR,
     AUTH_FIELDS,
     dispute_sign_data,
@@ -26,6 +27,8 @@ from ..models.dispute import (
     GetArbitrationVotesResponse,
     GetDisputeResponse,
     GetEvidenceResponse,
+    ResolveEscalatedRequest,
+    ResolveEscalatedResponse,
     RevokeArbitratorRequest,
     RevokeArbitratorResponse,
     SubmitArbitrationVoteRequest,
@@ -366,7 +369,16 @@ def authorize_arbitrator(
             owner_signature=request.owner_signature,
         )
         if not result.get("success"):
-            raise HTTPException(status_code=500, detail=result.get("error", "Failed to authorize arbitrator"))
+            # #5186: the contract reports failures under the ``message`` key —
+            # reading only ``error`` always fell through to the generic detail,
+            # and the bare 500 counted a missing right as a server fault in the
+            # monitoring. A missing right is a 403 (same mapping as the vote
+            # route, #4983).
+            detail = result.get("error") or result.get("message") or "Failed to authorize arbitrator"
+            lowered = str(detail).lower()
+            if "not contract owner" in lowered or "owner signature" in lowered:
+                raise HTTPException(status_code=403, detail=detail)
+            raise HTTPException(status_code=500, detail=detail)
         return AuthorizeArbitratorResponse(success=True, status=result["status"], message=result["message"])
     except HTTPException:
         raise
@@ -399,12 +411,68 @@ def revoke_arbitrator(
             owner_signature=request.owner_signature,
         )
         if not result.get("success"):
-            raise HTTPException(status_code=500, detail=result.get("error", "Failed to revoke arbitrator"))
+            # #5186: same mapping as authorize — a missing right is a 403, and
+            # the detail must come from the ``message`` key the contract uses.
+            detail = result.get("error") or result.get("message") or "Failed to revoke arbitrator"
+            lowered = str(detail).lower()
+            if "not contract owner" in lowered or "owner signature" in lowered:
+                raise HTTPException(status_code=403, detail=detail)
+            raise HTTPException(status_code=500, detail=detail)
         return RevokeArbitratorResponse(success=True, status=result["status"], message=result["message"])
     except HTTPException:
         raise
     except Exception as e:
         _logger.error("Error revoking arbitrator: %s", e)
+        _logger.exception("Unhandled exception")
+
+        raise HTTPException(status_code=500, detail="Internal server error") from e
+
+
+def resolve_escalated(
+    request: ResolveEscalatedRequest, http_request: Request, credentials: HTTPAuthorizationCredentials | None = None
+) -> ResolveEscalatedResponse:
+    """
+    Owner ruling on an escalated dispute (#5186).
+    This can only be called by the contract owner, and only once arbitration
+    has failed — escalation is the precondition, never a shortcut around it.
+    """
+    try:
+        if request.winner not in ("plaintiff", "defendant"):
+            raise HTTPException(status_code=400, detail="winner must be 'plaintiff' or 'defendant'")
+        owner_address = get_signed_dispute_address(
+            http_request,
+            action=ACTION_RESOLVE_ESCALATED,
+            signature=request.signature,
+            issued_at=request.issued_at,
+            nonce=request.nonce,
+            payload=_signed_payload(request),
+        )
+        result = dispute_resolution_service.resolve_escalated_dispute(
+            dispute_id=request.dispute_id,
+            in_favor_of_initiator=request.winner == "plaintiff",
+            resolution_reason=request.resolution_reason,
+            owner_address=owner_address,
+            owner_signature=request.owner_signature,
+        )
+        if not result.get("success"):
+            detail = result.get("error") or result.get("message") or "Failed to resolve escalated dispute"
+            lowered = str(detail).lower()
+            if "not found" in lowered:
+                raise HTTPException(status_code=404, detail=detail)
+            if "not contract owner" in lowered or "owner signature" in lowered:
+                raise HTTPException(status_code=403, detail=detail)
+            # A dispute that is not escalated is a state conflict the caller
+            # can read — not a server fault (same reading as #4983).
+            if "not escalated" in lowered:
+                raise HTTPException(status_code=409, detail=detail)
+            raise HTTPException(status_code=500, detail=detail)
+        return ResolveEscalatedResponse(
+            status=result.get("status", "Resolved"), winner=result.get("winner"), message=result.get("message", "")
+        )
+    except HTTPException:
+        raise
+    except Exception as e:
+        _logger.error("Error resolving escalated dispute: %s", e)
         _logger.exception("Unhandled exception")
 
         raise HTTPException(status_code=500, detail="Internal server error") from e

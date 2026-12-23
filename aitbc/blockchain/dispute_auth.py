@@ -39,6 +39,7 @@ ACTION_VERIFY_EVIDENCE = "rpc/disputes/verify-evidence"
 ACTION_VOTE = "rpc/disputes/vote"
 ACTION_AUTHORIZE_ARBITRATOR = "rpc/disputes/arbitrators/authorize"
 ACTION_REVOKE_ARBITRATOR = "rpc/disputes/arbitrators/revoke"
+ACTION_RESOLVE_ESCALATED = "rpc/disputes/resolve-escalated"
 
 #: Request-body fields carrying the proof. Everything else in the body is
 #: business payload and is covered by the signature.

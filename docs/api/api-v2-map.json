@@ -1573,6 +1573,13 @@
           ]
         },
         {
+          "public": "/api/v2/chain/rpc/disputes/resolve-escalated",
+          "upstream": "/rpc/disputes/resolve-escalated",
+          "methods": [
+            "POST"
+          ]
+        },
+        {
           "public": "/api/v2/chain/rpc/disputes/user/{user_address}",
           "upstream": "/rpc/disputes/user/{user_address}",
           "methods": [
@@ -3012,6 +3019,13 @@
         {
           "public": "/api/v2/chain/v1/disputes/file",
           "upstream": "/v1/disputes/file",
+          "methods": [
+            "POST"
+          ]
+        },
+        {
+          "public": "/api/v2/chain/v1/disputes/resolve-escalated",
+          "upstream": "/v1/disputes/resolve-escalated",
           "methods": [
             "POST"
           ]

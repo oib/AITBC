@@ -624,12 +624,21 @@ class DisputeResolutionContract:
             return {"success": False, "error": "Arbitration deadline has passed"}
         # One arbitrator, one effective vote: an identical re-cast (e.g. a
         # client retry) is rejected, but a changed verdict is allowed and
-        # appended like any other vote (#2387).
-        if any(
-            v.arbitrator == arbitrator_address
-            and v.vote_in_favor_of_initiator == vote_in_favor_of_initiator
-            and v.reasoning == reasoning
-            for v in self.votes[dispute_id]
+        # appended like any other vote (#2387). The comparison is against
+        # the arbitrator's LATEST vote only (#5186): scanning the whole
+        # history made a yes/no/yes revision chain impossible — the second
+        # yes duplicated the first even though the effective (latest) vote
+        # was the no, so an arbitrator could never return to an earlier
+        # verdict once they had moved off it.
+        latest_prior: ArbitrationVote | None = None
+        for prior in reversed(self.votes[dispute_id]):
+            if prior.arbitrator == arbitrator_address:
+                latest_prior = prior
+                break
+        if (
+            latest_prior is not None
+            and latest_prior.vote_in_favor_of_initiator == vote_in_favor_of_initiator
+            and latest_prior.reasoning == reasoning
         ):
             return {"success": False, "error": "Duplicate arbitration vote"}
         vote = ArbitrationVote(
@@ -738,6 +747,71 @@ class DisputeResolutionContract:
             result["note"] = "address remains authorized via AITBC_DISPUTE_ARBITRATORS — remove the env entry to fully revoke"
         return result
 
+    @_persisted
+    def resolve_escalated_dispute(
+        self,
+        dispute_id: int,
+        in_favor_of_initiator: bool,
+        resolution_reason: str,
+        owner_address: str,
+        owner_signature: str | None = None,
+    ) -> dict[str, Any]:
+        """Owner ruling on an ESCALATED dispute — the finality path (#5186).
+
+        Escalation means arbitration failed to produce a ruling — a tie, or
+        the deadline passing without a full panel. Pre-fix the state was a
+        dead end: no further vote or evidence is accepted on a closed
+        dispute and no method could decide it, so every escalated dispute
+        sat undecidable forever (the audit's live example: dispute 8 on
+        node0, tied 2-2 in scenario 55). The owner — who already governs
+        the panel — rules. The path is deliberately narrow: only an
+        ESCALATED dispute can be ruled this way, so arbitration can never
+        be short-circuited, and the ruling is final (the dispute closes
+        RESOLVED, record-only like any arbitration outcome — no funds move
+        here).
+        """
+        owner_address = owner_address.lower().strip()
+        if not owner_address.startswith("0x"):
+            owner_address = "0x" + owner_address
+
+        if self._owner is None:
+            return {"success": False, "status": "error", "message": "Contract owner not set"}
+        if owner_address != self._owner:
+            logger.warning("Unauthorized resolve-escalated attempt by %s (owner: %s)", owner_address, self._owner)
+            return {"success": False, "status": "error", "message": "Not contract owner"}
+
+        if not owner_signature:
+            return {"success": False, "status": "error", "message": "Owner signature required"}
+        sign_data = {
+            "action": "resolve_escalated_dispute",
+            "dispute_id": dispute_id,
+            "in_favor_of_initiator": in_favor_of_initiator,
+            "resolution_reason": resolution_reason,
+        }
+        if not self._verify_owner_signature(owner_address, owner_signature, sign_data):
+            return {"success": False, "status": "error", "message": "Invalid owner signature"}
+
+        dispute = self.disputes.get(dispute_id)
+        if dispute is None:
+            return {"success": False, "status": "error", "message": f"Dispute {dispute_id} not found"}
+        if dispute.status != DisputeStatus.ESCALATED:
+            return {
+                "success": False,
+                "status": "error",
+                "message": f"Dispute {dispute_id} is not escalated — owner ruling only applies once arbitration has failed",
+            }
+
+        dispute.winner = dispute.initiator if in_favor_of_initiator else dispute.respondent
+        dispute.resolution_reason = f"Owner ruling after escalation: {resolution_reason}"
+        dispute.status = DisputeStatus.RESOLVED
+        logger.info("Dispute %s resolved by owner ruling: winner=%s", dispute_id, dispute.winner)
+        return {
+            "success": True,
+            "status": "Resolved",
+            "winner": dispute.winner,
+            "message": f"Dispute {dispute_id} resolved by owner ruling",
+        }
+
     def _verify_owner_signature(self, owner_address: str, signature: str, sign_data: dict[str, Any]) -> bool:
         """Verify the owner's signature on authorization data."""
         import json
@@ -793,14 +867,27 @@ class DisputeResolutionContract:
     def get_user_disputes(self, user_address: str) -> dict[str, Any]:
         """Get all disputes for a user"""
         self._refresh()
+        # #5186: canonicalise BOTH sides — the lookup used to compare raw
+        # strings, so an upper- or mixed-case query missed rows whose stored
+        # party string differed in case (and rows filed before canonical
+        # storage carry raw case). ``_canon`` degrades malformed input to
+        # lowercase, which simply matches nothing — right for a read.
+        canon_user = self._canon(user_address)
         user_disputes = [
-            d_id for d_id, d in self.disputes.items() if d.initiator == user_address or d.respondent == user_address
+            d_id
+            for d_id, d in self.disputes.items()
+            if self._canon(d.initiator) == canon_user or self._canon(d.respondent) == canon_user
         ]
         return {"success": True, "user_address": user_address, "disputes": user_disputes, "count": len(user_disputes)}
 
     def get_arbitrator_disputes(self, arbitrator_address: str) -> dict[str, Any]:
         """Get all disputes assigned to an arbitrator"""
         self._refresh()
+        # #5186: the queue is for arbitrators — a wallet that is no arbitrator
+        # gets an empty list, not the whole open queue (the queue previously
+        # answered identical rows for every querier, arbitrator or not).
+        if self._canon(arbitrator_address) not in self.arbitrators:
+            return {"success": True, "arbitrator_address": arbitrator_address, "disputes": [], "count": 0}
         arbitrator_disputes = [
             d_id
             for d_id, d in self.disputes.items()
