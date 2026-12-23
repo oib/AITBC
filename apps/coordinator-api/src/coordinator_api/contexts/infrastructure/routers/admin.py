@@ -65,11 +65,18 @@ _DISPUTE_RESULT_SAMPLE = 100
 
 
 def _disputed_payment_batch(session: Session, last_id: str) -> list[JobPayment]:
-    """One keyset page of DISPUTED payments, ordered by id for stable paging."""
+    """One keyset page of DISPUTED payments, ordered by id for stable paging.
+
+    #5184: EVM rental payments are excluded — they settle on-chain through
+    participant calls (#3070), this service can never refund them, so a
+    disputed one with contradicting evidence would refuse every batch it
+    heads and stall every row behind it. Their resolution is the rental
+    contract's, not this batch's.
+    """
     return list(
         session.execute(
             select(JobPayment)
-            .where(JobPayment.status == DISPUTED, JobPayment.id > last_id)
+            .where(JobPayment.status == DISPUTED, JobPayment.id > last_id, JobPayment.payment_method != "evm")
             .order_by(JobPayment.id)
             .limit(_DISPUTE_BATCH_SIZE)
         )
@@ -275,7 +282,20 @@ async def _adjudicate_one_dispute(
     if bond_was_required:
         await _store_slash_obligation(session, payment, reason)
 
-    settled = await payment_service.refund_payment(job.client_id, job.id, payment.id, reason=reason, is_admin=True)
+    # #5184: a refusal is a verdict on THIS row, not a fatal error for the
+    # batch — a release still waiting for a block (425) or a state the
+    # chain no longer allows (409) must not keep every later row from being
+    # reached. Recorded as skipped with the refusal's own reason so the
+    # operator sees exactly why; the row is re-examined next run, which is
+    # correct for a transient 425 and harmless for a permanent one.
+    try:
+        settled = await payment_service.refund_payment(job.client_id, job.id, payment.id, reason=reason, is_admin=True)
+    except HTTPException as e:
+        return "skipped", {
+            "payment_id": payment.id,
+            "job_id": job.id,
+            "reason": f"refund refused ({e.status_code}): {e.detail}",
+        }
     if not settled:
         return "skipped", {"payment_id": payment.id, "job_id": job.id, "reason": "refund did not settle on-chain"}
 
@@ -907,8 +927,15 @@ async def auto_adjudicate_disputes(
     # adjudication moves rows out of DISPUTED, so offset paging would skip
     # rows; ``id > last_id`` stays correct either way, and each batch bounds
     # the rows held in memory at once.
+    # #5184: the count matches what the batch scans — EVM rental payments
+    # never enter the query, so they are not counted here either; a
+    # mismatch between the two numbers would read as phantom truncation.
     total_disputed = await run_in_threadpool(
-        lambda: session.execute(select(func.count()).select_from(JobPayment).where(JobPayment.status == DISPUTED)).scalar_one()
+        lambda: session.execute(
+            select(func.count())
+            .select_from(JobPayment)
+            .where(JobPayment.status == DISPUTED, JobPayment.payment_method != "evm")
+        ).scalar_one()
     )
 
     adjudicated: list[dict[str, Any]] = []
