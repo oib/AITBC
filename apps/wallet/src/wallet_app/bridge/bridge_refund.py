@@ -71,7 +71,11 @@ async def _refund_nonce() -> int:
         if isinstance(nonce, int) and not isinstance(nonce, bool):
             pending.append(nonce)
     if pending:
-        return max(sealed, max(pending) + 1)
+        # #5136: the first free slot at or above the sealed nonce — a hole
+        # before the first waiting entry is the only slot that can land.
+        from aitbc.crypto.nonce_selection import first_free_nonce
+
+        return first_free_nonce(sealed, pending)
     return sealed
 
 

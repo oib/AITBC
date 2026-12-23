@@ -635,7 +635,10 @@ class GrantPayoutService:
         except (AITBCError, TypeError, ValueError) as exc:
             logger.warning("Failed to fetch grant treasury nonce for %s: %s", address, exc)
 
-        pending = await asyncio.to_thread(self._pending_mempool_nonce, address)
+        # #5136: the probe walks up from the sealed floor — a hole before
+        # the first waiting entry is the usual case and the only slot
+        # that can land.
+        pending = await asyncio.to_thread(self._pending_mempool_nonce, address, chain_nonce)
         if pending is not None:
             chain_nonce = pending if chain_nonce is None else max(chain_nonce, pending)
 
@@ -663,7 +666,7 @@ class GrantPayoutService:
                 _payout_nonce_ts = now
             return _payout_nonce
 
-    def _pending_mempool_nonce(self, sender: str) -> int | None:
+    def _pending_mempool_nonce(self, sender: str, floor: int | None = None) -> int | None:
         """Lowest gap in the treasury's pending-mempool nonce range (#5084);
         None when the probe fails or nothing is pending (caller degrades to
         the sealed nonce)."""
@@ -699,13 +702,12 @@ class GrantPayoutService:
         ]
         if not pending:
             return None
-        # #5084: the lowest gap in the pending range, not highest + 1 — a
-        # hole (never-signed or dead entry) is the only slot that can land;
-        # signing above it stalls behind the hole forever. The caller still
-        # floors against the sealed nonce, so a gap that falls in the
-        # already-sealed region resolves to the sealed floor there.
-        occupied = set(pending)
-        nonce: int = min(pending)
-        while nonce in occupied:
-            nonce += 1
-        return nonce
+        # #5084/#5136: the first free slot walking up from the sealed
+        # account nonce, not from the lowest waiting one — a hole before
+        # the first waiting entry is the usual case and the only slot that
+        # can land. Without a floor (the account read failed) the lowest
+        # waiting nonce is the best available start.
+        from aitbc.crypto.nonce_selection import first_free_nonce
+
+        start = floor if floor is not None else min(pending)
+        return first_free_nonce(start, pending)

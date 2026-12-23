@@ -794,7 +794,10 @@ class BondSlashingService:
         except (AITBCError, TypeError, ValueError) as e:
             logger.warning("Failed to fetch nonce for %s: %s", address, e)
 
-        pending = self._pending_mempool_nonce(address)
+        # #5136: the probe walks up from the sealed floor — a hole before
+        # the first waiting entry is the usual case (the oldest tx is the
+        # one that expires) and is the only slot that can land.
+        pending = self._pending_mempool_nonce(address, floor=chain_nonce)
         if pending is not None:
             chain_nonce = pending if chain_nonce is None else max(chain_nonce, pending)
 
@@ -825,7 +828,7 @@ class BondSlashingService:
                 _slash_nonce_ts = now
             return _slash_nonce
 
-    def _pending_mempool_nonce(self, sender: str) -> int | None:
+    def _pending_mempool_nonce(self, sender: str, floor: int | None = None) -> int | None:
         """Lowest gap in the signer's pending-mempool nonce range (#5084);
         None when the mempool holds none or the probe fails (caller degrades
         to the sealed nonce, and the submit retry covers the
@@ -861,16 +864,17 @@ class BondSlashingService:
         ]
         if not pending:
             return None
-        # #5084: the lowest gap in the pending range, not highest + 1 — a
-        # hole (never-signed or dead entry) is the only slot that can land;
-        # signing above it stalls behind the hole forever. The caller still
-        # floors against the sealed nonce, so a gap in the already-sealed
-        # region resolves to the sealed floor there.
-        occupied = set(pending)
-        nonce: int = min(pending)
-        while nonce in occupied:
-            nonce += 1
-        return nonce
+        # #5084/#5136: the first free slot walking up from the sealed
+        # account nonce, not from the lowest waiting one — a hole before
+        # the first waiting entry (the oldest tx is the one that expires
+        # or is refused) is the usual case and is the only slot that can
+        # land; signing above it stalls behind the hole forever. Without a
+        # floor (the account read failed) the lowest waiting nonce is the
+        # best available start.
+        from aitbc.crypto.nonce_selection import first_free_nonce
+
+        start = floor if floor is not None else min(pending)
+        return first_free_nonce(start, pending)
 
     async def _submit_slash_tx(self, tx: dict[str, Any], job_id: str) -> dict[str, Any] | None:
         """Assign the nonce, sign and submit. On a nonce refusal — the other

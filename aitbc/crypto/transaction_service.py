@@ -292,7 +292,13 @@ class FaucetTransactionService(TransactionService):
                 and isinstance(tx.get("nonce"), int)
                 and not isinstance(tx.get("nonce"), bool)
             ]
-            return int(max([sealed] + [n + 1 for n in pending]))
+            # #5136: the first free slot at or above the sealed nonce — a
+            # hole before the first waiting entry (the oldest tx expired or
+            # was refused) is the only slot that can land; max+1 signs above
+            # it and stalls behind the hole forever.
+            from .nonce_selection import first_free_nonce
+
+            return first_free_nonce(sealed, pending)
         # probe containment: a mempool miss must not block signing
         except Exception as e:  # noqa: BLE001
             self.logger.warning("mempool nonce probe failed for %s: %s — signing at sealed nonce", address, e)
