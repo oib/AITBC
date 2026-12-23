@@ -1099,7 +1099,9 @@ async def propagate_proposal(
                 {"proposal_id": proposal_id, "proposer": proposal.proposer_id, "chain_id": chain_id},
                 expected_payload,
             )
-            tx_hash = result.get("tx_hash", "")
+            # #5125: the node answers ``transaction_hash`` (same key-name
+            # defect as execute-cross-chain).
+            tx_hash = result.get("transaction_hash") or result.get("tx_hash") or ""
             tx_hashes[chain_id] = tx_hash
             propagated_to.append(chain_id)
             logger.info("Propagated proposal %s to chain %s (tx=%s)", proposal_id, chain_id, tx_hash)
@@ -1290,6 +1292,59 @@ async def execute_cross_chain(
 
     metadata = dict(proposal.proposal_metadata or {})
     executions = dict(metadata.get("cross_chain_executions") or {})
+
+    # #5125: a record is a claim, the chain is the truth. Before deciding a
+    # chain is done, reconcile every record against it — pre-fix the record
+    # was written the moment the pool accepted the tx (with an always-empty
+    # hash, because the node answers ``transaction_hash`` and the route read
+    # ``tx_hash``), so a dropped or rejected EXECUTE stranded the chain
+    # behind ``skipped_already_executed`` forever. The outcomes:
+    #
+    # - the sealed view says executed -> the record becomes executed — the
+    #   chain's word, never the pool's;
+    # - the recorded hash is still anywhere (pooled or durable) -> leave the
+    #   record: a live EXECUTE is never double-sent;
+    # - nothing anywhere (dropped, rejected, evicted) -> drop the record so
+    #   the chain is pending again and the EXECUTE is sent again;
+    # - probe failure -> keep the record: unknown never resends.
+    #
+    # Legacy pre-fix records carry no status and an empty hash: the sealed
+    # probe still flips genuinely executed ones; the rest drop and resend —
+    # safe because such a row is hours old, far beyond the mempool TTL, and
+    # the chain itself refuses a duplicate EXECUTE as the last backstop.
+    reconciled = False
+    for chain_id in list(executions):
+        record = dict(executions[chain_id] or {})
+        if record.get("status") == "executed":
+            continue
+        try:
+            sealed_now = await svc._blockchain.get_sealed_governance_proposal(proposal_id, chain_id)
+        except _CHAIN_SUBMIT_ERRORS as e:
+            logger.warning("cross-chain reconcile probe failed for %s on %s: %s", proposal_id, chain_id, e)
+            continue
+        if sealed_now and sealed_now.get("executed"):
+            record["status"] = "executed"
+            record["executed_at"] = datetime.now(UTC).isoformat()
+            executions[chain_id] = record
+            reconciled = True
+            continue
+        recorded_hash = record.get("tx_hash") or ""
+        if recorded_hash:
+            try:
+                tx_now = await svc._blockchain.get_transaction(recorded_hash, chain_id)
+            except _CHAIN_SUBMIT_ERRORS as e:
+                logger.warning("cross-chain reconcile tx probe failed for %s on %s: %s", proposal_id, chain_id, e)
+                continue
+            if tx_now is not None:
+                continue
+        del executions[chain_id]
+        reconciled = True
+        logger.warning(
+            "cross-chain EXECUTE for proposal %s on %s is nowhere — neither sealed nor pooled; sending again",
+            proposal_id,
+            chain_id,
+        )
+
     pending = [c for c in target_chains if c not in executions]
 
     executed_on: list[str] = []
@@ -1326,16 +1381,20 @@ async def execute_cross_chain(
                     "execution_payload": sealed_payload,
                 },
             )
-            tx_hash = result.get("tx_hash", "")
+            # #5125: the node answers ``transaction_hash`` — reading only
+            # ``tx_hash`` stored an always-empty hash no probe could follow.
+            # And pool acceptance is submission, not execution: the record
+            # says so until the chain's sealed view flips it.
+            tx_hash = result.get("transaction_hash") or result.get("tx_hash") or ""
             tx_hashes[chain_id] = tx_hash
             executed_on.append(chain_id)
-            executions[chain_id] = {"tx_hash": tx_hash, "executed_at": datetime.now(UTC).isoformat()}
+            executions[chain_id] = {"tx_hash": tx_hash, "status": "submitted", "submitted_at": datetime.now(UTC).isoformat()}
             logger.info("Executed proposal %s on chain %s (tx=%s)", proposal_id, chain_id, tx_hash)
         except _CHAIN_SUBMIT_ERRORS as e:
             logger.error("Failed to execute proposal %s on chain %s: %s", proposal_id, chain_id, e)
             failed.append(chain_id)
 
-    if executed_on:
+    if executed_on or reconciled:
         metadata["cross_chain_executions"] = executions
         proposal.proposal_metadata = metadata
         await svc.session.commit()
