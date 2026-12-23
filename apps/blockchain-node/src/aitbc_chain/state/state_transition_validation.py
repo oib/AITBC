@@ -1107,6 +1107,24 @@ class _ValidationMixin(_ValidationGpuMixin):
                 ctx.payload = json.loads(ctx.payload)
             except (RecursionError, TypeError, ValueError):  # malformed payload JSON decodes to the empty/default branch
                 return (False, "IPFS_SUBSCRIPTION payload is not valid JSON")
+        field_verdict = self._ipfs_subscription_field_verdict(ctx)
+        if field_verdict is not None:
+            return field_verdict
+        v37_verdict = self._ipfs_subscription_v37_verdict(ctx)
+        if v37_verdict is not None:
+            return v37_verdict
+        # Ensure recipient (island treasury) exists so the payment can be credited.
+        # v22 (CONSENSUS-STATE-001, #1169): read-only validation — apply
+        # ensures the recipient on its success path.
+        if ctx.block_version < 22:
+            _ensure_account(ctx.session, ctx.chain_id, ctx.recipient_addr)
+        return None
+
+    def _ipfs_subscription_field_verdict(self, ctx: _TxValidationCtx) -> tuple[bool, str] | None:
+        """The cheap field-shape gates, in the exact order the pre-extraction
+        inline block applied them (consensus verdicts are ordered — the first
+        matching refusal text is the verdict). Extracted for the c901
+        complexity ratchet; zero semantic change."""
         if not ctx.payload.get("island_id"):
             return (False, "IPFS_SUBSCRIPTION payload must include island_id")
         duration_blocks = ctx.payload.get("duration_blocks")
@@ -1120,14 +1138,6 @@ class _ValidationMixin(_ValidationGpuMixin):
             return (False, "IPFS_SUBSCRIPTION payload must include positive quota_bytes")
         if ctx.value <= 0:
             return (False, "IPFS_SUBSCRIPTION requires value > 0")
-        v37_verdict = self._ipfs_subscription_v37_verdict(ctx)
-        if v37_verdict is not None:
-            return v37_verdict
-        # Ensure recipient (island treasury) exists so the payment can be credited.
-        # v22 (CONSENSUS-STATE-001, #1169): read-only validation — apply
-        # ensures the recipient on its success path.
-        if ctx.block_version < 22:
-            _ensure_account(ctx.session, ctx.chain_id, ctx.recipient_addr)
         return None
 
     def _ipfs_subscription_v37_verdict(self, ctx: _TxValidationCtx) -> tuple[bool, str] | None:
