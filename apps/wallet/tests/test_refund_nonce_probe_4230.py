@@ -186,4 +186,5 @@ async def test_refund_retry_scan_reads_real_route(wdm):
 
     found = await withdraw_admin._find_existing_refund(wdm, db, "0x" + "aa" * 32)
 
-    assert found == "0x" + "dd" * 32
+    # #5109 probe contract: (hash, sealed) — a mempool-pending match is in-flight
+    assert found == ("0x" + "dd" * 32, False)

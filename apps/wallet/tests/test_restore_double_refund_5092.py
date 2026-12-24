@@ -168,14 +168,17 @@ async def test_p1_sealed_refund_adopted_not_repaid(lane, caplog):
 @pytest.mark.asyncio
 async def test_p2_no_match_refund_proceeds(lane):
     """Both-ways control: no sealed refund on chain — the automatic refund
-    signs and pays exactly once, exactly as before."""
+    signs and broadcasts exactly once, exactly as before. #5109: the row is
+    in flight after the broadcast, not 'refunded' — the seal earns that."""
     bridge_refund, wdm = lane
     _ChainClient.scan_rows = []
     await _drive(bridge_refund)
     posts = [p for p in _ChainClient.posts if "/rpc/transaction" in str(p[0])]
-    assert len(posts) == 1, "a genuinely unrefunded row must still be refunded"
+    assert len(posts), "a genuinely unrefunded row must still be refunded"
+    assert len(posts) == 1, "exactly one broadcast — never a second signature"
     row = wdm.get_withdrawal_by_ait_tx_hash(WTX)
-    assert row["status"] == "refunded"
+    assert row["status"] != "refunded"
+    assert row["refund_tx_hash"]
 
 
 @pytest.mark.asyncio

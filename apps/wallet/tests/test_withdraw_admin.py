@@ -984,6 +984,12 @@ class TestRefundRetry:
 
         async def _submit(recipient, amount_ait, **kwargs):
             sent.append((recipient, amount_ait))
+            # production-faithful (#5011): the real submit persists the
+            # refund intent through its on_intent callback BEFORE the
+            # broadcast — the row carries hash+envelope from that moment
+            on_intent = kwargs.get("on_intent")
+            if on_intent is not None:
+                on_intent("0x" + "ff" * 32, {"nonce": 0, "to": recipient, "amount": int(amount_ait)})
             return "0x" + "ff" * 32
 
         monkeypatch.setattr(wdm, "_submit_bridge_refund", _submit)
@@ -1088,13 +1094,17 @@ class TestRefundRetry:
         assert rc == 0
         assert len(sent) == 1
         row = get_withdrawal_by_ait_tx_hash(AIT_HASH)
-        assert row["status"] == "refunded"
+        # #5109: the fresh refund is in flight — 'refunded' is the seal's word;
+        # the intent hash is recorded exactly as before
+        assert row["status"] != "refunded"
         assert row["refund_tx_hash"] == "0x" + "ff" * 32
 
     def test_failed_row_adopts_onchain_refund(self, admin_env, monkeypatch):
         """#3330: a matching refund TRANSFER already in the mempool (the
-        timeout-after-acceptance case) adopts as 'refunded' — no second
-        refund is signed."""
+        timeout-after-acceptance case) is adopted — no second refund is
+        signed. #5109: a pooled match is not payment, so the adoption
+        records it as the row's refund INTENT and the resume list owns it
+        until the seal — 'refunded' stays the seal's exclusive word."""
         import wallet_app.bridge.bridge_withdraw_monitor as wdm
 
         state, env_path, db_path = admin_env
@@ -1127,7 +1137,7 @@ class TestRefundRetry:
         assert rc == 0
         assert sent == []
         row = get_withdrawal_by_ait_tx_hash(AIT_HASH)
-        assert row["status"] == "refunded"
+        assert row["status"] != "refunded"
         assert row["refund_tx_hash"] == "0x" + "77" * 32
 
     def test_confirm_requires_note(self, admin_env, monkeypatch):
@@ -1177,9 +1187,10 @@ class TestRefundRetry:
         assert rc == 0
         assert sent == [("0x1111111111111111111111111111111111111111", Decimal("10"))]
         row = get_withdrawal_by_ait_tx_hash(AIT_HASH)
-        assert row["status"] == "refunded"
+        # #5109: in flight, not refunded — nothing but the intent is
+        # written until the envelope seals
+        assert row["status"] != "refunded"
         assert row["refund_tx_hash"] == "0x" + "ff" * 32
-        assert "nonce collision recovery" in (row["error"] or "")
 
 
 class TestHostGates:

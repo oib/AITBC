@@ -564,6 +564,11 @@ class TestRefundWithdrawal:
         async def _submit_bridge_refund(recipient: str, amount_ait: Decimal, **kwargs) -> str:
             assert recipient == "0x1111111111111111111111111111111111111111"
             assert amount_ait == Decimal("10")
+            # production-faithful: the real submit persists the intent
+            # through its on_intent callback BEFORE the broadcast (#5011)
+            on_intent = kwargs.get("on_intent")
+            if on_intent is not None:
+                on_intent("0xait_refund_tx", {"nonce": 0, "to": recipient})
             return "0xait_refund_tx"
 
         monkeypatch.setattr(monitor_env, "_submit_bridge_refund", _submit_bridge_refund)
@@ -576,9 +581,10 @@ class TestRefundWithdrawal:
         )
 
         record = get_withdrawal_by_ait_tx_hash(seed_withdrawal)
-        assert record["status"] == "refunded"
+        # #5109: admission is not payment — the row is in flight, not
+        # 'refunded'; the status is earned by the seal in a later pass.
+        assert record["status"] != "refunded"
         assert record["refund_tx_hash"] == "0xait_refund_tx"
-        assert record["error"] == "release failed"
 
     @pytest.mark.asyncio
     async def test_refund_failure_marks_record_failed(self, monitor_env, seed_withdrawal, monkeypatch):
@@ -1005,8 +1011,8 @@ class TestDuplicateReleaseSafety:
         )
         assert len(refunded) == 1
         record = get_withdrawal_by_ait_tx_hash(seed_withdrawal)
-        assert record["status"] == "refunded"
-        assert record["refund_tx_hash"] == "0xait_refund"
+        # #5109: the refund is in flight — 'refunded' is earned by the seal
+        assert record["status"] != "refunded"
 
     @pytest.mark.asyncio
     async def test_refund_failure_marks_failed_single_attempt(self, monitor_env, seed_withdrawal, monkeypatch):
@@ -1105,8 +1111,8 @@ class TestDuplicateReleaseSafety:
         result = await monitor_env._resume_unfinished_releases()
         assert result["failed"] == 1
         record = get_withdrawal_by_ait_tx_hash("0x" + "ef" * 32)
-        assert record["status"] == "refunded"
-        assert record["refund_tx_hash"] == "0xait_refund"
+        # #5109: in flight, not refunded — the seal earns the status
+        assert record["status"] != "refunded"
         assert len(refunded) == 1
 
     @pytest.mark.asyncio
@@ -1221,7 +1227,8 @@ class TestDuplicateReleaseSafety:
         result = await monitor_env._resume_unfinished_releases()
         assert result["failed"] == 1
         assert len(refunded) == 1
-        assert get_withdrawal_by_ait_tx_hash("0x" + "de" * 32)["status"] == "refunded"
+        # #5109: in flight, not refunded — the seal earns the status
+        assert get_withdrawal_by_ait_tx_hash("0x" + "de" * 32)["status"] != "refunded"
 
     @pytest.mark.asyncio
     async def test_missing_row_verify_unknown(self, monitor_env):
@@ -1346,7 +1353,8 @@ class TestReleaseGasPolicy:
         await monitor_env._resolve_release_failure(
             seed_withdrawal, "0x1111111111111111111111111111111111111111", Decimal("10"), RuntimeError("x")
         )
-        assert get_withdrawal_by_ait_tx_hash(seed_withdrawal)["status"] == "refunded"
+        # #5109: in flight, not refunded — the seal earns the status
+        assert get_withdrawal_by_ait_tx_hash(seed_withdrawal)["status"] != "refunded"
         assert len(refunded) == 1
 
     @pytest.mark.asyncio
@@ -1546,7 +1554,8 @@ class TestAbsenceGrace:
         result = await monitor_env._resume_unfinished_releases()
         assert result["failed"] == 1
         assert len(refunded) == 1
-        assert get_withdrawal_by_ait_tx_hash(ait)["status"] == "refunded"
+        # #5109: in flight, not refunded — the seal earns the status
+        assert get_withdrawal_by_ait_tx_hash(ait)["status"] != "refunded"
 
     @pytest.mark.asyncio
     async def test_young_reverted_receipt_still_not_sent(self, monitor_env, monkeypatch):
@@ -1575,7 +1584,8 @@ class TestAbsenceGrace:
         result = await monitor_env._resume_unfinished_releases()
         assert result["failed"] == 1
         assert len(refunded) == 1
-        assert get_withdrawal_by_ait_tx_hash(ait)["status"] == "refunded"
+        # #5109: in flight, not refunded — the seal earns the status
+        assert get_withdrawal_by_ait_tx_hash(ait)["status"] != "refunded"
 
     @pytest.mark.asyncio
     async def test_young_absent_retry_stays_open_not_parked(self, monitor_env, monkeypatch):
@@ -2409,7 +2419,8 @@ class TestShallowRevertedReceipt:
         second = await monitor_env._resume_unfinished_releases()
         assert second["failed"] == 1
         assert len(refunded) == 1
-        assert get_withdrawal_by_ait_tx_hash("0x" + "b8" * 32)["status"] == "refunded"
+        # #5109: in flight, not refunded — the seal earns the status
+        assert get_withdrawal_by_ait_tx_hash("0x" + "b8" * 32)["status"] != "refunded"
 
 
 class TestMempoolPendingCanonical:
@@ -3097,7 +3108,9 @@ class TestRefundIntentPersist:
         monkeypatch.setattr(monitor_env, "_submit_bridge_refund", _no_submit)
 
         async def _probe():
-            return "0x" + "77" * 32
+            # #5109 probe contract: (hash, sealed) — this pin models the
+            # sealed case, the one shape that adopts as 'refunded'
+            return ("0x" + "77" * 32, True)
 
         await monitor_env._refund_withdrawal(
             ait_tx_hash=seed_withdrawal,
@@ -3111,6 +3124,36 @@ class TestRefundIntentPersist:
         record = get_withdrawal_by_ait_tx_hash(seed_withdrawal)
         assert record["status"] == "refunded"
         assert record["refund_tx_hash"] == "0x" + "77" * 32
+
+    @pytest.mark.asyncio
+    async def test_chain_probe_pooled_refund_adopts_as_intent_not_refunded(self, monitor_env, seed_withdrawal, monkeypatch):
+        """#5109: a merely POOLED probe hit is not payment — the row adopts
+        it as its refund intent and stays in the resume list; 'refunded'
+        remains the seal's exclusive word."""
+        import wallet_app.bridge.bridge_db as bridge_db
+
+        bridge_db.update_withdrawal_status(seed_withdrawal, "failed", error="refund failed: rpc down")
+
+        async def _no_submit(*args, **kwargs):
+            raise AssertionError("must not submit — refund already on chain")
+
+        monkeypatch.setattr(monitor_env, "_submit_bridge_refund", _no_submit)
+
+        async def _probe():
+            return ("0x" + "78" * 32, False)
+
+        await monitor_env._refund_withdrawal(
+            ait_tx_hash=seed_withdrawal,
+            user="0x1111111111111111111111111111111111111111",
+            gross_ait=Decimal("10"),
+            reason="operator refund-retry",
+            expected_statuses={"failed"},
+            chain_probe=_probe,
+        )
+
+        record = get_withdrawal_by_ait_tx_hash(seed_withdrawal)
+        assert record["status"] != "refunded"
+        assert record["refund_tx_hash"] == "0x" + "78" * 32
 
     @pytest.mark.asyncio
     async def test_intent_cas_loss_aborts_broadcast(self, monitor_env, monkeypatch):

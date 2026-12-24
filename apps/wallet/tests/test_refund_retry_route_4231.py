@@ -51,9 +51,11 @@ def _reset_routes(monkeypatch):
 @pytest.mark.asyncio
 async def test_refund_retry_adopts_existing_refund_via_real_route(monkeypatch):
     """refund-retry --confirm finds the already-broadcast refund on
-    ``/rpc/mempool`` and adopts it as 'refunded' — pre-fix the bare
-    ``/mempool`` 404 raised inside the probe and the row re-parked
-    'failed' without ever reaching this point."""
+    ``/rpc/mempool`` and adopts it — pre-fix the bare ``/mempool`` 404
+    raised inside the probe and the row re-parked 'failed' without ever
+    reaching this point. #5109: a pooled match is in-flight, not payment —
+    the adoption records the refund INTENT and the resume list owns it
+    until the seal, so 'refunded' is never written for a pooled tx."""
     from wallet_app.bridge import bridge_withdraw_monitor as wdm
     from wallet_app.bridge import withdraw_admin
 
@@ -99,11 +101,18 @@ async def test_refund_retry_adopts_existing_refund_via_real_route(monkeypatch):
         row["status"] = status
         return True
 
+    def _record_intent(tx_hash, refund_hash, envelope, expected_statuses=None):
+        row["refund_tx_hash"] = refund_hash
+        row["refund_envelope"] = envelope
+        return True
+
     monkeypatch.setattr(wdm, "BLOCKCHAIN_RPC_URL", "http://test-rpc")
     monkeypatch.setattr(wdm, "GENESIS_WALLET_ADDRESS", sender)
     monkeypatch.setattr(wdm, "GENESIS_WALLET_PRIVATE_KEY", "0x" + "11" * 32)
     monkeypatch.setattr(wdm, "_eth_release_file_lock", lambda: _NullLock())
     monkeypatch.setattr(wdm, "update_withdrawal_status", _record_status)
+    monkeypatch.setattr(wdm, "set_withdrawal_refund_intent", _record_intent)
+    monkeypatch.setattr(wdm, "get_withdrawal_by_ait_tx_hash", lambda h: dict(row))
 
     args = SimpleNamespace(
         ait_tx_hash="0x" + "aa" * 32,
@@ -115,6 +124,8 @@ async def test_refund_retry_adopts_existing_refund_via_real_route(monkeypatch):
     rc = await withdraw_admin._cmd_refund_retry(wdm, db, args)
 
     assert rc == 0
-    assert row["status"] == "refunded"
-    refunded = [w for w in writes if w[1] == "refunded"]
-    assert refunded and refunded[0][2].get("refund_tx_hash") == refund_hash
+    # #5109: pooled is not payment — no 'refunded' write at all; the row
+    # carries the pooled hash as its refund intent instead
+    assert row["status"] != "refunded"
+    assert row.get("refund_tx_hash") == refund_hash
+    assert [w for w in writes if w[1] == "refunded"] == []

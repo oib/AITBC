@@ -249,7 +249,9 @@ async def test_p6_own_marked_refund_is_adopted(monkeypatch):
     own = _refund_tx("0x" + "e5" * 32, withdrawal=ROW2_HASH)
     wdm = _refund_harness(monkeypatch, [own], contested=True)
     found = await withdraw_admin._find_existing_refund(wdm, _failed_row(), ROW2_HASH)
-    assert found == "0x" + "e5" * 32
+    # #5109 probe contract: (hash, sealed) — a mempool-pending match is
+    # in-flight, adopted as intent rather than as a completed refund
+    assert found == ("0x" + "e5" * 32, False)
 
 
 @pytest.mark.asyncio

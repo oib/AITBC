@@ -174,13 +174,18 @@ async def test_p1_stop_after_post_resends_same_envelope(monitor_env, node, st):
     nonces = {p["nonce"] for p in all_posts}
     sigs = {p["signature"] for p in all_posts}
     print(out, row["status"], len(all_posts), nonces)
-    assert row["status"] == "refunded"
+    # #5109: the re-sent envelope is merely pooled — 'refunded' means sealed,
+    # so the row is still in flight here; the seal below completes it.
+    assert row["status"] != "refunded"
     # Every broadcast for this row is the identical envelope — one payment,
     # never two. Pre-fix the restart signs a fresh nonce: {0, 1}.
     assert len(nonces) == 1
     assert len(sigs) == 1
     # the row carries the FIRST envelope's hash, not a replacement's
     assert row["refund_tx_hash"] == _h(first_posts[0])
+    node.seal_all()
+    await monitor_env._resume_interrupted_refunds(1000)
+    assert get(HASH)["status"] == "refunded"
 
 
 @pytest.mark.asyncio
@@ -240,10 +245,14 @@ async def test_p3_timeout_park_is_resumed_with_same_envelope(monitor_env, node):
     row = get(HASH)
     posts = list(node.mempool.values())
     nonces = {p["nonce"] for p in posts}
-    assert row["status"] == "refunded"
+    # #5109: pooled is not refunded — the seal completes the row below
+    assert row["status"] != "refunded"
     assert len(posts) == 1  # the mempool holds exactly the one envelope
     assert len(nonces) == 1
     assert row["refund_tx_hash"] == _h(posts[0])
+    node.seal_all()
+    await monitor_env._resume_interrupted_refunds(1000)
+    assert get(HASH)["status"] == "refunded"
 
 
 @pytest.mark.asyncio
@@ -289,15 +298,19 @@ async def test_p4_legacy_hash_only_row_is_never_resigned(monitor_env, node):
 
 @pytest.mark.asyncio
 async def test_control_uninterrupted_refund_posts_once(monitor_env, node):
-    """Control (passes either way): a clean over-cap refund — one POST, row
-    'refunded', hash recorded."""
+    """Control: a clean over-cap refund — one POST, intent recorded, and
+    (#5109) 'refunded' only once the envelope seals."""
     _over_cap(status="pending")
     await monitor_env._drain_pending_releases()
     row = get(HASH)
     posts = list(node.mempool.values())
-    assert row["status"] == "refunded"
     assert len(posts) == 1
     assert row["refund_tx_hash"] == _h(posts[0])
     # the fix persists the signed envelope beside the hash
     env = row.get("refund_envelope")
     assert env and json.loads(env)["nonce"] == posts[0]["nonce"]
+    # #5109: admission is not payment — the row is in flight, not refunded
+    assert row["status"] != "refunded"
+    node.seal_all()
+    await monitor_env._resume_interrupted_refunds(1000)
+    assert get(HASH)["status"] == "refunded"

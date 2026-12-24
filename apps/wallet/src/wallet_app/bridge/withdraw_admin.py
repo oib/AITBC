@@ -1191,15 +1191,16 @@ def _mempool_existing_refund(
     return found
 
 
-async def _find_existing_refund(wdm: Any, db: Any, ait_tx_hash: str) -> str | None:
+async def _find_existing_refund(wdm: Any, db: Any, ait_tx_hash: str) -> tuple[str, bool] | None:
     """#3330: prove an AIT refund for this row already exists on chain.
 
     Scans the refund sender's pending mempool for a TRANSFER carrying
     reason 'bridge_withdrawal_failed' to the recorded recipient for the
     recorded amount, then falls back to the row's recorded refund_tx_hash
-    via the canonical tx endpoint. Returns the matching tx hash, or None
-    when absence is proven. Raises on probe failure — absence must be
-    proven, never assumed, before a second refund may be signed."""
+    via the canonical tx endpoint. Returns ``(hash, sealed)`` — sealed
+    only for a confirmed-in-block match, False for a pooled one (#5109) —
+    or None when absence is proven. Raises on probe failure — absence
+    must be proven, never assumed, before a second refund may be signed."""
     fresh = db.get_withdrawal_by_ait_tx_hash(ait_tx_hash)
     if not fresh:
         return None
@@ -1221,7 +1222,7 @@ async def _find_existing_refund(wdm: Any, db: Any, ait_tx_hash: str) -> str | No
         raise RuntimeError(f"refund-existence mempool probe failed: {probe_error}")
     mempool_hit = _mempool_existing_refund(wdm, db, txs, sender, ait_tx_hash, want_to, want_amount, fresh)
     if mempool_hit:
-        return mempool_hit
+        return (mempool_hit, False)
     recorded = fresh.get("refund_tx_hash")
     if recorded:
         sealed = await wdm._fetch_withdraw_tx(str(recorded))
@@ -1235,7 +1236,7 @@ async def _find_existing_refund(wdm: Any, db: Any, ait_tx_hash: str) -> str | No
             if sealed.get("state") == "pending" or tx_status == "pending":
                 raise RuntimeError(f"recorded refund {recorded} is still pending on chain — refusing to sign a second refund")
             if tx_status == "confirmed" and sealed.get("block_height") is not None:
-                return str(recorded)
+                return (str(recorded), True)
             if tx_status == "rejected":
                 return None
             raise RuntimeError(
@@ -1297,7 +1298,17 @@ async def _cmd_refund_retry(wdm: Any, db: Any, args: argparse.Namespace) -> int:
     )
     after = db.get_withdrawal_by_ait_tx_hash(ait_tx_hash)
     _emit(f"row status now: {after['status'] if after else 'missing'}")
-    return 0 if after and after["status"] == "refunded" else 1
+    if after and after["status"] == "refunded":
+        return 0
+    # #5109: a freshly broadcast refund is in flight, not 'refunded' — the
+    # row carrying refund intent IS the success shape now: the monitor's
+    # resume list owns the envelope until the seal earns the status.
+    if after and after.get("refund_tx_hash"):
+        _emit(
+            f"refund {after['refund_tx_hash']} in flight — the monitor finishes it; 'refunded' is written when the envelope seals"
+        )
+        return 0
+    return 1
 
 
 async def _cmd_resolve_review(wdm: Any, db: Any, args: argparse.Namespace) -> int:

@@ -56,12 +56,14 @@ def _db(with_hash: bool = True):
 
 @pytest.mark.asyncio
 async def test_confirmed_sealed_hash_is_adopted(monkeypatch):
-    """status=confirmed + block_height → adopt the recorded hash."""
+    """status=confirmed + block_height → adopt the recorded hash. #5109: the
+    probe contract is (hash, sealed) — a confirmed-in-block match is the one
+    shape that may adopt as 'refunded', so it reports sealed=True."""
     from wallet_app.bridge import withdraw_admin
 
     wdm = _wdm_stub(monkeypatch, {"status": "confirmed", "block_height": 4321, "tx_hash": REFUND_HASH})
     found = await withdraw_admin._find_existing_refund(wdm, _db(), "0x" + "aa" * 32)
-    assert found == REFUND_HASH
+    assert found == (REFUND_HASH, True)
 
 
 @pytest.mark.asyncio

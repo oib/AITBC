@@ -230,9 +230,15 @@ async def _rebroadcast_refund_envelope(envelope: dict[str, Any]) -> str:
 async def _finish_recorded_refund(
     ait_tx_hash: str,
     row: dict[str, Any],
-) -> str | None:
+) -> tuple[str, bool] | None:
     """#5011: finish the refund intent already recorded on the row, or None
     when no finish was possible and the row must be left for the operator.
+
+    Returns ``(hash, sealed)``: ``sealed`` True means the chain proves the
+    refund confirmed in a block — the caller may write 'refunded' (#5109:
+    admission alone never earns the status); False means the envelope was
+    re-sent byte-identically and is merely in flight — the caller writes
+    nothing, so the row stays in the resume list until the seal.
 
     Never signs anything. The verdict ladder for the recorded hash:
 
@@ -260,7 +266,7 @@ async def _finish_recorded_refund(
     tx_status = (sealed or {}).get("status")
     if sealed and tx_status == "confirmed" and sealed.get("block_height") is not None:
         logger.info("Adopting chain-sealed refund %s for withdrawal %s", recorded, ait_tx_hash)
-        return recorded
+        return (recorded, True)
     if sealed and tx_status == "rejected":
         logger.error(
             "Recorded refund %s for withdrawal %s is rejected on chain — dead envelope; "
@@ -305,7 +311,7 @@ async def _finish_recorded_refund(
             f"rebroadcast of refund {recorded} acknowledged as {rebroadcast} — hash mismatch, not writing completion"
         )
     logger.info("Re-sent recorded refund envelope %s for withdrawal %s", recorded, ait_tx_hash)
-    return recorded
+    return (recorded, False)
 
 
 _REFUND_SCAN_PAGE = 500
@@ -457,23 +463,48 @@ async def _adopt_probed_refund(
     reason: str,
     expected_statuses: Collection[str] | None,
 ) -> bool:
-    """Operator lane (#3330): adopt the refund the probe found on chain as
-    'refunded' instead of paying a second time. True when the row was
-    adopted (or moved on) and the caller must stop; False when the probe
-    proved absence and the broadcast path continues."""
+    """Operator lane (#3330): adopt the refund the probe found on chain
+    instead of paying a second time. True when the row was adopted (or
+    moved on) and the caller must stop; False when the probe proved
+    absence and the broadcast path continues.
+
+    The probe contract is ``(hash, sealed)`` (#5109): a SEALED refund is
+    adopted as 'refunded' — the only writer of that status, since it
+    means sealed. A merely POOLED refund is adopted as the row's refund
+    intent instead: the resume list owns its finishing, the seal earns
+    the status, and a drop is re-sent rather than stranded. The intent
+    write never clobbers a stored envelope for the same hash — the
+    byte-exact re-send capability is the lane's core asset."""
     found = await chain_probe()
     if not found:
         return False
-    if wdm.update_withdrawal_status(
-        ait_tx_hash, "refunded", refund_tx_hash=found, error=reason, expected_statuses=expected_statuses
-    ):
-        logger.info("Adopted existing refund %s for withdrawal %s", found, ait_tx_hash)
-    else:
-        logger.warning(
-            "Withdrawal %s refund adoption (%s) lost CAS — row moved on",
-            ait_tx_hash,
-            found,
+    found_hash, sealed = found
+    if sealed:
+        if wdm.update_withdrawal_status(
+            ait_tx_hash, "refunded", refund_tx_hash=found_hash, error=reason, expected_statuses=expected_statuses
+        ):
+            logger.info("Adopted existing refund %s for withdrawal %s", found_hash, ait_tx_hash)
+        else:
+            logger.warning(
+                "Withdrawal %s refund adoption (%s) lost CAS — row moved on",
+                ait_tx_hash,
+                found_hash,
+            )
+        return True
+    row = wdm.get_withdrawal_by_ait_tx_hash(ait_tx_hash) or {}
+    if str(row.get("refund_tx_hash") or "") == found_hash and row.get("refund_envelope"):
+        logger.info(
+            "Withdrawal %s already tracks pooled refund %s with its envelope — nothing to adopt", ait_tx_hash, found_hash
         )
+        return True
+    if wdm.set_withdrawal_refund_intent(ait_tx_hash, found_hash, "", expected_statuses=expected_statuses):
+        logger.info(
+            "Adopted pooled refund %s as withdrawal %s's refund intent — the resume list owns it until the seal (#5109)",
+            found_hash,
+            ait_tx_hash,
+        )
+    else:
+        logger.warning("Withdrawal %s pooled-refund intent adoption (%s) lost CAS — row moved on", ait_tx_hash, found_hash)
     return True
 
 
@@ -638,6 +669,7 @@ async def _refund_withdrawal(
             ):
                 return
             refund_tx_hash: str | None = None
+            refund_sealed = False
             if chain_probe is None:
                 # #5011: a row already carrying a refund intent is FINISHED,
                 # never re-signed — a stop after the first broadcast must not
@@ -648,12 +680,13 @@ async def _refund_withdrawal(
                 # envelope atomically.
                 row = wdm.get_withdrawal_by_ait_tx_hash(ait_tx_hash) or {}
                 if row.get("refund_tx_hash"):
-                    refund_tx_hash = await _finish_recorded_refund(ait_tx_hash, row)
-                    if refund_tx_hash is None:
+                    finished = await _finish_recorded_refund(ait_tx_hash, row)
+                    if finished is None:
                         # rejected-dead, unclassifiable, legacy hash-only, or
                         # corrupt intent — leave the row as it is; the error
                         # log already fired. Never sign blind.
                         return
+                    refund_tx_hash, refund_sealed = finished
             if refund_tx_hash is None:
                 # #5011: the intent write now carries the full signed envelope
                 # beside its hash, overwriting any dead predecessor — the only
@@ -667,6 +700,22 @@ async def _refund_withdrawal(
                 if await _adopt_chain_sealed_refund(wdm, ait_tx_hash, reason, expected_statuses):
                     return
                 refund_tx_hash = await _sign_fresh_refund(wdm, ait_tx_hash, user, gross_ait, expected_statuses)
+        # #5109: 'refunded' means sealed. A refund merely admitted to the
+        # pool — fresh-signed just now, or re-sent byte-identically — is in
+        # flight, not paid: writing the status here stranded the row out of
+        # every automatic pass, and a dropped envelope left the user with
+        # neither ETH nor AIT while nothing would ever send it again. The
+        # in-flight row writes nothing: it keeps its resumable status and
+        # its stored intent, the resume pass re-sends exactly the same
+        # envelope bytes, and the seal — observed by a later finish pass —
+        # is what earns 'refunded'.
+        if not refund_sealed:
+            logger.info(
+                "Refund %s for withdrawal %s in flight — row stays in the resume list until the envelope seals (#5109)",
+                refund_tx_hash,
+                ait_tx_hash,
+            )
+            return
         if wdm.update_withdrawal_status(
             ait_tx_hash, "refunded", refund_tx_hash=refund_tx_hash, error=reason, expected_statuses=expected_statuses
         ):
