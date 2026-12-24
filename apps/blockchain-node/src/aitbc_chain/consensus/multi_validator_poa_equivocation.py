@@ -82,6 +82,19 @@ class _EquivocationMixin(_StateMixin):
         sequence can never pair with a future record into a conflict and
         is pruned. Returns None when the window is disabled (0), which
         keeps the legacy unbounded lists.
+
+        #5214: the window counts from the stored chain head, not
+        ``_pbft_sequence`` — the counter is never advanced on a running
+        node (dead since f3069a3a7, #2409), so the pre-fix floor never
+        moved and nothing was ever pruned. The counter is deliberately
+        untouched: ``_restore_pbft_safety`` treats it as the survival
+        floor for commit locks and view-change records, and a counter
+        running ahead of the safely-stored head would throw away locks a
+        restart still needs. The head read can fail or yield nothing on a
+        chain with no blocks yet — both mean "no pruning this vote":
+        keeping evidence too long costs memory, dropping it too early
+        loses detection, and the vote itself must never be refused over a
+        bookkeeping lookup.
         """
         try:
             window = int(getattr(settings, "pbft_vote_evidence_window_blocks", 64))
@@ -89,7 +102,15 @@ class _EquivocationMixin(_StateMixin):
             window = 64
         if window <= 0:
             return None
-        return self._pbft_sequence - window
+        try:
+            head = self._current_head_height()
+        # pruning is bookkeeping; the vote path must survive its failure
+        except Exception as e:  # noqa: BLE001
+            logger.debug("vote-evidence floor: head unreadable for %s, skipping prune: %s", self.chain_id, e)
+            return None
+        if head is None:
+            return None
+        return head - window
 
     @classmethod
     def _prune_vote_records(cls, records: list[dict[str, Any]], floor: int | None) -> list[dict[str, Any]]:
