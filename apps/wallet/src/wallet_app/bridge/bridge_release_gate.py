@@ -79,6 +79,22 @@ async def _first_release_restore_gate(ait_tx_hash: str, eth_address: str, amount
     exclude = frozenset(h.lower() for h in _first_release_exclusion_set(ait_tx_hash))
     amount_wei = int(amount_eth * Decimal(10**18))
     try:
+        # #5202: the era input is the burn's chain-seal time, never the row's
+        # created_at — a row re-created from the chain post-restore is stamped
+        # in-era although the sale predates the service start. None when the
+        # burn block is unreadable: the scan then runs in full, the
+        # conservative direction.
+        sale_seal_ts: float | None = None
+        burn_height = row.get("ait_block_height") if row else None
+        if burn_height is not None:
+            from .sell_escrow_settlement import _fetch_block_by_height
+
+            burn_block = await _fetch_block_by_height(int(burn_height))
+            if burn_block and burn_block.get("timestamp"):
+                try:
+                    sale_seal_ts = parse_stored(str(burn_block["timestamp"])).timestamp()
+                except (TypeError, ValueError):
+                    sale_seal_ts = None
         head = int(await wdm._eth_rpc("eth_blockNumber", []), 16)
         scan = await scan_first_release_evidence(
             wdm._eth_rpc,
@@ -90,6 +106,7 @@ async def _first_release_restore_gate(ait_tx_hash: str, eth_address: str, amount
             since_ts=int(created.timestamp()) - 3600,
             exclude=exclude,
             head=head,
+            sale_seal_ts=sale_seal_ts,
         )
     except _OPS_ERRORS as exc:
         # an inconclusive scan proves nothing either way — the transient
@@ -200,6 +217,7 @@ async def _sell_first_release_restore_gate(row: dict, amount_eth: Decimal) -> No
             since_ts=lock_ts - 3600,
             exclude=frozenset(h.lower() for h in _first_release_exclusion_set(ait_tx_hash)),
             head=head,
+            sale_seal_ts=float(lock_ts),
         )
     except _OPS_ERRORS as exc:
         # inconclusive proves nothing either way — the transient-read-fault
@@ -283,6 +301,7 @@ async def _exchange_first_release_restore_gate(row: dict, seller_eth: str, amoun
             since_ts=lock_ts - 3600,
             exclude=frozenset(h.lower() for h in _first_release_exclusion_set("")),
             head=head,
+            sale_seal_ts=float(lock_ts),
         )
     except _OPS_ERRORS as exc:
         # inconclusive proves nothing either way — the transient-read-fault

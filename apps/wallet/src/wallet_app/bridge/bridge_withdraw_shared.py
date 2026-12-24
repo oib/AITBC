@@ -10,6 +10,7 @@ exactly as before.
 
 from __future__ import annotations
 
+import asyncio
 import os
 import sqlite3
 import time
@@ -21,6 +22,8 @@ import httpx
 from aitbc.crypto.signature_recovery import canonical_address
 from aitbc_errors import AITBCError
 from wallet_app.utc_time import parse_stored, utc_now
+
+from .bridge_restore_window import service_start_ts
 
 from .bridge_db import get_withdrawal_by_ait_tx_hash
 from .bridge_withdraw_config import NETWORK_CHAIN_IDS, chain_id_for_network
@@ -391,6 +394,42 @@ async def _fetch_chain_head_height() -> int | None:
 # exactly the ancient-restore population — operator review is the right
 # posture for them, so the cap verdict is hold-shaped, never a guess.
 _FIRST_RELEASE_SCAN_MAX_BLOCKS = int(os.getenv("BRIDGE_FIRST_RELEASE_SCAN_MAX_BLOCKS", "5000"))
+# #5202: one failed call must not throw the whole scan away — each block /
+# receipt fetch is retried a bounded number of times before the scan
+# concedes inconclusive. The backoff stays small: the scan already runs
+# inside the poll loop, and a flaky endpoint must not stall the lane
+# either. Tests zero the backoff.
+_SCAN_RPC_ATTEMPTS = int(os.getenv("BRIDGE_SCAN_RPC_ATTEMPTS", "3"))
+_SCAN_RPC_BACKOFF = float(os.getenv("BRIDGE_SCAN_RPC_BACKOFF", "0.2"))
+# #5202: the era skip compares a chain-consensus seal stamp against the
+# host-clock service start — the margin is the cross-clock skew allowance.
+# Deliberately small: sales sealed within the margin after startup still
+# scan, which costs a shallow walk at worst.
+_ERA_SKIP_MARGIN_SECS = float(os.getenv("BRIDGE_SCAN_ERA_SKIP_MARGIN", "120"))
+
+
+async def _scan_rpc_call(rpc_call: Any, method: str, params: list[Any]) -> Any:
+    """One rpc call with the scan's bounded retry — #5202. Any failure is
+    retried up to ``_SCAN_RPC_ATTEMPTS`` total tries; the last failure
+    raises, so the scan's own inconclusive mapping is unchanged for a
+    genuinely dead endpoint."""
+    # read through the module namespace at call time — import-time constants
+    # make the knobs untestable; harnesses monkeypatch the attributes.
+    attempts = max(1, int(globals()["_SCAN_RPC_ATTEMPTS"]))
+    backoff = float(globals()["_SCAN_RPC_BACKOFF"])
+    for attempt in range(attempts):
+        try:
+            return await rpc_call(method, params)
+        # any RPC failure is retryable — broad catch deliberate; the scan
+        # itself decides inconclusive when the budget runs out
+        except Exception:  # noqa: BLE001
+            if attempt + 1 >= attempts:
+                raise
+            if backoff > 0:
+                await asyncio.sleep(backoff)
+    # unreachable: attempts is at least 1, so the loop only exits through
+    # a return or the final re-raise
+    raise RuntimeError("scan rpc retry loop exited without a verdict")
 
 
 def _scan_tx_matches_payment(tx: dict[str, Any], *, wallet: str, dest: str, want_value: int, exclude: frozenset[str]) -> bool:
@@ -429,7 +468,7 @@ async def _block_payment_verdict(
             continue
         tx_hash = str(tx.get("hash") or "")
         try:
-            receipt = await rpc_call("eth_getTransactionReceipt", [tx_hash])
+            receipt = await _scan_rpc_call(rpc_call, "eth_getTransactionReceipt", [tx_hash])
         # any RPC failure is inconclusive — broad catch deliberate
         except Exception as e:  # noqa: BLE001
             return "inconclusive", {"detail": f"receipt fetch failed: {e}"}
@@ -449,6 +488,7 @@ async def scan_first_release_evidence(
     exclude: frozenset[str],
     head: int,
     max_blocks: int | None = None,
+    sale_seal_ts: float | None = None,
 ) -> dict[str, Any]:
     """#5092: scan the ETH chain for a sealed payment of exactly
     ``amount_wei`` from ``wallet`` to ``dest`` in blocks newer than
@@ -467,14 +507,29 @@ async def scan_first_release_evidence(
     - ``cap_hit``: ``max_blocks`` did not reach the horizon — the row is
       too old for the automatic lane; operator-review posture.
     """
+    out: dict[str, Any] = {"verdict": "clean", "tx_hash": None, "scanned": 0}
+    if sale_seal_ts is not None and sale_seal_ts > service_start_ts() + _ERA_SKIP_MARGIN_SECS:
+        # #5202: the auditor's second sentence — a sale SEALED after the
+        # service started cannot have been paid by an earlier run: the sale
+        # did not exist while any dead timeline lived. The seal time is the
+        # only honest era input — a re-created row's created_at is this
+        # instance's write time even when the sale sealed pre-restore (the
+        # exact population the scan exists for), so row stamps prove nothing.
+        # The seal is chain-consensus time against the host-clock service
+        # start: the margin covers cross-node stamp skew, and the restore
+        # window (#5092) independently holds everything up to the start, so
+        # the boundary population scans either way — the margin only ever
+        # costs a shallow walk. Wrong-skipping needs the chain clock ahead
+        # of the host by more than the margin plus the seal-to-start gap.
+        out["detail"] = "sale sealed after service start — no earlier-run payment possible"
+        return out
     cap = max_blocks if max_blocks is not None else _FIRST_RELEASE_SCAN_MAX_BLOCKS
     wallet_l = wallet.lower()
     dest_l = dest.lower()
-    out: dict[str, Any] = {"verdict": "clean", "tx_hash": None, "scanned": 0}
     lo = max(0, head - cap + 1)
     for num in range(head, lo - 1, -1):
         try:
-            block = await rpc_call("eth_getBlockByNumber", [hex(num), True])
+            block = await _scan_rpc_call(rpc_call, "eth_getBlockByNumber", [hex(num), True])
         # any RPC failure is inconclusive — broad catch deliberate
         except Exception as e:  # noqa: BLE001
             out.update(verdict="inconclusive", detail=f"block {num} fetch failed: {e}")

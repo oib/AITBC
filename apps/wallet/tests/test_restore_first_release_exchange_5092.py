@@ -34,7 +34,6 @@ from test_exchange_settlement_monitor import (
     TEST_TREASURY,
     _ESCROW_PASSWORD,
     _cfg,
-    _default_chain_block,
     _escrow_address,
     _escrow_scan_page_stub,
     _eth_rpc_stub,
@@ -55,6 +54,24 @@ PAY_HASH = "0xpaid"
 # harness stubs, wired into this file's own mirrored fixture (the codebase
 # carries no cross-file fixture imports — the pin file is self-contained;
 # kept deliberately in lockstep with test_exchange_settlement_monitor.exchange_env)
+
+
+async def _restore_era_chain_block(height: int):
+    """#5202: this whole file simulates RESTORED rows — locks sealed in the
+    dead timeline, before this service start. The era skip reads the lock's
+    chain-seal time; the default chain block stamps it now (in-era), which
+    would skip the scans these pins exercise — vacuous passes. The honest
+    restore positioning: seal 1h before the conftest-pinned service start
+    (now-2h). Per-test rebinds still override."""
+    import time as _time
+    from datetime import UTC as _UTC
+    from datetime import datetime as _datetime
+
+    return {
+        "height": height,
+        "hash": "0x" + "bb" * 32,
+        "timestamp": _datetime.fromtimestamp(_time.time() - 3 * 3600, _UTC).isoformat(),
+    }
 
 
 @pytest.fixture
@@ -156,7 +173,7 @@ def exchange_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setattr(sellmon, "_fetch_escrow_below", _no_escrow_below)
     monkeypatch.setattr(sellmon, "_fetch_tx_by_hash", _sell_lock_tx_stub(state))
 
-    monkeypatch.setattr(sellmon, "_fetch_block_by_height", _default_chain_block)
+    monkeypatch.setattr(sellmon, "_fetch_block_by_height", _restore_era_chain_block)
     monkeypatch.setattr(sellmon, "_chain_height", _height)
     monkeypatch.setattr(esm, "_post_event", _post_event)
     monkeypatch.setattr(esm, "_db_initialized", False)
@@ -262,7 +279,16 @@ async def test_p4_reverted_match_does_not_hold(exchange_env, monkeypatch):
 async def test_p5_payment_before_lock_time_does_not_hold(exchange_env, monkeypatch):
     """A match predating the inbound lock cannot be this row's payment —
     the scan horizon is the lock's chain time."""
-    blocks = {100: {"transactions": [_payment_tx()], "timestamp": 1000000000}}
+    # #5202: the restore-era seal pushes the scan horizon beyond the harness
+    # chain's dense span — script the horizon crossing honestly at block 300
+    # so the walk terminates there and the pre-lock evidence at 100 is never
+    # scanned — exactly the horizon mechanism this pin exists for.
+    import time as _time
+
+    blocks = {
+        100: {"transactions": [_payment_tx()], "timestamp": 1000000000},
+        300: {"transactions": [], "timestamp": int(_time.time()) - 5 * 3600},
+    }
     exchange_env["receipts"][PAY_HASH] = {"status": "0x1"}
     _script_blocks(exchange_env, monkeypatch, blocks)
     await _drive(exchange_env)

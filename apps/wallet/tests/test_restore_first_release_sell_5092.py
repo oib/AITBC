@@ -104,6 +104,28 @@ def sell_env(tmp_path, monkeypatch):
         _eth_rpc_stub(receipts=state["receipts"], nonces=state["nonces"], blocks=state["eth_blocks"]),
     )
 
+    # #5202: this whole file simulates RESTORED rows — locks that sealed in
+    # the dead timeline, before this service start. The era skip (#5202)
+    # reads the lock's chain-seal time, and the harness default stamps it
+    # now — in-era — which would skip the scan these pins exist to exercise
+    # (several would pass vacuously). The honest positioning is chain truth:
+    # seal the lock 1h before the conftest-pinned service start (now-2h),
+    # exactly what a restored lock looks like. Per-test rebinds (unreadable
+    # block, ancient cap-hit) still override.
+    import time as _time
+    from datetime import UTC as _UTC
+    from datetime import datetime as _datetime
+
+    async def _restore_era_seal_block(height: int):
+        return {
+            "height": height,
+            "hash": "0x" + "bb" * 32,
+            "timestamp": _datetime.fromtimestamp(_time.time() - 3 * 3600, _UTC).isoformat(),
+        }
+
+    monkeypatch.setattr(ses, "_fetch_block_by_height", _restore_era_seal_block)
+    monkeypatch.setattr(sellmon, "_fetch_block_by_height", _restore_era_seal_block)
+
     from unittest.mock import patch
 
     with patch("wallet_app.bridge.bridge_db.DB_PATH", str(db_path)):
@@ -211,6 +233,15 @@ async def test_p5_payment_before_lock_time_does_not_hold(sell_env):
         "transactions": [_payment_tx(value=wei)],
         "timestamp": 1000000000,  # 2001
     }
+    # #5202: the restore-era seal (3h ago) pushes the scan horizon beyond
+    # the harness chain's dense 100-minute span — the walk would reach the
+    # evidence height before ever crossing the horizon. Script the crossing
+    # honestly: block 300 stamps older than the horizon, so the walk
+    # terminates there and the pre-lock evidence at 100 is never scanned —
+    # exactly the horizon mechanism this pin exists for.
+    import time as _time
+
+    sell_env["eth_blocks"][300] = {"transactions": [], "timestamp": int(_time.time()) - 5 * 3600}
     sell_env["receipts"][PAY_HASH] = {"status": "0x1"}
     await _drive_release(sell_env, quote_id)
     assert len(sell_env["eth_sends"]) == 1
