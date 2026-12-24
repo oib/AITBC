@@ -41,7 +41,13 @@ from aitbc.utils.tx_status import tx_sealed_for_money
 from ..config import settings
 from ..domain.market import IpfsRentalToken, MarketJob, MarketJobPayment
 from ..storage import get_session_context
-from .market_service.shared import direct_lock_ownership_proven, resolve_escrow_key
+from .market_service.shared import (
+    alias_lock_binds_market_job,
+    direct_lock_ownership_proven,
+    escrow_addresses_match,
+    escrow_key_claimed_by_job,
+    resolve_escrow_key,
+)
 
 logger = get_logger(__name__)
 
@@ -122,6 +128,38 @@ class IpfsRentalSweeper:
                 )
             except asyncio.TimeoutError:
                 pass
+
+    async def _settle_ownership_proven(self, session: AsyncSession, token: Any, job: Any, settle_key: str) -> bool:
+        """#5165/#5166 composed: THE ownership decision point for any
+        sweeper settle — the two gates are complementary branches of one
+        question, "is this escrow proven to belong to this job". Direct
+        keys (settle_key == job.id) are #5165's half, alias-resolved keys
+        are #5166's; each helper no-ops on the other's shape.
+
+        #5166: an alias-resolved settle key is a caller-written claim —
+        payload["escrow_job_id"] is free text the job's creator writes,
+        and nothing else on this rail checked it before settling. Before
+        ANY settle call the job must prove the escrow is its own, by the
+        same proof the job sweeper demands (_alias_adoption_proven):
+        buyer match, the job's exclusive claim on the key, and the signed
+        ESCROW_LOCK naming this market job. An unproven rental is left
+        alone — never refunded, never released — and retried: the claim
+        leg can legitimately heal when a competing claimant terminates,
+        and the updated_at rotation keeps the row from pinning the queue.
+        """
+        if not await self._direct_key_settle_proven(token, job, settle_key):
+            return False
+        if job is not None and settle_key != str(job.id):
+            if not await self._alias_settle_proven(session, job, settle_key):
+                logger.warning(
+                    "Rental %s: settle key %s is an unproven alias of job %s — "
+                    "leaving the escrow alone (neither refund nor release) until ownership is proven",
+                    token.access_key,
+                    settle_key,
+                    job.id,
+                )
+                return False
+        return True
 
     async def _direct_key_settle_proven(self, token: Any, job: Any, settle_key: str) -> bool:
         """#5165: the direct-key half of the ownership class — a market job
@@ -298,7 +336,7 @@ class IpfsRentalSweeper:
             logger.info("Rental %s under open dispute; escrow settlement deferred", job_id)
             return False, False
 
-        if not await self._direct_key_settle_proven(token, job, settle_key):
+        if not await self._settle_ownership_proven(session, token, job, settle_key):
             return False, False
 
         should_refund = refund_flagged or adjudicated_refund or not token.pinned or not delivered
@@ -323,6 +361,53 @@ class IpfsRentalSweeper:
             return verdict == "released", verdict == "refunded"
         await self._settle_deferred(token, settle_key, "release")
         return False, False
+
+    async def _alias_settle_proven(self, session: AsyncSession, job: MarketJob, settle_key: str) -> bool:
+        """#5166: the job sweeper's alias-ownership proof, enforced on the
+        rental rail before any settle call:
+
+        1. the escrow row is readable and its buyer matches the job's buyer
+           (the shared matcher skips no fields here — an absent buyer on
+           either side cannot prove anything);
+        2. the job holds the exclusive claim on the key among active
+           claimants (earliest-created wins);
+        3. the escrow's signed ESCROW_LOCK tx names this market job —
+           caller-declared aliases are chain-verified or worthless.
+
+        Every leg fails closed: an unreadable escrow row, a failed lock
+        lookup, or an absent field all mean unproven — the row is retried
+        next pass, never settled on doubt.
+        """
+        try:
+            escrow = await self._rpc_client.verify_escrow(settle_key)
+        except _OPS_ERRORS as e:
+            logger.info("Alias proof for %s undecidable — escrow read failed: %s", settle_key, e)
+            return False
+        if not escrow:
+            logger.info("Alias proof for %s undecidable — no escrow row", settle_key)
+            return False
+        actual = escrow.get("buyer")
+        expected = job.buyer_address
+        if not expected or not actual or not escrow_addresses_match(actual, expected):
+            logger.warning(
+                "Alias proof for %s failed: escrow buyer %r is not job %s buyer %r",
+                settle_key,
+                actual,
+                job.id,
+                expected,
+            )
+            return False
+        if not await escrow_key_claimed_by_job(session, job, settle_key):
+            logger.warning("Alias proof for %s failed: job %s does not hold the exclusive claim", settle_key, job.id)
+            return False
+        if not await alias_lock_binds_market_job(self._rpc_client, escrow, job):
+            logger.warning(
+                "Alias proof for %s failed: the signed ESCROW_LOCK does not name job %s",
+                settle_key,
+                job.id,
+            )
+            return False
+        return True
 
     async def _settle_deferred(self, token: IpfsRentalToken, job_id: str, direction: str) -> None:
         """A settle that did not land defers, bounded by ``settle_max_seconds``.

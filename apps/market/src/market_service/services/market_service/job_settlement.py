@@ -6,7 +6,7 @@ and release/refund paths live here; job lifecycle CRUD, disputes, access
 tokens and health checks stay in ``jobs.py``.
 """
 
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from typing import Any
 
@@ -593,6 +593,8 @@ class _JobsSettlementMixin(_JobsMixin):
             # or SQLAlchemy never sees the change and the update is dropped.
             payload = self._pin_payload(job, size, pin_tx_hash, provider_confirmed)
 
+            await self._prepare_rental_token_write(job, payload, provider_confirmed)
+
             now = datetime.now(UTC).replace(tzinfo=None)
 
             # #1790: pending->escrowed is a CAS — rowcount decides, and the
@@ -633,6 +635,19 @@ class _JobsSettlementMixin(_JobsMixin):
                 job = await self.session.get(MarketJob, job_id)
                 return self._job_to_dict(job) if job else {}
 
+            # #5168: the signed attestation itself puts the rental on the
+            # token rail. Pre-fix only the manual `market provider-pin` CLI
+            # registered the IpfsRentalToken — a rental confirmed by the
+            # provider's automatic worker (or any future caller of this
+            # attestation) had no token, so the job sweeper treated it as
+            # unfinished at expiry and refunded the buyer although it was
+            # delivered. The attestation is provider-signed delivery proof
+            # — the same authority the registration signature gate proves —
+            # so the market mints the token here, atomically with the
+            # confirmation: either both land or neither does.
+            if provider_confirmed and job.service_type == "ipfs":
+                await self._synthesize_ipfs_rental_token(job, payload)
+
             await self.session.commit()
             await self.session.refresh(job)
 
@@ -641,6 +656,117 @@ class _JobsSettlementMixin(_JobsMixin):
             await self.session.rollback()
             logger.error("Error in confirm_market_job_pin: %s: %s", type(e).__name__, e)
             raise
+
+    async def _prepare_rental_token_write(self, job: MarketJob, payload: dict[str, Any], provider_confirmed: bool) -> None:
+        """#5168: both pre-CAS token-write steps behind one branch — the
+        synthesis path is ipfs-only and attestation-only, everything else
+        returns immediately."""
+        if not (provider_confirmed and job.service_type == "ipfs"):
+            return
+        self._ensure_rental_access_credentials(job, payload, provider_confirmed)
+        await self._resolve_rental_token_key_collision(job, payload)
+
+    @staticmethod
+    def _ensure_rental_access_credentials(job: MarketJob, payload: dict[str, Any], provider_confirmed: bool) -> None:
+        """#5168: a rental the buyer CLI never wrote credentials for still
+        needs a pair so the synthesized token can exist — the generated
+        values ride the same CAS write and stay readable in the payload for
+        the buyer, exactly like the CLI-written ones."""
+        if not (provider_confirmed and job.service_type == "ipfs") or payload.get("access_key"):
+            return
+        import secrets as _secrets
+
+        payload["access_key"] = _secrets.token_urlsafe(16)
+        payload["access_secret"] = _secrets.token_urlsafe(32)
+
+    async def _resolve_rental_token_key_collision(self, job: MarketJob, payload: dict[str, Any]) -> None:
+        """#5168: an access_key collision must not roll the confirmation
+        back. The key is payload-visible, so a copy into another rental's
+        payload would otherwise let a first-confirmer block this job's
+        delivery attestation on the insert constraint. A colliding key is
+        compromised-by-copy — replace it with a fresh server-generated pair
+        BEFORE the CAS write so the buyer reads the working values back;
+        settlement correctness is preserved, only the copied key's access
+        path degrades."""
+        from sqlalchemy import select
+
+        from ...domain.market import IpfsRentalToken
+
+        claimed_key = payload.get("access_key")
+        if not claimed_key:
+            return
+        clash_row = (
+            await self.session.execute(
+                select(IpfsRentalToken).where(col(IpfsRentalToken.access_key) == str(claimed_key)).limit(1)
+            )
+        ).scalar_one_or_none()
+        if clash_row is None or str(clash_row.rental_id or "") == str(job.id):
+            # No collision — or the key belongs to this rental's own token
+            # (a re-confirmation): both are the clean idempotent shape.
+            return
+        import secrets as _secrets
+
+        payload["access_key"] = _secrets.token_urlsafe(16)
+        payload["access_secret"] = _secrets.token_urlsafe(32)
+        logger.warning("ipfs rental token synthesis: access_key collision on job %s — regenerated server-side", job.id)
+
+    async def _synthesize_ipfs_rental_token(self, job: MarketJob, payload: dict[str, Any]) -> None:
+        """#5168: mint the IpfsRentalToken a confirmed rental settles through.
+
+        Coverage and settlement read only job-authoritative fields
+        (``rental_id``, parties, CID, settlement clock); access credentials
+        come from the payload — buyer-written by the purchase CLI or
+        generated server-side in ``confirm_market_job_pin`` just above.
+        Idempotent: any token already covering this rental (a manual
+        registration that beat the confirmation) stays authoritative.
+        """
+        from sqlalchemy import select
+
+        from ...domain.market import IpfsRentalToken
+
+        existing = await self.session.execute(
+            select(IpfsRentalToken).where(col(IpfsRentalToken.rental_id) == str(job.id)).limit(1)
+        )
+        if existing.scalar_one_or_none() is not None:
+            return
+
+        data: dict[str, Any] = {
+            "access_key": payload.get("access_key"),
+            "access_secret": payload.get("access_secret"),
+            "rental_id": str(job.id),
+            "offer_id": job.offer_id,
+            "ipfs_api": payload.get("ipfs_api"),
+            "public_endpoint": payload.get("public_endpoint"),
+            "disk_quota_mb": (job.constraints or {}).get("disk_quota_mb"),
+            "size": payload.get("size"),
+            "pinned": True,
+        }
+        # The stored URLs are fetched by the access path — the registration
+        # route refuses SSRF-shaped values outright, but here an invalid one
+        # must not fail the delivery attestation: settlement does not read
+        # them, so drop-and-log keeps the rental settleable while the access
+        # path simply has no endpoint to serve.
+        from aitbc.network.url_safety import validate_fleet_outbound_url
+
+        for url_field in ("ipfs_api", "public_endpoint"):
+            raw = data.get(url_field)
+            if raw:
+                try:
+                    validate_fleet_outbound_url(str(raw))
+                except ValueError:
+                    logger.warning("ipfs rental token synthesis: dropping invalid %s on job %s", url_field, job.id)
+                    data[url_field] = None
+
+        access_key, writable = self._normalize_ipfs_token_data(data)
+        self._bind_ipfs_token_to_job(writable, job)
+        now = datetime.now(UTC).replace(tzinfo=None)
+        writable["expires_at"] = job.expires_at or (now + timedelta(days=7))
+        writable["pinned"] = True
+        token = IpfsRentalToken(**writable)
+        token.created_at = now
+        token.updated_at = now
+        self.session.add(token)
+        logger.info("Synthesized IPFS rental token %s for confirmed job %s", access_key, job.id)
 
     async def report_market_job_pin_error(self, job_id: str, cid: str, error: str) -> dict[str, Any]:
         """Record the provider's delivery-plane failure and escrow recovery state.

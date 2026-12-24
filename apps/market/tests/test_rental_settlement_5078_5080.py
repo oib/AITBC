@@ -48,6 +48,7 @@ class KeyedFakeRPC:
 
     def __init__(self) -> None:
         self.escrow_rows: dict[str, dict] = {}
+        self.tx_payloads: dict[str, dict] = {}
         self.released: list[str] = []
         self.refunded: list[str] = []
         self.fail_next_release = False
@@ -90,7 +91,11 @@ class KeyedFakeRPC:
         return []
 
     async def get_transaction(self, tx_hash: str, chain_id: int | None = None):
-        return {"status": "confirmed", "block_height": 12345}
+        return {
+            "status": "confirmed",
+            "block_height": 12345,
+            "payload": dict(self.tx_payloads.get(tx_hash) or {}),
+        }
 
 
 @pytest.fixture(autouse=True)
@@ -159,7 +164,16 @@ async def _plant(
                 escrowed_at=(now - timedelta(hours=2)).replace(tzinfo=None),
             )
         )
-    session.add(MarketJob(id=job_id, state="RUNNING", payload=payload, payment_id=pay_id))
+    session.add(
+        MarketJob(
+            id=job_id,
+            state="RUNNING",
+            payload=payload,
+            payment_id=pay_id,
+            buyer_address=BUYER.lower(),
+            provider_address=PROVIDER.lower(),
+        )
+    )
     token = IpfsRentalToken(
         access_key="ak_" + job_id,
         access_secret="secret",
@@ -188,7 +202,17 @@ async def test_p1_alias_rental_settles_under_resolved_key(session: AsyncSession)
     alias = "coordjob_alias_5078"
     await _plant(session, job_id="mktjob_p1", alias=alias)
     rpc = KeyedFakeRPC()
-    rpc.escrow_rows[alias] = {"job_id": alias, "state": "locked", "amount": "1.0", "buyer": BUYER, "provider": PROVIDER}
+    rpc.escrow_rows[alias] = {
+        "job_id": alias,
+        "state": "locked",
+        "amount": "1.0",
+        "buyer": BUYER,
+        "provider": PROVIDER,
+        "lock_tx_hash": "0xlocktx_" + alias,
+    }
+    # #5166: the positive control must carry the production proof shape —
+    # the signed ESCROW_LOCK's payload names the market job that claims it
+    rpc.tx_payloads["0xlocktx_" + alias] = {"market_job_id": "mktjob_p1"}
 
     await _sweeper(rpc).sweep_once()
 
