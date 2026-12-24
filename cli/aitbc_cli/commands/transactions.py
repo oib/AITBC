@@ -192,7 +192,14 @@ _ZERO_VALUE_TX_TYPES = frozenset(
 )
 # v21 agent session lifecycle (AGENT-SPEND-B-1, #1142): mirrors
 # state_transition._is_zero_value_tx_type at block_version >= 21.
-_AGENT_SESSION_TX_TYPES = frozenset({"AGENT_SESSION_GRANT", "AGENT_SESSION_REVOKE"})
+# AGENT_SESSION_ACCEPT is zero-value chain-side only at v46+ (#5167/#5169 —
+# below the rung the name replays as the unknown type it always was). The CLI
+# cannot know the chain's version position, but v46 is live fleet-wide since
+# block 69650 and a pre-v46 accept is meaningless anyway — the chain
+# adjudicates what the mirror lets through (#5254: without the entry the CLI
+# demanded a positive amount for a tx the chain requires at zero, so a new
+# session could never be activated from the CLI at all).
+_AGENT_SESSION_TX_TYPES = frozenset({"AGENT_SESSION_GRANT", "AGENT_SESSION_REVOKE", "AGENT_SESSION_ACCEPT"})
 
 
 def _hub_rpc_url() -> str | None:
@@ -512,6 +519,7 @@ def _send_transaction_impl(
         return None
 
     _warn_if_session_grant_never_expires(tx_type, payload)
+    _note_session_grant_needs_accept(tx_type)
 
     sender_label: str
     if key_env is not None:
@@ -577,6 +585,20 @@ def _send_transaction_impl(
     if submit is None:
         return None
     return submit.get("transaction_hash")
+
+
+def _note_session_grant_needs_accept(tx_type: str) -> None:
+    """#5254: since v46 a grant binds only once the named agent signs
+    AGENT_SESSION_ACCEPT (#5167/#5169). Without the note the owner reads the
+    success line as the limit already being active and nothing tells them the
+    agent still has to accept. Covers ``send`` and batch entries alike."""
+    if tx_type.upper() != "AGENT_SESSION_GRANT":
+        return
+    info(
+        "AGENT_SESSION_GRANT sent — the session stays inactive until the agent accepts it: "
+        "aitbc transactions send --type AGENT_SESSION_ACCEPT --amount 0 "
+        '--payload \'{"session_id": "<id>"}\' signed by the agent key.'
+    )
 
 
 def _warn_if_session_grant_never_expires(tx_type: str, payload: dict[str, Any] | None) -> None:
