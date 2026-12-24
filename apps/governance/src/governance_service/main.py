@@ -1239,6 +1239,46 @@ async def aggregate_votes(
     }
 
 
+async def _reconcile_cross_chain_records(svc: GovernanceService, proposal_id: str, executions: dict[str, Any]) -> bool:
+    """#5125 reconcile pass over the per-chain execution records — extracted
+    from execute_cross_chain so its branch tree stays under the complexity
+    ratchet. Mutates ``executions`` in place; returns True when any record
+    changed (a re-write of the metadata is owed)."""
+    reconciled = False
+    for chain_id in list(executions):
+        record = dict(executions[chain_id] or {})
+        if record.get("status") == "executed":
+            continue
+        try:
+            sealed_now = await svc._blockchain.get_sealed_governance_proposal(proposal_id, chain_id)
+        except _CHAIN_SUBMIT_ERRORS as e:
+            logger.warning("cross-chain reconcile probe failed for %s on %s: %s", proposal_id, chain_id, e)
+            continue
+        if sealed_now and sealed_now.get("executed"):
+            record["status"] = "executed"
+            record["executed_at"] = datetime.now(UTC).isoformat()
+            executions[chain_id] = record
+            reconciled = True
+            continue
+        recorded_hash = record.get("tx_hash") or ""
+        if recorded_hash:
+            try:
+                tx_now = await svc._blockchain.get_transaction(recorded_hash, chain_id)
+            except _CHAIN_SUBMIT_ERRORS as e:
+                logger.warning("cross-chain reconcile tx probe failed for %s on %s: %s", proposal_id, chain_id, e)
+                continue
+            if tx_now is not None:
+                continue
+        del executions[chain_id]
+        reconciled = True
+        logger.warning(
+            "cross-chain EXECUTE for proposal %s on %s is nowhere — neither sealed nor pooled; sending again",
+            proposal_id,
+            chain_id,
+        )
+    return reconciled
+
+
 @app.post(
     "/v1/governance/proposals/{proposal_id}/execute-cross-chain", dependencies=[Depends(require_governance_write_access)]
 )
@@ -1315,38 +1355,7 @@ async def execute_cross_chain(
     # probe still flips genuinely executed ones; the rest drop and resend —
     # safe because such a row is hours old, far beyond the mempool TTL, and
     # the chain itself refuses a duplicate EXECUTE as the last backstop.
-    reconciled = False
-    for chain_id in list(executions):
-        record = dict(executions[chain_id] or {})
-        if record.get("status") == "executed":
-            continue
-        try:
-            sealed_now = await svc._blockchain.get_sealed_governance_proposal(proposal_id, chain_id)
-        except _CHAIN_SUBMIT_ERRORS as e:
-            logger.warning("cross-chain reconcile probe failed for %s on %s: %s", proposal_id, chain_id, e)
-            continue
-        if sealed_now and sealed_now.get("executed"):
-            record["status"] = "executed"
-            record["executed_at"] = datetime.now(UTC).isoformat()
-            executions[chain_id] = record
-            reconciled = True
-            continue
-        recorded_hash = record.get("tx_hash") or ""
-        if recorded_hash:
-            try:
-                tx_now = await svc._blockchain.get_transaction(recorded_hash, chain_id)
-            except _CHAIN_SUBMIT_ERRORS as e:
-                logger.warning("cross-chain reconcile tx probe failed for %s on %s: %s", proposal_id, chain_id, e)
-                continue
-            if tx_now is not None:
-                continue
-        del executions[chain_id]
-        reconciled = True
-        logger.warning(
-            "cross-chain EXECUTE for proposal %s on %s is nowhere — neither sealed nor pooled; sending again",
-            proposal_id,
-            chain_id,
-        )
+    reconciled = await _reconcile_cross_chain_records(svc, proposal_id, executions)
 
     pending = [c for c in target_chains if c not in executions]
 

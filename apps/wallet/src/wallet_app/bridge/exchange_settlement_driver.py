@@ -57,6 +57,19 @@ if TYPE_CHECKING:
 # Same logger name as the monitor module so journal lines keep their tag.
 logger = get_logger("wallet_app.bridge.exchange_settlement_monitor")
 
+# Re-exported mirror vocabulary — the tables and path logic live in
+# exchange_settlement_mirror.py now (the driver crossed the 2000-line
+# ceiling); consumers importing them from this module keep working.
+from .exchange_settlement_mirror import (  # noqa: F401
+    _MIRROR_FORWARD,
+    _NEXT_REFUND,
+    _NEXT_SETTLE,
+    _REFUND_TARGETS,
+    _REVIEW_PARENTS,
+    _mirror_hash_fields,
+    _mirror_path,
+)
+
 
 def _ro_one(cfg: ExchangeCfg, sql: str, params: tuple = ()) -> sqlite3.Row | None:
     """Deferred delegate to ``exchange_settlement_monitor._ro_one`` — see
@@ -107,33 +120,6 @@ def _legacy_anchorless(row: dict[str, Any]) -> bool:
     created = str(row.get("created_at") or "")
     return bool(created) and created < _LOCK_ANCHOR_COLUMN_SINCE
 
-
-# The mirror's forward map — the wallet-side copy. A drift test pins it to
-# the exchange handler's _TRADE_STATE_FORWARD; the ledger's own transitions
-# are driven by the monitor, the map exists only for mirror replay.
-_MIRROR_FORWARD: dict[str, frozenset[str]] = {
-    # #3366 parity with the endpoint's _TRADE_STATE_FORWARD: 'failed' is
-    # the operator write-off terminal, reachable only from the
-    # pre-release states write-off may hit.
-    "locked": frozenset({"releasing", "queued_reserve", "needs_review", "failed"}),
-    "queued_reserve": frozenset({"releasing", "needs_review", "failed"}),
-    # #3372: needs_review_release was dead vocabulary and stays removed.
-    "releasing": frozenset({"released", "needs_review", "refund_pending"}),
-    "released": frozenset({"settling", "queued_fee_settle", "needs_review_sweep", "refund_pending"}),
-    "queued_fee_settle": frozenset({"settling", "needs_review_sweep"}),
-    "settling": frozenset({"settled", "needs_review_sweep"}),
-    "refund_pending": frozenset({"refunding", "queued_fee_refund", "needs_review_sweep"}),
-    "queued_fee_refund": frozenset({"refunding", "needs_review_sweep"}),
-    "refunding": frozenset({"refunded", "needs_review_sweep"}),
-    "needs_review": frozenset({"releasing", "refund_pending"}),
-    # #3048 parity with the endpoint's _TRADE_STATE_FORWARD: the sweep
-    # state resumes along the sweep lanes only — terminal states are
-    # reached through settling/refunding, never jumped to directly.
-    "needs_review_sweep": frozenset({"settling", "refunding"}),
-    "settled": frozenset(),
-    "refunded": frozenset(),
-    "failed": frozenset(),
-}
 
 # The no-payout-address skip retries forever — a later registry entry
 # self-heals — so the ERROR is rate-limited to one line per trade per hour
@@ -415,41 +401,6 @@ async def _set_status_and_mirror(cfg: ExchangeCfg, row: dict[str, Any], status: 
     return True
 
 
-# Canonical replay lanes — the happy-path states the ledger actually walks.
-# Hop-count minimisation (BFS) is *wrong* here: it happily replays
-# locked→needs_review→refund_pending→…, painting a review state the tape
-# never saw. Each lane walks only its canonical states; queue/review states
-# are "positions" that resume onto the spine.
-_NEXT_SETTLE = {
-    "locked": "releasing",
-    "queued_reserve": "releasing",
-    "needs_review": "releasing",
-    "releasing": "released",
-    "released": "settling",
-    "queued_fee_settle": "settling",
-    "needs_review_sweep": "settling",
-    "settling": "settled",
-}
-_NEXT_REFUND = {
-    "locked": "releasing",
-    "queued_reserve": "releasing",
-    "needs_review": "releasing",
-    "releasing": "refund_pending",
-    "released": "refund_pending",
-    "refund_pending": "refunding",
-    "queued_fee_refund": "refunding",
-    "needs_review_sweep": "refunding",
-    "refunding": "refunded",
-}
-# Off-spine targets: the canonical spine state that can step onto them.
-_REVIEW_PARENTS = {
-    "needs_review": ("locked", "releasing"),
-    "queued_reserve": ("locked",),
-    "queued_fee_settle": ("released",),
-    "queued_fee_refund": ("refund_pending",),
-    "needs_review_sweep": ("released", "settling", "refunding", "queued_fee_settle", "queued_fee_refund"),
-}
-_REFUND_TARGETS = frozenset({"refund_pending", "queued_fee_refund", "refunding", "refunded"})
 # payload.reason values the escrow-sweep blobs carry (#3372): the row's
 # status at sign time — 'settling'/'queued_fee_settle' for settle legs,
 # 'refunding'/'queued_fee_refund' for refund legs — plus the literal
@@ -463,40 +414,6 @@ _SWEEP_REASON_REFUND = frozenset({"refunding", "queued_fee_refund"})
 # released, settling, …) means the release already resolved or was
 # deliberately abandoned; the release must refuse, not override.
 _ETH_RELEASE_ADMITTING_STATUSES = frozenset({"locked", "queued_reserve"})
-
-
-def _mirror_path(current: str, target: str) -> list[str] | None:
-    """The canonical lane path current→target, or None when the mirror is
-    ahead of / off the ledger's lane (divergent — logged, never forced)."""
-    if current == target:
-        return []
-    lane = _NEXT_REFUND if target in _REFUND_TARGETS else _NEXT_SETTLE
-
-    def _walk(start: str, end: str) -> list[str] | None:
-        path: list[str] = []
-        state = start
-        while state != end:
-            nxt = lane.get(state)
-            if nxt is None or nxt not in _MIRROR_FORWARD.get(state, frozenset()):
-                return None
-            path.append(nxt)
-            state = nxt
-            if len(path) > 8:
-                return None
-        return path
-
-    if target in lane.values() or target in ("settled", "refunded"):
-        return _walk(current, target)
-    # Off-spine target (review/queue states): walk to a canonical parent,
-    # then step on.
-    for parent in _REVIEW_PARENTS.get(target, ()):
-        sub = _mirror_path(current, parent)
-        if sub is not None and target in _MIRROR_FORWARD.get(parent, frozenset()):
-            return [*sub, target]
-    # Direct-edge fallback (e.g. locked→needs_review).
-    if target in _MIRROR_FORWARD.get(current, frozenset()):
-        return [target]
-    return None
 
 
 async def _mirror_trade_state(cfg: ExchangeCfg, ref_id: str, target: str, row: dict[str, Any]) -> bool:
@@ -560,21 +477,6 @@ async def _mirror_trade_state(cfg: ExchangeCfg, ref_id: str, target: str, row: d
         return False
     hashes = _mirror_hash_fields(row)
     return await _replay_mirror_path(cfg, trade_id, path, hashes)
-
-
-def _mirror_hash_fields(row: dict[str, Any]) -> dict[str, Any]:
-    """Ledger hash columns -> mirror event fields (last writer wins for
-    the AIT slot: settle leg, then refund leg)."""
-    hashes: dict[str, Any] = {}
-    if row.get("eth_tx_hash"):
-        hashes["eth_tx_hash"] = row["eth_tx_hash"]
-    if row.get("settle_ait_tx_hash"):
-        hashes["ait_tx_hash"] = row["settle_ait_tx_hash"]
-    if row.get("settle_fee_tx_hash"):
-        hashes["fee_tx_hash"] = row["settle_fee_tx_hash"]
-    if row.get("refund_tx_hash"):
-        hashes["ait_tx_hash"] = row["refund_tx_hash"]
-    return hashes
 
 
 async def _replay_mirror_path(cfg: ExchangeCfg, trade_id: int, path: list[str], hashes: dict[str, Any]) -> bool:

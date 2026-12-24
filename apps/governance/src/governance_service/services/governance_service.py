@@ -1504,52 +1504,57 @@ class GovernanceService(_VotesMixin, _ExecutionMixin):
                 .scalars()
                 .all()
             )
-        except Exception as e:  # a sweep must never crash the loop
+        except _OPS_ERRORS as e:  # a sweep must never crash the loop
             logger.warning("execution recovery scan failed: %s", e)
             stats["probe_errors"] += 1
             return stats
         now = datetime.now(UTC)
         limit = settings.execution_claim_recovery_seconds
         for proposal in rows:
-            claimed_at = proposal.execution_claimed_at
-            if claimed_at is not None:
-                if claimed_at.tzinfo is None:
-                    claimed_at = claimed_at.replace(tzinfo=UTC)
-                if (now - claimed_at).total_seconds() < limit:
-                    stats["skipped"] += 1
-                    continue
-            stats["scanned"] += 1
-            try:
-                sealed = await self._blockchain.get_sealed_governance_proposal(proposal.proposal_id, proposal.chain_id)
-            except _OPS_ERRORS as e:
-                logger.warning("execution recovery probe failed for %s: %s", proposal.proposal_id, e)
-                stats["probe_errors"] += 1
-                continue
-            if sealed and sealed.get("executed"):
-                await self._stamp_executed_from_chain(proposal, sealed)
-                stats["stamped"] += 1
-                continue
-            tx_hash = proposal.execution_tx_hash
-            if tx_hash:
-                try:
-                    tx = await self._blockchain.get_transaction(tx_hash, proposal.chain_id)
-                except _OPS_ERRORS as e:
-                    logger.warning("execution recovery tx probe failed for %s: %s", proposal.proposal_id, e)
-                    stats["probe_errors"] += 1
-                    continue
-                if tx is not None and tx.get("state") == "pending":
-                    stats["pending"] += 1
-                    continue
-                if tx is not None and tx.get("status") == "confirmed":
-                    # Sealed but absent from the sealed-proposal view — a
-                    # race or a cross-submission; the next pass's probe
-                    # converges it, never a rollback candidate.
-                    stats["pending"] += 1
-                    continue
-            # Nothing anywhere: never relayed, or evicted without sealing.
-            await self._release_stranded_execution(proposal)
-            stats["released"] += 1
+            await self._recover_one_stranded_row(proposal, now, limit, stats)
         return stats
+
+    async def _recover_one_stranded_row(self, proposal: Proposal, now: datetime, limit: int, stats: dict[str, int]) -> None:
+        """One EXECUTING row's recovery decision — extracted from the sweep
+        so the per-row branch tree stays under the complexity ratchet."""
+        claimed_at = proposal.execution_claimed_at
+        if claimed_at is not None:
+            if claimed_at.tzinfo is None:
+                claimed_at = claimed_at.replace(tzinfo=UTC)
+            if (now - claimed_at).total_seconds() < limit:
+                stats["skipped"] += 1
+                return
+        stats["scanned"] += 1
+        try:
+            sealed = await self._blockchain.get_sealed_governance_proposal(proposal.proposal_id, proposal.chain_id)
+        except _OPS_ERRORS as e:
+            logger.warning("execution recovery probe failed for %s: %s", proposal.proposal_id, e)
+            stats["probe_errors"] += 1
+            return
+        if sealed and sealed.get("executed"):
+            await self._stamp_executed_from_chain(proposal, sealed)
+            stats["stamped"] += 1
+            return
+        tx_hash = proposal.execution_tx_hash
+        if tx_hash:
+            try:
+                tx = await self._blockchain.get_transaction(tx_hash, proposal.chain_id)
+            except _OPS_ERRORS as e:
+                logger.warning("execution recovery tx probe failed for %s: %s", proposal.proposal_id, e)
+                stats["probe_errors"] += 1
+                return
+            if tx is not None and tx.get("state") == "pending":
+                stats["pending"] += 1
+                return
+            if tx is not None and tx.get("status") == "confirmed":
+                # Sealed but absent from the sealed-proposal view — a
+                # race or a cross-submission; the next pass's probe
+                # converges it, never a rollback candidate.
+                stats["pending"] += 1
+                return
+        # Nothing anywhere: never relayed, or evicted without sealing.
+        await self._release_stranded_execution(proposal)
+        stats["released"] += 1
 
     async def _release_stranded_execution(self, proposal: Proposal) -> None:
         """Flip a stranded EXECUTING row back to SUCCEEDED — the conditional
