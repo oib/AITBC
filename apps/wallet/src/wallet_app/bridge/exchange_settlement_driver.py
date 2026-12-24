@@ -1098,9 +1098,17 @@ async def _adopt_prior_outflow(
     if intent_leg == "refund":
         await _set_status_and_mirror(cfg, row, "refunded", refund_tx_hash=sealed_hash, expected_statuses={prior_status})
     elif intent_leg == "leg1":
+        # #5219: the adoption must NOT write 'settling' — that status is
+        # counted in-flight by _inflight_sweep(), and the adopted row carries
+        # no stored payment, so _escrow_sweep would self-block on its own row
+        # forever (the #5013 trap), freezing every escrow payment in both
+        # lanes with no admin exit. 'queued_fee_settle' is the fee-leg park:
+        # not counted in flight, and _resolve_sweep's parked-fee branch
+        # re-enters the gated sweep next pass — leg 2 signs (or adopts when
+        # the chain carries it too) exactly as the fee-deficit park does.
         await _update_with_retry(
             row_id,
-            str(row["status"]),
+            "queued_fee_settle",
             settle_ait_tx_hash=sealed_hash,
             error=f"leg-1 outflow adopted from chain ({sealed_hash}) — ledger restore suspected; leg 2 re-evaluates next pass",
             expected_statuses={prior_status},
