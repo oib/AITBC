@@ -782,6 +782,79 @@ class ChainSettings(ConsensusConfig, InfraConfig, BridgeConfig, SyncConfig, Node
         return self
 
     @model_validator(mode="after")
+    def _warn_implicit_lower_rung_activation(self) -> ChainSettings:
+        """Warn when a pinned rung silently switches on lower unset rungs (#5246).
+
+        Pins are cumulative — ``get_block_version_for_height`` returns the
+        highest rung whose height is reached — so pinning v46 while v43/v44
+        carry no height takes the chain v42 straight to v46 and the v43/v44
+        rules go live with no decision of their own. That is exactly what
+        the v45/v46=69650 arming did, and nobody was warned because the
+        masked-pin check (#5134) only covers pins that are set and dead,
+        not lower rungs missing entirely.
+
+        Warn-only, never refuse — restarts on hosts carrying the
+        configuration must not break (same rationale as #5134). Two
+        deliberate exclusions keep the signal clean:
+
+        - An unset lower rung with a baked live rung anywhere above it is
+          already implied by the baked table itself — v15/v16 carry no
+          heights, but their implicit activation at v17's baked 8900 is
+          chain history (the v13/v14 vs v17/v18 supersession class); v3/v6
+          baked at 0 sit under baked v4/v5/v7 the same way. Re-reporting
+          baked history on every start would drown the operator-created
+          cases the warning exists for.
+
+        Activators are not restricted to explicitly pinned rungs, and the
+        distinction is provably hollow: a baked live rung above an unset
+        rung IS baked cover for it, so the exclusion already silences every
+        case the restriction would — restricting activators could never
+        change any output. (The mutation matrix proved it: the mutant
+        survived every pin.)
+        """
+        import logging
+
+        rungs = [v for v in state_transition_rung_versions() if v >= 3]
+        names = {v: f"state_transition_v{v}_height" for v in rungs}
+        height = {v: getattr(self, names[v]) for v in rungs}
+        live = {v: height[v] for v in rungs if height[v]}
+        if not live:
+            return self
+
+        def baked_live(v: int) -> bool:
+            return bool(ChainSettings.model_fields[names[v]].default)
+
+        rows = []
+        for v in rungs:
+            if height[v]:
+                continue
+            if any(baked_live(u) for u in rungs if u > v):
+                continue
+            activators = sorted((h, u) for u, h in live.items() if u > v)
+            if activators:
+                rows.append((v, *activators[0]))
+        if not rows:
+            return self
+        logger = logging.getLogger(__name__)
+        for v, h, u in rows:
+            logger.warning(
+                "STATE_TRANSITION_V%d_HEIGHT is unset while "
+                "STATE_TRANSITION_V%d_HEIGHT=%s is pinned: rung pins are "
+                "cumulative and the highest reached rung wins, so the v%d "
+                "rules activate implicitly at block %s together with v%d — "
+                "pin v%d at its own height deliberately, or record the "
+                "implicit activation as a decision",
+                v,
+                u,
+                h,
+                v,
+                h,
+                u,
+                v,
+            )
+        return self
+
+    @model_validator(mode="after")
     def _warn_masked_state_transition_pins(self) -> ChainSettings:
         """Warn when an explicitly pinned rung can never take effect (#3994).
 
