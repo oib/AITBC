@@ -842,6 +842,8 @@ _SIGNED_PAYLOAD_ROUTES = frozenset(
         "POST /rpc/bounty/deploy",
         "POST /rpc/bounty/{bounty_id}/dispute",
         "POST /rpc/bounty/{bounty_id}/expire",
+        "POST /rpc/bounty/{bounty_id}/resolve",
+        "POST /rpc/disputes/resolve-escalated",
         "POST /rpc/bounty/{bounty_id}/submit",
         "POST /rpc/bounty/{bounty_id}/verify",
         "POST /rpc/bridge/batch/confirm",
