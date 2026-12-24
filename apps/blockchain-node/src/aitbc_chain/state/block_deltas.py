@@ -219,6 +219,12 @@ CONSENSUS_STATE_TABLES = frozenset(
         # must be identical on every node.
         "agent_spend_session",
         "agent_spend_ledger",
+        # v46 (#5169): decides whether a spending session is active — consensus
+        # validity itself — and already sits in COMMITTED_TABLES_V46. Missing
+        # here meant the fleet digest comparison stayed green even if the rows
+        # diverged: the first symptom would have been a block one node refuses
+        # and the others accept (#5256).
+        "agent_spend_activation",
         # #1198: apply-written deactivation marker (VALIDATOR_DEACTIVATE) — the
         # slash-driven half of the proposer active set is read from it, so the
         # row set must be identical on every node.
