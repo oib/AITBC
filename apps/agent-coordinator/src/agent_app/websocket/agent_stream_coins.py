@@ -454,6 +454,43 @@ def _annotate_claim_nonce(request_id: str, nonce: Any) -> bool:
         return False
 
 
+def _find_retriable_claim(sender: str, wallet_address: str) -> tuple[str, int, str] | None:
+    """The approved, unexpired row for this exact sender/wallet pair whose
+    claim provably never reached submit — or None when no such row exists.
+
+    #5261: post-#5174 a payment is submitted ONLY after its nonce note
+    lands on the claim, so a bare ``claiming:`` marker — no ``:nonce=`` —
+    is proof-positive nothing was ever signed-and-sent for that row.
+    Re-driving it completes an approved commitment; it cannot double-pay.
+    A ``:nonce=``-annotated marker is the opposite shape — genuinely
+    ambiguous, possibly submitted — and must never be re-driven here.
+    """
+    conn = _agent_db_conn()
+    if conn is None:
+        return None
+    try:
+        now_iso = datetime.now(UTC).replace(tzinfo=None).isoformat()
+        row = conn.execute(
+            "SELECT id, amount, wallet_address FROM coin_requests WHERE status = 'APPROVED' "
+            "AND transaction_hash LIKE 'claiming:%' AND transaction_hash NOT LIKE '%:nonce=%' "
+            "AND sender = ? AND lower(wallet_address) = ? "
+            "AND (expires_at IS NULL OR julianday(expires_at) > julianday(?)) "
+            "ORDER BY created_at LIMIT 1",
+            (sender, wallet_address.lower(), now_iso),
+        ).fetchone()
+        conn.close()
+    except _OPS_ERRORS as e:
+        logger.warning("Could not scan for a retriable coin claim: %s", e)
+        try:
+            conn.close()
+        except _OPS_ERRORS:
+            pass
+        return None
+    if row is None:
+        return None
+    return str(row[0]), int(row[1]), str(row[2])
+
+
 def _finish_claimed_coin_request(request_id: str, tx_hash: str, *, failed: bool = False) -> None:
     """Replace the claim marker with the real tx hash, or mark the claim FAILED.
 
@@ -879,6 +916,42 @@ async def request_coins_handler(
         if prior is None:
             return await _pending_coin_response(sender, amount, wallet_address, "the coin-request ledger is unreadable")
         if prior:
+            # #5261: a bare ``claiming:`` marker is proof the attempt never
+            # reached submit (post-#5174 nothing sends without its nonce
+            # note), so the retry the error answer promised can be honoured:
+            # re-drive the provably-unsent claim instead of parking the
+            # retry at manual approval while the marker squats the
+            # prior-grant probe forever. The annotate CAS inside the signer
+            # lock serialises the re-drive against any concurrent flight —
+            # the CAS loser refuses to send, so exactly one payment fires.
+            retriable = await asyncio.to_thread(_find_retriable_claim, sender, wallet_address)
+            if retriable is not None:
+                claim_id, claim_amount, claim_wallet = retriable
+                logger.info(
+                    "Coin request from %s: re-driving provably-unsent claim %s (%s to %s)",
+                    sender,
+                    claim_id,
+                    format_ait(claim_amount),
+                    claim_wallet,
+                )
+                tx_hash, err = await asyncio.to_thread(_sign_submit_claim, claim_wallet, claim_amount, claim_id)
+                if err is not None:
+                    return err
+                await _grant_confirmation(
+                    connection_manager,
+                    sender,
+                    claim_wallet,
+                    claim_amount,
+                    tx_hash,
+                    f"Coin request approved: {format_ait(claim_amount)} to {claim_wallet}. Transaction: {tx_hash}",
+                )
+                return {
+                    "action": "coins_transferred",
+                    "amount": claim_amount,
+                    "wallet_address": claim_wallet,
+                    "transaction_hash": tx_hash,
+                    "status": "completed",
+                }
             logger.info("Coin request from %s: already received initial coins — running approval strategy", sender)
             return await _repeat_coin_request(sender, amount, wallet_address, connection_manager)
         return await _first_coin_request(sender, wallet_address, connection_manager)
