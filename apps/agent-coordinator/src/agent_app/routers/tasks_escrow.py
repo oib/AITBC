@@ -5,6 +5,7 @@ landed). Behavior-identical move; no logic changed.
 
 from __future__ import annotations
 
+import time
 from typing import Any
 
 
@@ -40,6 +41,34 @@ def _stamp_inflight_release(escrow_mgr: Any, entry: Any, exc: Any) -> None:
         escrow_mgr.persist_entry(entry)
     except Exception:  # noqa: BLE001
         logging.getLogger(__name__).exception("inflight release-hash bookkeeping failed for %s", entry.escrow_id)
+
+
+def _store_operator_release_decision(escrow_mgr: Any, entry: Any, body: Any, job_tx_hash: str | None) -> None:
+    """Persist the operator's release adjudication BEFORE any chain send (#5103).
+
+    Pre-fix the decision was written only after the release returned settled,
+    so the 202 in-flight path — the usual case — and every send failure lost
+    it: the expiry sweep then refunded the buyer against the operator's
+    adjudication. The decision is durable the moment it is made; the sweep
+    finishes it (``_operator_release_pass``). A failure here must stop the
+    send — an unpersisted adjudication that goes on-chain recreates the
+    exact hole this write closes, so the caller treats any raise as fatal
+    for the request (nothing was sent; the operator retries).
+    """
+    entry.metadata["operator_release_reason"] = body.reason
+    entry.metadata["operator_release_at"] = time.time()
+    if job_tx_hash:
+        entry.metadata["attestation_job_tx_hash"] = job_tx_hash
+    if body.amount_units is not None:
+        entry.metadata["operator_release_amount_units"] = str(body.amount_units)
+    escrow_mgr.persist_entry(entry)
+
+
+def _clear_operator_release_intent(entry: Any) -> None:
+    """Drop the release-intent keys when the operator's NEWEST adjudication
+    is a refund (#5103) — the sweep drives the latest word, never a stale one."""
+    for key in ("operator_release_reason", "operator_release_at", "operator_release_amount_units"):
+        entry.metadata.pop(key, None)
 
 
 async def _run_release_translated(escrow_mgr: Any, entry: Any, build_submitter: Any, *, log_context: str) -> Any:

@@ -1796,6 +1796,16 @@
               }
             }
           },
+          "500": {
+            "description": "Operator decision could not be stored; nothing was sent",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
           "502": {
             "description": "On-chain escrow release failed; the payment was not released",
             "content": {

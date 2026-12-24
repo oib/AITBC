@@ -20,7 +20,12 @@ from aitbc.rate_limiting import rate_limit
 
 from .. import state
 from ..blocking import run_blocking
-from .tasks_escrow import _release_submitter, _run_release_translated
+from .tasks_escrow import (
+    _clear_operator_release_intent,
+    _release_submitter,
+    _run_release_translated,
+    _store_operator_release_decision,
+)
 from ..config import settings
 from ..models import TaskPayment, TaskSubmission
 from ..routing.load_balancer import TaskPriority, refund_cleared_tasks
@@ -1870,6 +1875,15 @@ async def admin_release_escrow(
     job_tx_hash = _validate_admin_settle_body(body, entry)
     if job_tx_hash is not None:
         await _verify_buyer_attestation(entry, entry.task_id, job_tx_hash, body.amount_units, {})
+    # #5103: the adjudication is durable before any chain send — the 202
+    # in-flight path and every send failure must never lose it again. A
+    # persistence failure here refuses the request before anything is sent
+    # (the operator retries) rather than recreating the hole it closes.
+    try:
+        await run_blocking(_store_operator_release_decision, escrow_mgr, entry, body, job_tx_hash)
+    except Exception:
+        logger.exception("Operator release decision could not be persisted for escrow %s — refusing the send", escrow_id)
+        raise HTTPException(status_code=500, detail="Operator decision could not be stored; nothing was sent") from None
     entry, submitter = await _run_release_translated(
         escrow_mgr,
         entry,
@@ -1922,6 +1936,11 @@ async def admin_refund_escrow(
     if escrow_mgr is None:  # pragma: no cover - _admin_settle_entry raises first
         raise HTTPException(status_code=503, detail="Payment escrow not available")
     entry = await run_blocking(_admin_settle_entry, escrow_id)
+    # #5103: the refund is the operator's NEWEST adjudication — a stale
+    # release intent from an earlier call must never drive the sweep after
+    # this point. Cleared before the send for the same durability reason
+    # the release side stores before it.
+    _clear_operator_release_intent(entry)
     submitter = None
     if state.escrow_rpc and entry.tx_hash_lock:
         from ..services.chain_escrow import make_refund_submitter
