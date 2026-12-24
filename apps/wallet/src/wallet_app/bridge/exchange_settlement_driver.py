@@ -35,7 +35,14 @@ from aitbc.utils.units import DEFAULT_TX_FEE_AIT
 
 from . import bridge_withdraw_monitor as wdm
 from .bridge_release_gate import ReserveHeldError, _first_release_exclusion_set
-from .bridge_withdraw_shared import refund_scan_hold_detail, refund_scan_operator_clearance, try_refund_payment_scan
+from .bridge_withdraw_shared import (
+    _OPS_ERRORS,
+    pending_mempool_txs,
+    refund_scan_hold_detail,
+    refund_scan_operator_clearance,
+    scan_first_release_evidence,
+    try_refund_payment_scan,
+)
 from . import sell_escrow_monitor as sellmon
 from .bridge_withdraw_shared import ref_carrier_provably_dead
 from .bridge_db import (
@@ -1034,6 +1041,62 @@ async def _adopt_prior_outflow(
     return "adopted"
 
 
+async def _pool_exchange_outflow_waiting(cfg: ExchangeCfg, lock_tx_hash: str, row_id: str) -> bool | None:
+    """#5220: is an escrow outflow for this settlement waiting in the mempool?
+
+    True — a reference-matching transfer FROM the escrow account is pending:
+    the first payment is in flight and a freshly signed envelope would step
+    over its nonce and double-pay. False — the pool view is proven free of
+    one. None — the probe missed: absence is unproven and the caller must
+    put the row off, exactly as an inconclusive scan fails closed.
+
+    References are the exact ``payload.exs_lock`` (post-#5092 envelopes) and
+    the legacy ``payload.exs_ref`` row id — deferring on a legacy match is
+    always safe (the row converges once the envelope resolves), and the
+    escrow-sender constraint means no stranger's crafted dust can freeze the
+    lane. The sender check in the entries is load-bearing, not belt: nodes
+    predating the sender-scoping parameter answer the global listing.
+    """
+    import httpx
+
+    escrow = str(cfg.escrow.escrow_address or "").lower()
+    async with httpx.AsyncClient(timeout=10.0) as client:
+        try:
+            pending_txs, probe_error = await pending_mempool_txs(
+                client.get,
+                base_url=wdm.BLOCKCHAIN_RPC_URL,
+                chain_id=wdm.resolve_chain_id(),
+                limit=500,
+                timeout=None,  # the AsyncClient already carries the 10s timeout
+                sender=cfg.escrow.escrow_address,
+            )
+        except _OPS_ERRORS as e:
+            pending_txs, probe_error = None, e
+    if pending_txs is None:
+        logger.warning(
+            "Settlement %s: escrow pool probe unreadable: %s — putting the row off rather than proving absence",
+            row_id,
+            probe_error,
+        )
+        return None
+    for tx in pending_txs:
+        if not isinstance(tx, dict):
+            continue
+        row_sender = str(tx.get("sender") or tx.get("from") or "").lower()
+        if row_sender != escrow:
+            continue
+        payload = tx.get("payload") or {}
+        if str(payload.get("exs_lock") or "") == str(lock_tx_hash) or str(payload.get("exs_ref") or "") == str(row_id):
+            logger.info(
+                "Settlement %s: an escrow outflow for this lock already waits in the pool (tx %s) — "
+                "putting the row off rather than double-paying",
+                row_id,
+                tx.get("tx_hash"),
+            )
+            return True
+    return False
+
+
 async def _prior_outflow_gate_exchange(
     cfg: ExchangeCfg, row: dict[str, Any], intent_status: str, prior_status: str
 ) -> str | None:
@@ -1052,6 +1115,16 @@ async def _prior_outflow_gate_exchange(
     if not lock_tx_hash:
         return None  # the anchorless-refusal path above already parked this row
     leg = _intent_leg(row, intent_status)
+    # #5220: the pool MUST be read before the sealed list — the ordering is
+    # the race. A payment that leaves the pool and seals inside this check
+    # is caught by the sealed scan behind it; a still-pooled one is caught
+    # here; the reverse order can miss it in both and the stepped nonce
+    # pays twice. A waiting or unreadable pool puts the row off — it keeps
+    # its state and converges next pass (the sealed payment is adopted or
+    # held, the dead one is paid exactly once).
+    waiting = await _pool_exchange_outflow_waiting(cfg, str(lock_tx_hash), str(row["id"]))
+    if waiting is not False:
+        return "deferred"
     try:
         found = await _scan_exchange_outflows_by_ref(cfg, str(lock_tx_hash), str(row["id"]))
     except RuntimeError as e:
