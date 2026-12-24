@@ -11,6 +11,13 @@ legitimately accept on its behalf either, and a consent appearing for one is
 itself the incident to page. Either way zero legitimate rows exist, so any
 row is worth the alert.
 
+Scheduling (#5263): the watch RUNS REGULARLY — a tripwire nobody runs is
+worthless, which was the audit's third leg. aitbc-ops ships
+``aitbc-agent-session-squats.service``/``.timer`` (scripts/monitoring): the
+oneshot's nonzero exit pages through the fleet-wide AitbcSystemdUnitFailed
+alert, no extra wiring; the timer runs it on an hourly jittered calendar
+with the deployment's service accounts in AGENT_SESSION_WATCH_ADDRESSES.
+
 Usage:
     check_agent_session_squats.py
     AGENT_SESSION_WATCH_ADDRESSES=0xabc...,0xdef... check_agent_session_squats.py
@@ -84,21 +91,42 @@ def _load_watchlist() -> tuple[set[str], str | None]:
 
 
 def _read_open_sessions(chain_db: str) -> tuple[list[tuple], str | None]:
-    """Immutable read-only open: never create, never lock the live db. A db
-    without the table predates v21 and simply has no sessions."""
+    """Read-only open — deliberately WITHOUT ``immutable=1`` (#5263): the
+    immutable flag tells sqlite the file cannot change, which suppresses
+    write-ahead-log recovery, and on a running node new entries sit in the
+    WAL until a checkpoint. The scanner then sees a snapshot of the past
+    and answers ok over rows it never saw — exactly backwards for a
+    tripwire. A plain read-only open is what any ordinary reader gets:
+    WAL-resident rows included, never creating, writing or checkpointing
+    anything.
+
+    A database without the table predates v21 and simply has no sessions —
+    but that verdict must come from a schema probe, not from swallowing
+    the query error: "file is not a database" raises the same
+    ``sqlite3.Error`` family, and the broad catch answered ok over garbage
+    input (the audit's row 3). Probe the schema first; a probe failure is
+    visibility lost, a missing table is legitimately zero sessions."""
     if not os.path.isfile(chain_db):
         return [], f"chain database {chain_db} unreadable — visibility lost"
     try:
-        conn = sqlite3.connect(f"file:{chain_db}?mode=ro&immutable=1", uri=True)
+        conn = sqlite3.connect(f"file:{chain_db}?mode=ro", uri=True)
     except sqlite3.Error as exc:
         return [], f"chain database {chain_db} unopenable ({exc}) — visibility lost"
     try:
         try:
+            probe = conn.execute(
+                "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'agent_spend_session'"
+            ).fetchone()
+        except sqlite3.Error as exc:
+            return [], f"chain database {chain_db} not readable as a database ({exc}) — visibility lost"
+        if probe is None:
+            return [], None
+        try:
             rows = conn.execute(
                 "SELECT chain_id, session_id, owner_address, agent_address FROM agent_spend_session WHERE revoked_height IS NULL"
             ).fetchall()
-        except sqlite3.Error:
-            rows = []
+        except sqlite3.Error as exc:
+            return [], f"chain database {chain_db} session table unreadable ({exc}) — visibility lost"
     finally:
         conn.close()
     return rows, None
