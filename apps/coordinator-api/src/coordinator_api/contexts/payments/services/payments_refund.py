@@ -446,8 +446,21 @@ class PaymentRefundMixin(PaymentCoreMixin):
         import copy as _copy
 
         meta = _copy.deepcopy(payment.meta_data or {})
-        if isinstance(meta.get("refund_decision"), dict):
+        existing = meta.get("refund_decision")
+        if isinstance(existing, dict) and not existing.get("withdrawn_at"):
+            # #5160: first write wins while the decision is LIVE — a re-drive
+            # repeats the same ruling and the original timestamp is the evidence.
             return
+        if isinstance(existing, dict):
+            # #5230: a WITHDRAWN decision is not a ruling any more — the #5205
+            # withdrawal deliberately un-owns the row, so a decision taken
+            # again afterwards must land. The tombstone still blocks here
+            # pre-fix because the guard keyed on dict-ness alone: the second
+            # ruling vanished, no active decision owned the row, and the
+            # release paths paid the provider over the operator's live call.
+            # The withdrawn ruling is archived, not erased — the evidence
+            # chain survives the overwrite.
+            meta.setdefault("refund_decision_superseded", []).append(existing)
         meta["refund_decision"] = {
             "reason": reason,
             "decided_at": datetime.now(UTC).isoformat(),
