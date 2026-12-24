@@ -91,53 +91,92 @@ class BridgeTransferFinalizerMixin(BridgeBase):
                     self._maybe_redrive_rejected_release(session, record, chain_id)
                     unsealed += 1
                     continue
-                record.status = "completed"
-                session.add(record)
-                # Mirror the final state on the source chain — but only
-                # from a non-terminal status. A source row already
-                # 'refunded' means the same transfer was both refunded and
-                # released (double pay, #2459); overwriting it with
-                # 'completed' would erase the only local marker (#2464).
-                try:
-                    with self._session_for(record.source_chain) as src_session:
-                        src_record = src_session.get(CrossChainTransfer, record.transfer_id)
-                        if src_record and src_record.status in ("pending", "locked", "confirmed"):
-                            src_record.status = "completed"
-                            src_record.target_tx_hash = record.target_tx_hash
-                            src_record.proof_hash = record.proof_hash
-                            src_record.confirm_time = record.confirm_time
-                            src_session.add(src_record)
-                            src_session.commit()
-                        elif src_record and src_record.status == "refunded":
-                            metrics_registry.increment("bridge_finalizer_refunded_source_row_total")
-                            logger.error(
-                                "Bridge transfer %s finalized on %s but its source row on %s is 'refunded' "
-                                "(source_tx=%s release_tx=%s) — possible double pay; leaving 'refunded' untouched",
-                                record.transfer_id,
-                                chain_id,
-                                record.source_chain,
-                                src_record.source_tx_hash,
-                                record.target_tx_hash,
-                            )
-                except (SQLAlchemyError, OSError):
-                    logger.exception("Failed to update source-chain bridge record for %s", record.transfer_id)
-                session.commit()
+                self._complete_release_record(session, record, chain_id)
                 finalized += 1
-                # #696: mirror the terminal state in the shared ledger.
-                self._ledger_writeback(
-                    record.transfer_id,
-                    "completed",
-                    target_tx_hash=record.target_tx_hash,
-                    proof_hash=record.proof_hash,
-                    confirm_time=record.confirm_time,
-                )
-                in_memory = self._pending_transfers.get(record.transfer_id)
-                if in_memory:
-                    in_memory.status = BridgeStatus.completed
-                    in_memory.target_tx_hash = record.target_tx_hash
-                    in_memory.confirm_time = record.confirm_time
+        # #5271 done-when 2: correction sweep — a release the lane gave up on
+        # (failed after exhaustion) that turns out to be in a block after all
+        # is corrected through the one completion path. 'failed' re-enables the
+        # source refund; left standing against a sealed release it is the
+        # audit's exact double-pay — a refund for a release that was paid.
+        failed_rows = session.exec(
+            select(CrossChainTransfer).where(
+                CrossChainTransfer.target_chain == chain_id,
+                CrossChainTransfer.status == "failed",
+                CrossChainTransfer.release_attempts > 0,
+            )
+        ).all()
+        for record in failed_rows:
+            if deadline is not None and time.monotonic() >= deadline:
+                break
+            healed_hash = self._sealed_release_hash_for_transfer(session, chain_id, record.transfer_id)
+            if not healed_hash:
+                continue
+            if record.target_tx_hash != healed_hash:
+                record.target_tx_hash = healed_hash
+                session.add(record)
+            self._clear_release_absence(record.transfer_id)
+            logger.warning(
+                "Bridge release for %s on %s is sealed in a block after all — correcting the exhausted "
+                "row from failed to completed; the false death verdict is the #5271 gap-2 shape",
+                record.transfer_id[:16],
+                chain_id,
+            )
+            self._complete_release_record(session, record, chain_id)
         metrics_registry.set_gauge(f"bridge_transfers_confirmed_unsealed_{chain_id}", float(unsealed))
         return finalized
+
+    def _complete_release_record(self, session: Any, record: CrossChainTransfer, chain_id: str) -> None:
+        """Terminal completion of a release record: status, source mirror, ledger writeback.
+
+        #5271: extracted so the pass-start seal hit, the decision-point
+        re-read, and the correction sweep all complete through ONE path —
+        the #2464 never-overwrite-refunded guard holds everywhere a release
+        completes.
+        """
+        record.status = "completed"
+        session.add(record)
+        # Mirror the final state on the source chain — but only
+        # from a non-terminal status. A source row already
+        # 'refunded' means the same transfer was both refunded and
+        # released (double pay, #2459); overwriting it with
+        # 'completed' would erase the only local marker (#2464).
+        try:
+            with self._session_for(record.source_chain) as src_session:
+                src_record = src_session.get(CrossChainTransfer, record.transfer_id)
+                if src_record and src_record.status in ("pending", "locked", "confirmed"):
+                    src_record.status = "completed"
+                    src_record.target_tx_hash = record.target_tx_hash
+                    src_record.proof_hash = record.proof_hash
+                    src_record.confirm_time = record.confirm_time
+                    src_session.add(src_record)
+                    src_session.commit()
+                elif src_record and src_record.status == "refunded":
+                    metrics_registry.increment("bridge_finalizer_refunded_source_row_total")
+                    logger.error(
+                        "Bridge transfer %s finalized on %s but its source row on %s is 'refunded' "
+                        "(source_tx=%s release_tx=%s) — possible double pay; leaving 'refunded' untouched",
+                        record.transfer_id,
+                        chain_id,
+                        record.source_chain,
+                        src_record.source_tx_hash,
+                        record.target_tx_hash,
+                    )
+        except (SQLAlchemyError, OSError):
+            logger.exception("Failed to update source-chain bridge record for %s", record.transfer_id)
+        session.commit()
+        # #696: mirror the terminal state in the shared ledger.
+        self._ledger_writeback(
+            record.transfer_id,
+            "completed",
+            target_tx_hash=record.target_tx_hash,
+            proof_hash=record.proof_hash,
+            confirm_time=record.confirm_time,
+        )
+        in_memory = self._pending_transfers.get(record.transfer_id)
+        if in_memory:
+            in_memory.status = BridgeStatus.completed
+            in_memory.target_tx_hash = record.target_tx_hash
+            in_memory.confirm_time = record.confirm_time
 
     def _sealed_release_hash_for_transfer(self, session: Any, chain_id: str, transfer_id: str) -> str | None:
         """#4443: ``tx_hash`` of a SEALED ``BRIDGE_RELEASE`` for ``transfer_id``.
@@ -181,6 +220,29 @@ class BridgeTransferFinalizerMixin(BridgeBase):
             return True
         return False
 
+    def _mark_refunded_sealed(self, session: Any, record: CrossChainTransfer, chain_id: str) -> None:
+        """Terminal refund flip — the refund credit is in a block, the sender was repaid.
+
+        #5271: extracted so the pass-start seal hit, the decision-point
+        re-read, and the correction sweep all flip through ONE path — the
+        #5008 terminal writeback the claim mutex is built around lands
+        everywhere a refund completes.
+        """
+        record.status = "refunded"
+        session.add(record)
+        session.commit()
+        refund_tx_hash = hashlib.sha256(f"{record.transfer_id}:refund:{record.source_chain}".encode()).hexdigest()
+        # #5008: the terminal writeback the claim mutex is built
+        # around — once 'refunded' lands on the shared ledger the
+        # release lane can never claim again, closing the lapse
+        # window at the source (#5059 consumes this).
+        self._ledger_writeback(record.transfer_id, "refunded", target_tx_hash=refund_tx_hash)
+        logger.info(
+            "Bridge refund for %s sealed on %s — transfer marked refunded",
+            record.transfer_id[:16],
+            chain_id,
+        )
+
     def _finalize_refunding_transfers(self, chain_id: str, deadline: float | None = None) -> int:
         """Move 'refunding' transfers to 'refunded' once the refund tx seals.
 
@@ -214,24 +276,36 @@ class BridgeTransferFinalizerMixin(BridgeBase):
                     )
                     break
                 if record.transfer_id in sealed:
-                    record.status = "refunded"
-                    session.add(record)
-                    session.commit()
+                    self._mark_refunded_sealed(session, record, chain_id)
                     flipped += 1
-                    refund_tx_hash = hashlib.sha256(f"{record.transfer_id}:refund:{record.source_chain}".encode()).hexdigest()
-                    # #5008: the terminal writeback the claim mutex is built
-                    # around — once 'refunded' lands on the shared ledger the
-                    # release lane can never claim again, closing the lapse
-                    # window at the source (#5059 consumes this).
-                    self._ledger_writeback(record.transfer_id, "refunded", target_tx_hash=refund_tx_hash)
-                    logger.info(
-                        "Bridge refund for %s sealed on %s — transfer marked refunded",
-                        record.transfer_id[:16],
-                        chain_id,
-                    )
                     continue
                 unsealed += 1
                 self._maybe_redrive_rejected_refund(session, record, chain_id)
+        # #5271 done-when 2: correction sweep — a refund the lane gave up on
+        # (reopened to pending after exhaustion) whose credit turns out to be
+        # in a block after all is corrected through the one flip path.
+        # 'pending' re-enables the release lane; left standing against a
+        # sealed refund it is the audit's exact double-pay.
+        reopened = session.exec(
+            select(CrossChainTransfer).where(
+                CrossChainTransfer.source_chain == chain_id,
+                CrossChainTransfer.status == "pending",
+                CrossChainTransfer.refund_attempts > 0,
+            )
+        ).all()
+        for record in reopened:
+            if deadline is not None and time.monotonic() >= deadline:
+                break
+            if record.transfer_id not in self._sealed_transfer_index(chain_id, "BRIDGE_REFUND", {record.transfer_id}):
+                continue
+            self._clear_refund_absence(record.transfer_id)
+            logger.warning(
+                "Bridge refund for %s on %s is sealed in a block after all — correcting the exhausted "
+                "row from pending to refunded; the false death verdict is the #5271 gap-2 shape",
+                record.transfer_id[:16],
+                chain_id,
+            )
+            self._mark_refunded_sealed(session, record, chain_id)
         metrics_registry.set_gauge(f"bridge_transfers_refunding_unsealed_{chain_id}", float(unsealed))
         return flipped
 
@@ -326,6 +400,37 @@ class BridgeTransferFinalizerMixin(BridgeBase):
             return
         if not self._refund_absence_proven(session, chain_id, record.transfer_id):
             return
+        # #5271 done-when 1: before the transfer is given up the blocks are
+        # read once more — after the pool probe and the height read. The
+        # pass-start sealed index is stale by now: a refund whose block
+        # landed DURING this check is invisible to it, gone from the pool,
+        # and the head has moved — every death signal agrees for a credit
+        # sitting in a block. Re-driving burns an attempt toward a false
+        # exhaustion; at the cap the reopen re-enables the release lane
+        # against a sender already repaid — the audit's exact double-pay.
+        if record.transfer_id in self._sealed_transfer_index(chain_id, "BRIDGE_REFUND", {record.transfer_id}):
+            self._clear_refund_absence(record.transfer_id)
+            logger.warning(
+                "Bridge refund for %s on %s sealed mid-check — the pass-start index was stale; "
+                "flipping refunded instead of acting on the false death verdict",
+                record.transfer_id[:16],
+                chain_id,
+            )
+            self._mark_refunded_sealed(session, record, chain_id)
+            return
+        self._act_on_proven_refund_death(session, record, chain_id, refund_tx_hash)
+
+    def _act_on_proven_refund_death(
+        self, session: Any, record: CrossChainTransfer, chain_id: str, refund_tx_hash: str
+    ) -> None:
+        """Re-drive or reopen a refund whose credit is proven dead (c901 split for #5271).
+
+        Detection lives in the caller — mempool liveness, the absence proof,
+        the decision-point block re-read; this is only the action: cap,
+        spacing, claim renewal, re-emission. Splitting detection from action
+        keeps each half legible — the death semantics are the part auditors
+        read, and they no longer share a complexity budget with the mechanics.
+        """
         attempts = int(record.refund_attempts or 0)
         max_attempts = int(getattr(settings, "bridge_refund_redrive_max_attempts", 5))
         if attempts >= max_attempts:
@@ -440,6 +545,37 @@ class BridgeTransferFinalizerMixin(BridgeBase):
             return
         if not self._release_absence_proven(session, chain_id, record.transfer_id):
             return
+        # #5271 done-when 1: before the transfer is given up the blocks are
+        # read once more — after the pool probe and the height read. A
+        # release whose block landed DURING this check is invisible to the
+        # pass-start lookup, gone from the pool, and the head has moved.
+        # 'failed' re-enables the source refund — a refund for a release
+        # that was paid is the audit's exact double-pay.
+        healed_hash = self._sealed_release_hash_for_transfer(session, chain_id, record.transfer_id)
+        if healed_hash:
+            self._clear_release_absence(record.transfer_id)
+            if record.target_tx_hash != healed_hash:
+                record.target_tx_hash = healed_hash
+                session.add(record)
+            logger.warning(
+                "Bridge release for %s on %s sealed mid-check — the pass-start lookup was stale; "
+                "completing instead of acting on the false death verdict",
+                record.transfer_id[:16],
+                chain_id,
+            )
+            self._complete_release_record(session, record, chain_id)
+            return
+        self._act_on_proven_release_death(session, record, chain_id, target_tx_hash)
+
+    def _act_on_proven_release_death(
+        self, session: Any, record: CrossChainTransfer, chain_id: str, target_tx_hash: str
+    ) -> None:
+        """Re-drive or exhaust a release whose credit is proven dead (c901 split for #5271).
+
+        Mirror of ``_act_on_proven_refund_death``: detection lives in the
+        caller; this is only the action — cap, spacing, claim renewal,
+        re-emission.
+        """
         attempts = int(record.release_attempts or 0)
         max_attempts = int(getattr(settings, "bridge_release_redrive_max_attempts", 5))
         if attempts >= max_attempts:
