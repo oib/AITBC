@@ -176,12 +176,19 @@ async def _sell_first_release_restore_gate(row: dict, amount_eth: Decimal) -> No
     from . import bridge_withdraw_monitor as wdm  # deferred — circular with the monitor (#3803 pattern)
 
     ait_tx_hash = str(row["ait_tx_hash"])
+    # #5198: the operator's resume-release attestation is durable — a row
+    # cleared after inspection is never scanned again. The attestation
+    # replaces the scan for this row: the operator checked the evidence
+    # and accepted the release risk deliberately.
+    if row.get("first_release_scan") == "operator_cleared":
+        return
     eth_address = str(row.get("shop_eth_address") or "")
     locked_height = row.get("locked_height")
     if locked_height is None:
         _sell_lock_status_write(
             ait_tx_hash,
             "needs_review_sweep",
+            first_release_scan="no_horizon",
             error="first-release restore scan has no locked_height horizon — held for operator reconciliation",
         )
         logger.critical(
@@ -231,6 +238,11 @@ async def _sell_first_release_restore_gate(row: dict, amount_eth: Decimal) -> No
     _sell_lock_status_write(
         ait_tx_hash,
         "needs_review_sweep",
+        # #5198: the verdict rides in a machine-readable column — the
+        # operator surface (refund refusals, resume/record exits) reads
+        # evidence, not prose. Pre-#5198 rows carry the prose only; the
+        # readers fall back to the error-text prefix.
+        first_release_scan="match" if scan["verdict"] == "match" else "cap_hit",
         error=(
             f"first-release restore scan verdict {scan['verdict']}"
             + (
@@ -265,13 +277,20 @@ async def _exchange_first_release_restore_gate(row: dict, seller_eth: str, amoun
     from . import sell_escrow_monitor as sellmon  # chain-generic AIT-chain reads
 
     row_id = str(row["id"])
+    # #5198: the operator's resume-release attestation is durable — never
+    # scanned again, same contract as the sell lane.
+    if row.get("first_release_scan") == "operator_cleared":
+        return
     lock_tx_hash = row.get("lock_tx_hash")
     amount_wei = int(amount_eth * Decimal(10**18))
 
-    async def _hold(reason: str) -> None:
+    async def _hold(reason: str, scan_verdict: str) -> None:
         from .exchange_settlement_driver import _update_with_retry
 
-        await _update_with_retry(row_id, "needs_review_sweep", error=reason, expected_statuses=None)
+        # #5198: machine-readable verdict column, same shape as the sell lane.
+        await _update_with_retry(
+            row_id, "needs_review_sweep", error=reason, first_release_scan=scan_verdict, expected_statuses=None
+        )
         logger.critical(
             "ALERT: exchange settlement %s first release held — %s; reconcile per the restore runbook",
             row_id,
@@ -280,7 +299,7 @@ async def _exchange_first_release_restore_gate(row: dict, seller_eth: str, amoun
         raise ReserveHeldError(f"exchange settlement {row_id} held for review — {reason}")
 
     if not lock_tx_hash:
-        await _hold("first-release restore scan has no lock_tx_hash horizon — held for operator reconciliation")
+        await _hold("first-release restore scan has no lock_tx_hash horizon — held for operator reconciliation", "no_horizon")
     try:
         lock_tx = await sellmon._fetch_tx_by_hash(str(lock_tx_hash))
         if not lock_tx or lock_tx.get("block_height") is None:
@@ -315,5 +334,6 @@ async def _exchange_first_release_restore_gate(row: dict, seller_eth: str, amoun
     await _hold(
         f"first-release restore scan verdict {scan['verdict']}"
         + (f" — sealed payment {scan.get('tx_hash')} to {seller_eth} already exists" if scan["verdict"] == "match" else "")
-        + "; held for operator reconciliation"
+        + "; held for operator reconciliation",
+        "match" if scan["verdict"] == "match" else "cap_hit",
     )

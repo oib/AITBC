@@ -662,6 +662,10 @@ def init_db() -> None:
     _add_column_if_not_exists(conn, "bridge_sell_locks", "resolved_by", "TEXT")
     _add_column_if_not_exists(conn, "bridge_sell_locks", "resolved_at", "TIMESTAMP")
     _add_column_if_not_exists(conn, "bridge_sell_locks", "operator_note", "TEXT")
+    # #5198: machine-readable first-release scan evidence — 'match'/'cap_hit'/
+    # 'no_horizon' when the restore scan parks the row, 'operator_cleared'
+    # after a resume-release attestation (the scan gate then skips the row).
+    _add_column_if_not_exists(conn, "bridge_sell_locks", "first_release_scan", "TEXT")
 
     conn.execute("CREATE INDEX IF NOT EXISTS idx_bridge_sell_locks_status ON bridge_sell_locks(status)")
     # #3363: the per-shop quote lookups filter LOWER(shop_ait_address) —
@@ -733,6 +737,8 @@ def init_db() -> None:
     _add_column_if_not_exists(conn, "exchange_settlements", "sweep_rebroadcasts", "INTEGER NOT NULL DEFAULT 0")
     # #3355: same height high-water mark as the sell lane's column above.
     _add_column_if_not_exists(conn, "exchange_settlements", "sweep_last_height", "INTEGER")
+    # #5198: same scan-evidence column as the sell lane.
+    _add_column_if_not_exists(conn, "exchange_settlements", "first_release_scan", "TEXT")
     conn.execute("CREATE INDEX IF NOT EXISTS idx_exchange_settlements_status ON exchange_settlements(status)")
 
     # Monitor-private dedupe/audit marks — one row per processed chain

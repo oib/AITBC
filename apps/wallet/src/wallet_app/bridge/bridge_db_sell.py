@@ -65,6 +65,7 @@ _SELL_LOCK_KEYS = [
     "lock_block_hash",
     "sweep_rebroadcasts",
     "sweep_last_height",
+    "first_release_scan",
 ]
 
 # Lock statuses whose ETH release is still possible — they reserve float.
@@ -652,6 +653,7 @@ def update_sell_lock_status(
     operator_note: str | None = None,
     sweep_rebroadcasts: int | None = None,
     sweep_last_height: int | None = None,
+    first_release_scan: str | None = None,
     error: str | None = None,
     expected_statuses: Collection[str] | None = None,
     clear_error: bool = False,
@@ -693,6 +695,7 @@ def update_sell_lock_status(
             operator_note=operator_note,
             sweep_rebroadcasts=sweep_rebroadcasts,
             sweep_last_height=sweep_last_height,
+            first_release_scan=first_release_scan,
             error=error,
             expected_statuses=expected_statuses,
             clear_error=clear_error,
@@ -724,6 +727,7 @@ def _apply_sell_lock_update(
     operator_note: str | None = None,
     sweep_rebroadcasts: int | None = None,
     sweep_last_height: int | None = None,
+    first_release_scan: str | None = None,
     error: str | None = None,
     expected_statuses: Collection[str] | None = None,
     clear_error: bool = False,
@@ -768,6 +772,7 @@ def _apply_sell_lock_update(
         ("operator_note", operator_note),
         ("sweep_rebroadcasts", sweep_rebroadcasts),
         ("sweep_last_height", sweep_last_height),
+        ("first_release_scan", first_release_scan),
     ]
     for column, value in coalesce_fields:
         # column names are hardcoded literals above, never caller input

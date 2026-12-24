@@ -34,6 +34,15 @@ Commands:
                                           consumed, then returns the row to a fresh
                                           sweep at a NEW nonce — --lane declares the
                                           leg when the intent blob is unreadable
+    resume-release <ait_tx_hash>          scan-held exit for a false alarm: records the
+                                          operator's clearance durably and returns the row
+                                          to 'locked' — the machine's own gates decide what
+                                          happens next; the scan never scans it again
+    record-release <ait_tx_hash> --tx H   scan-held exit for a paid sale: re-verifies H on
+                                          chain (sealed, success, bridge-wallet sender, the
+                                          row's recipient+amount), then closes the row as
+                                          chain truth when the AIT leg already sealed, or
+                                          writes 'released' so the machine settles it
     write-off <ait_tx_hash> --reason …    terminal abandon; the ETH leg stays recorded,
                                           the AIT leg is marked abandoned
     revive <ait_tx_hash> --to STATUS      re-drive a machine-terminal 'reorged' or
@@ -148,14 +157,51 @@ _LANE_FINAL_STATUS = {"settle": "settled", "refund": "refunded"}
 _LANE_HASH_FIELD = {"settle": "settle_tx_hash", "refund": "refund_tx_hash"}
 
 
-async def _refund_target_release_refusal(row: dict[str, Any]) -> str | None:
+# #5198: the scan-hold error prefix the release gate writes. Machine-written,
+# fixed vocabulary — the same constant marks the evidence for rows held
+# before the first_release_scan column existed.
+_SCAN_HOLD_ERROR_PREFIX = "first-release restore scan"
+_SCAN_EVIDENCE_VERDICTS = ("match", "cap_hit", "no_horizon")
+
+
+def _scan_evidence_verdict(row: dict[str, Any]) -> str | None:
+    """The scan-hold evidence a row carries, or None. Column first; the
+    error-text prefix is the fallback for rows held before the column
+    existed (the auditor's repro shape — the found payment hash is in the
+    prose). 'operator_cleared' is no evidence: the operator already
+    attested the scan's finding does not apply to this row."""
+    verdict = row.get("first_release_scan")
+    if verdict in _SCAN_EVIDENCE_VERDICTS:
+        return str(verdict)
+    error = str(row.get("error") or "")
+    if error.startswith(f"{_SCAN_HOLD_ERROR_PREFIX} verdict match"):
+        return "match"
+    if error.startswith(_SCAN_HOLD_ERROR_PREFIX):
+        return "cap_hit"
+    return None
+
+
+async def _refund_target_release_refusal(row: dict[str, Any], scan_evidence_checked: bool = False) -> str | None:
     """#5014: a refund target is only honest when the recorded ETH release
     is proven never sent. 'sent' means the shop already holds the ETH —
     refunding its AIT on top double-pays; 'unknown' means the verdict
     cannot be proven either way, which is not evidence the value never
     moved. Rows without a recorded release intent never paid ETH, so they
-    pass trivially. Returns the refusal text, or None."""
+    pass trivially — UNLESS the restore scan held them on evidence a
+    payment may already exist (#5198): scan evidence is exactly the
+    'unknown' shape, and refunding on top of it is the auditor's
+    AIT-on-top-of-ETH defect. The operator's explicit
+    --scan-evidence-checked attestation is the escape for evidence they
+    verified is not a real payment. Returns the refusal text, or None."""
     if not (row.get("eth_tx_hash") or row.get("release_nonce") is not None):
+        verdict = _scan_evidence_verdict(row)
+        if verdict is not None and not scan_evidence_checked:
+            return (
+                f"the first-release restore scan held this row on evidence a payment may already exist "
+                f"(verdict {verdict!r}) — a refund on top of a paid sale double-pays the shop. "
+                "If the payment is real use record-release; if the evidence is not a payment, re-check it "
+                "on chain and re-run with --scan-evidence-checked, or resume-release the sale back to normal"
+            )
         return None
     # Deferred import + module-attribute resolution, same pattern as the
     # settlement module's own delegates: the outcome verify must bind the
@@ -173,7 +219,7 @@ async def _refund_target_release_refusal(row: dict[str, Any]) -> str | None:
     )
 
 
-async def _revive_target_refusal(row: dict[str, Any], target: str) -> str | None:
+async def _revive_target_refusal(row: dict[str, Any], target: str, scan_evidence_checked: bool = False) -> str | None:
     """revive's target admission gates — the refusal text, or None.
 
     '--to locked' re-runs the ETH release path, which is only honest while
@@ -187,17 +233,17 @@ async def _revive_target_refusal(row: dict[str, Any], target: str) -> str | None
             "only when the release is proven never sent (the target itself verifies this and refuses otherwise)"
         )
     if target == "refund_pending":
-        return await _refund_target_release_refusal(row)
+        return await _refund_target_release_refusal(row, scan_evidence_checked)
     return None
 
 
-async def _refund_lane_refusal(row: dict[str, Any], lane: str) -> str | None:
+async def _refund_lane_refusal(row: dict[str, Any], lane: str, scan_evidence_checked: bool = False) -> str | None:
     """The #5014 release gate scoped to a refund sweep lane — settle lanes
     are the correct resolution when the ETH was paid and pass
     unconditionally."""
     if lane != "refund":
         return None
-    return await _refund_target_release_refusal(row)
+    return await _refund_target_release_refusal(row, scan_evidence_checked)
 
 
 def _intent_metadata(row: dict[str, Any]) -> dict[str, Any] | None:
@@ -542,7 +588,9 @@ async def _resweep_absence_proof(sellmon: Any, cfg: Any, row: dict[str, Any]) ->
        blob can still seal; requeue is the exit, not a fresh sweep.
     """
     ait_tx_hash = str(row["ait_tx_hash"])
-    txs = await sellmon._fetch_transfers_scan(cfg.escrow_address)
+    # complete history, not the cursor-bounded scan window — a dead-timeline
+    # outflow below the window is exactly what this proof must not miss
+    txs = await _full_escrow_outflows(sellmon, cfg.escrow_address)
     for tx in txs:
         sender = (tx.get("sender") or tx.get("from") or "").lower()
         if sender != cfg.escrow_address.lower():
@@ -589,6 +637,21 @@ def _resweep_lane(row: dict[str, Any], cfg: Any, requested: str | None) -> str |
     return lane
 
 
+def _settle_lane_eth_refusal(row: dict[str, Any], lane: str) -> str | None:
+    """#5198: a settle sweep pays treasury for the sale — honest only when
+    the ETH leg is recorded. Scan-held rows carry none: accepted here,
+    they land at 'released' and stall forever (the auditor's matrix:
+    "accepted, then nothing happens"). record-release is the correct
+    command for a paid sale, resume-release for a false alarm."""
+    if lane != "settle" or row.get("eth_tx_hash") or row.get("release_nonce") is not None:
+        return None
+    return (
+        "settle lane on a row with no recorded ETH leg — a settle pays treasury "
+        "for a sale never proven paid. If the ETH was paid use record-release; if it was not, "
+        "the refund lane or resume-release are the honest exits"
+    )
+
+
 async def _cmd_resweep(db: Any, sellmon: Any, args: argparse.Namespace) -> int:
     """Exit for needs_review_sweep rows whose recorded intent is dead.
 
@@ -614,9 +677,14 @@ async def _cmd_resweep(db: Any, sellmon: Any, args: argparse.Namespace) -> int:
     if _inflight_refusal(db) is not None:
         return 1
 
+    settle_refusal = _settle_lane_eth_refusal(row, lane)
+    if settle_refusal is not None:
+        click.echo(f"refusing: {settle_refusal}")
+        return 1
+
     # #5014: resweep-to-refund on a row whose ETH already paid double-pays
     # the shop — the target is only honest on positive proof of no send.
-    refund_refusal = await _refund_lane_refusal(row, lane)
+    refund_refusal = await _refund_lane_refusal(row, lane, getattr(args, "scan_evidence_checked", False))
     if refund_refusal is not None:
         click.echo(f"refusing: {refund_refusal}")
         return 1
@@ -626,6 +694,12 @@ async def _cmd_resweep(db: Any, sellmon: Any, args: argparse.Namespace) -> int:
         click.echo(f"refusing: {refusal}")
         return 1
 
+    return _write_resweep(db, row, args, lane)
+
+
+def _write_resweep(db: Any, row: dict[str, Any], args: argparse.Namespace, lane: str) -> int:
+    """Confirm gate + ledger write for resweep — extracted so the command
+    body stays inside the complexity budget."""
     target = _RESWEEP_TARGET[lane]
     click.echo(
         f"planned write: status={target} ({lane} lane) — the monitor runs a FRESH sweep at a new "
@@ -638,7 +712,7 @@ async def _cmd_resweep(db: Any, sellmon: Any, args: argparse.Namespace) -> int:
     if note is None:
         return 2
     ok = db.update_sell_lock_status(
-        ait_tx_hash,
+        str(row["ait_tx_hash"]),
         target,
         sweep_rebroadcasts=0,
         # Fixed marker, not the free-text note: for the refund lane this
@@ -652,6 +726,301 @@ async def _cmd_resweep(db: Any, sellmon: Any, args: argparse.Namespace) -> int:
         click.echo("refusing: ledger write touched no row")
         return 1
     click.echo(f"row → {target}; the monitor sweeps fresh at a new nonce on its next poll")
+    return 0
+
+
+def _scan_held_shape_refusal(row: dict[str, Any]) -> str | None:
+    """resume-release/record-release fit exactly one shape: the scan-held,
+    pre-release park — needs_review_sweep with no recorded ETH leg and no
+    sweep intent. Every other shape has its own verb."""
+    if row.get("eth_tx_hash") or row.get("release_nonce") is not None:
+        return (
+            "the row already carries a recorded ETH leg — not a scan-held pre-release row; "
+            "the release-outcome gates and the sweep verbs (confirm-swept/requeue/resweep) own it"
+        )
+    if row.get("escrow_out_nonce") is not None or row.get("escrow_out_tx"):
+        return "the row carries a recorded sweep intent — use confirm-swept, requeue or resweep"
+    return None
+
+
+async def _cmd_resume_release(db: Any, sellmon: Any, args: argparse.Namespace) -> int:
+    """#5198 wanted exit 1: put a scan-held sale back to normal payment.
+
+    The scan gate parks rows before anything is signed; a false alarm
+    otherwise ends as a cancelled sale — no command could resume the
+    payment path. The operator checks the scan evidence out of band; this
+    command records the attestation durably (first_release_scan =
+    'operator_cleared') and returns the row to 'locked', where the
+    machine's own gates — deadline, feed freshness, float — decide what
+    happens next. The scan gate never scans the row again: the operator's
+    attestation replaces the scan for this row.
+    """
+    ait_tx_hash = args.ait_tx_hash
+    row = _review_row_or_refuse(db, ait_tx_hash)
+    if row is None:
+        return 1
+    refusal = _scan_held_shape_refusal(row)
+    if refusal is not None:
+        click.echo(f"refusing: {refusal}")
+        return 1
+    evidence = _scan_evidence_verdict(row)
+    click.echo(
+        f"scan evidence on the row: {evidence or 'none recorded'} — the error text carries the detail:\n"
+        f"  {row.get('error') or '<no error text>'}"
+    )
+    click.echo(
+        "planned write: status=locked, first_release_scan=operator_cleared — the sale returns to the "
+        "normal payment path and the restore scan never scans it again. The machine's own gates "
+        "(release deadline, feed freshness, float) still decide: a deadline-passed lock refunds instead."
+    )
+    if not args.confirm:
+        click.echo("dry-run: no write. Re-run with --confirm --note '…' to resume the release path.")
+        return 0
+    note = _require_note(args)
+    if note is None:
+        return 2
+    ok = db.update_sell_lock_status(
+        ait_tx_hash,
+        "locked",
+        first_release_scan="operator_cleared",
+        error="operator:resume-release",
+        expected_statuses={row["status"]},
+        **_audit_fields(args),
+    )
+    if not ok:
+        click.echo("refusing: ledger write touched no row")
+        return 1
+    click.echo("row → locked with operator clearance; the machine resumes the normal sale flow next poll")
+    return 0
+
+
+async def _verify_release_payment_on_chain(
+    wdm: Any, tx_hash: str, recipient: str, eth_amount: Any
+) -> tuple[dict[str, Any] | None, str | None]:
+    """(facts, refusal) for the operator-claimed ETH payment — the command
+    verifies, never trusts: the tx must be sealed with a success receipt,
+    sent by the bridge wallet, to the row's shop ETH address, for exactly
+    the recorded amount when the row carries one."""
+    try:
+        tx = await wdm._eth_rpc("eth_getTransactionByHash", [tx_hash])
+        receipt = await wdm._eth_rpc("eth_getTransactionReceipt", [tx_hash])
+    # verification containment — an unreadable chain proves nothing
+    except Exception as exc:  # noqa: BLE001
+        return None, f"the ETH chain view is unreachable ({exc}) — no verification, no write"
+    if not tx:
+        return None, f"no transaction {tx_hash} on the ETH chain"
+    if not tx.get("blockNumber"):
+        return None, f"transaction {tx_hash} is not sealed yet — re-check after it seals"
+    if not receipt or str(receipt.get("status") or "") != "0x1":
+        return None, f"transaction {tx_hash} has no success receipt — a reverted payment moved no value"
+    wallet = str(wdm.ETH_WALLET_ADDRESS or "")
+    if str(tx.get("from") or "").lower() != wallet.lower():
+        return None, (
+            f"transaction sender {tx.get('from')} is not the bridge wallet {wallet} — "
+            "the scan's evidence class is bridge-wallet payments; a payment from anywhere else "
+            "is not this sale's release"
+        )
+    if str(tx.get("to") or "").lower() != str(recipient or "").lower():
+        return None, f"transaction recipient {tx.get('to')} is not the row's shop ETH address {recipient}"
+    if eth_amount is not None:
+        try:
+            expected_wei = int(Decimal(str(eth_amount)) * Decimal(10**18))
+            actual_wei = int(str(tx.get("value") or "0x0"), 16)
+        # parse containment — unreadable numbers cannot verify
+        except Exception as exc:  # noqa: BLE001
+            return None, f"payment amount unreadable ({exc}) — no verification, no write"
+        if actual_wei != expected_wei:
+            return None, (
+                f"transaction value {actual_wei} wei != the row's recorded {expected_wei} wei "
+                f"({eth_amount} ETH) — not this sale's payment"
+            )
+    return tx, None
+
+
+_FULL_OUTFLOW_SCAN_MAX_PAGES = 200  # 500 rows/page — 100k escrow transfers; generous for a one-shot operator proof
+
+
+async def _full_escrow_outflows(sellmon: Any, escrow_address: str) -> list[dict[str, Any]]:
+    """The escrow's complete sealed transfer history, newest-first paging to
+    the empty bottom page.
+
+    The monitor's ``_fetch_transfers_scan`` is cursor-bounded by design — it
+    returns only this poll's window, never deep history — so a proof of
+    absence built on it is unsound for exactly the old dead-timeline rows
+    these operator commands exist for. This walk is complete or nothing: a
+    cap-hit raises rather than silently truncating the evidence base.
+    """
+    rows: list[dict[str, Any]] = []
+    before_id: int | None = None
+    for _ in range(_FULL_OUTFLOW_SCAN_MAX_PAGES):
+        page = await sellmon._fetch_transfers_page(escrow_address, limit=sellmon._ESCROW_TX_PAGE_SIZE, before_id=before_id)
+        if not page:
+            return rows
+        rows.extend(page)
+        before_id = sellmon._escrow_page_min_id(page)  # raises fail-closed on id-less pages
+    raise RuntimeError(
+        f"escrow transfer history exceeds {_FULL_OUTFLOW_SCAN_MAX_PAGES} pages — the scan is truncated "
+        "and proves nothing; investigate the history size before proceeding"
+    )
+
+
+async def _classify_sealed_outflows(
+    sellmon: Any, escrow_address: str, row: dict[str, Any], treasury: str
+) -> tuple[str | None, dict[str, Any] | None, str | None]:
+    """(lane, outflow, refusal) — every sealed escrow outflow carrying this
+    lock's sell_ref, classified. Exactly one match closes in its lane;
+    none means the AIT leg never ran; anything else is an inconsistent
+    chain state the command must not improvise on."""
+    ait_tx_hash = str(row["ait_tx_hash"])
+    try:
+        txs = await _full_escrow_outflows(sellmon, escrow_address)
+    # scan containment — an unreadable or truncated scan proves nothing either way
+    except Exception as exc:  # noqa: BLE001
+        return None, None, f"the escrow outflow scan is unreachable or incomplete ({exc}) — cannot prove the AIT leg's state"
+    matches = []
+    for tx in txs:
+        sender = (tx.get("sender") or tx.get("from") or "").lower()
+        if sender != escrow_address.lower():
+            continue
+        payload = tx.get("payload") or {}
+        if payload.get("sell_ref") != ait_tx_hash:
+            continue
+        if str(tx.get("status") or "") == "failed":
+            continue  # a failed outflow moved no value
+        matches.append(tx)
+    if not matches:
+        return None, None, None
+    if len(matches) > 1:
+        hashes = ", ".join(str(m.get("tx_hash") or m.get("hash")) for m in matches)
+        return (
+            None,
+            None,
+            f"multiple sealed outflows carry this lock's sell_ref ({hashes}) — inconsistent chain state; escalate",
+        )
+    outflow = matches[0]
+    recipient = str(outflow.get("recipient") or outflow.get("to") or "").lower()
+    if recipient == str(treasury).lower():
+        return "settle", outflow, None
+    if recipient == str(row.get("shop_ait_address") or "").lower():
+        return "refund", outflow, None
+    return (
+        None,
+        None,
+        (
+            f"the sealed outflow carrying this lock's sell_ref pays {outflow.get('recipient')} — "
+            "neither treasury nor the shop: inconsistent chain state; escalate"
+        ),
+    )
+
+
+async def _cmd_record_release(db: Any, sellmon: Any, args: argparse.Namespace) -> int:
+    """#5198 wanted exit 2: record the chain-checked ETH payment, after
+    which the AIT settles or the row closes.
+
+    The scan-held row carries no proof the dead timeline's payment
+    happened. The operator finds the payment (the scan evidence names a
+    candidate hash); this command re-verifies it on chain — sealed,
+    success receipt, bridge-wallet sender, the row's recipient and amount
+    — then reads the escrow chain for the AIT leg:
+
+    * settle outflow already sealed → the sale is fully finished: close
+      'settled' with both real hashes (the auditor's defect 4 case).
+    * refund outflow sealed → the dead timeline already returned the AIT:
+      close 'refunded' as chain truth.
+    * nothing sealed → write 'released' with the ETH facts: the machine's
+      own outcome verify now answers 'sent' and drives the settle sweep
+      (the auditor's defect 3 case — what resweep --lane settle could
+      never do).
+    """
+    from . import bridge_withdraw_monitor as wdm  # deferred — circular with the monitor
+
+    ait_tx_hash = args.ait_tx_hash
+    row = _review_row_or_refuse(db, ait_tx_hash)
+    if row is None:
+        return 1
+    refusal = _scan_held_shape_refusal(row)
+    if refusal is not None:
+        click.echo(f"refusing: {refusal}")
+        return 1
+    cfg = _load_sell_config(sellmon)
+    if cfg is None:
+        return 1
+
+    tx, refusal = await _verify_release_payment_on_chain(
+        wdm, str(args.tx), str(row.get("shop_eth_address") or ""), row.get("eth_amount")
+    )
+    if refusal is not None:
+        click.echo(f"refusing: {refusal}")
+        return 1
+    if tx is None:  # the verifier's contract: no refusal means facts in hand — unreached, typed narrow
+        raise RuntimeError("release payment verification returned neither facts nor refusal")
+    nonce = int(str(tx.get("nonce") or "0x0"), 16)
+    click.echo(
+        f"verification: payment {args.tx} sealed with a success receipt — "
+        f"{tx.get('value')} wei from the bridge wallet to {tx.get('to')} at nonce {nonce}"
+    )
+
+    lane, outflow, refusal = await _classify_sealed_outflows(sellmon, cfg.escrow_address, row, cfg.treasury_address)
+    if refusal is not None:
+        click.echo(f"refusing: {refusal}")
+        return 1
+    if lane is not None and outflow is not None:
+        sealed_hash = str(outflow.get("tx_hash") or outflow.get("hash") or "")
+        target = "settled" if lane == "settle" else "refunded"
+        hash_field = "settle_tx_hash" if lane == "settle" else "refund_tx_hash"
+        click.echo(
+            f"planned write: status={target} — the {lane} outflow {sealed_hash} is already sealed on chain; "
+            f"the row closes with eth_tx_hash={args.tx} {hash_field}={sealed_hash}"
+        )
+    else:
+        target = "released"
+        hash_field = ""
+        click.echo(
+            f"planned write: status=released with eth_tx_hash={args.tx} release_nonce={nonce} — no AIT-leg "
+            "outflow is sealed, so the machine's own outcome verify now answers 'sent' and the settle "
+            "sweep pays the treasury next poll"
+        )
+    return _write_recorded_release(db, row, args, target, hash_field, outflow, nonce)
+
+
+def _write_recorded_release(
+    db: Any,
+    row: dict[str, Any],
+    args: argparse.Namespace,
+    target: str,
+    hash_field: str,
+    outflow: dict[str, Any] | None,
+    nonce: int,
+) -> int:
+    """Confirm gate + ledger write for record-release — extracted so the
+    command body stays inside the complexity budget."""
+    if not args.confirm:
+        click.echo("dry-run: no write. Re-run with --confirm --note '…' to record the release.")
+        return 0
+    note = _require_note(args)
+    if note is None:
+        return 2
+    fields: dict[str, Any] = {
+        "eth_tx_hash": str(args.tx),
+        "release_nonce": nonce,
+        "error": "operator:record-release",
+    }
+    if hash_field and outflow is not None:
+        fields[hash_field] = str(outflow.get("tx_hash") or outflow.get("hash") or "")
+    ok = db.update_sell_lock_status(
+        str(row["ait_tx_hash"]),
+        target,
+        expected_statuses={row["status"]},
+        **fields,
+        **_audit_fields(args),
+    )
+    if not ok:
+        click.echo("refusing: ledger write touched no row")
+        return 1
+    if target == "released":
+        click.echo("row → released with the payment recorded; the machine settles the AIT leg on its next poll")
+    else:
+        click.echo(f"row → {target} — both legs recorded as chain truth; the sale is closed")
     return 0
 
 
@@ -716,7 +1085,7 @@ async def _cmd_revive(db: Any, sellmon: Any, args: argparse.Namespace) -> int:
         click.echo(f"refusing: status={row['status']} — revive only accepts {list(_REVIVE_SOURCES)}")
         return 1
     target = args.to
-    target_refusal = await _revive_target_refusal(row, target)
+    target_refusal = await _revive_target_refusal(row, target, getattr(args, "scan_evidence_checked", False))
     if target_refusal is not None:
         click.echo(f"refusing: {target_refusal}")
         return 1
@@ -878,6 +1247,12 @@ def _build_parser() -> argparse.ArgumentParser:
     p_resweep.add_argument("--note", default=None, help="written justification — mandatory with --confirm")
     p_resweep.add_argument("--operator", default=None, help="recorded operator name (default: current user)")
     p_resweep.add_argument("--confirm", action="store_true", help="perform the status write")
+    p_resweep.add_argument(
+        "--scan-evidence-checked",
+        action="store_true",
+        help="attest the restore-scan evidence on this row was re-checked on chain and is not a real payment "
+        "(the refund lane refuses without it while scan evidence marks the row)",
+    )
 
     p_off = sub.add_parser("write-off", help="terminal abandon of a sell lock (dry-run default)")
     p_off.add_argument("ait_tx_hash")
@@ -900,6 +1275,32 @@ def _build_parser() -> argparse.ArgumentParser:
     p_revive.add_argument("--note", default=None, help="written justification — mandatory with --confirm")
     p_revive.add_argument("--operator", default=None, help="recorded operator name (default: current user)")
     p_revive.add_argument("--confirm", action="store_true", help="perform the status write")
+    p_revive.add_argument(
+        "--scan-evidence-checked",
+        action="store_true",
+        help="attest the restore-scan evidence on this row was re-checked on chain and is not a real payment",
+    )
+
+    p_resume = sub.add_parser(
+        "resume-release",
+        help="scan-held rows only: return the sale to the normal payment path after the operator checked "
+        "the scan evidence (dry-run default)",
+    )
+    p_resume.add_argument("ait_tx_hash")
+    p_resume.add_argument("--note", default=None, help="written justification — mandatory with --confirm")
+    p_resume.add_argument("--operator", default=None, help="recorded operator name (default: current user)")
+    p_resume.add_argument("--confirm", action="store_true", help="perform the status write")
+
+    p_record = sub.add_parser(
+        "record-release",
+        help="scan-held rows only: record the chain-verified ETH payment — the AIT settles or the row "
+        "closes as chain truth (dry-run default)",
+    )
+    p_record.add_argument("ait_tx_hash")
+    p_record.add_argument("--tx", required=True, help="the ETH payment tx hash — re-verified on chain")
+    p_record.add_argument("--note", default=None, help="written justification — mandatory with --confirm")
+    p_record.add_argument("--operator", default=None, help="recorded operator name (default: current user)")
+    p_record.add_argument("--confirm", action="store_true", help="perform the status write")
 
     p_sweep = sub.add_parser("sweep-now", help="queued_fee_* only: run the monitor's own _escrow_sweep once (dry-run default)")
     p_sweep.add_argument("ait_tx_hash")
@@ -943,6 +1344,8 @@ def main(argv: list[str] | None = None) -> int:
         "confirm-swept": lambda: _cmd_confirm_swept(db, sellmon, args),
         "requeue": lambda: _cmd_requeue(db, sellmon, args),
         "resweep": lambda: _cmd_resweep(db, sellmon, args),
+        "resume-release": lambda: _cmd_resume_release(db, sellmon, args),
+        "record-release": lambda: _cmd_record_release(db, sellmon, args),
         "write-off": lambda: _cmd_write_off(db, args),
         "revive": lambda: _cmd_revive(db, sellmon, args),
         "sweep-now": lambda: _cmd_sweep_now(db, sellmon, args),

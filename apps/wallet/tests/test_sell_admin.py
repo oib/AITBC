@@ -273,9 +273,17 @@ def _sealed_sweep_tx(
 
 
 def _sweep_review_lock(lane: str = "settle", nonce: int = 5, **kw: Any) -> str:
-    """A needs_review_sweep row holding a persisted settle/refund intent."""
+    """A needs_review_sweep row holding a persisted settle/refund intent.
+
+    The settle-lane seed carries the ETH-leg facts every real mid-settle
+    row has: the machine writes eth_tx_hash/release_nonce at release,
+    strictly before any settle intent can exist — a settle-intent row
+    without them is an inconsistent shape no honest path produces, and
+    #5198's resweep refusal treats it as such."""
     tx = kw.pop("tx", LOCK_HASH)
-    return _seed_lock(
+    if lane == "settle":
+        kw.setdefault("eth", Decimal("0.001"))
+    seeded = _seed_lock(
         "needs_review_sweep",
         tx=tx,
         nonce=nonce,
@@ -283,6 +291,14 @@ def _sweep_review_lock(lane: str = "settle", nonce: int = 5, **kw: Any) -> str:
         error="escrow nonce 5 consumed by an unmatched transaction",
         **kw,
     )
+    if lane == "settle":
+        update_sell_lock_status(
+            tx,
+            "needs_review_sweep",
+            eth_tx_hash="0x" + "ed" * 32,
+            release_nonce=nonce,
+        )
+    return seeded
 
 
 class TestHostGates:

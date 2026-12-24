@@ -270,6 +270,7 @@ _SETTLEMENT_SELECT_COLS = [
     "resolved_by",
     "resolved_at",
     "operator_note",
+    "first_release_scan",
 ]
 
 
@@ -540,6 +541,7 @@ def update_exchange_settlement(
     resolved_by: str | None = None,
     resolved_at: str | None = None,
     operator_note: str | None = None,
+    first_release_scan: str | None = None,
     expected_statuses: Collection[str] | None = None,
     clear_error: bool = False,
     clear_escrow_intent: bool = False,
@@ -598,6 +600,7 @@ def update_exchange_settlement(
             resolved_by=resolved_by,
             resolved_at=resolved_at,
             operator_note=operator_note,
+            first_release_scan=first_release_scan,
             expected_statuses=expected_statuses,
             clear_error=clear_error,
             clear_escrow_intent=clear_escrow_intent,
@@ -626,6 +629,7 @@ def _apply_exchange_settlement_update(
     resolved_by: str | None = None,
     resolved_at: str | None = None,
     operator_note: str | None = None,
+    first_release_scan: str | None = None,
     expected_statuses: Collection[str] | None = None,
     clear_error: bool = False,
     clear_escrow_intent: bool = False,
@@ -666,7 +670,8 @@ def _apply_exchange_settlement_update(
                 error = CASE WHEN ? THEN NULL ELSE COALESCE(?, error) END,
                 resolved_by = COALESCE(?, resolved_by),
                 resolved_at = COALESCE(?, resolved_at),
-                operator_note = COALESCE(?, operator_note)
+                operator_note = COALESCE(?, operator_note),
+                first_release_scan = COALESCE(?, first_release_scan)
             WHERE id = ?
         """  # nosec
         params: tuple = (
@@ -688,6 +693,7 @@ def _apply_exchange_settlement_update(
             resolved_by,
             resolved_at,
             operator_note,
+            first_release_scan,
             settlement_id,
         )
     else:
@@ -706,7 +712,8 @@ def _apply_exchange_settlement_update(
                 error = CASE WHEN ? THEN NULL ELSE COALESCE(?, error) END,
                 resolved_by = COALESCE(?, resolved_by),
                 resolved_at = COALESCE(?, resolved_at),
-                operator_note = COALESCE(?, operator_note)
+                operator_note = COALESCE(?, operator_note),
+                first_release_scan = COALESCE(?, first_release_scan)
             WHERE id = ?
         """
         params = (
@@ -727,6 +734,7 @@ def _apply_exchange_settlement_update(
             resolved_by,
             resolved_at,
             operator_note,
+            first_release_scan,
             settlement_id,
         )
     if expected_statuses is not None:

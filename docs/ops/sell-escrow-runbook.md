@@ -314,6 +314,8 @@ PYTHONPATH=/opt/aitbc/apps/wallet/src:/opt/aitbc/packages/py/aitbc-sdk/src:/opt/
 | `confirm-swept <hash> --tx <sealed_hash>` | `needs_review_sweep` | re-verifies `--tx` on-chain with the monitor's own match rule (nonce + recipient + amount + `payload.sell_ref`) **and** the #2891 canonical seal-depth gate (depth-0 matches that are shallow or reorged out refuse), then writes `settled`/`refunded` with the real hash — no hash or mismatch ⇒ refuse |
 | `requeue <ait_tx_hash>` | `needs_review_sweep` | returns the row to the in-flight status its intent was in — `settling` for a settle, `refunding` for a refund; the monitor's resolver re-drives the **stored** nonce+blob next poll (re-broadcast at the same nonce — never a fresh sweep, so a late-sealing old blob cannot double-pay), and resets the bounded re-broadcast budget. Refuses while another sweep is in flight, and when the intent blob is unreadable (lane indeterminate — use `resweep --lane` if the intent is dead) |
 | `resweep <ait_tx_hash> [--lane settle\|refund]` | `needs_review_sweep` | the dead-intent exit (#3346): rows with a missing nonce/blob, or a nonce a foreign tx consumed, where `confirm-swept`/`requeue` cannot run. Proves absence on-chain first — no escrow outflow may carry the lock's `sell_ref` (failed txs don't count) and every recorded nonce must be consumed — then returns the row to `released`/`refund_pending` for a **fresh** sweep at a new nonce. `--lane` declares the leg when the blob is unreadable; a `--lane` conflicting with the blob refuses. Refuses while another sweep is in flight. Since #5014 the refund lane additionally refuses unless the recorded ETH release is proven never sent on-chain — a paid (or unverifiable) release means the settle lane is the honest resolution, never the refund |
+| `resume-release <ait_tx_hash>` | scan-held `needs_review_sweep` rows only | the false-alarm exit (#5198): records the operator's clearance durably (`first_release_scan=operator_cleared`) and returns the row to `locked` — the machine's own gates (deadline, feed, float) decide what happens next, and the restore scan never scans the row again. Refuses rows with a recorded ETH leg or sweep intent — those belong to the sweep verbs |
+| `record-release <ait_tx_hash> --tx <payment_hash>` | scan-held `needs_review_sweep` rows only | the paid-sale exit (#5198): re-verifies the payment on chain (sealed, success receipt, bridge-wallet sender, the row's recipient and amount), then reads the escrow chain for the AIT leg — a sealed settle outflow closes the row `settled` with both real hashes, a sealed refund outflow closes it `refunded`, and nothing sealed writes `released` with the ETH facts so the machine's own outcome verify drives the settle sweep |
 | `write-off <ait_tx_hash> --reason "…"` | any open, non-in-flight row | terminal `written_off`; the ETH leg stays recorded, the AIT leg is marked abandoned. Refuses `releasing`/`settling`/`refunding`/`needs_review_sweep` — a live send or unresolved AIT leg owns those rows |
 | `sweep-now <ait_tx_hash>` | `queued_fee_settle`/`queued_fee_refund` | runs the monitor's own `_escrow_sweep` once, synchronously — same fee-float check, so a still-short escrow re-parks identically. An accelerator for "I just funded the escrow", not an override |
 | `revive <ait_tx_hash> --to STATUS` | `reorged`/`below_fee` | the only exit for the two machine-terminal statuses — re-proves the inbound lock canonically sealed `confirmed` first (a genuinely absent lock refuses: nothing to re-drive), then writes `locked`, `released` or `refund_pending` per `--to`. `--to locked` refuses once the ETH leg already left, and since #5014 `--to refund_pending` refuses unless the recorded release is proven never sent on-chain (`sent` and `unknown` both refuse — an unverifiable verdict is not evidence the value never moved). The monitor's own gates decide what happens next — it signs and broadcasts nothing itself, and the refund sweep path re-checks the release outcome before signing |
@@ -356,6 +358,52 @@ venv/bin/python -m wallet_app.bridge.sell_admin inspect <ait_tx_hash>
 # 3d. unrecoverable → write-off refuses needs_review_sweep by design;
 #     resweep is the exit, write-off is for pre-release rows only.
 ```
+
+### Scan-held rows (`needs_review_sweep` before anything was signed)
+
+Since #5092 the first-release restore scan parks a row at
+`needs_review_sweep` **before any ETH release or sweep intent exists** when
+the ETH chain shows — or cannot rule out — a payment the ledger does not
+record. These rows are a different population from sweep-failure parks: no
+`escrow_out_nonce`/`escrow_out_tx`, no `eth_tx_hash`/`release_nonce`. The
+sweep verbs do not fit them (confirm-swept/requeue refuse; resweep proves
+an absence that is trivially true), and since #5198 the verbs know it:
+
+- `resweep --lane settle` on a row with no recorded ETH leg **refuses** —
+  a settle pays treasury for a sale never proven paid (pre-#5198 it was
+  accepted and the row stalled at `released` forever).
+- `resweep --lane refund` (and `revive --to refund_pending`) **refuse**
+  while scan evidence marks the row — the scan held it precisely because
+  a payment may exist, and a refund on top double-pays the shop. The row
+  records the evidence in `first_release_scan` (`match` / `cap_hit` /
+  `no_horizon`); rows held before the column existed carry it in the
+  error prose. The operator escape for evidence checked and found not to
+  be a real payment is `--scan-evidence-checked`.
+
+Resolution depends on what the chain actually shows:
+
+1. **False alarm** — the operator checked the scan evidence (the error
+   text names the candidate payment hash) and it is not this sale's
+   payment: `resume-release <ait_tx_hash> --confirm --note "…"`. The sale
+   returns to the normal payment path; the scan never scans it again.
+2. **The ETH was paid** (dead timeline, restored ledger) — the payment
+   hash is on chain: `record-release <ait_tx_hash> --tx 0x<payment>
+   --confirm --note "…"`. The command re-verifies the payment itself and
+   then reads the escrow chain: if the settle already sealed in the dead
+   timeline the row closes `settled` with both real hashes (this is also
+   the exit for a fully finished sale — no other verb closes it); if
+   nothing sealed, the row goes to `released` with the payment recorded
+   and the machine settles the AIT leg itself.
+3. **Cancel the sale** (no payment, buyer gone) — the refund lane with
+   the attestation: `resweep <ait_tx_hash> --lane refund
+   --scan-evidence-checked --confirm --note "…"`.
+
+The exchange lane mirrors this surface on
+`exchange_settlement_admin` (`redrive`, `resume-release`,
+`record-release`), with one addition: the exchange settle runs **two**
+legs (amount to buyer, fee to treasury) — a chain state with exactly one
+leg sealed is a partial completion `record-release` refuses rather than
+double-pay the sealed leg; escalate those.
 
 `reorged` and `below_fee` rows are terminal for the machine — no poll
 revisits them — so `revive` is their only way back onto a worklist:

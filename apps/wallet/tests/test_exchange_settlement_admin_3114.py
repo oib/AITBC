@@ -146,6 +146,8 @@ def _parked_row(**over):
         "needs_review_sweep",
         escrow_out_nonce=7,
         escrow_out_tx=_intent_blob(BUYER, "settling"),
+        eth_tx_hash="0x" + "ed" * 32,
+        release_nonce=7,
         expected_statuses={"locked"},
     )
     return sid
@@ -462,6 +464,8 @@ def test_redrive_blobless_settle_hash_lane(ledger):
         sid,
         "needs_review_sweep",
         settle_ait_tx_hash="0x" + "aa" * 32,
+        eth_tx_hash="0x" + "ed" * 32,
+        release_nonce=7,
         error="parked",
         expected_statuses={"locked"},
     )
@@ -683,7 +687,7 @@ def test_redrive_settle_lane_not_blocked_by_release_guard(ledger):
 def test_redrive_refund_without_release_intent_needs_no_proof(ledger):
     """No release was ever broadcast — nothing to check, the refund lane
     opens without an outcome verdict (order_refund parity)."""
-    sid = _parked_row()  # no eth_tx_hash / release_nonce
+    sid = _parked_blobless()  # no release intent: no eth facts, no sweep blob — the pre-release park
     fake_mon = SimpleNamespace(_exchange_config=_cfg_ns)
 
     async def _boom(row):  # pragma: no cover - must not be called
