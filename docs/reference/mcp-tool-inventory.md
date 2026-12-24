@@ -2,12 +2,12 @@
 
 # MCP tool inventory
 
-**837 tools** across 142 modules.
+**838 tools** across 142 modules.
 
 | Kind | Tools |
 |---|---|
 | cli | 136 |
-| generated | 577 |
+| generated | 578 |
 | other | 8 |
 | rpc | 116 |
 
