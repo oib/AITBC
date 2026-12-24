@@ -75,21 +75,30 @@ xledger = _xledger_imported
 
 def _approve_sell_row(txh: str = LOCK) -> None:
     """What the operator's approval must persist on the row — the
-    established operator_cleared vocabulary."""
+    established operator_cleared vocabulary. #5243 alignment: the write goes
+    through the real update path so the db layer derives the attestation
+    stamp exactly as the production commands do — a bare-verdict approval is
+    the legacy shape and deliberately covers nothing."""
     conn = _connect_db()
-    conn.execute("UPDATE bridge_sell_locks SET first_release_scan = 'operator_cleared' WHERE ait_tx_hash = ?", (txh,))
-    conn.commit()
+    row = conn.execute("SELECT status FROM bridge_sell_locks WHERE ait_tx_hash = ?", (txh,)).fetchone()
     conn.close()
+    from wallet_app.bridge.bridge_db import update_sell_lock_status
+
+    update_sell_lock_status(txh, row[0], first_release_scan="operator_cleared", expected_statuses=None)
 
 
 def _approve_exchange_row(kind: str = "trade", ref_id: int = 1) -> None:
+    """#5243 alignment: through the real update path so the attestation stamp
+    derives exactly as in production."""
     conn = _connect_db()
-    conn.execute(
-        "UPDATE exchange_settlements SET first_release_scan = 'operator_cleared' WHERE kind = ? AND ref_id = ?",
+    row = conn.execute(
+        "SELECT id, status FROM exchange_settlements WHERE kind = ? AND ref_id = ?",
         (kind, ref_id),
-    )
-    conn.commit()
+    ).fetchone()
     conn.close()
+    from wallet_app.bridge.bridge_db import update_exchange_settlement
+
+    update_exchange_settlement(row[0], row[1], first_release_scan="operator_cleared", expected_statuses=None)
 
 
 def _unhold_sell_row(status: str = "locked") -> None:
@@ -408,15 +417,19 @@ async def test_p13_end_to_end_sell_attested_resweep_then_pass_pays(sell_env):
     row = get_sell_lock_by_ait_tx_hash(LOCK)
     assert row["status"] == "needs_review_sweep", f"precondition: held, got {row['status']}"
     # the operator's attested resweep persists the clearance and returns the
-    # row to the refund lane (the write shape the commands implement)
-    conn = _connect_db()
-    conn.execute(
-        "UPDATE bridge_sell_locks SET first_release_scan = 'operator_cleared', status = 'refund_pending', "
-        "error = NULL WHERE ait_tx_hash = ?",
-        (LOCK,),
+    # row to the refund lane. #5243 alignment: through the real update path
+    # — the db layer derives the attestation stamp exactly as the resweep
+    # command's write does, and the payment this scan found sealed BEFORE
+    # the attestation is precisely what the operator's clearance covers.
+    from wallet_app.bridge.bridge_db import update_sell_lock_status
+
+    update_sell_lock_status(
+        LOCK,
+        "refund_pending",
+        first_release_scan="operator_cleared",
+        clear_error=True,
+        expected_statuses=None,
     )
-    conn.commit()
-    conn.close()
     sell_env["ait_sends"] = []
     await _drive_sell(sell_env)
     sends = _sell_refund_broadcasts(sell_env)

@@ -54,6 +54,7 @@ import pytest
 from aitbc.security.encryption import encrypt_value
 from aitbc.utils import ait_to_units
 from wallet_app.bridge import bridge_db
+from wallet_app.bridge.bridge_release_gate import ReserveHeldError as _ReserveHeldError
 from wallet_app.bridge import exchange_settlement_admin as xadmin
 from wallet_app.bridge import sell_admin as admin
 from wallet_app.bridge import sell_escrow_monitor as sellmon
@@ -540,26 +541,82 @@ def test_p11_record_release_fails_closed_when_outflow_scan_unreachable(admin_env
 # ---------------------------------------------------------------------------
 
 
-def test_p12_scan_gate_skips_operator_cleared_row(monkeypatch):
-    """The resume-release write would be pointless if the scan gate re-held
-    the row next poll. A row carrying first_release_scan='operator_cleared'
-    is never scanned again — the operator's attestation replaces the scan,
-    even when a perfectly matching payment sits on chain."""
+def test_p12_scan_gate_runs_for_cleared_row_covers_prior_evidence(tmp_path, monkeypatch):
+    """#5243 re-authored: the attestation no longer switches the scan off —
+    absolute suppression is exactly the restored-backup double-pay shape (a
+    payment sealing after the approval the backup carries would never be
+    seen). The scan RUNS for an operator-cleared row; what the attestation
+    covers is exactly the evidence the operator could have looked at — a
+    match sealed strictly before the attestation proceeds, one sealed after
+    holds as if unapproved."""
     from wallet_app.bridge import bridge_release_gate as gate
+    from wallet_app.bridge import bridge_withdraw_monitor as wdm
+    from wallet_app.bridge import sell_escrow_settlement as ses
 
-    row = {
-        "ait_tx_hash": LOCK_HASH,
-        "shop_eth_address": SHOP_ETH,
-        "locked_height": 900,
-        "first_release_scan": "operator_cleared",
-    }
+    db_path = tmp_path / "bridge.db"
+    with patch("wallet_app.bridge.bridge_db.DB_PATH", str(db_path)):
+        init_db()
+        insert_sell_lock(
+            ait_tx_hash=LOCK_HASH,
+            shop_ait_address=SHOP_AIT,
+            shop_eth_address=SHOP_ETH,
+            amount_ait=Decimal("10"),
+            eth_amount=Decimal("0.001"),
+            status="needs_review_sweep",
+            locked_height=900,
+        )
+        conn = sqlite3.connect(str(db_path))
+        # the attestation time is the pinned variable — written explicitly;
+        # production derives it in the db layer on the approval write
+        conn.execute(
+            "UPDATE bridge_sell_locks SET first_release_scan = 'operator_cleared', "
+            "first_release_scan_at = '2026-12-01T12:00:00+00:00' WHERE ait_tx_hash = ?",
+            (LOCK_HASH,),
+        )
+        conn.commit()
+        conn.close()
 
-    async def _boom(*a: Any, **k: Any) -> None:
-        raise AssertionError("the scan must not run for an operator-cleared row")
+        scan_calls: list[dict] = []
+        evidence = {"ts": 1796212800.0}  # 2026-12-02T12:00:00Z — AFTER the attestation
 
-    monkeypatch.setattr(gate, "scan_first_release_evidence", _boom)
-    # no other stubbing needed: the skip must happen before any chain read
-    asyncio.run(gate._sell_first_release_restore_gate(row, Decimal("0.001")))
+        async def _scan(*a: Any, **k: Any) -> dict:
+            scan_calls.append({"a": a, "k": k})
+            return {"verdict": "match", "tx_hash": "0x" + "ee" * 32, "evidence_ts": evidence["ts"], "detail": "x"}
+
+        async def _block(height: int) -> dict:
+            return {"height": height, "timestamp": "2026-11-01T00:00:00+00:00"}
+
+        async def _rpc(method: str, params: list) -> str:
+            return hex(5000)
+
+        monkeypatch.setattr(gate, "scan_first_release_evidence", _scan)
+        monkeypatch.setattr(ses, "_fetch_block_by_height", _block)
+        monkeypatch.setattr(wdm, "_eth_rpc", _rpc)
+
+        row = get_sell_lock_by_ait_tx_hash(LOCK_HASH)
+        # post-attestation evidence — the operator never saw it: HOLDS,
+        # exactly as if unapproved. The scan demonstrably ran.
+        with pytest.raises(_ReserveHeldError) as held:
+            asyncio.run(gate._sell_first_release_restore_gate(row, Decimal("0.001")))
+        assert "held" in str(held.value).lower()
+        assert len(scan_calls) == 1, "the scan must RUN for an operator-cleared row — no more absolute skip"
+
+        # pre-attestation evidence — what the operator looked at: covered.
+        # (the first hold overwrote the verdict column with 'match' — the
+        # designed lifecycle — so the operator's attestation is re-written
+        # exactly as resume-release would stamp it)
+        conn = sqlite3.connect(str(db_path))
+        conn.execute(
+            "UPDATE bridge_sell_locks SET first_release_scan = 'operator_cleared', "
+            "first_release_scan_at = '2026-12-01T12:00:00+00:00' WHERE ait_tx_hash = ?",
+            (LOCK_HASH,),
+        )
+        conn.commit()
+        conn.close()
+        evidence["ts"] = 1796029200.0  # 2026-11-30T09:00:00Z — before the attestation
+        row = get_sell_lock_by_ait_tx_hash(LOCK_HASH)
+        asyncio.run(gate._sell_first_release_restore_gate(row, Decimal("0.001")))
+        assert len(scan_calls) == 2, "the scan runs again — the approval governs coverage, not execution"
 
 
 def test_p13_scan_gate_records_match_marker_on_hold(tmp_path, monkeypatch):
@@ -948,18 +1005,66 @@ def test_p21_exchange_record_release_refuses_partial_legs(xledger, xchain, capsy
     assert _x_by_id(sid)["status"] == "needs_review_sweep"
 
 
-def test_p22_exchange_scan_gate_skips_operator_cleared(monkeypatch):
-    """The exchange scan gate respects the durable clearance exactly like
-    the sell lane's — the scan never runs for the attested row."""
+def test_p22_exchange_scan_gate_runs_for_cleared_row_covers_prior(xledger, monkeypatch):
+    """#5243 re-authored, exchange lane: same contract as the sell lane —
+    the scan RUNS for the attested row; evidence sealed before the
+    attestation is covered, evidence sealed after it holds."""
     from wallet_app.bridge import bridge_release_gate as gate
+    from wallet_app.bridge import bridge_withdraw_monitor as wdm
+    from wallet_app.bridge import sell_escrow_monitor as sellmon
 
-    row = {"id": "exs_test", "lock_tx_hash": X_LOCK, "first_release_scan": "operator_cleared"}
+    sid = _xinsert()
+    conn = bridge_db._connect_db()
+    conn.execute(
+        "UPDATE exchange_settlements SET first_release_scan = 'operator_cleared', "
+        "first_release_scan_at = '2026-12-01T12:00:00+00:00' WHERE id = ?",
+        (sid,),
+    )
+    conn.commit()
+    conn.close()
 
-    async def _boom(*a: Any, **k: Any) -> None:
-        raise AssertionError("the scan must not run for an operator-cleared row")
+    scan_calls: list[dict] = []
+    evidence = {"ts": 1796212800.0}  # 2026-12-02T12:00:00Z — after the attestation
 
-    monkeypatch.setattr(gate, "scan_first_release_evidence", _boom)
+    async def _scan(*a: Any, **k: Any) -> dict:
+        scan_calls.append({"a": a, "k": k})
+        return {"verdict": "match", "tx_hash": X_PAY, "evidence_ts": evidence["ts"], "detail": "x"}
+
+    async def _tx(h: str) -> dict:
+        return {"tx_hash": h, "block_height": 700, "status": "confirmed"}
+
+    async def _block(height: int) -> dict:
+        return {"height": height, "timestamp": "2026-11-01T00:00:00+00:00"}
+
+    async def _rpc(method: str, params: list) -> str:
+        return hex(5000)
+
+    monkeypatch.setattr(gate, "scan_first_release_evidence", _scan)
+    monkeypatch.setattr(sellmon, "_fetch_tx_by_hash", _tx)
+    monkeypatch.setattr(sellmon, "_fetch_block_by_height", _block)
+    monkeypatch.setattr(wdm, "_eth_rpc", _rpc)
+
+    row = _x_by_id(sid)
+    row["lock_tx_hash"] = X_LOCK
+    with pytest.raises(_ReserveHeldError) as held:
+        asyncio.run(gate._exchange_first_release_restore_gate(row, X_SELLER_ETH, Decimal("0.0005")))
+    assert "held" in str(held.value).lower()
+    assert len(scan_calls) == 1, "the scan must RUN for an operator-cleared row — no more absolute skip"
+
+    # the first hold overwrote the verdict column — the attestation is
+    # re-written exactly as the operator's renewed approval would stamp it
+    conn = bridge_db._connect_db()
+    conn.execute(
+        "UPDATE exchange_settlements SET first_release_scan = 'operator_cleared', "
+        "first_release_scan_at = '2026-12-01T12:00:00+00:00' WHERE id = ?",
+        (sid,),
+    )
+    conn.commit()
+    conn.close()
+    evidence["ts"] = 1796029200.0  # 2026-11-30T09:00:00Z — before the attestation, covered
+    row = _x_by_id(sid)
     asyncio.run(gate._exchange_first_release_restore_gate(row, X_SELLER_ETH, Decimal("0.0005")))
+    assert len(scan_calls) == 2, "the scan runs again — coverage, not execution, is what the approval governs"
 
 
 def test_p23_exchange_scan_gate_records_match_marker(xledger, monkeypatch):
