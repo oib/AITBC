@@ -32,7 +32,7 @@ from sqlmodel import Session, create_engine
 from sqlmodel.pool import StaticPool
 from sqlalchemy.orm import sessionmaker
 
-from aitbc_chain.base_models import AgentStakeRecord, Transaction, _to_ait_address
+from aitbc_chain.base_models import AgentStakeRecord, Block, Transaction, _to_ait_address
 from aitbc_chain.metadata import chain_metadata
 from aitbc_chain.rpc import agent_staking
 
@@ -136,6 +136,40 @@ def _seed_tx(
         session.commit()
 
 
+def _seed_refusal_block(engine, *, height: int, tx_hash: str) -> None:
+    """The chain-attested refusal shape (#5270): since #1248 the proposer stamps
+    apply-time rejections into the sealed block's ``rejected_txs`` metadata. A bare
+    rejected row no longer writes anything off — abort paths write the same row
+    with no block behind it — so the write-off control seeds the sealed evidence,
+    exactly what a genuinely chain-refused top-up produces in reality.
+    """
+    with Session(engine) as session:
+        session.add(
+            Block(
+                chain_id=CHAIN,
+                height=height,
+                hash="0x" + f"{height:064x}"[-64:],
+                parent_hash="0x" + "00" * 32,
+                proposer="validator-a",
+                timestamp=datetime.now(UTC),
+                tx_count=0,
+                block_metadata=json.dumps(
+                    {
+                        "rejected_txs": [
+                            {
+                                "tx_hash": tx_hash,
+                                "sender": _to_ait_address(USER),
+                                "type": "STAKE_LOCK",
+                                "reason": "refused at apply",
+                            }
+                        ]
+                    }
+                ),
+            )
+        )
+        session.commit()
+
+
 def _row(engine) -> AgentStakeRecord:
     from sqlmodel import select as _select
 
@@ -227,12 +261,14 @@ class TestProvablyDeadWriteOff:
     """Controls: behavior correct before and after."""
 
     def test_c1_rejected_phantom_still_writes_off(self, engine, armed) -> None:
-        # The really-lost shape: consensus refused the exact hash in a sealed
-        # block — the write-down fires, completion pays the confirmed total,
+        # The really-lost shape: consensus refused the exact hash and the
+        # refusal is stamped in a sealed block (#5270: the row alone is no
+        # proof) — the write-down fires, completion pays the confirmed total,
         # and the dead hash leaves the recorded set.
         _seed_stake(engine, amount=PRINCIPAL + TOPUP, recorded_hashes=[LOCK_HASH, TOPUP_HASH])
         _seed_tx(engine, tx_hash=LOCK_HASH, value=PRINCIPAL)
         _seed_tx(engine, tx_hash=TOPUP_HASH, value=TOPUP, status="rejected", block_height=None)
+        _seed_refusal_block(engine, height=101, tx_hash=TOPUP_HASH)
 
         result = _complete(PRINCIPAL)
         assert result["success"] is True

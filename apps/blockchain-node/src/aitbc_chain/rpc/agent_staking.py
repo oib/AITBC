@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
@@ -10,7 +11,7 @@ from sqlmodel import Session, func, select
 
 from aitbc.rate_limiting import rate_limit
 
-from ..base_models import AgentStakeMemo, AgentStakeRecord, Transaction, _to_ait_address
+from ..base_models import AgentStakeMemo, AgentStakeRecord, _to_ait_address
 from ..config import settings
 from ..database import session_scope
 from ..logger import get_logger
@@ -820,6 +821,42 @@ def _complete_stake_prechecks(
     return None, lock_txs
 
 
+def _chain_attested_refusal(session: Any, chain_id: str, tx_hash: str) -> bool:
+    """True when a sealed block on this chain shows the refusal of ``tx_hash`` (#5270).
+
+    A local ``rejected`` row is not proof of death: when a validator's block
+    attempt ends without a block, ``_abort_apply_invalid`` /
+    ``_persist_rejections_after_abort`` commit the same row shape standalone,
+    on that host only, while the other validators keep the tx in their pools
+    — completing on the aborting host would write off a lock that can still
+    seal elsewhere. What the chain itself attests is the refusal the proposer
+    stamped into a sealed block's ``rejected_txs`` metadata (#1248): importers
+    replicate that verdict onto every host, the mempool eviction follows it
+    network-wide, and nothing protocol-automatic re-injects the hash. Read the
+    blocks, never the service-state rows: the row's claimed height is not
+    trusted, the substring prefilter is only a scan shortcut, and the exact
+    entry match inside the sealed metadata is the verdict.
+    """
+    candidates = session.exec(
+        select(Block.height, Block.block_metadata).where(
+            Block.chain_id == chain_id,
+            Block.block_metadata.like(f"%{tx_hash}%"),  # type: ignore[union-attr]
+        )
+    ).all()
+    for _height, raw in candidates:
+        try:
+            metadata = json.loads(raw) if isinstance(raw, str) else raw
+        except (TypeError, ValueError):
+            continue
+        entries = metadata.get("rejected_txs") if isinstance(metadata, dict) else None
+        if not isinstance(entries, list):
+            continue
+        for entry in entries:
+            if isinstance(entry, dict) and entry.get("tx_hash") == tx_hash:
+                return True
+    return False
+
+
 def _repair_phantom_topup_then_select(
     session: Any, chain_id: str, record: Any, first_refusal: LockSelectionRefusal
 ) -> list[Any]:
@@ -862,24 +899,23 @@ def _repair_phantom_topup_then_select(
     # momentarily nowhere — writing it off then pays the short total while
     # the lock can still seal and strand the delta in the escrow forever.
     # These locks are unsigned nonce-exempt protocol writes (the nonce is
-    # rewritten at apply), so nothing about a nonce can prove them dead;
-    # the only positive proof the chain attests is the durable ``rejected``
-    # row — consensus offered this exact hash in a sealed block and refused
-    # it. Every missing recorded hash must carry that verdict; a legacy row
-    # without a recorded set cannot attribute the missing value to any hash
-    # at all, and any other shape keeps the honest retryable refusal.
+    # rewritten at apply), so nothing about a nonce can prove them dead.
+    # #5270 corrects the verdict source: the durable ``rejected`` row is not
+    # the proof #5227 took it for — a block attempt that ends without a block
+    # commits the same row shape standalone on that host only, while other
+    # validators keep the top-up in their pools and can still seal it. The
+    # only refusal the chain itself attests is stamped into a sealed block's
+    # ``rejected_txs`` metadata (#1248) — replicated onto every host on
+    # import, with the eviction following it network-wide. Every missing
+    # recorded hash must carry that verdict; a legacy row without a recorded
+    # set cannot attribute the missing value to any hash at all, and any
+    # other shape keeps the honest retryable refusal.
     if not record.lock_tx_hashes:
         raise HTTPException(status_code=409, detail=f"Stake {record.stake_id} {first_refusal.detail}") from None
     missing = [h for h in record.lock_tx_hashes if h not in confirmed_hashes]
     if not missing:
         raise HTTPException(status_code=409, detail=f"Stake {record.stake_id} {first_refusal.detail}") from None
-    verdicts = session.exec(
-        select(Transaction.tx_hash, Transaction.status).where(
-            Transaction.chain_id == chain_id,
-            Transaction.tx_hash.in_(missing),  # type: ignore[attr-defined]
-        )
-    ).all()
-    dead = {str(h) for h, status in verdicts if status == "rejected"}
+    dead = {str(h) for h in missing if _chain_attested_refusal(session, chain_id, str(h))}
     if dead != {str(h) for h in missing}:
         raise HTTPException(status_code=409, detail=f"Stake {record.stake_id} {first_refusal.detail}") from None
     record.amount = confirmed_total

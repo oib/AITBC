@@ -31,7 +31,7 @@ from sqlmodel import Session, create_engine
 from sqlmodel.pool import StaticPool
 from sqlalchemy.orm import sessionmaker
 
-from aitbc_chain.base_models import AgentStakeRecord, Transaction, _to_ait_address
+from aitbc_chain.base_models import AgentStakeRecord, Block, Transaction, _to_ait_address
 from aitbc_chain.metadata import chain_metadata
 from aitbc_chain.rpc import agent_staking
 
@@ -127,6 +127,40 @@ def _seed_lock(engine, *, tx_hash: str, value: int, confirmed: bool = True, reje
         session.commit()
 
 
+def _seed_refusal_block(engine, *, height: int, tx_hash: str) -> None:
+    """The chain-attested refusal shape (#5270): the proposer stamps apply-time
+    rejections into the sealed block's ``rejected_txs`` metadata (#1248). A bare
+    rejected row no longer writes anything off — abort paths write the same row
+    with no block behind it — so the write-off pins seed the sealed evidence,
+    exactly what a genuinely chain-refused top-up produces in reality.
+    """
+    with Session(engine) as session:
+        session.add(
+            Block(
+                chain_id=CHAIN,
+                height=height,
+                hash="0x" + f"{height:064x}"[-64:],
+                parent_hash="0x" + "00" * 32,
+                proposer="validator-a",
+                timestamp=datetime.now(UTC),
+                tx_count=0,
+                block_metadata=json.dumps(
+                    {
+                        "rejected_txs": [
+                            {
+                                "tx_hash": tx_hash,
+                                "sender": _to_ait_address(USER),
+                                "type": "STAKE_LOCK",
+                                "reason": "refused at apply",
+                            }
+                        ]
+                    }
+                ),
+            )
+        )
+        session.commit()
+
+
 def _row(engine) -> AgentStakeRecord:
     from sqlmodel import select as _select
 
@@ -146,12 +180,13 @@ class TestPhantomTopupCompletion:
     def test_phantom_topup_does_not_block_completion(self, engine, armed) -> None:
         # The audit shape: principal locked and sealed, one top-up queued,
         # counted, and refused at apply — the chain carries the durable
-        # rejected verdict (#5227: the write-off needs exactly this proof;
-        # absence alone is none). The inflated total must not strand the
+        # rejected verdict sealed into a block (#5270: the write-off reads the
+        # chain's own evidence; a bare row is none). The inflated total must not strand the
         # release. Completion fires, spending exactly the confirmed lock.
         _seed_stake(engine, amount=PRINCIPAL + TOPUP, recorded_hashes=[LOCK_HASH, TOPUP_HASH])
         _seed_lock(engine, tx_hash=LOCK_HASH, value=PRINCIPAL)
         _seed_lock(engine, tx_hash=TOPUP_HASH, value=TOPUP, confirmed=False, rejected=True)
+        _seed_refusal_block(engine, height=101, tx_hash=TOPUP_HASH)
         armed.clear()
 
         result = agent_staking.complete_agent_stake(
@@ -172,6 +207,7 @@ class TestPhantomTopupCompletion:
         _seed_stake(engine, amount=PRINCIPAL + TOPUP, recorded_hashes=[LOCK_HASH, TOPUP_HASH])
         _seed_lock(engine, tx_hash=LOCK_HASH, value=PRINCIPAL)
         _seed_lock(engine, tx_hash=TOPUP_HASH, value=TOPUP, confirmed=False, rejected=True)
+        _seed_refusal_block(engine, height=101, tx_hash=TOPUP_HASH)
 
         agent_staking.complete_agent_stake(
             Mock(),
