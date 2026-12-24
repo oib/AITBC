@@ -146,6 +146,43 @@ def fetch_nonce(http: Any, address: str) -> int:
     return int(nonce)
 
 
+def probe_pending_nonces(http: Any, sender: str, chain_id: str | None) -> list[int]:
+    """This sender's occupied mempool nonce slots (#5222).
+
+    The same probe contract the bridge lane's ``pending_mempool_txs``
+    documents: ``nonce_view=true`` so hash-rejected entries stop occupying
+    their slot; ``sender=``-scoped so a chain-wide backlog cannot turn the
+    probe into a cannot-classify answer — and because nodes predating the
+    parameter answer the global listing, the entries are filtered locally
+    regardless. Any probe miss — transport, malformed body, the node's
+    explicit ``nonce_view_complete: false`` — raises: the caller degrades
+    to the remembered counter rather than ever reusing a slot it cannot
+    prove free (#3495).
+    """
+    from urllib.parse import urlencode
+
+    params = {"chain_id": chain_id or "", "limit": 500, "nonce_view": "true", "sender": sender}
+    answer = http.get(f"/rpc/mempool?{urlencode(params)}")
+    if not isinstance(answer, dict):
+        raise ValueError("mempool probe answer is not an object")
+    if answer.get("nonce_view_complete") is False:
+        raise ValueError("mempool probe cannot classify the sender's nonce view")
+    txs = answer.get("transactions")
+    if not isinstance(txs, list):
+        raise ValueError("mempool probe answer carries no transaction list")
+    sender_l = sender.lower()
+    occupied: list[int] = []
+    for tx in txs:
+        if not isinstance(tx, dict):
+            continue
+        if str(tx.get("from") or tx.get("sender") or "").lower() != sender_l:
+            continue
+        nonce = tx.get("nonce")
+        if isinstance(nonce, int) and not isinstance(nonce, bool):
+            occupied.append(nonce)
+    return occupied
+
+
 def build_transfer(*, chain_id: str, sender: str, to: str, amount_units: int, nonce: int, fee_units: int) -> dict[str, Any]:
     """Identical field set to cli basic.py send()."""
     return {
@@ -257,10 +294,32 @@ class Signer:
             http = self._http()
             sender = wallet["address"]
             chain_id = self.config.chain_id or resolve_chain_id(http)
-            # max(confirmed, last used + 1): a still-pending earlier send
-            # has not advanced the confirmed nonce yet, so the account
-            # nonce alone would hand this payment the same slot (#3495).
-            nonce = max(fetch_nonce(http, sender), self._next_nonce or 0)
+            # #5222: the mempool probe decides which slots are occupied —
+            # the remembered counter alone ratchets past a dropped or lost
+            # payment's hole forever, and every later payment signs into a
+            # gap the chain cannot seal through until restart. The first
+            # free slot at or above the confirmed nonce both lands
+            # immediately and seals in order (#5136); a still-waiting
+            # payment occupies its slot in the pool view, so it is never
+            # reused (#3495). A successful probe makes the counter
+            # irrelevant: an accepted tx is visible in the pool by
+            # construction, and a lost one leaves a slot that SHOULD be
+            # reused. Only a probe miss degrades to the counter —
+            # conservative, never a reuse the probe could not rule out.
+            sealed_nonce = fetch_nonce(http, sender)
+            try:
+                occupied = probe_pending_nonces(http, sender, chain_id)
+            except Exception as probe_exc:  # noqa: BLE001
+                import logging
+
+                logging.getLogger(__name__).warning(
+                    "mempool nonce probe failed (%s) — degrading to the remembered counter", probe_exc
+                )
+                nonce = max(sealed_nonce, self._next_nonce or 0)
+            else:
+                from aitbc.crypto.nonce_selection import first_free_nonce
+
+                nonce = first_free_nonce(sealed_nonce, occupied)
             tx = build_transfer(
                 chain_id=chain_id,
                 sender=sender,

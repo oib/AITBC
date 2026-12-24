@@ -31,12 +31,23 @@ class _FakeHTTP:
     def __init__(self, post_outcomes: list | None = None) -> None:
         self.posts: list[dict] = []
         self._outcomes = list(post_outcomes or [])
+        self._pool: list[int] = []
 
     def get(self, path: str):
         if path == "/health":
             return {"supported_chains": ["test-chain"]}
         if path.startswith("/rpc/account/"):
             return {"nonce": 7}
+        if path.startswith("/rpc/mempool"):
+            # #5222: model the pool the probe reads — accepted posts occupy
+            # their slot, a pre-send failure (or a refusal) never does.
+            # The ambiguous case keeps its occupant: the timeout happened
+            # after acceptance, so the tx IS waiting — exactly the shape
+            # the pin's kept-advance assertion means.
+            return {
+                "transactions": [{"from": "0x" + "11" * 20, "nonce": n} for n in self._pool],
+                "nonce_view_complete": True,
+            }
         raise AssertionError(f"unexpected GET {path}")
 
     def post(self, path: str, json: dict | None = None):
@@ -44,7 +55,15 @@ class _FakeHTTP:
         self.posts.append(json or {})
         outcome = self._outcomes.pop(0) if self._outcomes else {"transaction_hash": VALID_HASH}
         if isinstance(outcome, BaseException):
+            if isinstance(outcome, AmbiguousRequestError):
+                # answer lost AFTER acceptance — the slot is occupied
+                nonce = (json or {}).get("nonce")
+                if isinstance(nonce, int):
+                    self._pool.append(nonce)
             raise outcome
+        nonce = (json or {}).get("nonce")
+        if isinstance(nonce, int):
+            self._pool.append(nonce)
         return outcome
 
 

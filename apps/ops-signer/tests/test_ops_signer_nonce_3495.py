@@ -30,17 +30,27 @@ VALID_HASH = "0x" + "ab" * 32
 
 
 class _FakeHTTP:
-    """Confirmed nonce pinned at 7 — the pending-tx scenario."""
+    """Confirmed nonce pinned at 7 — the pending-tx scenario.
+
+    #5222: models the mempool the probe reads — an accepted post occupies
+    its slot (the exact production shape these pins mean: the first tx IS
+    waiting in the pool while the second signs)."""
 
     def __init__(self, post_exc: BaseException | None = None) -> None:
         self.posts: list[dict] = []
         self.post_exc = post_exc
+        self._pool: list[int] = []
 
     def get(self, path: str):
         if path == "/health":
             return {"supported_chains": ["test-chain"]}
         if path.startswith("/rpc/account/"):
             return {"nonce": 7}
+        if path.startswith("/rpc/mempool"):
+            return {
+                "transactions": [{"from": "0x" + "11" * 20, "nonce": n} for n in self._pool],
+                "nonce_view_complete": True,
+            }
         raise AssertionError(f"unexpected GET {path}")
 
     def post(self, path: str, json: dict | None = None):
@@ -48,6 +58,9 @@ class _FakeHTTP:
         self.posts.append(json or {})
         if self.post_exc is not None:
             raise self.post_exc
+        nonce = (json or {}).get("nonce")
+        if isinstance(nonce, int) and nonce not in self._pool:
+            self._pool.append(nonce)
         return {"transaction_hash": VALID_HASH}
 
 
