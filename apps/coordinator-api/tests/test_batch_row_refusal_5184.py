@@ -79,8 +79,16 @@ def _make_shadow(session: Session, original: Job) -> None:
                 "spot_check_job_id": "shadow-" + original.id,
                 "original_job_id": original.id,
                 "match": False,
+                # #5192-era composition: production stamps the verdict and
+                # both output lengths on every record — the #5206 reader
+                # judges verdict-less, length-less records not_comparable and
+                # fails closed toward the operator, exactly as designed.
+                # A fixture without them pins the harness, not the lane.
+                "verdict": "different",
                 "original_output_hash": "abc123",
                 "spot_output_hash": "def456",
+                "original_output_length": 128,
+                "spot_output_length": 130,
                 "completed_at": now.isoformat(),
             },
         },
