@@ -47,6 +47,7 @@ from ..gates import (
 )
 from ..services.market_service import (
     AccessKeyConflict,
+    DisputeAlreadyResolvedError,
     EscrowReleaseNotYetSealed,
     JobProviderBindingError,
     MarketService,
@@ -525,16 +526,34 @@ async def resolve_market_job_dispute(
     """Clear a dispute freeze so the sweeper can settle/refund (#1783).
 
     Operator-tier only: resolution is an admin action, not a party one.
-    ``resolve_data.resolution`` adjudicates the payout (#2852): omit or
-    ``"provider"`` pays the provider as before; ``"buyer"`` flips the
-    escrowed payment to refund_pending so the refund pass pays the buyer —
-    the only path that can reroute money after a cleared dispute.
+    ``resolve_data.resolution`` adjudicates the payout (#2852) and is
+    REQUIRED (#5182): these requests are hand-written, and an omitted or
+    misnamed key must never silently pay the provider. ``"provider"``
+    pays the provider as before; ``"buyer"`` flips the escrowed payment
+    to refund_pending so the refund pass pays the buyer — the only path
+    that can reroute money after a cleared dispute. The ruling is
+    one-shot: a re-resolution is refused 409 with the prior ruling named.
     """
     try:
         resolve_data = resolve_data or {}
         logger.info("POST /v1/market/jobs/%s/dispute/resolve called", job_id)
-        result = await svc.resolve_market_job_dispute(job_id, resolution=str(resolve_data.get("resolution", "provider")))
+        # #5182: the resolution is required — a missing key, a wrong key
+        # name or an empty body must never silently adjudicate for the
+        # provider. These requests are hand-written by operators; the
+        # mistake the default hid is exactly the one that routes money
+        # to the wrong side.
+        resolution = resolve_data.get("resolution")
+        if not isinstance(resolution, str) or not resolution:
+            return JSONResponse(
+                status_code=400,
+                content={
+                    "error": "resolution is required ('provider' or 'buyer') — an omitted or misnamed key refuses rather than adjudicates"
+                },
+            )
+        result = await svc.resolve_market_job_dispute(job_id, resolution=resolution)
         return result
+    except DisputeAlreadyResolvedError as e:
+        return JSONResponse(status_code=409, content={"error": str(e)})
     except ValueError as e:
         return JSONResponse(status_code=404, content={"error": str(e)})
     except Exception as e:

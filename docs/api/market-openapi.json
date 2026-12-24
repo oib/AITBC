@@ -1922,7 +1922,7 @@
     "/v1/market/jobs/{job_id}/dispute/resolve": {
       "post": {
         "summary": "Resolve Market Job Dispute",
-        "description": "Clear a dispute freeze so the sweeper can settle/refund (#1783).\n\nOperator-tier only: resolution is an admin action, not a party one.\n``resolve_data.resolution`` adjudicates the payout (#2852): omit or\n``\"provider\"`` pays the provider as before; ``\"buyer\"`` flips the\nescrowed payment to refund_pending so the refund pass pays the buyer \u2014\nthe only path that can reroute money after a cleared dispute.",
+        "description": "Clear a dispute freeze so the sweeper can settle/refund (#1783).\n\nOperator-tier only: resolution is an admin action, not a party one.\n``resolve_data.resolution`` adjudicates the payout (#2852) and is\nREQUIRED (#5182): these requests are hand-written, and an omitted or\nmisnamed key must never silently pay the provider. ``\"provider\"``\npays the provider as before; ``\"buyer\"`` flips the escrowed payment\nto refund_pending so the refund pass pays the buyer \u2014 the only path\nthat can reroute money after a cleared dispute. The ruling is\none-shot: a re-resolution is refused 409 with the prior ruling named.",
         "operationId": "resolve_market_job_dispute_v1_market_jobs__job_id__dispute_resolve_post",
         "parameters": [
           {
@@ -1974,8 +1974,38 @@
               }
             }
           },
+          "400": {
+            "description": "resolution is required ('provider' or 'buyer') \u2014 an omitted or misnamed key refuses rather than adjudicates",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "error": {
+                      "title": "Error"
+                    }
+                  }
+                }
+              }
+            }
+          },
           "404": {
             "description": "Not Found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "error": {
+                      "title": "Error"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Conflict",
             "content": {
               "application/json": {
                 "schema": {

@@ -6,7 +6,7 @@ The monolithic ``market_service.py`` was split into domain mixins
 """
 
 from .job_settlement import EscrowReleaseNotYetSealed
-from .jobs import AccessKeyConflict, JobProviderBindingError, ShopTokenOfferUnresolvable
+from .jobs import AccessKeyConflict, DisputeAlreadyResolvedError, JobProviderBindingError, ShopTokenOfferUnresolvable
 from .service import MarketService
 from .shared import (
     MAX_JOB_TTL_SECONDS,
@@ -58,6 +58,7 @@ from .shared import (
 
 __all__ = [
     "AccessKeyConflict",
+    "DisputeAlreadyResolvedError",
     "JobProviderBindingError",
     "MAX_JOB_TTL_SECONDS",
     "AmbiguousOfferIdError",

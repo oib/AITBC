@@ -92,6 +92,12 @@ from .shared import (
 from .core import _CoreMixin
 
 
+class DisputeAlreadyResolvedError(ValueError):
+    """#5182: a re-resolution attempt on an already-resolved dispute —
+    distinct from a validation error so the route can answer 409 instead
+    of the generic 404 mapping."""
+
+
 class _JobsMixin(_CoreMixin):
     if TYPE_CHECKING:
         # Provided by _OffersMixin/_JobsSettlementMixin via MarketService MRO; declared for mypy.
@@ -1475,7 +1481,7 @@ class _JobsMixin(_CoreMixin):
         )
         return {"payment_id": payment_id, "status": "expired", "write_off": meta["write_off"]}
 
-    async def resolve_market_job_dispute(self, job_id: str, resolution: str = "provider") -> dict[str, Any]:
+    async def resolve_market_job_dispute(self, job_id: str, resolution: str) -> dict[str, Any]:
         """#1783: clear the dispute freeze so the sweeper can settle/refund.
 
         #2852: ``resolution`` adjudicates the payout — ``provider`` (default)
@@ -1497,9 +1503,25 @@ class _JobsMixin(_CoreMixin):
                 job.updated_at = now
                 if resolution == "buyer":
                     await self._adjudicate_dispute_refund(job, now)
+                # #5182: the resolution is recorded in either direction — a
+                # later correction attempt must be able to say what was
+                # ruled, and the buyer path's own marker can no longer be
+                # the only witness.
+                receipt = dict(job.receipt or {})
+                receipt["_dispute_resolution"] = resolution
+                job.receipt = receipt
                 self.session.add(job)
                 await self.session.commit()
                 await self.session.refresh(job)
+            elif job.disputed_at is not None and job.dispute_cleared_at is not None:
+                # #5182: re-resolving a resolved dispute was a silent no-op
+                # answering 200 — a correction posted before the money moved
+                # changed nothing and the answer did not say so. The ruling
+                # is one-shot: refuse honestly and say what was ruled.
+                prior = str((job.receipt or {}).get("_dispute_resolution") or "provider")
+                raise DisputeAlreadyResolvedError(
+                    f"Job {job_id} dispute is already resolved as {prior!r} — a correction here changes nothing"
+                )
             return self._job_to_dict(job)
         except Exception as e:
             await self.session.rollback()
