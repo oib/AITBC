@@ -29923,10 +29923,12 @@
           },
           "reason": {
             "type": "string",
+            "maxLength": 2048,
             "title": "Reason"
           },
           "evidence_hash": {
             "type": "string",
+            "maxLength": 256,
             "title": "Evidence Hash"
           }
         },
@@ -31313,14 +31315,17 @@
           },
           "evidence_hash": {
             "type": "string",
+            "maxLength": 256,
             "title": "Evidence Hash"
           },
           "evidence_type": {
             "type": "string",
+            "maxLength": 128,
             "title": "Evidence Type"
           },
           "description": {
             "type": "string",
+            "maxLength": 8192,
             "title": "Description"
           }
         },

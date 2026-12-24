@@ -29,11 +29,14 @@ class FileDisputeRequest(_SignedDisputeMutation):
     # starts at 0), so 0 is valid but negatives can never exist. True
     # existence lives in the coordinator/EVM agreement store — the node has
     # no registry to check against (#2288).
+    # #5208: the length caps are the contract's own bounds — the model
+    # answers 422 early instead of letting an oversized field reach the
+    # state file.
     agreement_id: int = Field(ge=0)
     respondent: str
     dispute_type: str
-    reason: str
-    evidence_hash: str
+    reason: str = Field(max_length=2048)
+    evidence_hash: str = Field(max_length=256)
 
     @field_validator("dispute_type")
     @classmethod
@@ -55,9 +58,11 @@ class FileDisputeResponse(BaseModel):
 
 class SubmitEvidenceRequest(_SignedDisputeMutation):
     dispute_id: int
-    evidence_hash: str
-    evidence_type: str
-    description: str
+    # #5208: type/hash bounds mirror the contract (128/256); the text cap
+    # itself is the contract's #5180 bound, mirrored here for an early 422.
+    evidence_hash: str = Field(max_length=256)
+    evidence_type: str = Field(max_length=128)
+    description: str = Field(max_length=8192)
 
 
 class SubmitEvidenceResponse(BaseModel):

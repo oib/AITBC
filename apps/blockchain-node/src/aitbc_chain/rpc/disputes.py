@@ -140,6 +140,63 @@ def _raise_for_failed_dispute_call(result: dict[str, Any], fallback_detail: str)
     raise HTTPException(status_code=status_code, detail=detail)
 
 
+def _raise_for_filing_refusal(detail: object) -> None:
+    """Map a filing-side service refusal to its HTTP status and raise.
+
+    Order matters: the specific client-conduct patterns must be tried
+    before the bare-500 fallthrough.
+    """
+    lowered = str(detail).lower()
+    # A bad dispute_type surfaces from the contract as a ValueError
+    # ("... is not a valid DisputeType") — a client error, not a 500
+    # (#2288). The request model already rejects unknown types with
+    # 422; this covers any path that reaches the service unvalidated.
+    if "not a valid" in lowered or "invalid dispute" in lowered:
+        raise HTTPException(status_code=400, detail=detail)
+    if "not found" in lowered:
+        raise HTTPException(status_code=404, detail=detail)
+    # Definite agreement-gate refusals are client errors, not a 500
+    # (#4978): a 500 made the CLI report the outcome as unknown.
+    if "not a participant" in lowered:
+        raise HTTPException(status_code=403, detail=detail)
+    if "must be the counterparty" in lowered:
+        raise HTTPException(status_code=400, detail=detail)
+    if "verification unavailable" in lowered:
+        raise HTTPException(status_code=503, detail=detail)
+    # #5208: the filing-side length caps answer 413 and the
+    # open-filings cap 409 — client conduct, not server faults.
+    if "exceeds the" in lowered and "limit" in lowered:
+        raise HTTPException(status_code=413, detail=detail)
+    if "maximum of" in lowered and "open disputes" in lowered:
+        raise HTTPException(status_code=409, detail=detail)
+    raise HTTPException(status_code=500, detail=detail)
+
+
+def _raise_for_evidence_refusal(detail: object) -> None:
+    """Map an evidence-side service refusal to its HTTP status and raise.
+
+    Order matters: the specific client-conduct patterns must be tried
+    before the bare-500 fallthrough.
+    """
+    lowered = str(detail).lower()
+    # An unknown dispute is a 404 (as on GET) and a closed dispute or
+    # passed deadline a 409, not a bare 500 (#4978). #5209: the
+    # evidence refusals are client errors too — a stranger 403, a
+    # field over its length bound 413, a full list 409; a 500 made
+    # the CLI report the outcome as unknown.
+    if "not found" in lowered:
+        raise HTTPException(status_code=404, detail=detail)
+    if "is closed" in lowered or "deadline has passed" in lowered:
+        raise HTTPException(status_code=409, detail=detail)
+    if "may only be submitted" in lowered:
+        raise HTTPException(status_code=403, detail=detail)
+    if "exceeds the" in lowered and "limit" in lowered:
+        raise HTTPException(status_code=413, detail=detail)
+    if "maximum of" in lowered and "entries" in lowered:
+        raise HTTPException(status_code=409, detail=detail)
+    raise HTTPException(status_code=500, detail=detail)
+
+
 def file_dispute(
     request: FileDisputeRequest, http_request: Request, credentials: HTTPAuthorizationCredentials | None = None
 ) -> FileDisputeResponse:
@@ -165,25 +222,7 @@ def file_dispute(
             sender_address=sender_address,
         )
         if not result.get("success"):
-            detail = result.get("error", "Failed to file dispute")
-            lowered = str(detail).lower()
-            # A bad dispute_type surfaces from the contract as a ValueError
-            # ("... is not a valid DisputeType") — a client error, not a 500
-            # (#2288). The request model already rejects unknown types with
-            # 422; this covers any path that reaches the service unvalidated.
-            if "not a valid" in lowered or "invalid dispute" in lowered:
-                raise HTTPException(status_code=400, detail=detail)
-            if "not found" in lowered:
-                raise HTTPException(status_code=404, detail=detail)
-            # Definite agreement-gate refusals are client errors, not a 500
-            # (#4978): a 500 made the CLI report the outcome as unknown.
-            if "not a participant" in lowered:
-                raise HTTPException(status_code=403, detail=detail)
-            if "must be the counterparty" in lowered:
-                raise HTTPException(status_code=400, detail=detail)
-            if "verification unavailable" in lowered:
-                raise HTTPException(status_code=503, detail=detail)
-            raise HTTPException(status_code=500, detail=detail)
+            _raise_for_filing_refusal(result.get("error", "Failed to file dispute"))
         return FileDisputeResponse(
             success=True, dispute_id=result["dispute_id"], status=result["status"], message=result["message"], timestamp=""
         )
@@ -220,15 +259,7 @@ def submit_evidence(
             evidence_hash=request.evidence_hash,
         )
         if not result.get("success"):
-            detail = result.get("error", "Failed to submit evidence")
-            lowered = str(detail).lower()
-            # An unknown dispute is a 404 (as on GET) and a closed dispute or
-            # passed deadline a 409, not a bare 500 (#4978).
-            if "not found" in lowered:
-                raise HTTPException(status_code=404, detail=detail)
-            if "is closed" in lowered or "deadline has passed" in lowered:
-                raise HTTPException(status_code=409, detail=detail)
-            raise HTTPException(status_code=500, detail=detail)
+            _raise_for_evidence_refusal(result.get("error", "Failed to submit evidence"))
         return SubmitEvidenceResponse(
             success=True, evidence_id=result["evidence_id"], status=result["status"], message=result["message"]
         )
