@@ -33,6 +33,20 @@ EVIDENCE = "0x" + "ef" * 32
 PAYOUT_HEIGHT = 1500  # epoch 1 current, epoch 0 finalized
 
 
+@pytest.fixture(autouse=True)
+def _absent_chain_sealed_lookup():
+    """#5095: the fresh-claim path now proves chain-truth absence before the
+    first send. This file patches inline per test rather than through a
+    shared mempool fixture — same repair, same semantics: empty = absence
+    proven, per-test instance patches shadow it unchanged."""
+    with patch(
+        "aitbc.market.blockchain_rpc.BlockchainRPCClient.query_transactions",
+        new_callable=AsyncMock,
+        return_value=[],
+    ):
+        yield
+
+
 @pytest.fixture
 def client():
     return PoolHubBlockchainClient(signer_address=SIGNER_ADDRESS, signer_private_key=SIGNER_KEY)

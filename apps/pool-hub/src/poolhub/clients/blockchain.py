@@ -541,6 +541,65 @@ class PoolHubBlockchainClient:
                     submissions += 1
         return False, nonce_state, submissions
 
+    async def _restore_scan_before_first_send(
+        self,
+        session: AsyncSession,
+        claim: RewardPayout,
+        job_id: str,
+        wallet_address: str,
+    ) -> dict[str, Any] | None:
+        """#5095: chain-truth scan before the first send of a fresh claim.
+
+        A fresh claim carries no memory of the chain — and a store restored
+        from before the first payment is exactly that shape while the
+        payment is already sealed under the stable job_id. Returns the
+        outcome dict when the scan decides the payout (defer or adopt),
+        None when absence is proven and the normal payment path may
+        proceed. Mempool before sealed — the #4431 ordering, so a payment
+        that seals mid-scan is found by the sealed read that follows.
+        Either probe unanswerable fails closed: an unproven absence never
+        sends.
+        """
+        deferred = {
+            "miner_id": claim.miner_id,
+            "amount": claim.amount,
+            "epoch": claim.epoch_number,
+            "status": "deferred",
+        }
+        pending = await self._find_pending_reward_tx(claim, job_id, wallet_address)
+        if pending is None:
+            logger.warning("reward restore scan: mempool unreadable for %s — deferring rather than sending blind", job_id)
+            return deferred
+        if pending:
+            logger.info("reward restore scan: %s has a payment in flight — deferring to the reconcile sweep", job_id)
+            return deferred
+        sealed = await self._find_sealed_reward_tx(claim, job_id, wallet_address)
+        if isinstance(sealed, _LookupUnknown):
+            logger.warning(
+                "reward restore scan: sealed lookup inconclusive for %s — deferring rather than sending blind", job_id
+            )
+            return deferred
+        if sealed:
+            claim.status = "paid"
+            claim.tx_hash = sealed
+            claim.paid_at = datetime.now(UTC)
+            await session.commit()
+            logger.critical(
+                "ALERT: reward payout %s already sealed on chain as %s — adopted instead of "
+                "re-paying; the pool-hub store was restored from before the payment. "
+                "Hold and reconcile per the restore runbook",
+                job_id,
+                sealed,
+            )
+            return {
+                "miner_id": claim.miner_id,
+                "amount": claim.amount,
+                "tx_hash": sealed,
+                "epoch": claim.epoch_number,
+                "status": "paid",
+            }
+        return None
+
     async def _payout_one_miner(
         self,
         session: AsyncSession,
@@ -652,6 +711,13 @@ class PoolHubBlockchainClient:
             # The reclaimed nonce came from its own probe — the batch
             # cursor cannot account for it; re-probe next iteration.
             return outcome, None
+
+        # #5095: a fresh claim (submit_nonce None) carries no memory of the
+        # chain — the restore shape. Prove the reward absent before the
+        # first send; the scan defers or adopts instead.
+        scan = await self._restore_scan_before_first_send(session, claim, job_id, wallet_address)
+        if scan is not None:
+            return scan, nonce_state
 
         if nonce_state is None:
             nonce_state = await self._probe_reward_nonce_state()

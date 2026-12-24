@@ -54,10 +54,21 @@ def client():
 @pytest.fixture(autouse=True)
 def _empty_mempool():
     """Keep nonce/mempool probes hermetic — no real HTTP to :8202."""
-    with patch(
-        "aitbc.market.blockchain_rpc.BlockchainRPCClient.get_mempool",
-        new_callable=AsyncMock,
-        return_value={"success": True, "transactions": [], "count": 0},
+    # #5095: the fresh-claim path now proves chain-truth absence before the
+    # first send — the hermetic harness must answer that lookup too, exactly
+    # as it already answers the mempool probe. Empty = absence proven, which
+    # is what every pre-existing pin here assumed about the chain.
+    with (
+        patch(
+            "aitbc.market.blockchain_rpc.BlockchainRPCClient.get_mempool",
+            new_callable=AsyncMock,
+            return_value={"success": True, "transactions": [], "count": 0},
+        ),
+        patch(
+            "aitbc.market.blockchain_rpc.BlockchainRPCClient.query_transactions",
+            new_callable=AsyncMock,
+            return_value=[],
+        ),
     ):
         yield
 
