@@ -466,6 +466,13 @@ class DisputeResolutionService:
             # The write-through is the record; an in-memory-only mutation is
             # not a result anyone may rely on, so the failure reaches the caller.
             logger.error("Failed to persist dispute %s: %s", dispute.dispute_id, e)
+            # #5236: the mutation already happened in memory and the record
+            # does not carry it — the cache is now a phantom ahead of the
+            # database (the audit: service shows resolved/3 votes, the DB
+            # voting/2, and a repeat is refused because the phantom says
+            # resolved). Drop the cached copy so the next read-through loads
+            # the stored truth and the failed operation can simply be repeated.
+            self._disputes.pop(dispute.dispute_id, None)
             raise
 
     def _save_arbitrator(self, address: str) -> None:
