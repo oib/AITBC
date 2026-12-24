@@ -549,6 +549,16 @@ class ChainSettings(ConsensusConfig, InfraConfig, BridgeConfig, SyncConfig, Node
     # Pre-rung replay byte-identical. ``None`` (the default) keeps the rung
     # dormant.
     state_transition_v45_height: int | None = None
+    # #5189 (AUDIT-IPFS-SUB-STORAGE-NOT-ENFORCED-1): an IPFS subscription
+    # renewal re-books the declared quota instead of adding to whatever the
+    # row already accumulated. Pre-rung the blind add is consensus truth —
+    # book 1 PiB briefly, renew with 1 byte for years and the record keeps
+    # the PiB — so stored history replays byte-identically only below the
+    # rung. The single-row accumulator cannot represent overlapping piecewise
+    # bookings; replacement is the coherent approximation (the expiry merge
+    # is untouched — the time side is #5038's row). ``None`` (the default)
+    # keeps the rung dormant.
+    state_transition_v44_height: int | None = None
 
     # #2257: node-local reconciler for stale ``pending`` bridge transfer rows.
     # Bookkeeping only (no tx, no consensus effect). Off by default; with

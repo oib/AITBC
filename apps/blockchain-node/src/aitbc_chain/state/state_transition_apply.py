@@ -67,6 +67,7 @@ class _ApplyMixin:
             tx_hash: str,
             sender_addr: str,
             block_height: int | None = None,
+            block_version: int = 2,
         ) -> None: ...
         def _handle_validator_deactivation(
             self,
@@ -626,7 +627,9 @@ class _ApplyMixin:
                 block_time=block_time,
             )
         if tx_type == "IPFS_SUBSCRIPTION":
-            self._handle_ipfs_subscription(session, chain_id, tx_data, tx_hash, sender_addr, block_height)
+            self._handle_ipfs_subscription(
+                session, chain_id, tx_data, tx_hash, sender_addr, block_height, block_version=block_version or 2
+            )
         gpu_result = self._apply_gpu_effects(session, chain_id, tx_data, tx_type, sender_addr, block_version)
         if gpu_result is not None:
             return gpu_result

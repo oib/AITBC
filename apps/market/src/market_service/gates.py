@@ -435,6 +435,58 @@ async def _pin_size_bound_gate(
             status_code=400,
             content={"error": f"size {pin_size} exceeds this offer's pin bound of {limit} bytes"},
         )
+    member_error = await _member_subscription_quota_gate(svc, job, pin_size)
+    if member_error is not None:
+        return member_error
+    return None
+
+
+async def _member_subscription_quota_gate(
+    svc: MarketService,
+    job: dict[str, Any],
+    pin_size: int,
+) -> JSONResponse | None:
+    """#5189: the attested size must fit the member's booked subscription.
+
+    Pin-confirm is where the true size lands — creation carried only the
+    caller's declaration. The job's own previously-counted size is replaced,
+    not added. Same inconclusive-refuses posture as creation: a present but
+    unreadable subscription store must never degrade to unlimited storage.
+    """
+    buyer = job.get("buyer_address")
+    if not buyer:
+        return None
+    from aitbc.utils.chain_id import resolve_chain_id
+    from market_service.services.island_subscription_quota import (
+        SubscriptionStateInconclusive,
+        member_ipfs_quota_bytes,
+    )
+
+    chain_id = settings.default_chain_id or resolve_chain_id()
+    try:
+        quota = member_ipfs_quota_bytes(chain_id, canonical_address(str(buyer)))
+    except SubscriptionStateInconclusive as e:
+        return JSONResponse(
+            status_code=503,
+            content={"error": f"ipfs storage subscription state inconclusive — refusing the write: {e}"},
+        )
+    if quota is None:
+        return None
+    usage = await svc.get_member_ipfs_usage_bytes(str(buyer))
+    payload = job.get("payload") or {}
+    try:
+        previous = max(int(payload.get("size", 0) or 0), 0)
+    except (TypeError, ValueError):
+        previous = 0
+    projected = usage - previous + pin_size
+    if projected > quota:
+        return JSONResponse(
+            status_code=400,
+            content={
+                "error": f"size {pin_size} would bring the member's stored total to {projected} bytes, "
+                f"exceeding the booked subscription quota of {quota} bytes"
+            },
+        )
     return None
 
 

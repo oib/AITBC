@@ -1213,6 +1213,14 @@ class _ValidationMixin(_ValidationGpuMixin):
         strict_error = _ipfs_subscription_v37_field_error(ctx.payload)
         if strict_error is not None:
             return (False, strict_error)
+        if ctx.block_version >= 44:
+            # #5189: at v44 a renewal *replaces* the row quota rather than
+            # adding to it — the additive projection below would refuse
+            # legitimate renewals (existing + new over the total cap) whose
+            # post-replacement outcome is small. The replacement projection
+            # is simply the payload quota itself, already bounded per-tx by
+            # the field check above, so the row read is vacuous at v44+.
+            return None
         existing_sub = ctx.session.exec(
             select(IPFSSubscription).where(
                 IPFSSubscription.chain_id == ctx.chain_id,

@@ -18,7 +18,7 @@ aitbc ipfs island subscribe [OPTIONS]
 | `--to` | text | — | yes | Island treasury / recipient address |
 | `--island-id` | text | — | yes | Island identifier (e.g. ait-localnet-island) |
 | `--duration` | integer | `1000` | no | Subscription duration in blocks (default 1000) |
-| `--quota` | integer | `1073741824` | no | Quota in bytes (default 1 GiB) |
+| `--quota` | integer | `1073741824` | no | Storage quota in bytes (default 1 GiB) — the most the island's nodes will keep for you across all hosting offers; enforced when hosting jobs are created and when pins are confirmed |
 | `--amount` | decimal | — | yes | Payment amount in AIT |
 | `--fee` | decimal | `0.01` | no | Transaction fee in AIT (standard chain fee) |
 | `--allow-high-fee` | flag | `false` | no | Override the 10.00 AIT sanity ceiling on --fee |

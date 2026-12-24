@@ -979,6 +979,52 @@ class _JobsMixin(_CoreMixin):
         floor = await self._offer_price_floor(job)
         if floor is not None and payment.amount < floor:
             raise ValueError(f"payment amount {payment.amount} is below the offer's listed minimum {floor}")
+        if job.service_type == "ipfs":
+            await self._enforce_member_ipfs_quota(job)
+
+    async def _enforce_member_ipfs_quota(self, job: MarketJob, *, size_bytes: int | None = None) -> None:
+        """#5189: a member may not store more on the island's nodes than booked.
+
+        The booked quota is the sum of the member's unexpired subscription
+        rows in the chain database; usage is every active ipfs job the buyer
+        holds across all offers. A buyer with no subscription rows is not a
+        member and the check is inert (documented residual); a present-but-
+        unreadable store refuses — never guess resource accounting. The
+        per-offer ``disk_quota_mb`` caps continue to apply independently.
+        ``size_bytes`` is the size being applied — the declared payload size
+        at creation (read from the payload when omitted) or the attested size
+        at pin-confirm (the gates-side check there discounts the job's
+        own previously-counted size).
+        """
+        from aitbc.utils.chain_id import resolve_chain_id
+        from market_service.config import settings
+        from market_service.services.island_subscription_quota import (
+            SubscriptionStateInconclusive,
+            member_ipfs_quota_bytes,
+        )
+
+        buyer = job.buyer_address
+        if not buyer:
+            return
+        chain_id = settings.default_chain_id or resolve_chain_id()
+        try:
+            quota = member_ipfs_quota_bytes(chain_id, canonical_address(buyer))
+        except SubscriptionStateInconclusive as e:
+            raise ValueError(f"ipfs storage subscription state inconclusive — refusing the write: {e}") from e
+        if quota is None:
+            return
+        usage = await self.get_member_ipfs_usage_bytes(buyer)
+        if size_bytes is None:
+            payload = job.payload if isinstance(job.payload, dict) else {}
+            try:
+                size_bytes = max(int(payload.get("size", 0) or 0), 0)
+            except (TypeError, ValueError):
+                size_bytes = 0
+        projected = usage + size_bytes
+        if projected > quota:
+            raise ValueError(
+                f"ipfs storage of {projected} bytes would exceed the member's booked subscription quota of {quota} bytes"
+            )
 
     async def _require_resolvable_shop_token_offer(self, offer_id: Any, payload: dict[str, Any]) -> None:
         """#4450: a shop-gate token record must name a resolvable offer.
@@ -1820,6 +1866,34 @@ class _JobsMixin(_CoreMixin):
             await self.session.rollback()
             logger.error("Error in record_job_billing: %s: %s", type(e).__name__, e)
             raise
+
+    async def get_member_ipfs_usage_bytes(self, buyer_address: str) -> int:
+        """#5189: total bytes of active IPFS storage for a buyer across ALL offers.
+
+        The island subscription books storage per member, not per offer — the
+        enforcement aggregate is the same scan as ``get_market_job_usage``
+        without the offer constraint.
+        """
+        from sqlmodel import col
+
+        stmt = (
+            select(MarketJob)
+            .where(col(MarketJob.buyer_address) == canonical_address(buyer_address))
+            .where(col(MarketJob.service_type) == "ipfs")
+            .where(col(MarketJob.state).in_({"QUEUED", "RUNNING"}))
+            .limit(max_page_size())
+        )
+        result = await self.session.execute(stmt)
+        jobs = list(result.scalars().all())
+        total = 0
+        for j in jobs:
+            payload = j.payload if isinstance(j.payload, dict) else {}
+            try:
+                size = int(payload.get("size", 0) or 0)
+            except (TypeError, ValueError):
+                continue
+            total += max(size, 0)
+        return total
 
     async def get_market_job_usage(self, buyer_address: str, offer_id: str) -> int:
         """Return the total bytes of active IPFS storage for a buyer/offer pair."""

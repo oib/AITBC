@@ -320,7 +320,9 @@ def _apply_receipt_claim_deltas(
             _apply_receipt_claim_delta(session, delta, receipt_id, chain_id, block_height, block_time)
 
 
-def _upsert_ipfs_subscription(session: Session, delta: StateDelta, chain_id: str, block_height: int | None = None) -> None:
+def _upsert_ipfs_subscription(
+    session: Session, delta: StateDelta, chain_id: str, block_height: int | None = None, block_version: int = 2
+) -> None:
     """Write one IPFS_SUBSCRIPTION delta's subscription row."""
     subscription = delta.ipfs_subscription
     if subscription is None:
@@ -348,7 +350,12 @@ def _upsert_ipfs_subscription(session: Session, delta: StateDelta, chain_id: str
     now = datetime.now(UTC)
     if existing:
         existing.expires_at_block = max(existing.expires_at_block, expires_at_block)
-        existing.quota_bytes += quota_bytes
+        if block_version >= 44:
+            # #5189: same replacement semantics as the sequential handler —
+            # the two write paths must never diverge inside the aux root.
+            existing.quota_bytes = quota_bytes
+        else:
+            existing.quota_bytes += quota_bytes
         existing.updated_tx_hash = delta.tx_hash
         existing.updated_at = now
     else:
@@ -369,12 +376,16 @@ def _upsert_ipfs_subscription(session: Session, delta: StateDelta, chain_id: str
 
 
 def _apply_ipfs_subscription_deltas(
-    session: Session, successful: list[StateDelta], chain_id: str, block_height: int | None = None
+    session: Session,
+    successful: list[StateDelta],
+    chain_id: str,
+    block_height: int | None = None,
+    block_version: int = 2,
 ) -> None:
     """Handle IPFS_SUBSCRIPTION deltas."""
     for delta in successful:
         if delta.tx_type == "IPFS_SUBSCRIPTION" and delta.ipfs_subscription:
-            _upsert_ipfs_subscription(session, delta, chain_id, block_height)
+            _upsert_ipfs_subscription(session, delta, chain_id, block_height, block_version)
 
 
 def apply_deltas_to_db(
@@ -422,7 +433,7 @@ def apply_deltas_to_db(
     _apply_receipt_claim_deltas(session, successful, chain_id, block_height, block_time)
 
     # Handle IPFS_SUBSCRIPTION deltas
-    _apply_ipfs_subscription_deltas(session, successful, chain_id, block_height)
+    _apply_ipfs_subscription_deltas(session, successful, chain_id, block_height, block_version)
 
     session.flush()
 

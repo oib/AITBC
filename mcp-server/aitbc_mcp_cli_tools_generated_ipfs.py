@@ -84,7 +84,12 @@ def aitbc_ipfs_island_subscribe(
     island_id: Annotated[str, Field(description="Island identifier (e.g. ait-localnet-island)")],
     amount: Annotated[str, Field(description="Payment amount in AIT")],
     duration: Annotated[int | None, Field(description="Subscription duration in blocks (default 1000)")] = None,
-    quota: Annotated[int | None, Field(description="Quota in bytes (default 1 GiB)")] = None,
+    quota: Annotated[
+        int | None,
+        Field(
+            description="Storage quota in bytes (default 1 GiB) — the most the island's nodes will keep for you across all hosting offers; enforced when hosting jobs are created and when pins are confirmed"
+        ),
+    ] = None,
     fee: Annotated[str | None, Field(description="Transaction fee in AIT (standard chain fee)")] = None,
     allow_high_fee: Annotated[bool | None, Field(description="Override the 10.00 AIT sanity ceiling on --fee")] = None,
     password_file: Annotated[

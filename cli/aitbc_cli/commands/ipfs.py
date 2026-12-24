@@ -746,7 +746,12 @@ def island(ctx):
 @click.option("--to", "to_address", required=True, help="Island treasury / recipient address")
 @click.option("--island-id", required=True, help="Island identifier (e.g. ait-localnet-island)")
 @click.option("--duration", type=int, default=1000, help="Subscription duration in blocks (default 1000)")
-@click.option("--quota", type=int, default=1073741824, help="Quota in bytes (default 1 GiB)")
+@click.option(
+    "--quota",
+    type=int,
+    default=1073741824,
+    help="Storage quota in bytes (default 1 GiB) — the most the island's nodes will keep for you across all hosting offers; enforced when hosting jobs are created and when pins are confirmed",
+)
 @click.option("--amount", type=DECIMAL, required=True, help="Payment amount in AIT")
 @click.option(
     "--fee", type=DECIMAL, default=DEFAULT_TX_FEE_AIT, show_default=True, help="Transaction fee in AIT (standard chain fee)"

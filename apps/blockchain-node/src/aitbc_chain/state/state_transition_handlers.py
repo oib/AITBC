@@ -57,6 +57,7 @@ class _HandlerMixin:
         tx_hash: str,
         sender_addr: str,
         block_height: int | None = None,
+        block_version: int = 2,
     ) -> None:
         """Record or extend an on-chain IPFS subscription for an island member."""
         payload = tx_data.get("payload", {}) or {}
@@ -105,7 +106,13 @@ class _HandlerMixin:
         now = datetime.now(UTC)
         if existing:
             existing.expires_at_block = max(existing.expires_at_block, expires_at_block)
-            existing.quota_bytes += quota_bytes
+            if block_version >= 44:
+                # #5189: the renewal re-books what the new payment declared.
+                # The blind pre-rung add let a 1-byte renewal carry a PiB-scale
+                # booking to a far-future expiry (and resurrect expired quota).
+                existing.quota_bytes = quota_bytes
+            else:
+                existing.quota_bytes += quota_bytes
             existing.updated_tx_hash = tx_hash
             existing.updated_at = now
             logger.info(

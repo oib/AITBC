@@ -212,6 +212,11 @@ asyncio.run(main())
 
 Subscribes the wallet to an island's IPFS storage tier.
 
+The `--quota` bytes are the most the island's own nodes will keep for this
+member across all hosting offers: the market refuses hosting jobs and pin
+confirmations that would push the member's stored total past what their
+unexpired subscriptions book.
+
 Cost: 1 AIT (`--amount` takes AIT decimals, not raw units).
 
 ```bash

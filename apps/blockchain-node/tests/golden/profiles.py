@@ -77,6 +77,8 @@ GATE_ATTRS: tuple[str, ...] = (
     "state_transition_v41_height",
     "state_transition_v42_height",
     "state_transition_v45_height",
+    "state_transition_v43_height",
+    "state_transition_v44_height",
     "bridge_lock_leaf_v2_height",
     "escrow_fee_sweep_pass_min_height",
 )
@@ -124,6 +126,8 @@ DEPLOYED_PINS: dict[str, int] = {
     "state_transition_v41_height": 0,
     "state_transition_v42_height": 0,
     "state_transition_v45_height": 0,
+    "state_transition_v43_height": 0,
+    "state_transition_v44_height": 0,
     "bridge_lock_leaf_v2_height": 51000,
     "escrow_fee_sweep_pass_min_height": 35400,
 }
