@@ -236,6 +236,24 @@ def _set_attempts(engine, attempts: int) -> None:
         session.commit()
 
 
+def _seed_chain_block_local(engine, chain_id: str, height: int) -> None:
+    """Local copy of the #4443 height driver — the sibling uses package-mode
+    relative imports and cannot be bare-imported from this harness."""
+    from aitbc_chain.base_models import Block
+
+    with Session(engine) as session:
+        session.add(
+            Block(
+                chain_id=chain_id,
+                height=height,
+                hash="0x" + f"{height:064x}",
+                parent_hash="0x" + "00" * 32,
+                proposer="0xproposer",
+            )
+        )
+        session.commit()
+
+
 # ---------------------------------------------------------------------------
 # The auditor's attack rows — a live credit must never count as dead
 # ---------------------------------------------------------------------------
@@ -318,7 +336,9 @@ def test_control_four_attempts_live_credit_stays_refunding(bridge, engine, monke
 
 def test_genuine_death_at_max_attempts_still_reopens(bridge, engine, monkeypatch, keyed):
     """CONTROL — when NO credit is queued or sealed (mempool empty, row
-    rejected), exhaustion still reopens to pending exactly as before."""
+    rejected), exhaustion still reopens to pending. Since #5229 death is
+    proven, not first-absence: the harness drives the two-beat shape —
+    absence stamped at one height, proven once the head advances past it."""
     _seed(engine)
     _refund(bridge, monkeypatch, _FakeMempool())
     _write_rejected_refund_row(engine)
@@ -326,6 +346,10 @@ def test_genuine_death_at_max_attempts_still_reopens(bridge, engine, monkeypatch
     empty = _FakeMempool()
     monkeypatch.setattr("aitbc_chain.mempool.get_mempool", lambda: empty)
 
+    _seed_chain_block_local(engine, SOURCE, 100)
+    assert bridge._finalize_refunding_transfers(SOURCE) == 0
+    assert _get(engine).status == "refunding", "first absence is never death (#5229)"
+    _seed_chain_block_local(engine, SOURCE, 101)
     assert bridge._finalize_refunding_transfers(SOURCE) == 0
     assert _get(engine).status == "pending"
     assert empty.added == []
@@ -340,6 +364,10 @@ def test_genuine_death_mid_attempts_still_redrives(bridge, engine, monkeypatch, 
     empty = _FakeMempool()
     monkeypatch.setattr("aitbc_chain.mempool.get_mempool", lambda: empty)
 
+    _seed_chain_block_local(engine, SOURCE, 100)
+    assert bridge._finalize_refunding_transfers(SOURCE) == 0
+    assert empty.added == [], "first absence is never death (#5229) — nothing re-driven yet"
+    _seed_chain_block_local(engine, SOURCE, 101)
     assert bridge._finalize_refunding_transfers(SOURCE) == 0
     assert empty.added == [_refund_hash()]
     assert _get(engine).refund_attempts == 1

@@ -304,8 +304,19 @@ class BridgeTransferFinalizerMixin(BridgeBase):
         # prevent. The sealed case never reaches here (the caller flips on
         # sealed evidence first), so death is precisely mempool absence —
         # and the probe itself fails toward 'alive'.
-        dead = not self._mempool_has_tx_hash(chain_id, refund_tx_hash)
-        if not dead:
+        # #5229: liveness reads the mempool alone, and even then only through
+        # a proven absence — the exact primitive the release side settled in
+        # #5239, mirrored verbatim so the file carries ONE death semantics.
+        # The proposer drains the pool while it builds a block; inside that
+        # window a live refund credit is invisible. Reading death from the
+        # first absence can reopen an attempts-exhausted row to 'pending'
+        # while the credit is about to seal — the claim stops renewing, the
+        # lease lapses, and the release lane slips in: the double-pay #5059
+        # exists to prevent, reintroduced through the drain window. Death is
+        # exactly 'absent AND the chain head advanced past the first absent
+        # observation'; anything less certain fails toward alive.
+        if self._mempool_has_tx_hash(chain_id, refund_tx_hash):
+            self._clear_refund_absence(record.transfer_id)
             # The credit is alive in the mempool: renew the claim so the
             # 600s lease cannot lapse underneath a live leg — a lapse is
             # exactly the window the release lane could slip a claim into.
@@ -313,12 +324,15 @@ class BridgeTransferFinalizerMixin(BridgeBase):
             # emitted and cannot be un-sent either way.
             self._renew_refund_claim(record, chain_id, refund_tx_hash)
             return
+        if not self._refund_absence_proven(session, chain_id, record.transfer_id):
+            return
         attempts = int(record.refund_attempts or 0)
         max_attempts = int(getattr(settings, "bridge_refund_redrive_max_attempts", 5))
         if attempts >= max_attempts:
             record.status = "pending"
             session.add(record)
             session.commit()
+            self._clear_refund_absence(record.transfer_id)
             metrics_registry.increment("bridge_finalizer_refund_redrive_exhausted_total")
             logger.critical(
                 "ALERT: bridge refund for %s on %s rejected or lost %d times — row reopened to pending; "
@@ -356,6 +370,7 @@ class BridgeTransferFinalizerMixin(BridgeBase):
         # from the original credit.
         self._submit_refund_mempool_credit(record, record.transfer_id, refund_tx_hash, 0, True)
         session.commit()
+        self._clear_refund_absence(record.transfer_id)
         logger.warning(
             "Re-drove rejected bridge refund for %s on %s (attempt %d/%d)",
             record.transfer_id[:16],
@@ -487,6 +502,37 @@ class BridgeTransferFinalizerMixin(BridgeBase):
     def _clear_release_absence(self, transfer_id: str) -> None:
         """Drop the absence proof — the credit reappeared, was re-driven, or closed terminally."""
         self._release_absence_proofs().pop(transfer_id, None)
+
+    def _refund_absence_proven(self, session: Any, chain_id: str, transfer_id: str) -> bool:
+        """#5229: True only when the refund credit's mempool absence has outlived a sealed block.
+
+        Verbatim mirror of ``_release_absence_proven`` with a SEPARATE proof
+        map: the lanes never observe the same credit, and sharing a map
+        keyed by transfer_id would let a stale release-lane stamp complete
+        the refund lane's proof instantly — the false death the primitive
+        exists to prevent.
+        """
+        height = self._chain_head_height(session, chain_id)
+        if height is None:
+            return False
+        proofs = self._refund_absence_proofs()
+        first = proofs.get(transfer_id)
+        if first is None:
+            proofs[transfer_id] = height
+            return False
+        return height > first
+
+    def _clear_refund_absence(self, transfer_id: str) -> None:
+        """Drop the refund absence proof — the credit reappeared, was re-driven, or the row closed."""
+        self._refund_absence_proofs().pop(transfer_id, None)
+
+    def _refund_absence_proofs(self) -> dict[str, int]:
+        """The instance's transfer_id → first-absent-height map for the refund lane."""
+        proofs: dict[str, int] | None = self.__dict__.get("_refund_absence_by_transfer")
+        if proofs is None:
+            proofs = {}
+            self.__dict__["_refund_absence_by_transfer"] = proofs
+        return proofs
 
     def _release_absence_proofs(self) -> dict[str, int]:
         """The instance's transfer_id → first-absent-height map (lazily built: the mixin has no __init__)."""
