@@ -673,6 +673,111 @@ def refund_scan_hold_detail(scan: dict[str, Any], eth_amount_raw: Any, dest: str
     return f"refund-time ETH payment scan verdict {verdict} — absence unprovable ({scan.get('detail')})"
 
 
+def approval_coverage_ts(row: dict[str, Any]) -> float | None:
+    """#5243: the operator attestation's epoch time — the boundary of what
+    the approval covers. None when the row carries no usable approval: no
+    clearance, or no readable stamp. A timestamp-less approval is the
+    legacy/restored shape and covers no concrete evidence — the operator
+    re-approves deliberately, which stamps the time."""
+    if str(row.get("first_release_scan") or "") != "operator_cleared":
+        return None
+    raw = row.get("first_release_scan_at")
+    if not raw:
+        return None
+    try:
+        return parse_stored(str(raw)).timestamp()
+    except (TypeError, ValueError):
+        return None
+
+
+def scan_evidence_covered_by_approval(row: dict[str, Any], scan: dict[str, Any]) -> bool:
+    """#5243: whether the scan's concrete match evidence is covered by the
+    row's operator approval — true only when the evidence sealed strictly
+    before the attestation, i.e. it is what the operator looked at.
+    Evidence sealed at or after the attestation cannot have been seen:
+    the restored-backup shape is exactly a payment sealed after the
+    approval the backup carries, and it must hold. Unreadable inputs are
+    never covered — concrete evidence defaults to holding."""
+    if scan.get("verdict") != "match":
+        return False
+    coverage = approval_coverage_ts(row)
+    evidence_ts = scan.get("evidence_ts")
+    if coverage is None or evidence_ts is None:
+        return False
+    try:
+        return float(evidence_ts) < coverage
+    except (TypeError, ValueError):
+        return False
+
+
+def refund_scan_structural_gate(row: dict[str, Any], *, approved: bool) -> tuple[str, str | None]:
+    """#5243: the structural no-scan decision for the refund-time scan.
+    A row the scan can never evaluate — no priced amount (the original
+    payment is unmatchable by construction), no usable created_at horizon —
+    has no scan-based protection either way: evidence can never be
+    produced, the temporal binding is moot, and the operator's attestation
+    is the designed exit exactly as #5228 pinned it (without coverage the
+    row would be permanently unrefundable). Returns (action, detail):
+    ``("proceed", None)`` — covered structural shape, no scan possible;
+    ``("hold", detail)`` — structural uncertainty, unapproved;
+    ``("scan", None)`` — the scan may run."""
+    eth_amount_raw = row.get("eth_amount")
+    if eth_amount_raw in (None, "", "0"):
+        if approved:
+            return ("proceed", None)
+        return (
+            "hold",
+            "refund-time ETH payment scan cannot run — the row carries no priced amount "
+            "(post-restore the original timeline may have priced and paid after the backup); "
+            "the deadline alone is not proof that nothing was paid",
+        )
+    try:
+        parse_stored(str(row.get("created_at") or ""))
+    except (TypeError, ValueError):
+        if approved:
+            return ("proceed", None)
+        return ("hold", "refund-time ETH payment scan has no usable created_at horizon")
+    return ("scan", None)
+
+
+def evaluate_refund_scan_verdict(
+    row: dict[str, Any],
+    scan: dict[str, Any],
+    *,
+    approved: bool,
+    eth_amount_raw: Any,
+    eth_address: str,
+) -> str | None:
+    """#5243: the completed refund-scan verdict under the approval contract —
+    None when the refund may proceed, the hold detail when it must not.
+    The approval no longer replaces the scan: it covers cap_hit (structural
+    uncertainty — the scan can never reach that deep) and match evidence
+    sealed strictly before the attestation. A payment sealed after it —
+    the restored-backup shape — holds exactly as if unapproved."""
+    if approved:
+        verdict = scan.get("verdict")
+        if verdict in ("clean", "cap_hit"):
+            return None
+        if verdict == "match" and scan_evidence_covered_by_approval(row, scan):
+            return None
+    return refund_scan_hold_detail(scan, eth_amount_raw, eth_address)
+
+
+def release_scan_covered_by_approval(row: dict[str, Any], scan: dict[str, Any]) -> bool:
+    """#5243: whether a release-scan verdict is covered by the row's operator
+    approval. cap_hit is the pure structural uncertainty the attestation
+    exists for — the scan can never reach that deep, so no new evidence
+    could ever be produced by re-scanning. match evidence is covered only
+    when it sealed strictly before the attestation (the temporally-bound
+    contract). Everything else — clean scans never reach this evaluation,
+    inconclusive is transient — is never covered."""
+    if str(row.get("first_release_scan") or "") != "operator_cleared":
+        return False
+    if scan.get("verdict") == "cap_hit":
+        return True
+    return scan.get("verdict") == "match" and scan_evidence_covered_by_approval(row, scan)
+
+
 async def try_refund_payment_scan(
     rpc_call: Any,
     *,
@@ -776,6 +881,11 @@ async def scan_first_release_evidence(
         verdict, evidence = await _block_payment_verdict(rpc_call, block, wallet_l, dest_l, amount_wei, exclude, num)
         if verdict is not None:
             out.update(verdict=verdict, tx_hash=evidence.get("tx_hash"), detail=evidence.get("detail"))
+            if verdict == "match" and block_ts:
+                # #5243: the evidence seal time rides with the verdict — the
+                # approval-coverage check partitions concrete evidence by
+                # whether the operator could have looked at it.
+                out["evidence_ts"] = block_ts
             return out
         # Blocks walk newest-first: once the block predates the horizon the
         # whole remaining chain does — the scan is complete.

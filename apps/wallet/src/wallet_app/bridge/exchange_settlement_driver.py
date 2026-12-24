@@ -38,10 +38,11 @@ from .bridge_release_gate import ReserveHeldError, _first_release_exclusion_set
 from .bridge_withdraw_shared import (
     _OPS_ERRORS,
     pending_mempool_txs,
-    refund_scan_hold_detail,
     refund_scan_operator_clearance,
     resolve_refund_clearance_evidence,
     scan_first_release_evidence as scan_first_release_evidence,
+    evaluate_refund_scan_verdict,
+    refund_scan_structural_gate,
     try_refund_payment_scan,
 )
 from . import sell_escrow_monitor as sellmon
@@ -1898,23 +1899,19 @@ async def _refund_eth_payment_scan_gate(cfg: ExchangeCfg, row: dict[str, Any], p
             f"(eth_tx_hash {row.get('eth_tx_hash')}, escrow_out_tx {row.get('escrow_out_tx')}) — "
             "the approval covers the scan verdict only"
         )
-    if clearance == "approved":
-        return False  # approved — the scan does not run
+    approved = clearance == "approved"
 
     seller_eth = str(row.get("seller_eth_address") or "")
     if not wdm._is_valid_eth_address(seller_eth):
         return False
     eth_amount_raw = row.get("eth_amount")
-    if eth_amount_raw in (None, "", "0"):
-        return await _hold(
-            "refund-time ETH payment scan cannot run — the row carries no priced amount "
-            "(post-restore the original timeline may have priced and paid after the backup); "
-            "the deadline alone is not proof that nothing was paid"
-        )
-    try:
-        created = parse_stored(str(row.get("created_at") or ""))
-    except (TypeError, ValueError):
-        return await _hold("refund-time ETH payment scan has no usable created_at horizon")
+    # #5243: the structural no-scan decision lives in the shared gate.
+    action, structural_detail = refund_scan_structural_gate(row, approved=approved)
+    if action == "proceed":
+        return False
+    if action == "hold":
+        return await _hold(structural_detail or "refund-time ETH payment scan cannot run")
+    created = parse_stored(str(row.get("created_at") or ""))
     amount_wei = int(Decimal(str(eth_amount_raw)) * Decimal(10**18))
     # #5228: books-attributed payments are explained, never evidence against this row.
     scan, scan_error = await try_refund_payment_scan(
@@ -1926,8 +1923,13 @@ async def _refund_eth_payment_scan_gate(cfg: ExchangeCfg, row: dict[str, Any], p
         exclude=frozenset(h.lower() for h in _first_release_exclusion_set("")),
     )
     if scan is None:
+        # #5243: transient scan failure is never covered — same contract as
+        # the sell lane; a restored payment must not slip through an outage.
         return await _hold(scan_error or "refund-time ETH payment scan failed — absence unprovable")
-    hold_detail = refund_scan_hold_detail(scan, eth_amount_raw, seller_eth)
+    # #5243: the shared evaluator owns the approval-coverage contract.
+    hold_detail = evaluate_refund_scan_verdict(
+        row, scan, approved=approved, eth_amount_raw=eth_amount_raw, eth_address=seller_eth
+    )
     if hold_detail is None:
         return False
     return await _hold(hold_detail)

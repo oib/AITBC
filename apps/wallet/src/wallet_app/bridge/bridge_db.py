@@ -667,6 +667,9 @@ def init_db() -> None:
     # 'no_horizon' when the restore scan parks the row, 'operator_cleared'
     # after a resume-release attestation (the scan gate then skips the row).
     _add_column_if_not_exists(conn, "bridge_sell_locks", "first_release_scan", "TEXT")
+    # #5243: the attestation's write time — scan evidence is covered only
+    # when it predates this stamp; a timestamp-less clearance covers nothing.
+    _add_column_if_not_exists(conn, "bridge_sell_locks", "first_release_scan_at", "TEXT")
 
     conn.execute("CREATE INDEX IF NOT EXISTS idx_bridge_sell_locks_status ON bridge_sell_locks(status)")
     # #3363: the per-shop quote lookups filter LOWER(shop_ait_address) —
@@ -740,6 +743,7 @@ def init_db() -> None:
     _add_column_if_not_exists(conn, "exchange_settlements", "sweep_last_height", "INTEGER")
     # #5198: same scan-evidence column as the sell lane.
     _add_column_if_not_exists(conn, "exchange_settlements", "first_release_scan", "TEXT")
+    _add_column_if_not_exists(conn, "exchange_settlements", "first_release_scan_at", "TEXT")
     conn.execute("CREATE INDEX IF NOT EXISTS idx_exchange_settlements_status ON exchange_settlements(status)")
 
     # Monitor-private dedupe/audit marks — one row per processed chain

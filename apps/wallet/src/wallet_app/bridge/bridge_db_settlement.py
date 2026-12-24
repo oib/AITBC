@@ -271,6 +271,7 @@ _SETTLEMENT_SELECT_COLS = [
     "resolved_at",
     "operator_note",
     "first_release_scan",
+    "first_release_scan_at",
 ]
 
 
@@ -671,7 +672,8 @@ def _apply_exchange_settlement_update(
                 resolved_by = COALESCE(?, resolved_by),
                 resolved_at = COALESCE(?, resolved_at),
                 operator_note = COALESCE(?, operator_note),
-                first_release_scan = COALESCE(?, first_release_scan)
+                first_release_scan = COALESCE(?, first_release_scan),
+                first_release_scan_at = COALESCE(?, first_release_scan_at)
             WHERE id = ?
         """  # nosec
         params: tuple = (
@@ -694,6 +696,9 @@ def _apply_exchange_settlement_update(
             resolved_at,
             operator_note,
             first_release_scan,
+            # #5243: the attestation stamp derives in the db layer — every
+            # verdict write re-stamps; a None write keeps both untouched.
+            utc_now_iso() if first_release_scan is not None else None,
             settlement_id,
         )
     else:
@@ -713,7 +718,8 @@ def _apply_exchange_settlement_update(
                 resolved_by = COALESCE(?, resolved_by),
                 resolved_at = COALESCE(?, resolved_at),
                 operator_note = COALESCE(?, operator_note),
-                first_release_scan = COALESCE(?, first_release_scan)
+                first_release_scan = COALESCE(?, first_release_scan),
+                first_release_scan_at = COALESCE(?, first_release_scan_at)
             WHERE id = ?
         """
         params = (
@@ -735,6 +741,9 @@ def _apply_exchange_settlement_update(
             resolved_at,
             operator_note,
             first_release_scan,
+            # #5243: the attestation stamp derives in the db layer — every
+            # verdict write re-stamps; a None write keeps both untouched.
+            utc_now_iso() if first_release_scan is not None else None,
             settlement_id,
         )
     if expected_statuses is not None:

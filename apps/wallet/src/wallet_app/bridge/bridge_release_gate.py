@@ -37,7 +37,7 @@ from .bridge_db import (
     get_withdrawal_by_ait_tx_hash,
 )
 from .bridge_float_reserve import ReserveUnknownError
-from .bridge_withdraw_shared import _OPS_ERRORS, scan_first_release_evidence
+from .bridge_withdraw_shared import _OPS_ERRORS, release_scan_covered_by_approval, scan_first_release_evidence
 
 logger = get_logger(__name__)
 
@@ -183,15 +183,16 @@ async def _sell_first_release_restore_gate(row: dict, amount_eth: Decimal) -> No
     from . import bridge_withdraw_monitor as wdm  # deferred — circular with the monitor (#3803 pattern)
 
     ait_tx_hash = str(row["ait_tx_hash"])
-    # #5198: the operator's resume-release attestation is durable — a row
-    # cleared after inspection is never scanned again. The attestation
-    # replaces the scan for this row: the operator checked the evidence
-    # and accepted the release risk deliberately.
-    if row.get("first_release_scan") == "operator_cleared":
-        return
     eth_address = str(row.get("shop_eth_address") or "")
     locked_height = row.get("locked_height")
     if locked_height is None:
+        # #5243: a row the scan can never evaluate has no scan-based protection
+        # either way — the operator's attestation is the designed exit (the
+        # approval exists precisely because the row was scan-held; without
+        # coverage resume-release could never release it). The temporal
+        # binding is moot here: no evidence can ever be produced.
+        if str(row.get("first_release_scan") or "") == "operator_cleared":
+            return
         _sell_lock_status_write(
             ait_tx_hash,
             "needs_review_sweep",
@@ -241,7 +242,15 @@ async def _sell_first_release_restore_gate(row: dict, amount_eth: Decimal) -> No
         return
     if scan["verdict"] == "inconclusive":
         raise ReserveUnknownError(f"first-release restore scan inconclusive for sell lock {ait_tx_hash}: {scan.get('detail')}")
-    # match or cap_hit — both hold-shaped.
+    # match or cap_hit — both hold-shaped. #5243: the operator's
+    # attestation no longer switches the scan off — it covers exactly the
+    # evidence the operator could have looked at. cap_hit is the pure
+    # uncertainty the attestation exists for; match evidence is covered
+    # only when it sealed strictly before the attestation. Evidence sealed
+    # after — the restored-backup shape, a payment the operator never saw —
+    # holds exactly as if unapproved.
+    if release_scan_covered_by_approval(row, scan):
+        return
     _sell_lock_status_write(
         ait_tx_hash,
         "needs_review_sweep",
@@ -284,10 +293,6 @@ async def _exchange_first_release_restore_gate(row: dict, seller_eth: str, amoun
     from . import sell_escrow_monitor as sellmon  # chain-generic AIT-chain reads
 
     row_id = str(row["id"])
-    # #5198: the operator's resume-release attestation is durable — never
-    # scanned again, same contract as the sell lane.
-    if row.get("first_release_scan") == "operator_cleared":
-        return
     lock_tx_hash = row.get("lock_tx_hash")
     amount_wei = int(amount_eth * Decimal(10**18))
 
@@ -306,6 +311,10 @@ async def _exchange_first_release_restore_gate(row: dict, seller_eth: str, amoun
         raise ReserveHeldError(f"exchange settlement {row_id} held for review — {reason}")
 
     if not lock_tx_hash:
+        # #5243: same structural shape as the sell lane — the scan can never
+        # run without the horizon anchor, so the attestation is the exit.
+        if str(row.get("first_release_scan") or "") == "operator_cleared":
+            return
         await _hold("first-release restore scan has no lock_tx_hash horizon — held for operator reconciliation", "no_horizon")
     try:
         lock_tx = await sellmon._fetch_tx_by_hash(str(lock_tx_hash))
@@ -337,7 +346,11 @@ async def _exchange_first_release_restore_gate(row: dict, seller_eth: str, amoun
         return
     if scan["verdict"] == "inconclusive":
         raise ReserveUnknownError(f"first-release restore scan inconclusive for settlement {row_id}: {scan.get('detail')}")
-    # match or cap_hit — both hold-shaped.
+    # match or cap_hit — both hold-shaped. #5243: same coverage contract as
+    # the sell lane — the attestation covers cap_hit uncertainty and
+    # pre-attestation evidence, never a payment sealed after it.
+    if release_scan_covered_by_approval(row, scan):
+        return
     await _hold(
         f"first-release restore scan verdict {scan['verdict']}"
         + (f" — sealed payment {scan.get('tx_hash')} to {seller_eth} already exists" if scan["verdict"] == "match" else "")

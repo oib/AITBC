@@ -66,6 +66,7 @@ _SELL_LOCK_KEYS = [
     "sweep_rebroadcasts",
     "sweep_last_height",
     "first_release_scan",
+    "first_release_scan_at",
 ]
 
 # Lock statuses whose ETH release is still possible — they reserve float.
@@ -778,6 +779,12 @@ def _apply_sell_lock_update(
         # column names are hardcoded literals above, never caller input
         sets.append(f"{column} = COALESCE(?, {column})")
         params.append(value)
+    # #5243: the attestation stamp derives in the db layer — every write of
+    # a scan verdict re-stamps the time, so no writer can forget it and a
+    # carried-over approval always reflects when IT was written. A None
+    # verdict write keeps both columns untouched.
+    sets.append("first_release_scan_at = COALESCE(?, first_release_scan_at)")
+    params.append(utc_now_iso() if first_release_scan is not None else None)
     if clear_escrow_intent:
         sets.append("escrow_out_nonce = NULL")
         sets.append("escrow_out_tx = NULL")
