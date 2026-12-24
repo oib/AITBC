@@ -359,6 +359,49 @@ def _refund_scan_row_verdict(row: dict[str, Any], ait_tx_hash: str, sender: str)
     return "skip"  # sealed-failed: no value moved
 
 
+async def _pool_refund_waiting(wdm: Any, ait_tx_hash: str) -> bool | None:
+    """#5218: is a refund for this withdrawal waiting in the mempool?
+
+    True — a reference-matching transfer FROM the refund account is
+    pending: the first refund is in flight and a second envelope would
+    double-pay. False — the pool view is proven free of one. None — the
+    probe missed: absence is unproven and the caller must put the row
+    off, exactly as a scan failure fails closed. The reference is the
+    exact ``payload.withdrawal`` the refund lane signs into every
+    envelope, and the sender check mirrors the sealed scan: a crafted
+    reference-carrier from anyone else must never freeze the lane.
+    """
+    from .bridge_withdraw_shared import pending_mempool_txs
+
+    sender = (wdm.GENESIS_WALLET_ADDRESS or "").lower()
+    async with httpx.AsyncClient(timeout=10.0) as client:
+        try:
+            pending_txs, probe_error = await pending_mempool_txs(
+                client.get,
+                base_url=wdm.BLOCKCHAIN_RPC_URL,
+                chain_id=wdm.resolve_chain_id(),
+                limit=wdm._REFUND_MEMPOOL_LIMIT,
+                timeout=None,  # the AsyncClient already carries the 10s timeout
+                sender=wdm.GENESIS_WALLET_ADDRESS,
+            )
+        except wdm._OPS_ERRORS as e:
+            pending_txs, probe_error = None, e
+    if pending_txs is None:
+        logger.warning("Withdrawal %s refund pool probe unreadable: %s — putting the row off", ait_tx_hash, probe_error)
+        return None
+    for tx in pending_txs:
+        if not isinstance(tx, dict):
+            continue
+        payload = tx.get("payload") or {}
+        if str(payload.get("withdrawal") or "") != ait_tx_hash:
+            continue
+        row_sender = str(tx.get("sender") or tx.get("from") or "").lower()
+        if row_sender != sender:
+            continue
+        return True
+    return False
+
+
 async def _scan_sealed_refund(wdm: Any, ait_tx_hash: str) -> str | None:
     """Exact-reference scan of the refund sender's chain history for a
     sealed-confirmed refund of this withdrawal (#5092). Returns the chain
@@ -464,7 +507,24 @@ async def _adopt_chain_sealed_refund(
     means absence is proven and the fresh-sign path may proceed.
 
     The reference is exact (payload.withdrawal), so chain truth decides.
+
+    #5218: chain truth includes the pool, and the pool MUST be read first.
+    The sealed list alone never sees the first refund while it waits in
+    the mempool — the scan would prove a false absence and the stepped
+    nonce lets both envelopes seal. The ordering is the race: a refund
+    that leaves the pool and seals inside this check is caught by the
+    sealed list read behind it, while a still-pooled one is caught here —
+    the reverse order can miss it in both. A waiting or unreadable pool
+    puts the row off (True — the caller stops); it never proves absence.
     """
+    waiting = await _pool_refund_waiting(wdm, ait_tx_hash)
+    if waiting is not False:
+        if waiting is True:
+            logger.info(
+                "Withdrawal %s refund already waits in the pool — putting the row off rather than double-paying",
+                ait_tx_hash,
+            )
+        return True
     try:
         existing = await _scan_sealed_refund(wdm, ait_tx_hash)
     except RuntimeError as e:

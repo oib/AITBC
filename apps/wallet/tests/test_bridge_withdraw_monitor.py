@@ -65,14 +65,24 @@ def _clean_chain_refund_scan(monkeypatch):
     refund drive. The pins in this file target orthogonal behavior
     (release/refund flow mechanics) — a clean-chain scan stub keeps their
     harnesses exact. The scan's own behavior is pinned decisively in
-    test_restore_double_refund_5092.py, including fail-closed directions."""
+    test_restore_double_refund_5092.py, including fail-closed directions.
+
+    #5218: the gate now reads the mempool ahead of the sealed list — the
+    same class of chain-truth scan, stubbed the same way (a proven-clear
+    pool). The pool scan's own behavior — waiting blocks, unreadable
+    blocks, the pool-first ordering proof, foreign reference/sender
+    passes — is pinned decisively in test_refund_pool_wait_5218.py."""
 
     async def _clean(wdm, ait_tx_hash):
         return None
 
+    async def _clear_pool(wdm, ait_tx_hash):
+        return False
+
     from wallet_app.bridge import bridge_refund
 
     monkeypatch.setattr(bridge_refund, "_scan_sealed_refund", _clean)
+    monkeypatch.setattr(bridge_refund, "_pool_refund_waiting", _clear_pool)
 
 
 @pytest.fixture
