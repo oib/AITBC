@@ -302,7 +302,6 @@ class OfferSubscriptionClient:
     async def _ws_stream(self, chain_id: str, filters: dict[str, Any]) -> AsyncIterator[OfferEvent]:
         """Yield events from the WebSocket, reconnecting on disconnect."""
         ws_url = f"{self._ws_url}/v1/trading/offers/subscribe/ws"
-        first_message = self._ws_first_message(chain_id, filters)
         ws_headers = self._ws_headers()
         reconnect_attempts = 0
         use_polling_fallback = False
@@ -314,7 +313,10 @@ class OfferSubscriptionClient:
                     ping_timeout=30,
                     additional_headers=ws_headers,
                 ) as websocket:
-                    await websocket.send(first_message)
+                    # #5175: the first frame is built per-connect — the lease
+                    # token it carries must be the newest one adopted, not a
+                    # frame frozen before the reconnect loop with a dead token.
+                    await websocket.send(self._ws_first_message(chain_id, filters))
                     async with self._lock:
                         self._status[chain_id] = SubscriptionStatus.SUBSCRIBED
                     reconnect_attempts = 0
@@ -391,9 +393,33 @@ class OfferSubscriptionClient:
         async for event in self._polling_fallback(chain_id, self._subscriptions[chain_id]):
             yield event
 
+    def _adopt_ws_lease_token(self, raw: Any) -> None:
+        """Take over a lease token the server sends over the WebSocket (#5175).
+
+        The subscribe ack carries the plaintext token in a frame with no
+        ``event_type`` — event parsing drops it by design, so the adoption
+        must happen independently. After a reconnect the server has usually
+        revoked the old lease (its last socket closed) and issued a fresh
+        one: dropping this frame leaves the client heartbeating a dead
+        token until the lease expires. Only a non-empty string adopts —
+        the explicit null of a renewal ack must not clear what is held.
+        """
+        data: Any = raw
+        if isinstance(raw, (str, bytes)):
+            try:
+                data = json.loads(raw)
+            except (json.JSONDecodeError, UnicodeDecodeError):
+                return
+        if not isinstance(data, dict):
+            return
+        token = data.get("lease_token")
+        if isinstance(token, str) and token:
+            self._lease_token = token
+
     async def _iter_ws_messages(self, websocket: Any) -> AsyncIterator[OfferEvent]:
         async for raw in websocket:
             await self._reply_pong_on_ping(websocket, raw)
+            self._adopt_ws_lease_token(raw)
             event = self._parse_message(raw)
             if event is not None:
                 yield event
