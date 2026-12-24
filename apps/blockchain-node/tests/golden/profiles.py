@@ -83,6 +83,7 @@ GATE_ATTRS: tuple[str, ...] = (
     "state_transition_v47_height",
     "state_transition_v48_height",
     "state_transition_v49_height",
+    "state_transition_v50_height",
     "bridge_lock_leaf_v2_height",
     "escrow_fee_sweep_pass_min_height",
 )
@@ -142,6 +143,9 @@ DEPLOYED_PINS: dict[str, int] = {
     # #5249: dormant for the same reason — the rung did not exist in the
     # recorded era; activation is a separate operator pin.
     "state_transition_v49_height": 0,
+    # #5250: dormant for the same reason — the rung did not exist in the
+    # recorded era; activation is a separate operator pin.
+    "state_transition_v50_height": 0,
     "bridge_lock_leaf_v2_height": 51000,
     "escrow_fee_sweep_pass_min_height": 35400,
 }
