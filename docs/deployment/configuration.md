@@ -40,6 +40,25 @@ BLOCKCHAIN_RPC_API_KEY=<key>
 MARKET_DATABASE_URL=postgresql://user:<DB_PASSWORD>@localhost:5432/aitbc
 ```
 
+### Island IPFS subscription pricing (#5037)
+
+The swarm key of a paid island is served only while the subscription is
+paid. Price and payee are hub-local configuration (the hub IS the island
+operator), not a chain rule — set on the coordinator-api of the island hub:
+
+```
+# /etc/aitbc/aitbc-coordinator-api.env
+# JSON object keyed by island id. cu_per_gib_per_1000_blocks is in
+# compute-units (1 AIT = 36,000,000 cu): 360000 = 0.01 AIT per GiB per
+# 1000 blocks. activation_block exempts payments sealed below it, so
+# subscriptions from before the change run until they expire.
+ISLAND_IPFS_PRICE_CONFIG={"bc-2-island": {"cu_per_gib_per_1000_blocks": 360000, "payee": "0x<treasury>", "activation_block": 69000}}
+```
+
+The price is per duration AND storage, rounded up to whole GiB with a
+one-GiB minimum; a renewal also bills the already-booked storage for the
+added time. An island absent from the config stays open (with a log line).
+
 ## Configuration Files
 
 > **Note:** no service reads `/etc/aitbc/config.yaml` — the YAML block below

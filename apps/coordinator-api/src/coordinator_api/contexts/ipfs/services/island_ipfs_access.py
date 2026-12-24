@@ -6,6 +6,7 @@ only to paid, signature-proving island members.
 
 from __future__ import annotations
 
+import json
 import os
 import secrets
 import sqlite3
@@ -125,6 +126,202 @@ def get_ipfs_subscription(
         return None
 
 
+_GIB = 1024**3
+
+
+def _island_price_config() -> dict[str, dict[str, Any]]:
+    """Per-island subscription price config (#5037).
+
+    ``ISLAND_IPFS_PRICE_CONFIG`` is a JSON object keyed by island id::
+
+        {"bc-2-island": {"cu_per_gib_per_1000_blocks": 360000,
+                         "payee": "0x4aF8…",
+                         "activation_block": 69000}}
+
+    Price and payee are set on the hub (operator decision, 23 Dec): the hub
+    IS the island operator and the key is its own secret, so the check lives
+    here and not in consensus. An island absent from the config stays open,
+    as today. Malformed entries are skipped loudly — a price that cannot be
+    read cannot be enforced, and silently treating it as "open" would widen
+    access by accident, so the whole entry is dropped and the island falls
+    back to open *visibly*.
+    """
+    raw = os.environ.get("ISLAND_IPFS_PRICE_CONFIG", "")
+    if not raw.strip():
+        return {}
+    try:
+        parsed = json.loads(raw)
+    except ValueError:
+        logger.warning("ISLAND_IPFS_PRICE_CONFIG is not valid JSON — no island price enforced")
+        return {}
+    if not isinstance(parsed, dict):
+        logger.warning("ISLAND_IPFS_PRICE_CONFIG must be a JSON object — no island price enforced")
+        return {}
+    out: dict[str, dict[str, Any]] = {}
+    for island, entry in parsed.items():
+        if not isinstance(entry, dict):
+            logger.warning("price config for island %s is not an object — island stays open", island)
+            continue
+        rate = entry.get("cu_per_gib_per_1000_blocks")
+        payee = entry.get("payee")
+        activation = entry.get("activation_block")
+        if (
+            not isinstance(rate, int)
+            or isinstance(rate, bool)
+            or rate <= 0
+            or not isinstance(payee, str)
+            or not payee
+            or not isinstance(activation, int)
+            or isinstance(activation, bool)
+        ):
+            logger.warning("price config for island %s is malformed — island stays open", island)
+            continue
+        out[island] = {"rate": rate, "payee": payee, "activation_block": activation}
+    return out
+
+
+def subscription_price_cu(quota_bytes: int, duration_blocks: int, rate_cu_per_gib_per_1000: int) -> int:
+    """Price of a booking in compute-units (#5037).
+
+    The operator rate is 0.01 AIT per GiB per 1000 blocks. Storage rounds up
+    to whole GiB with a one-GiB minimum, so a small booking never costs 0 —
+    but a zero booking (no storage or no time) costs exactly 0, which is what
+    keeps the renewal arithmetic from inventing a charge on an empty pool.
+    """
+    if quota_bytes <= 0 or duration_blocks <= 0:
+        return 0
+    q_gib = max(1, -(-quota_bytes // _GIB))
+    return (rate_cu_per_gib_per_1000 * q_gib * duration_blocks + 999) // 1000
+
+
+def _scan_subscription_payments(
+    conn: sqlite3.Connection,
+    chain_id: str,
+    island_id: str,
+    ait_member: str,
+) -> list[tuple[int, int, str, dict[str, Any]]]:
+    """The member's sealed IPFS_SUBSCRIPTION payments for this island, oldest first.
+
+    Returns (block_height, value_cu, recipient, payload) per row. Payments are
+    the subscription transactions themselves — the tx value is the payment and
+    the recipient the payee. Rows whose payload does not parse or lacks the
+    booking fields are dropped: the apply handler ignores exactly those, so
+    they never booked anything.
+    """
+    rows = conn.execute(
+        'SELECT block_height, value, recipient, payload FROM "transaction"'
+        " WHERE chain_id = ? AND sender = ? AND type = 'IPFS_SUBSCRIPTION'"
+        " ORDER BY block_height, id",
+        (chain_id, ait_member),
+    ).fetchall()
+    out = []
+    for height, value, recipient, payload in rows:
+        if isinstance(payload, str):
+            try:
+                payload = json.loads(payload)
+            except ValueError:
+                continue
+        if not isinstance(payload, dict) or payload.get("island_id") != island_id:
+            continue
+        duration = payload.get("duration_blocks")
+        quota = payload.get("quota_bytes")
+        if (
+            not isinstance(duration, int)
+            or isinstance(duration, bool)
+            or not isinstance(quota, int)
+            or isinstance(quota, bool)
+        ):
+            continue
+        if height is None:
+            continue
+        out.append((int(height), int(value or 0), str(recipient or ""), {"duration": duration, "quota": quota}))
+    return out
+
+
+def payment_covered_expiry(
+    payments: list[tuple[int, int, str, dict[str, Any]]],
+    *,
+    activation_block: int,
+    payee: str,
+    rate: int,
+) -> int:
+    """Replay the payment history: the expiry the VALID payments actually cover (#5037).
+
+    Mirrors the apply handler's pooling exactly — ``expires = max(booked,
+    purchase_height + duration)`` with ``purchase_height = block_height - 1``
+    (#5043) and quota accumulating — but judges every post-activation payment
+    before crediting it:
+
+    - the payee must be the configured one exactly (canonicalised), and
+    - the value must cover the price of what the payment books: the new
+      storage for its booked time (purchase to the new pool expiry) **plus
+      the storage already booked for the added time** — the renewal rule
+      without which large-and-short-then-small-and-long is nearly free.
+
+    Legacy payments (sealed below the activation block) are exempt from the
+    price judgment but book normally — subscriptions from before the change
+    run until they expire. An invalid post-activation payment books NOTHING:
+    the minimum is per payment, partial credit does not accumulate. The
+    covered expiry can therefore only ever be the chain-recorded expiry or
+    earlier, and case six of the done-when matrix falls out: an underpaid
+    extension leaves service at the old expiry.
+    """
+    payee_canon = canonical_address(payee)
+    booked_expiry = 0
+    booked_quota = 0
+    for height, value, recipient, booking in payments:
+        purchase = height - 1
+        duration = booking["duration"]
+        quota_new = booking["quota"]
+        new_expires = max(booked_expiry, purchase + duration)
+        time_new = max(0, new_expires - purchase)
+        added = max(0, new_expires - max(booked_expiry, purchase))
+        price = subscription_price_cu(quota_new, time_new, rate) + subscription_price_cu(booked_quota, added, rate)
+        if height >= activation_block:
+            try:
+                recipient_canon = canonical_address(recipient)
+            # a recipient that cannot canonicalise can never equal the payee
+            except Exception:  # noqa: BLE001
+                recipient_canon = ""
+            if recipient_canon != payee_canon or value < price:
+                logger.info(
+                    "IPFS subscription payment at height %s does not cover its price "
+                    "(value %s, price %s, recipient %s) — books nothing",
+                    height,
+                    value,
+                    price,
+                    recipient,
+                )
+                continue
+        booked_expiry = new_expires
+        booked_quota += quota_new
+    return booked_expiry
+
+
+def get_payment_covered_expiry(chain_id: str, island_id: str, member_address: str, cfg: dict[str, Any]) -> int | None:
+    """The expiry the member's valid payments cover, or None when the scan fails.
+
+    None is the fail-closed answer: payment that cannot be read cannot be
+    proven, exactly the #4394 doctrine for the chain head.
+    """
+    db_path = _chain_db_path(chain_id)
+    if not db_path.exists():
+        return None
+    ait_addr = _to_ait_address(member_address)
+    try:
+        with closing(_connect_chain_db(db_path)) as conn:
+            payments = _scan_subscription_payments(conn, chain_id, island_id, ait_addr)
+            return payment_covered_expiry(
+                payments,
+                activation_block=cfg["activation_block"],
+                payee=cfg["payee"],
+                rate=cfg["rate"],
+            )
+    except Exception:
+        logger.exception("Failed to scan IPFS subscription payments for %s on %s", member_address, island_id)
+        return None
+
+
 def is_ipfs_subscription_active(
     chain_id: str,
     island_id: str,
@@ -149,6 +346,29 @@ def is_ipfs_subscription_active(
             current_height,
         )
         return False
+    price_cfg = _island_price_config().get(island_id)
+    if price_cfg is None:
+        # Operator decision: an island without a price stays open, as today —
+        # with a line in the log.
+        logger.info("island %s has no subscription price configured — serving open as before #5037", island_id)
+    else:
+        covered = get_payment_covered_expiry(chain_id, island_id, member_address, price_cfg)
+        if covered is None:
+            logger.warning(
+                "IPFS subscription payment scan unreadable for %s on %s — refusing the key (fail closed)",
+                member_address,
+                island_id,
+            )
+            return False
+        if current_height >= covered:
+            logger.info(
+                "IPFS subscription unpaid for %s on %s (payments cover until %s, current %s)",
+                member_address,
+                island_id,
+                covered,
+                current_height,
+            )
+            return False
     # used_bytes is never written on-chain -- no path increments it, so this
     # gate is a dormant backstop. Live quota accounting happens at the
     # market layer: MarketService.get_market_job_usage sums
