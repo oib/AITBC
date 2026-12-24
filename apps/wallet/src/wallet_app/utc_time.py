@@ -29,6 +29,24 @@ def utc_now_iso() -> str:
     return datetime.now(UTC).isoformat()
 
 
+def parse_block_time(value: Any) -> datetime:
+    """Parse a chain block timestamp to an aware UTC datetime (#5195).
+
+    The node serves block times zoneless — ``block.timestamp.isoformat()``
+    after the SQLite round-trip drops the tzinfo — and they are UTC. Reading
+    them with :func:`parse_stored` interprets the naive wall time as
+    host-local, which on a non-UTC host shifts every block by the host's
+    offset (hub: one hour, two in summer) and silently skews every protection
+    built on seal time. Naive input here means UTC; aware input is converted
+    to UTC, same as ``parse_stored``. Ledger rows keep using ``parse_stored``
+    — their naive stamps really are host-local.
+    """
+    dt = value if isinstance(value, datetime) else datetime.fromisoformat(str(value))
+    if dt.tzinfo is None:
+        return dt.replace(tzinfo=UTC)
+    return dt.astimezone(UTC)
+
+
 def parse_stored(value: Any) -> datetime:
     """Parse a stored ISO timestamp to an aware datetime.
 

@@ -27,7 +27,7 @@ from datetime import timedelta
 from decimal import Decimal
 from typing import TYPE_CHECKING, Any
 
-from wallet_app.utc_time import parse_stored, utc_now
+from wallet_app.utc_time import parse_block_time, parse_stored, utc_now
 
 from aitbc.aitbc_logging import get_logger
 from aitbc.crypto.signature_recovery import canonical_address
@@ -1288,7 +1288,7 @@ async def _lock_seal_time(row: dict[str, Any]) -> Any | None:
     if recorded_hash and block.get("hash") and block["hash"] != recorded_hash:
         return None
     try:
-        return parse_stored(block.get("timestamp"))
+        return parse_block_time(block.get("timestamp"))
     except (TypeError, ValueError):
         return None
 

@@ -28,7 +28,7 @@ from __future__ import annotations
 from decimal import Decimal
 
 from aitbc.aitbc_logging import get_logger
-from wallet_app.utc_time import parse_stored
+from wallet_app.utc_time import parse_block_time, parse_stored
 
 from .bridge_db import (
     get_exchange_eth_tx_hashes,
@@ -202,7 +202,7 @@ async def _sell_first_release_restore_gate(row: dict, amount_eth: Decimal) -> No
         if not lock_block:
             raise RuntimeError(f"lock block {locked_height} unreadable")
         lock_ts_raw = lock_block.get("timestamp")
-        lock_dt = parse_stored(str(lock_ts_raw)) if lock_ts_raw else None
+        lock_dt = parse_block_time(str(lock_ts_raw)) if lock_ts_raw else None
         if lock_dt is None:
             raise RuntimeError(f"lock block {locked_height} has no readable timestamp")
         lock_ts = int(lock_dt.timestamp())
@@ -288,7 +288,7 @@ async def _exchange_first_release_restore_gate(row: dict, seller_eth: str, amoun
         lock_block = await sellmon._fetch_block_by_height(int(lock_tx["block_height"]))
         if not lock_block:
             raise RuntimeError(f"lock block {lock_tx['block_height']} unreadable")
-        lock_dt = parse_stored(str(lock_block.get("timestamp") or ""))
+        lock_dt = parse_block_time(str(lock_block.get("timestamp") or ""))
         lock_ts = int(lock_dt.timestamp())
         head = int(await wdm._eth_rpc("eth_blockNumber", []), 16)
         scan = await scan_first_release_evidence(

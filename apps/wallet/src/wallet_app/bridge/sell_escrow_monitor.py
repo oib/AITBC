@@ -35,7 +35,7 @@ from dataclasses import dataclass
 from datetime import timedelta
 
 from wallet_app.rpc_parse import require_account_view
-from wallet_app.utc_time import parse_stored, utc_now
+from wallet_app.utc_time import parse_block_time, parse_stored, utc_now
 from decimal import Decimal
 from typing import Any, cast
 
@@ -978,7 +978,7 @@ async def _restore_window_review_error(tx: dict[str, Any]) -> str | None:
     if not block:
         raise RuntimeError(f"restore-window check: lock block {height} unreadable")
     raw_ts = block.get("timestamp")
-    seal_dt = parse_stored(str(raw_ts)) if raw_ts else None
+    seal_dt = parse_block_time(str(raw_ts)) if raw_ts else None
     if seal_dt is None:
         raise RuntimeError(f"restore-window check: lock block {height} has no readable timestamp")
     if not in_restore_window(seal_dt.timestamp()):
