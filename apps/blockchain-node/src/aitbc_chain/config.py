@@ -587,6 +587,24 @@ class ChainSettings(ConsensusConfig, InfraConfig, BridgeConfig, SyncConfig, Node
     # default) keeps the rung dormant.
     state_transition_v44_height: int | None = None
 
+    # v47 (#5038, AUDIT-IPFS-SUB-RENEWAL-LOSES-TIME-1): at or above this height
+    # an IPFS subscription renewal stacks the paid time instead of merging it
+    # away — the expiry extends from ``max(old_expiry, current)`` by exactly
+    # the paid duration, so renewing early never throws away time still left,
+    # while an expired subscription still starts fresh (dead time never
+    # resurrects). Pre-rung arithmetic replays byte-identically: the legacy
+    # ``max(old_expiry, current + duration)`` merge is what stored history
+    # (and the post-69650 live era, where v44 activated bare) is built on.
+    # The quota side is unchanged by this rung — #5189's re-booking already
+    # activated at v44 — so the composed post-rung truth is the union: time
+    # stacks AND quota re-books. This row could not join v44: v45/v46 armed
+    # at 69650 cumulatively carry v44 live, so a v44-keyed change landing
+    # after that block would rewrite validation of already-sealed heights
+    # (#5246). ``None`` (the default) keeps the rung dormant — the fleet pin
+    # is the operator's act once every validator runs the code, exactly like
+    # the rungs above.
+    state_transition_v47_height: int | None = None
+
     # #2257: node-local reconciler for stale ``pending`` bridge transfer rows.
     # Bookkeeping only (no tx, no consensus effect). Off by default; with
     # ``dry_run`` on (default) it only logs what it would change.

@@ -349,7 +349,12 @@ def _upsert_ipfs_subscription(
     ).first()
     now = datetime.now(UTC)
     if existing:
-        existing.expires_at_block = max(existing.expires_at_block, expires_at_block)
+        if block_version >= 47:
+            # #5038: same stacking arithmetic as the sequential handler —
+            # the two write paths must never diverge inside the aux root.
+            existing.expires_at_block = max(existing.expires_at_block, current_height) + duration_blocks
+        else:
+            existing.expires_at_block = max(existing.expires_at_block, expires_at_block)
         if block_version >= 44:
             # #5189: same replacement semantics as the sequential handler —
             # the two write paths must never diverge inside the aux root.

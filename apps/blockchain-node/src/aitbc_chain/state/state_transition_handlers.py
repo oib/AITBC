@@ -105,7 +105,16 @@ class _HandlerMixin:
         ).first()
         now = datetime.now(UTC)
         if existing:
-            existing.expires_at_block = max(existing.expires_at_block, expires_at_block)
+            if block_version >= 47:
+                # #5038: the renewal stacks the paid time — the expiry extends
+                # from the later of the old expiry and now by exactly the paid
+                # duration. The legacy merge threw away the time still left on
+                # an active subscription (renewing 900 early for 1000 more
+                # yielded +100); dead time still never resurrects, because an
+                # expired row starts from ``current`` exactly as before.
+                existing.expires_at_block = max(existing.expires_at_block, current_height) + duration_blocks
+            else:
+                existing.expires_at_block = max(existing.expires_at_block, expires_at_block)
             if block_version >= 44:
                 # #5189: the renewal re-books what the new payment declared.
                 # The blind pre-rung add let a 1-byte renewal carry a PiB-scale
