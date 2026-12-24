@@ -129,6 +129,6 @@ def test_agent_wallet_security_caps(tmp_path: Path, monkeypatch: pytest.MonkeyPa
 def test_gpu_miner_host_uses_rotating_handler() -> None:
     """Source-level pin: importing the script has side effects (mkdir, basicConfig),
     so assert the handler wiring textually like the 5xx-hardening scan does."""
-    src = Path("scripts/services/gpu/gpu_miner_host.py").read_text()
+    src = (Path(__file__).resolve().parents[3] / "scripts/services/gpu/gpu_miner_host.py").read_text()
     assert "RotatingFileHandler" in src
     assert "logging.FileHandler(LOG_PATH)" not in src
