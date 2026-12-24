@@ -9,6 +9,7 @@ import time
 from datetime import UTC, datetime
 from typing import Any
 
+from sqlalchemy import func
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import raiseload
 from sqlmodel import select
@@ -404,9 +405,25 @@ class BridgeTransferFinalizerMixin(BridgeBase):
             return
         if not block_scoped_preregistered_for_next_block(session, chain_id):
             return
-        row_status = anchor.status if anchor is not None else None
-        dead = row_status == "rejected" if row_status is not None else not self._mempool_has_tx_hash(chain_id, target_tx_hash)
-        if not dead:
+        # #5239: liveness reads the mempool ALONE, and even then only through
+        # a proven absence. The re-drive resubmits under the SAME deterministic
+        # hash, so an old transaction row's 'rejected' says nothing about the
+        # resubmission waiting in the mempool — it flips that very row back
+        # when it seals — and a single absent reading can be the drain window:
+        # the proposer removes the credit from the pool while it builds the
+        # block, and until that block seals or aborts the credit is invisible
+        # yet alive. Death is therefore exactly 'absent AND the chain head has
+        # advanced past the height of the first absent observation' — the
+        # seal/abort resolves the window and requeues synchronously, so a
+        # credit that does not reappear across that boundary can no longer
+        # seal. Anything less certain (first absence, unreadable height, a
+        # stalled chain, a broken probe) fails toward alive: 'failed' is
+        # terminal and re-enables the source refund, and a false verdict
+        # there is the double-pay this lane exists to prevent.
+        if self._mempool_has_tx_hash(chain_id, target_tx_hash):
+            self._clear_release_absence(record.transfer_id)
+            return
+        if not self._release_absence_proven(session, chain_id, record.transfer_id):
             return
         attempts = int(record.release_attempts or 0)
         max_attempts = int(getattr(settings, "bridge_release_redrive_max_attempts", 5))
@@ -421,6 +438,7 @@ class BridgeTransferFinalizerMixin(BridgeBase):
         record.release_attempts = attempts + 1
         record.release_last_attempt_at = datetime.now(UTC)
         session.add(record)
+        self._clear_release_absence(record.transfer_id)
         release_amount = record.release_amount if record.release_amount is not None else record.amount
         # Same deterministic inputs as confirm_transfer: identical payload,
         # signature and tx_hash — the resubmission is indistinguishable
@@ -444,6 +462,50 @@ class BridgeTransferFinalizerMixin(BridgeBase):
             max_attempts,
         )
 
+    def _release_absence_proven(self, session: Any, chain_id: str, transfer_id: str) -> bool:
+        """#5239: True only when the credit's mempool absence has outlived a sealed block.
+
+        The first absent pass stamps the chain height; death requires a later
+        pass to still find the credit absent with the head past that height.
+        The window this proofs against is exactly one proposal round: drain
+        removes the credit, and the seal/abort requeues it synchronously, so
+        a head advance is the resolution of every window that could have
+        hidden it. An unreadable height (exception, or no blocks yet) starts
+        or extends no proof — the stamp is only taken once a height can be
+        read, and uncertainty never produces a terminal verdict.
+        """
+        height = self._chain_head_height(session, chain_id)
+        if height is None:
+            return False
+        proofs = self._release_absence_proofs()
+        first = proofs.get(transfer_id)
+        if first is None:
+            proofs[transfer_id] = height
+            return False
+        return height > first
+
+    def _clear_release_absence(self, transfer_id: str) -> None:
+        """Drop the absence proof — the credit reappeared, was re-driven, or closed terminally."""
+        self._release_absence_proofs().pop(transfer_id, None)
+
+    def _release_absence_proofs(self) -> dict[str, int]:
+        """The instance's transfer_id → first-absent-height map (lazily built: the mixin has no __init__)."""
+        proofs: dict[str, int] | None = self.__dict__.get("_release_absence_by_transfer")
+        if proofs is None:
+            proofs = {}
+            self.__dict__["_release_absence_by_transfer"] = proofs
+        return proofs
+
+    @staticmethod
+    def _chain_head_height(session: Any, chain_id: str) -> int | None:
+        """The chain's sealed head height, or None when unreadable/no blocks — callers fail toward alive."""
+        try:
+            head = session.exec(select(func.max(Block.height)).where(Block.chain_id == chain_id)).first()
+        except _OPS_ERRORS:
+            logger.debug("chain head height probe failed for %s — absence unprovable this pass", chain_id, exc_info=True)
+            return None
+        return int(head) if head is not None else None
+
     @staticmethod
     def _redrive_interval_elapsed(record: CrossChainTransfer, interval: float) -> bool:
         """True when the re-drive spacing has passed since the last attempt (#4443 split for c901)."""
@@ -461,6 +523,7 @@ class BridgeTransferFinalizerMixin(BridgeBase):
         record.status = "failed"
         session.add(record)
         session.commit()
+        self._clear_release_absence(record.transfer_id)
         metrics_registry.increment("bridge_finalizer_release_redrive_exhausted_total")
         logger.error(
             "Bridge release for %s on %s rejected %d times — marking failed; source funds remain locked for refund",
