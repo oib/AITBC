@@ -1923,9 +1923,10 @@ async def _refund_eth_payment_scan_gate(cfg: ExchangeCfg, row: dict[str, Any], p
         exclude=frozenset(h.lower() for h in _first_release_exclusion_set("")),
     )
     if scan is None:
-        # #5243: transient scan failure is never covered — same contract as
-        # the sell lane; a restored payment must not slip through an outage.
-        return await _hold(scan_error or "refund-time ETH payment scan failed — absence unprovable")
+        # #5267: transient scan failure is not-yet, never a park — nothing signs until the scan
+        # succeeds, so the protection is identical; retried next pass (full reasoning: sell lane).
+        logger.warning("Settlement %s refund scan failed (%s) — retried next pass", row.get("id"), scan_error)
+        return True
     # #5243: the shared evaluator owns the approval-coverage contract.
     hold_detail = evaluate_refund_scan_verdict(
         row, scan, approved=approved, eth_amount_raw=eth_amount_raw, eth_address=seller_eth

@@ -78,8 +78,16 @@ async def _first_release_restore_gate(ait_tx_hash: str, eth_address: str, amount
     # withdrawal's burn, and the era input because a re-created row's created_at
     # is this instance's write time even when the sale sealed pre-restore.
     # Parse with parse_block_time (#5226 — a block timestamp is UTC even
-    # zoneless); an unreadable burn scans deep with no era skip — both the
-    # conservative direction.
+    # zoneless).
+    # #5267: an unreadable burn block is the transient-read-fault shape, never
+    # a reason to scan without the horizon. The scan-deep fallback this
+    # replaced degenerated in practice: capped at the scan limit it ended as
+    # cap_hit every time, and cap_hit parks a brand-new row machine-terminal
+    # over one dropped read — the exact "one short outage leaves work for a
+    # person" shape the sell lane never had (its lock-read failure raises into
+    # the same ReserveUnknownError the drains already retry). Nothing is paid
+    # until the horizon is known; a row whose reads recover releases on the
+    # next pass without operator action.
     since_ts = 0
     sale_seal_ts: float | None = None
     burn_height = row.get("ait_block_height") if row else None
@@ -88,16 +96,23 @@ async def _first_release_restore_gate(ait_tx_hash: str, eth_address: str, amount
 
         try:
             burn_block = await _fetch_block_by_height(int(burn_height))
-        # an unreadable burn block scans deep, never skips — broad catch deliberate
-        except Exception:  # noqa: BLE001
-            burn_block = None
-        if burn_block and burn_block.get("timestamp"):
-            try:
-                burn_epoch = parse_block_time(str(burn_block["timestamp"])).timestamp()
-                since_ts = max(0, int(burn_epoch) - 3600)
-                sale_seal_ts = burn_epoch
-            except (TypeError, ValueError):
-                pass
+        # broad catch deliberate — any read failure is the transient shape
+        except Exception as exc:  # noqa: BLE001
+            raise ReserveUnknownError(
+                f"burn block {burn_height} unreadable for {ait_tx_hash}: {exc} — the scan horizon is unknown; retried next pass"
+            ) from exc
+        if not burn_block:
+            raise ReserveUnknownError(
+                f"burn block {burn_height} not found for {ait_tx_hash} — the scan horizon is unknown; retried next pass"
+            )
+        try:
+            burn_epoch = parse_block_time(str(burn_block.get("timestamp") or "")).timestamp()
+        except (TypeError, ValueError) as exc:
+            raise ReserveUnknownError(
+                f"burn block {burn_height} has no readable timestamp for {ait_tx_hash}: {exc} — the scan horizon is unknown; retried next pass"
+            ) from exc
+        since_ts = max(0, int(burn_epoch) - 3600)
+        sale_seal_ts = burn_epoch
     exclude = frozenset(h.lower() for h in _first_release_exclusion_set(ait_tx_hash))
     try:
         head = int(await wdm._eth_rpc("eth_blockNumber", []), 16)

@@ -1069,8 +1069,10 @@ async def _refund_eth_payment_gate(row: dict[str, Any], cfg: SellConfig | None =
     primitive the release uses:
 
     - exact recipient+amount match or an unprovable absence (inconclusive
-      scan, cap hit, no horizon, unknowable amount, RPC failure) — HOLD
+      scan, cap hit, no horizon, unknowable amount) — HOLD
       machine-terminal at needs_review_sweep for operator reconciliation;
+    - RPC failure reaching the scan — not-yet (#5267): the row keeps its
+      retriable status and the next healthy poll retries, never a park;
     - a clean scan — proceed;
     - no valid payout address on the row — no timeline could ever have
       paid it (release admission requires one), proceed by construction.
@@ -1134,10 +1136,25 @@ async def _refund_eth_payment_gate(row: dict[str, Any], cfg: SellConfig | None =
         exclude=frozenset(h.lower() for h in _first_release_exclusion_set(ait_tx_hash)),
     )
     if scan is None:
-        # #5243: an unreachable scan is transient ignorance, not the
-        # structural uncertainty the attestation covers — a restored row
-        # with a payment on chain must never slip through an RPC outage.
-        return _hold(scan_error or "refund-time ETH payment scan failed — absence unprovable")
+        # #5267: an unreachable scan is not-yet, never a park — same shape
+        # the withdraw lane's restore-scan read now takes. The hold this
+        # replaced made one dropped read machine-terminal: an approved
+        # refund parked needs_review_sweep over a single RPC outage and the
+        # operator had to act a second time although nothing was wrong with
+        # the row. The protection is identical either way — nothing signs
+        # until the scan succeeds, so a restored payment can never slip
+        # through an outage; the outage simply means no refund this pass.
+        # The row keeps its retriable status (the sweep's own failure path
+        # already works exactly so — "the next healthy poll retries it"),
+        # and the refund completes by itself when reads recover. Scan
+        # VERDICTS (match / cap_hit — the structural uncertainty the
+        # attestation covers) still park exactly as before.
+        logger.warning(
+            "Sell lock %s refund-time ETH payment scan failed (%s) — not signing this pass; retried next pass",
+            ait_tx_hash,
+            scan_error or "absence unprovable",
+        )
+        return False
     # #5243: the approval no longer replaces the scan — it covers what the
     # operator could have seen; the shared evaluator owns the contract.
     hold_detail = evaluate_refund_scan_verdict(
