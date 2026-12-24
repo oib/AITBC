@@ -265,56 +265,66 @@ class StuckEscrowSweeper:
 
         # Terminal non-completable job states.
         if job.state in {"CANCELED", "FAILED", "EXPIRED"}:
-            # #2680: once usable output is delivered, any refund is an
-            # arbiter call — the non-admin delivered-work gate in
-            # refund_payment does not apply here because the sweeper passes
-            # is_admin=True. Without this check a client could cancel a
-            # RUNNING job after the miner delivered and collect the work
-            # AND the refund. Leave the payment held for an operator.
-            # (The disputed branch is untouched: a COMPLETED job always
-            # reads as delivered there, and its 24h auto-refund is the
-            # designed operator-timeout fallback.)
-            if _result_is_delivered(job):
-                return False, ""
-            # #5137: a market rental's settlement is market-owned end-to-end
-            # — the sweeper must never AUTO-refund it, whatever the mirror
-            # job's state. The buyer's cancel-first attack exists precisely
-            # because cancellation makes the row a candidate here.
-            # Recognition is the market_job_id binding the client cannot
-            # omit (the funding validation forces it onto coordinator-funded
-            # rows), not the informal source marker alone. Deliberate
-            # operator rulings are exempt — they re-drive below, since a
-            # recorded ruling IS the resolution, not an automatic guess.
-            if _is_market_host_rail(job, payment):
-                return False, ""
-            updated_at = _to_utc(payment.updated_at)
-            if updated_at and updated_at < now - timedelta(seconds=self.min_age_seconds):
-                return True, f"job {job.state.lower()} and escrow not released"
-            return False, ""
+            return self._terminal_state_verdict(job, payment, now)
 
         # Disputed payments stay in held state until an operator rules. If no
         # ruling is issued within the longer grace period, refund the buyer.
         if payment.status == DISPUTED:
-            # #5100: a recorded ruling IS the resolution — the grace period
-            # exists to give the operator time to rule, and once the ruling is
-            # stored there is nothing left to wait for. The row becomes a
-            # candidate immediately so the ruled direction re-drives now; a
-            # corrupt ruling is skipped loudly rather than guessed at.
-            ruling = _operator_ruling(payment.meta_data)
-            if ruling in ("release", "refund"):
-                return True, f"operator ruled {ruling}; re-driving the ruled direction"
-            if ruling is not None:
-                return False, ""
-            # #5137: the 24h operator-timeout fallback is automatic — it
-            # must not fire on a market rental either. A written ruling
-            # above is deliberate and stays exempt.
-            if _is_market_host_rail(job, payment):
-                return False, ""
-            disputed_at = _to_utc(_disputed_at(payment.meta_data)) or _to_utc(payment.updated_at)
-            if disputed_at and disputed_at < now - timedelta(seconds=self.disputed_min_age_seconds):
-                return True, "dispute not resolved and escrow not released"
-            return False, ""
+            return self._disputed_verdict(job, payment, now)
 
+        return False, ""
+
+    def _terminal_state_verdict(self, job: Job, payment: JobPayment, now: Any) -> tuple[bool, str]:
+        """The CANCELED/FAILED/EXPIRED branch of _is_stuck — extracted, not
+        changed (c901 push-gate repair)."""
+        # #2680: once usable output is delivered, any refund is an
+        # arbiter call — the non-admin delivered-work gate in
+        # refund_payment does not apply here because the sweeper passes
+        # is_admin=True. Without this check a client could cancel a
+        # RUNNING job after the miner delivered and collect the work
+        # AND the refund. Leave the payment held for an operator.
+        # (The disputed branch is untouched: a COMPLETED job always
+        # reads as delivered there, and its 24h auto-refund is the
+        # designed operator-timeout fallback.)
+        if _result_is_delivered(job):
+            return False, ""
+        # #5137: a market rental's settlement is market-owned end-to-end
+        # — the sweeper must never AUTO-refund it, whatever the mirror
+        # job's state. The buyer's cancel-first attack exists precisely
+        # because cancellation makes the row a candidate here.
+        # Recognition is the market_job_id binding the client cannot
+        # omit (the funding validation forces it onto coordinator-funded
+        # rows), not the informal source marker alone. Deliberate
+        # operator rulings are exempt — they re-drive below, since a
+        # recorded ruling IS the resolution, not an automatic guess.
+        if _is_market_host_rail(job, payment):
+            return False, ""
+        updated_at = _to_utc(payment.updated_at)
+        if updated_at and updated_at < now - timedelta(seconds=self.min_age_seconds):
+            return True, f"job {job.state.lower()} and escrow not released"
+        return False, ""
+
+    def _disputed_verdict(self, job: Job, payment: JobPayment, now: Any) -> tuple[bool, str]:
+        """The DISPUTED branch of _is_stuck — extracted, not changed
+        (c901 push-gate repair)."""
+        # #5100: a recorded ruling IS the resolution — the grace period
+        # exists to give the operator time to rule, and once the ruling is
+        # stored there is nothing left to wait for. The row becomes a
+        # candidate immediately so the ruled direction re-drives now; a
+        # corrupt ruling is skipped loudly rather than guessed at.
+        ruling = _operator_ruling(payment.meta_data)
+        if ruling in ("release", "refund"):
+            return True, f"operator ruled {ruling}; re-driving the ruled direction"
+        if ruling is not None:
+            return False, ""
+        # #5137: the 24h operator-timeout fallback is automatic — it
+        # must not fire on a market rental either. A written ruling
+        # above is deliberate and stays exempt.
+        if _is_market_host_rail(job, payment):
+            return False, ""
+        disputed_at = _to_utc(_disputed_at(payment.meta_data)) or _to_utc(payment.updated_at)
+        if disputed_at and disputed_at < now - timedelta(seconds=self.disputed_min_age_seconds):
+            return True, "dispute not resolved and escrow not released"
         return False, ""
 
     def _find_candidates(self, session: Any) -> list[tuple[Job, JobPayment, str]]:
