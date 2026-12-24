@@ -76,6 +76,14 @@ AGENT_SESSION_TX_TYPES: frozenset[str] = frozenset({AGENT_SESSION_GRANT, AGENT_S
 # generic transfer, exactly like GRANT/REVOKE below v21.
 AGENT_SESSION_CONSENT_RUNG = 46
 
+# v49 (#5249): the same-owner activation rung. At/after it ACCEPT activates a
+# session only when every currently-active session of the same agent shares
+# the session's owner — the cap-bypass where a stolen agent key accepts a
+# second, unlimited session next to the owner's dies here. The constraint is
+# evaluated at the accept (never the grant — a grant nobody accepts is inert)
+# because only the accept-time read catches the grant-that-waits ordering.
+AGENT_SESSION_SAME_OWNER_RUNG = 49
+
 # Tx types whose `value` counts against a session's daily cap. First B slice
 # per the plan: native TRANSFER plus the escrow-funding type only.
 SPEND_GATED_TX_TYPES: frozenset[str] = frozenset({"TRANSFER", "ESCROW_LOCK"})
@@ -330,15 +338,53 @@ def _revoke_verdict(
     return None
 
 
+def _active_sessions_of_agent(
+    session: Session,
+    chain_id: str,
+    agent_address: str,
+    block_height: int | None,
+) -> list[AgentSpendSession]:
+    """Every currently-active session row of one agent, v46 semantics:
+    consented (activation row) or grandfathered, unrevoked, and unexpired at
+    ``block_height``. Read-only and canonical — the same inputs on every
+    node, so the decider resolution below cannot diverge."""
+    rows = session.exec(
+        select(AgentSpendSession).where(
+            AgentSpendSession.chain_id == chain_id,
+            AgentSpendSession.agent_address == agent_address,
+            AgentSpendSession.revoked_height.is_(None),  # type: ignore[union-attr]
+        )
+    ).all()
+    activation_height = _consent_activation_height()
+    active: list[AgentSpendSession] = []
+    for row in rows:
+        if row.expires_at_height is not None and block_height is not None and block_height >= row.expires_at_height:
+            continue
+        if _session_is_active(session, chain_id, row, activation_height):
+            active.append(row)
+    return active
+
+
+def _same_owner_decider(active: list[AgentSpendSession]) -> AgentSpendSession:
+    """v49: the session whose owner constrains further activations — the
+    oldest active one (operator ruling: "the oldest one decides"), ordered by
+    created height with the session id as the canonical same-height tie-break
+    so every node resolves the identical row even when one block created
+    several."""
+    return min(active, key=lambda row: (row.created_height, row.session_id))
+
+
 def _accept_verdict(
     session: Session,
     chain_id: str,
     sender: str,
     payload: dict[str, Any],
     block_height: int | None,
+    block_version: int | None = None,
 ) -> str | None:
     """v46 consent verdict: the named agent — and only the named agent —
-    activates its pending session by signing ACCEPT."""
+    activates its pending session by signing ACCEPT. At v49 the activation
+    additionally requires owner homogeneity across the agent's active set."""
     row = _get_session(session, chain_id, payload.get("session_id"))
     if row is None:
         return "AGENT_SESSION_ACCEPT refused: session not found"
@@ -350,6 +396,22 @@ def _accept_verdict(
         return f"AGENT_SESSION_ACCEPT refused: session expired at height {row.expires_at_height}"
     if _session_is_active(session, chain_id, row, _consent_activation_height()):
         return "AGENT_SESSION_ACCEPT refused: session already active"
+    if block_version is not None and block_version >= AGENT_SESSION_SAME_OWNER_RUNG:
+        # v49 (#5249): while the agent has any active session, only the
+        # decider's owner may add another. The accepting row is never in the
+        # active set itself (the activation row is what this tx writes), so
+        # the evaluation needs no self-exclusion. An empty active set means
+        # the constraint is vacuous — the first activation after expiry or
+        # revocation of the last session is free to any owner, exactly as the
+        # operator ruled.
+        active = _active_sessions_of_agent(session, chain_id, row.agent_address, block_height)
+        if active:
+            decider = _same_owner_decider(active)
+            if decider.owner_address != row.owner_address:
+                return (
+                    "AGENT_SESSION_ACCEPT refused: agent has an active session under a different owner "
+                    f"(session {decider.session_id})"
+                )
     return None
 
 
@@ -438,7 +500,7 @@ def agent_spend_verdict(
     if tx_type == AGENT_SESSION_REVOKE:
         return _revoke_verdict(session, chain_id, sender, payload, block_version)
     if tx_type == AGENT_SESSION_ACCEPT and block_version is not None and block_version >= AGENT_SESSION_CONSENT_RUNG:
-        return _accept_verdict(session, chain_id, sender, payload, block_height)
+        return _accept_verdict(session, chain_id, sender, payload, block_height, block_version)
     if tx_type in SPEND_GATED_TX_TYPES:
         try:
             spend_value = int(value or 0)

@@ -547,6 +547,20 @@ class ChainSettings(ConsensusConfig, InfraConfig, BridgeConfig, SyncConfig, Node
     # ``None`` (the default) keeps the rung dormant — the fleet pin is the
     # operator's act once every validator runs the code.
     state_transition_v48_height: int | None = None
+    # v49 (#5249, AUDIT-BN-SESSION-LIMIT-BYPASS-1): same-owner session
+    # activation. At/after this height ``AGENT_SESSION_ACCEPT`` activates the
+    # session only when every currently-active session of the same agent
+    # belongs to the same owner — the decider being the oldest active session
+    # (created height, then session id for canonical tie-break). Pre-rung the
+    # spender named which session counted and only that one's limit applied,
+    # so a stolen agent key could accept a stranger's (or its own) unlimited
+    # session next to the owner's and walk past the cap entirely. The check
+    # sits at the accept, not the grant: a grant nobody accepts is inert, and
+    # only the accept-time evaluation catches the grant-that-waits ordering
+    # (operator ruling, 24 Dec). ``None`` (the default) keeps the rung
+    # dormant — the fleet pin is the operator's act once every validator
+    # runs the code, exactly like the rungs above.
+    state_transition_v49_height: int | None = None
     # v46 (#5167/#5169): agent-session consent-binding. At/after this height
     # ``AGENT_SESSION_GRANT`` writes a *pending* session that only binds once
     # the named agent signs the new zero-value lifecycle type

@@ -682,10 +682,13 @@ class AgentSpendSession(ChainBase, table=True):
 
     A sender is *session-bound* while at least one row for its address has
     ``revoked_height IS NULL`` — from then on every ``TRANSFER``/``ESCROW_LOCK``
-    it signs must name a live ``payload.session_id`` and fit the daily cap. The
-    agent can always unbind itself: ``AGENT_SESSION_REVOKE`` accepts the
-    session's owner or the agent address as signer, so a squatter grant cannot
-    lock the victim out.
+    it signs must name a live ``payload.session_id`` and fit the daily cap.
+    Since v46 the binding additionally requires the agent's consent
+    (``AGENT_SESSION_ACCEPT``) and ``AGENT_SESSION_REVOKE`` is owner-only —
+    consent, not self-revoke, is what keeps a squatter grant from locking the
+    victim out. At v49 (#5249) the accept activates only while the agent's
+    active sessions share one owner (oldest active decides), so the agent key
+    alone cannot raise the cap its owner set.
     """
 
     __tablename__ = "agent_spend_session"

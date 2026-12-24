@@ -77,6 +77,18 @@ Mandatory properties (from #1136 implementation spec):
 4. Cannot withdraw arbitrary funds — only **allowed ops** within cap (e.g. fund named escrow).
 5. Owner retains revoke and emergency stop outside session scope.
 
+On-chain enforcement (v46/v49, #5167/#5169/#5249): a grant writes a *pending*
+session that binds only once the named agent signs `AGENT_SESSION_ACCEPT`
+(v46 consent). At v49 the accept activates the session only while every
+currently-active session of the same agent belongs to the **same owner** —
+the oldest active session decides if several owners are already active when
+the rule starts — so the agent key alone can never stand up a second,
+larger limit next to the owner's. Once every active session has expired or
+been revoked, any owner may grant again (an agent with no active session has
+no limit at all, as before). Only the owner can revoke; an owner key lost
+with a session that has no end date leaves the agent under that limit for
+good — **sessions should always carry an end date** (`expires_at_height`).
+
 ## Threat model
 
 | Threat | Current exposure | Mitigation (phased) |
