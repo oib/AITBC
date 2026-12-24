@@ -527,6 +527,73 @@ async def _block_payment_verdict(
     return None, {}
 
 
+def refund_scan_operator_clearance(row: dict[str, Any]) -> str | None:
+    """#5228: the operator's stored scan-evidence approval, both refund lanes.
+
+    Verdicts:
+    - ``"approved"`` — the row carries operator clearance and no contradicting
+      chain evidence: the approval replaces the scan verdict, the scan does
+      not run.
+    - ``"contradiction"`` — the row carries clearance AND its own chain
+      evidence (a recorded ETH payment, or evidence the AIT already left):
+      the approval covers the scan's uncertainty only, never recorded chain
+      truth — the refund must hold for deliberate reconciliation.
+    - ``None`` — no clearance stored; the scan decides.
+    """
+    if str(row.get("first_release_scan") or "") != "operator_cleared":
+        return None
+    if row.get("eth_tx_hash") or row.get("escrow_out_tx"):
+        return "contradiction"
+    return "approved"
+
+
+def refund_scan_hold_detail(scan: dict[str, Any], eth_amount_raw: Any, dest: str) -> str | None:
+    """#5228: the refund-scan verdict mapped to a hold reason, shared by both
+    lanes — None when the scan is clean (the refund may proceed), otherwise
+    the hold-ready detail text. match and every unprovable shape hold."""
+    verdict = scan.get("verdict")
+    if verdict == "clean":
+        return None
+    if verdict == "match":
+        return (
+            f"refund-time ETH payment scan found a sealed payment {scan.get('tx_hash')} "
+            f"of exactly {eth_amount_raw} ETH to {dest} — refunding would double-compensate"
+        )
+    return f"refund-time ETH payment scan verdict {verdict} — absence unprovable ({scan.get('detail')})"
+
+
+async def try_refund_payment_scan(
+    rpc_call: Any,
+    *,
+    wallet: str,
+    dest: str,
+    amount_wei: int,
+    since_ts: int,
+    exclude: frozenset[str],
+) -> tuple[dict[str, Any] | None, str | None]:
+    """#5228: the refund-time ETH payment scan with its failure surface folded
+    into a value — (scan, None) on a completed scan, (None, detail) when the
+    scan cannot prove anything, so both refund gates carry no try branches of
+    their own. The detail text is hold-ready."""
+    try:
+        head = int(await rpc_call("eth_blockNumber", []), 16)
+        scan = await scan_first_release_evidence(
+            rpc_call,
+            wallet=wallet,
+            dest=dest,
+            amount_wei=amount_wei,
+            since_ts=since_ts,
+            exclude=exclude,
+            head=head,
+        )
+        return scan, None
+    except _OPS_ERRORS as exc:
+        return None, f"refund-time ETH payment scan unreachable — absence unprovable: {exc}"
+    # fail closed on any scan fault — an undecidable scan proves nothing either way
+    except Exception as exc:  # noqa: BLE001
+        return None, f"refund-time ETH payment scan errored — absence unprovable: {exc}"
+
+
 async def scan_first_release_evidence(
     rpc_call: Any,
     *,

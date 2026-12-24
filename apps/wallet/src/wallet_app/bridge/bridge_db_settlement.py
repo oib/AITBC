@@ -841,6 +841,7 @@ def resolve_exchange_settlement_guarded(
     resolved_by: str | None = None,
     resolved_at: str | None = None,
     operator_note: str | None = None,
+    first_release_scan: str | None = None,
 ) -> tuple[str, dict[str, Any] | None]:
     """Atomic operator resolve into an in-flight sweep status (#3371).
 
@@ -875,6 +876,7 @@ def resolve_exchange_settlement_guarded(
             resolved_by=resolved_by,
             resolved_at=resolved_at,
             operator_note=operator_note,
+            first_release_scan=first_release_scan,
             expected_statuses=expected_statuses,
         )
         if rowcount == 0:

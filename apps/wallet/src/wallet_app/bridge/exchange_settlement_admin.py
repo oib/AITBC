@@ -383,6 +383,7 @@ def _guarded_resolve(
     *,
     sweep_rebroadcasts: int | None = None,
     clear_escrow_intent: bool = False,
+    first_release_scan: str | None = None,
 ) -> int:
     """The confirm write, atomic with the inflight union check (#3371) —
     BEGIN IMMEDIATE on bridge.db serializes against the monitor's status
@@ -394,6 +395,7 @@ def _guarded_resolve(
         sweep_rebroadcasts=sweep_rebroadcasts,
         clear_escrow_intent=clear_escrow_intent,
         error=f"operator:{verb} {note}",
+        first_release_scan=first_release_scan,
         **_audit_fields(args),
     )
     if outcome == "inflight":
@@ -712,7 +714,13 @@ def _write_redrive(db: Any, row: dict[str, Any], args: argparse.Namespace, lane:
     # cleared intent self-blocks every payout in both lanes). The atomic
     # union guard still applies; the #3365 intent-clear and fresh
     # rebroadcast budget ride in that write.
-    rc = _guarded_resolve(db, row, target, args, "redrive", note, sweep_rebroadcasts=0, clear_escrow_intent=True)
+    # #5228: admitted on the operator's scan-evidence attestation, the refund
+    # lane carries it durably — otherwise the refund-time scan re-holds the row
+    # on the same evidence next pass and the approval accomplishes nothing.
+    attestation = "operator_cleared" if lane == "refund" and getattr(args, "scan_evidence_checked", False) else None
+    rc = _guarded_resolve(
+        db, row, target, args, "redrive", note, sweep_rebroadcasts=0, clear_escrow_intent=True, first_release_scan=attestation
+    )
     if rc != 0:
         return rc
     click.echo(f"row → {target} with cleared intent; the machine re-drives and signs a fresh sweep")

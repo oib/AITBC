@@ -711,6 +711,10 @@ def _write_resweep(db: Any, row: dict[str, Any], args: argparse.Namespace, lane:
     note = _require_note(args)
     if note is None:
         return 2
+    # #5228: admitted on the operator's scan-evidence attestation, the refund
+    # lane carries it durably — otherwise the refund-time scan re-holds the row
+    # on the same evidence next pass and the approval accomplishes nothing.
+    attestation = "operator_cleared" if lane == "refund" and getattr(args, "scan_evidence_checked", False) else None
     ok = db.update_sell_lock_status(
         str(row["ait_tx_hash"]),
         target,
@@ -719,6 +723,7 @@ def _write_resweep(db: Any, row: dict[str, Any], args: argparse.Namespace, lane:
         # error becomes the on-chain payload reason — operator prose must
         # not leak into chain data.
         error="operator:resweep",
+        first_release_scan=attestation,
         expected_statuses={row["status"]},
         **_audit_fields(args),
     )
@@ -1106,6 +1111,9 @@ async def _cmd_revive(db: Any, sellmon: Any, args: argparse.Namespace) -> int:
     note = _require_note(args)
     if note is None:
         return 2
+    # #5228: same durable-attestation rule as resweep — a refund-direction
+    # revive admitted on --scan-evidence-checked carries it on the row.
+    attestation = "operator_cleared" if target == "refund_pending" and getattr(args, "scan_evidence_checked", False) else None
     ok = db.update_sell_lock_status(
         ait_tx_hash,
         target,
@@ -1113,6 +1121,7 @@ async def _cmd_revive(db: Any, sellmon: Any, args: argparse.Namespace) -> int:
         # Fixed marker, not the free-text note: a refund_pending target
         # makes this error the on-chain payload reason.
         error="operator:revive",
+        first_release_scan=attestation,
         expected_statuses={row["status"]},
         **_audit_fields(args),
     )

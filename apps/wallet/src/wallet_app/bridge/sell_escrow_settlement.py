@@ -35,8 +35,13 @@ from aitbc.utils import ait_to_units
 from aitbc.utils.units import DEFAULT_TX_FEE_AIT
 
 from . import bridge_withdraw_monitor as wdm
-from .bridge_release_gate import ReserveHeldError
-from .bridge_withdraw_shared import _OPS_ERRORS, ref_carrier_provably_dead, scan_first_release_evidence
+from .bridge_release_gate import ReserveHeldError, _first_release_exclusion_set
+from .bridge_withdraw_shared import (
+    ref_carrier_provably_dead,
+    refund_scan_hold_detail,
+    refund_scan_operator_clearance,
+    try_refund_payment_scan,
+)
 from .bridge_db import (
     get_sell_eth_committed_since,
     get_sell_inflight_sweep,
@@ -1058,6 +1063,20 @@ async def _refund_eth_payment_gate(row: dict[str, Any]) -> bool:
         )
         return False
 
+    # #5228: the operator's stored approval replaces the scan verdict and
+    # nothing else — without honoring it the same scan re-holds an approved
+    # refund forever. It never overrides chain truth: a payment recorded on
+    # this row, or evidence the AIT already left, still blocks.
+    clearance = refund_scan_operator_clearance(row)
+    if clearance == "contradiction":
+        return _hold(
+            "operator clearance contradicts the row's own recorded chain evidence "
+            f"(eth_tx_hash {row.get('eth_tx_hash')}, escrow_out_tx {row.get('escrow_out_tx')}) — "
+            "the approval covers the scan verdict only"
+        )
+    if clearance == "approved":
+        return True
+
     eth_address = str(row.get("shop_eth_address") or "")
     if not wdm._is_valid_eth_address(eth_address):
         # no timeline could have paid this sale — the release validates the
@@ -1075,31 +1094,22 @@ async def _refund_eth_payment_gate(row: dict[str, Any]) -> bool:
     except (TypeError, ValueError):
         return _hold("refund-time ETH payment scan has no usable created_at horizon")
     amount_wei = int(Decimal(str(eth_amount_raw)) * Decimal(10**18))
-    try:
-        head = int(await wdm._eth_rpc("eth_blockNumber", []), 16)
-        scan = await scan_first_release_evidence(
-            wdm._eth_rpc,
-            wallet=str(wdm.ETH_WALLET_ADDRESS or ""),
-            dest=eth_address,
-            amount_wei=amount_wei,
-            since_ts=int(created.timestamp()) - 3600,
-            exclude=frozenset(),
-            head=head,
-        )
-    except _OPS_ERRORS as exc:
-        return _hold(f"refund-time ETH payment scan unreachable — absence unprovable: {exc}")
-    # fail closed on any scan fault — an undecidable scan proves nothing either way
-    except Exception as exc:  # noqa: BLE001
-        return _hold(f"refund-time ETH payment scan errored — absence unprovable: {exc}")
-    verdict = scan.get("verdict")
-    if verdict == "clean":
+    # #5228: payments the books already attribute to another row are explained,
+    # never evidence against this one — the empty exclude counted them as hits.
+    scan, scan_error = await try_refund_payment_scan(
+        wdm._eth_rpc,
+        wallet=str(wdm.ETH_WALLET_ADDRESS or ""),
+        dest=eth_address,
+        amount_wei=amount_wei,
+        since_ts=int(created.timestamp()) - 3600,
+        exclude=frozenset(h.lower() for h in _first_release_exclusion_set(ait_tx_hash)),
+    )
+    if scan is None:
+        return _hold(scan_error or "refund-time ETH payment scan failed — absence unprovable")
+    hold_detail = refund_scan_hold_detail(scan, eth_amount_raw, eth_address)
+    if hold_detail is None:
         return True
-    if verdict == "match":
-        return _hold(
-            f"refund-time ETH payment scan found a sealed payment {scan.get('tx_hash')} "
-            f"of exactly {eth_amount_raw} ETH to {eth_address} — refunding would double-compensate"
-        )
-    return _hold(f"refund-time ETH payment scan verdict {verdict} — absence unprovable ({scan.get('detail')})")
+    return _hold(hold_detail)
 
 
 async def _refund_lock(cfg: SellConfig, row: dict[str, Any], reason: str) -> None:
