@@ -572,6 +572,13 @@ class TestRefundWithdrawal:
 
     @pytest.mark.asyncio
     async def test_refund_failure_marks_record_failed(self, monitor_env, seed_withdrawal, monkeypatch):
+        """#5067 rewrote this pin's original expectation ("a refund error
+        marks the record failed"): that write was exactly the audit's hole —
+        nothing was signed, yet the status flip parked the row out of every
+        automatic pass. The new contract: the status is left as it is (the
+        pass that owes the row re-selects it next poll), and the error still
+        lands on the row for observability."""
+
         async def _submit_bridge_refund(recipient: str, amount_ait: Decimal, **kwargs) -> str:
             raise RuntimeError("refund transaction rejected")
 
@@ -585,7 +592,8 @@ class TestRefundWithdrawal:
         )
 
         record = get_withdrawal_by_ait_tx_hash(seed_withdrawal)
-        assert record["status"] == "failed"
+        assert record["status"] == "pending"
+        assert record["refund_tx_hash"] is None
         assert "refund transaction rejected" in record["error"]
 
 

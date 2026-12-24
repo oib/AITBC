@@ -42,6 +42,7 @@ from .bridge_db import (
     get_awaiting_depth_withdrawals,
     get_pending_release_withdrawals,
     get_refund_interrupted_withdrawals as get_refund_interrupted_withdrawals,
+    get_unrefunded_failed_withdrawals as get_unrefunded_failed_withdrawals,
     get_unrefunded_rejected_withdrawals as get_unrefunded_rejected_withdrawals,
     get_resumable_withdrawals,
     get_withdraw_scan_cursor,

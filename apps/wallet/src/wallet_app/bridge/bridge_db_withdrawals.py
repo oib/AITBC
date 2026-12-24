@@ -625,6 +625,33 @@ def get_unrefunded_rejected_withdrawals() -> list[dict[str, Any]]:
     return [dict(zip(_WITHDRAWAL_KEYS, row, strict=False)) for row in rows]
 
 
+def get_unrefunded_failed_withdrawals() -> list[dict[str, Any]]:
+    """'failed' rows carrying no refund intent — owed a refund whose first
+    attempt errored before anything was signed (#5067).
+
+    The transition to 'failed' is itself the proof the release never moved
+    value (the same proof the resume pass already relies on for
+    intent-carrying 'failed' rows — no additional gate), so the refund
+    decision is encoded in the row. The intent-less shape is exactly what
+    a pre-signing transient error leaves: retried here rather than parked
+    for the operator's manual refund-retry.
+    """
+    conn = _connect_db()
+    cursor = conn.cursor()
+    cursor.execute(
+        f"""
+        SELECT {_WITHDRAWAL_SELECT_COLS}
+        FROM eth_withdrawals
+        WHERE status = 'failed'
+          AND (refund_tx_hash IS NULL OR refund_tx_hash = '')
+        ORDER BY created_at ASC
+        """,  # nosec
+    )
+    rows = cursor.fetchall()
+    conn.close()
+    return [dict(zip(_WITHDRAWAL_KEYS, row, strict=False)) for row in rows]
+
+
 # Terminal statuses for payment-shape attribution (#5022): a row in one of
 # these can never again be owed a payment, so it never contests the shape
 # of an unattributed transfer. Everything else — pre-release states,

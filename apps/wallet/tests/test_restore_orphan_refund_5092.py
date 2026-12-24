@@ -18,7 +18,7 @@ import pytest
 # the sell-lane harness machinery: plain builders + the documented-shared
 # stub installer, wired into this file's own fixture (the codebase carries
 # no cross-file fixture imports — the pin file is self-contained)
-from test_sell_escrow_monitor import (
+from apps.wallet.tests.test_sell_escrow_monitor import (
     SHOP_AIT,
     TEST_ESCROW_KEY,
     TEST_ETH_ADDRESS,

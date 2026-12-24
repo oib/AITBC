@@ -483,6 +483,61 @@ async def _adopt_chain_sealed_refund(
     return True
 
 
+# #5067: consecutive pre-intent refund failures per withdrawal, in-memory —
+# the retry itself is the correctness mechanism (the pass re-selects the row
+# every poll), the count only decides when a persistently failing row
+# escalates from routine per-pass error lines to the incident alert. Process
+# restart resets the count: acceptable for a signal, never for money.
+_refund_failure_counts: dict[str, int] = {}
+_REFUND_FAILURE_ALERT_AT = 5
+
+
+def _note_refund_failure(ait_tx_hash: str) -> int:
+    count = _refund_failure_counts.get(ait_tx_hash, 0) + 1
+    _refund_failure_counts[ait_tx_hash] = count
+    return count
+
+
+def _clear_refund_failures(ait_tx_hash: str) -> None:
+    _refund_failure_counts.pop(ait_tx_hash, None)
+
+
+def _record_refund_error_outcome(
+    wdm: Any,
+    ait_tx_hash: str,
+    error: BaseException,
+    expected_statuses: Collection[str] | None,
+) -> None:
+    """#5067: the ops-error outcome — retry-shaped, never terminal. Counts
+    the consecutive failures for the incident alert, then writes exactly
+    what the row's intent state calls for."""
+    count = _note_refund_failure(ait_tx_hash)
+    if count == _REFUND_FAILURE_ALERT_AT:
+        logger.critical(
+            "ALERT: withdrawal %s refund failed %s consecutive times without signing — "
+            "the row retries every pass but is not converging; check the refund lane "
+            "(rpc reachability, nonce space, payout-account split) before the user is left waiting",
+            ait_tx_hash,
+            count,
+        )
+    row = wdm.get_withdrawal_by_ait_tx_hash(ait_tx_hash) or {}
+    if row.get("refund_tx_hash"):
+        # The intent persisted before the error — the documented
+        # timeout-after-acceptance park shape (#5011): 'failed' carrying
+        # the envelope, finished by the resume pass byte-identically.
+        if not wdm.update_withdrawal_status(
+            ait_tx_hash, "failed", error=f"refund failed: {error}", expected_statuses=expected_statuses
+        ):
+            logger.warning("Withdrawal %s 'failed' write lost CAS — row moved on", ait_tx_hash)
+        return
+    # Nothing was signed — the status stays so the owing pass retries.
+    # The error still lands on the row for observability, through a
+    # same-status write that changes nothing else.
+    current = str(row.get("status") or "")
+    if current:
+        wdm.update_withdrawal_status(ait_tx_hash, current, error=f"refund failed: {error}", expected_statuses={current})
+
+
 async def _refund_withdrawal(
     ait_tx_hash: str,
     user: str,
@@ -546,6 +601,7 @@ async def _refund_withdrawal(
         if wdm.update_withdrawal_status(
             ait_tx_hash, "refunded", refund_tx_hash=refund_tx_hash, error=reason, expected_statuses=expected_statuses
         ):
+            _clear_refund_failures(ait_tx_hash)
             logger.info(
                 "Refunded %s AIT to %s for failed withdrawal %s (refund tx: %s)",
                 gross_ait,
@@ -560,11 +616,19 @@ async def _refund_withdrawal(
                 refund_tx_hash,
             )
     except wdm._OPS_ERRORS as e:
+        # #5067: an ops-class error before the intent persists is "not yet",
+        # never terminal — writing 'failed' here stranded the row out of
+        # every automatic pass (the resume pass needs an intent, the
+        # rejected drive needs the 'rejected' status) although nothing was
+        # signed and nothing moved. Leave the status exactly as it is: the
+        # pass that owes the row re-selects it next poll — 'rejected' rows
+        # through the rejected drive, over-cap rows through the
+        # pending-release drain, 'failed' rows through the unrefunded-failed
+        # drive, intent-carrying rows through the resume pass. The failure
+        # count escalates a persistently failing row to the incident alert;
+        # the per-pass error line stays the routine signal.
         logger.error("Failed to refund withdrawal %s: %s", ait_tx_hash, e)
-        if not wdm.update_withdrawal_status(
-            ait_tx_hash, "failed", error=f"refund failed: {e}", expected_statuses=expected_statuses
-        ):
-            logger.warning("Withdrawal %s 'failed' write lost CAS — row moved on", ait_tx_hash)
+        _record_refund_error_outcome(wdm, ait_tx_hash, e, expected_statuses)
 
 
 async def _refund_one_rejected_row(row: dict[str, Any], head_height: int) -> str:
@@ -657,6 +721,29 @@ async def _resume_interrupted_refunds(head_height: int) -> dict[str, int]:
         except Exception as e:  # noqa: BLE001
             resumed["still_waiting"] += 1
             logger.error("Interrupted-refund resume failed for withdrawal %s: %s", ait_tx_hash, e)
+    for row in wdm.get_unrefunded_failed_withdrawals():
+        # #5067: 'failed' rows whose refund errored before anything was
+        # signed. The 'failed' transition is itself the terminal-release
+        # proof (the same proof the resume pass already relies on for
+        # intent-carrying rows), so the row re-enters the refund lane
+        # directly — no additional gate.
+        try:
+            await wdm._refund_withdrawal(
+                row["ait_tx_hash"],
+                row["from_address"],
+                Decimal(str(row["amount_ait"])),
+                row.get("error") or "failed withdrawal refund",
+                expected_statuses={"failed"},
+            )
+            after = wdm.get_withdrawal_by_ait_tx_hash(row["ait_tx_hash"])
+            if after and after["status"] == "refunded":
+                resumed["refunded"] += 1
+            else:
+                resumed["still_waiting"] += 1
+        # containment: one failed row must not kill the pass — retried next poll
+        except Exception as e:  # noqa: BLE001
+            resumed["still_waiting"] += 1
+            logger.error("Unrefunded-failed refund drive failed for withdrawal %s: %s", row["ait_tx_hash"], e)
     for row in wdm.get_unrefunded_rejected_withdrawals():
         if Decimal(str(row["amount_ait"])) < wdm._REFUND_FEE_AIT:
             # deliberate write-off — refunding dust costs more than the refund

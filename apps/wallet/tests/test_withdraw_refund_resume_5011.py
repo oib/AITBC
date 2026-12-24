@@ -247,15 +247,22 @@ async def test_p3_timeout_park_is_resumed_with_same_envelope(monitor_env, node):
 
 
 @pytest.mark.asyncio
-async def test_p3b_failed_row_without_intent_is_never_redriven(monitor_env, node):
-    """A 'failed' row with no recorded refund intent may carry an
-    unresolved release outcome — the resume pass must never use it as
-    license to sign a refund."""
+async def test_p3b_failed_row_without_intent_is_redriven_5067(monitor_env, node):
+    """#5067 supersedes the #5011-era caution this pin originally encoded
+    ("a 'failed' row with no recorded refund intent may carry an unresolved
+    release outcome — never redriven"). That premise is stale under the
+    outcome machinery the withdraw lane has since gained: unverifiable
+    release outcomes park in needs_review, and 'failed' is written ONLY
+    after the release is proven unsent — so an intent-less 'failed' row is
+    always owed its refund, and #5067 has the pass drive exactly that. The
+    double-pay shapes are covered by construction elsewhere: the #5092
+    adopt-scan proves chain-truth absence before any fresh signature, and
+    a legacy hash-only intent is still never re-signed (p4)."""
     _withdrawal(OVER_CAP_ETH, status="failed")
     await monitor_env._resume_interrupted_refunds(1000)
     row = get(HASH)
-    assert row["status"] == "failed"
-    assert list(node.mempool.values()) == []
+    assert row["status"] == "refunded"
+    assert len(list(node.mempool.values())) == 1
 
 
 @pytest.mark.asyncio
