@@ -46,6 +46,21 @@ The wallet's `private_key` must be the encrypted dict written by
 plaintext key material and `_load_wallet` refuses it — a wallet that
 "works" without the credential is a bug, not a fallback (#3497).
 
+## Nonce safety depends on the node's reservation drain
+
+The nonce pick reads the chain counter plus the node's mempool occupancy
+(#5222). That read is only truthful while a payment being built into a
+block stays visible in the mempool — which is what the node's
+`MEMPOOL_RESERVATION_ENABLED` reservation drain provides (#1300). Since
+#5257 the node default is **on**: the legacy delete-on-read drain took
+the payment out of the pool before its block was agreed, and in that
+window neither pool nor chain showed the nonce as spent, so a payment
+signed right then could reuse it — only one of the two payments can
+ever seal (AUDIT-OPSSIGN-NONCE-REUSE-DURING-BUILD-1). Do not run a
+signer against a node whose operator has explicitly disarmed the
+reservation; the disarm is an escape hatch for node-side debugging,
+never a supported signer configuration.
+
 ## Flag
 
 The service is inert unless `AITBC_OPS_SIGNER_ENABLED=true`. Off by

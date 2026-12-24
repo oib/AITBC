@@ -147,7 +147,7 @@ Not height gates in the table above; each is a deliberate env setting. Code defa
 
 | setting | code default | bc-2 live | note |
 |---|---|---|---|
-| `mempool_reservation_enabled` | false | **true** (`blockchain.env` on hub, hub1, node1, node2; not node0) | #1300 reservation drain |
+| `mempool_reservation_enabled` | **true** since #5257 (was false — the legacy delete-on-read drain took a tx out of the pool while its block was still being built, and a signer paying again in that window was handed the same nonce twice, AUDIT-OPSSIGN-NONCE-REUSE-DURING-BUILD-1; the whole validator fleet already ran it armed) | **true** (`blockchain.env` on hub, hub1, node1, node2; not node0 — node0 now picks up the armed default) | #1300 reservation drain |
 | `attestation_wait_when_certificate_covers_seconds` | None | **2.0** (`node.env` on hub, hub1, node1, node2; also `node-island.env` on hub1, node1; not node0) | #2232 bounded wait when a PBFT certificate already covers the minimum |
 | `attestation_post_quorum_linger_seconds` | 0.0 | **2.0** (`node.env` on hub, hub1, node1, node2; node0 via `aitbc-blockchain-node.env`) | |
 | `attestation_round_lock_enabled` | false | **true** (`blockchain.env` on hub, hub1, node1, node2; not node0) | |

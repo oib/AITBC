@@ -234,10 +234,16 @@ class NodeConfig(BaseModel):
     # acquisition. A hashtext collision or stuck lock surfaces as a typed
     # MempoolAdmissionTimeout, never a raw OperationalError.
     mempool_admission_lock_timeout_ms: int = 5000
-    # #1300 P2-v2.4: owner/epoch reservation drain (peek_reserve). OFF by
-    # default — the legacy delete-on-read drain() stays authoritative until
-    # an operator arms this after the S3 parity legs.
-    mempool_reservation_enabled: bool = False
+    # #1300 P2-v2.4: owner/epoch reservation drain (peek_reserve). ON by
+    # default since #5257 — the legacy delete-on-read drain() took a
+    # transaction out of the pool while its block was still being built,
+    # and in that window the nonce probe could not see the slot as occupied,
+    # so a signer paying again right then was handed the same nonce twice
+    # (AUDIT-OPSSIGN-NONCE-REUSE-DURING-BUILD-1: nonces 7,7 — only one of
+    # the two payments can ever seal, the other is lost without a clear
+    # error). The whole validator fleet already ran this armed via env;
+    # operators needing the legacy drain can still explicitly set it off.
+    mempool_reservation_enabled: bool = True
     # #2193 F2: release chain.db's write lock while the proposer waits for the
     # PBFT/attestation gates, then re-apply and require a byte-identical block
     # hash before committing. Local scheduling only (the sealed block is
