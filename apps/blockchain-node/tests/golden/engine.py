@@ -318,6 +318,12 @@ def apply_block(
     txs = [_normalize_tx(chain_id, t) for t in txs]
 
     tx_outputs: list[dict[str, Any]] = []
+    # #5247: same per-block wrapper as the importer this engine mirrors — the
+    # guard's per-tx savepoint releases immediately under it, so replaying a
+    # large block cannot nest the commit cascade past the call-depth limit.
+    if not session.in_transaction():
+        session.begin()
+    session.begin_nested()
     for tx_data in txs:
         sender_addr, recipient_addr = _apply_tx_preamble(session, chain_id, tx_data, block_version)
         success, reason = st.apply_transaction_guarded(
@@ -325,6 +331,7 @@ def apply_block(
             chain_id,
             tx_data,
             tx_data.get("tx_hash", ""),
+            release_on_success=True,  # #5247: the per-block wrapper brackets this release
             block_version=block_version,
             block_height=height,
         )

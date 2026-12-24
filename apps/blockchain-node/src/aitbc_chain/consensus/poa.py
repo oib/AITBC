@@ -576,6 +576,16 @@ class _PoaBaseMixin:
         self._config = config
         self._session_factory = session_factory
         self._logger = get_logger(__name__)
+        if config.max_txs_per_block > PROVEN_BUILDER_TX_CAPACITY:
+            self._logger.warning(
+                "[PROPOSE:%s] max_txs_per_block=%d exceeds the builder's proven capacity %d (#5247): "
+                "a pool deeper than %d transactions may fail to seal. Lower the setting or re-prove "
+                "capacity with test_block_savepoint_depth_5247 before raising it.",
+                config.chain_id,
+                config.max_txs_per_block,
+                PROVEN_BUILDER_TX_CAPACITY,
+                PROVEN_BUILDER_TX_CAPACITY,
+            )
         self._stop_event = asyncio.Event()
         self._task: asyncio.Task[None] | None = None
         self._propose_phase: str | None = None
@@ -1492,6 +1502,15 @@ from .poa_attest import _AttestMixin
 from .poa_commit import _CommitMixin
 from .poa_journal import _JournalMixin
 from .poa_lifecycle import _LifecycleMixin
+
+
+#: #5247: builder capacity proven by test_block_savepoint_depth_5247 at the
+#: node's own recursion limit — the full builder seals a block carrying this
+#: many pooled transactions. Post-fix the savepoint chain is flat, so capacity
+#: is time/memory-bound rather than recursion-bound, but anything above the
+#: proven number is unverified: the proposer warns at startup rather than
+#: silently accepting a setting it cannot honor.
+PROVEN_BUILDER_TX_CAPACITY = 500
 
 
 class PoAProposer(

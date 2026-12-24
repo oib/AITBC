@@ -53,6 +53,15 @@ class SequentialApplyMixin(SyncBase):
         sender_acct: Account | None = None
         db_tx: ChainTransaction | None = None
         existing_tx: ChainTransaction | None = None
+        # #5247: one wrapper savepoint brackets the block's apply iteration so
+        # the guard's per-tx savepoint can release immediately on success
+        # (release_on_success below) — never outermost-open, never a commit
+        # hazard, and the left-open chain no longer nests one level per
+        # transaction: the commit cascade exceeded Python's call depth at
+        # ~180 txs, so an importing node could not take a large block either.
+        if not ctx.session.in_transaction():
+            ctx.session.begin()
+        ctx.session.begin_nested()
         for tx_data in transactions:
             ctx.check_deadline()
             sender_acct, db_tx, existing_tx = self._apply_sequential_tx(
@@ -161,6 +170,7 @@ class SequentialApplyMixin(SyncBase):
             self._chain_id,
             tx_data,
             tx_hash,
+            release_on_success=True,  # #5247: the per-block wrapper brackets this release
             block_version=ctx.block_version,
             block_height=ctx.block_data["height"],
             # v18: the sealed header timestamp drives the

@@ -104,18 +104,30 @@ class _TxPipelineMixin(_PoaBaseMixin):
             block_version=get_block_version_for_height(next_height),
             rejected=rejected,
         )
+        # #5247: one wrapper savepoint brackets the whole iteration. The
+        # written-down pysqlite hazard — releasing a savepoint commits past
+        # the caller's transaction boundary — fires exactly when the released
+        # savepoint is outermost-open (lazy BEGIN means the first SAVEPOINT
+        # itself opened the transaction). Under the wrapper no per-tx
+        # savepoint is ever outermost-open, so per-tx releases merge with
+        # pure SQL semantics and stay rollback-covered — and they are
+        # required: the left-open chain otherwise nests one level per
+        # transaction (two with the guard's own) and the commit cascade
+        # exceeds Python's call depth at ~180 waiting transactions, failing
+        # every block-building turn while the setting allows 500.
+        if not session.in_transaction():
+            session.begin()
+        session.begin_nested()  # the iteration wrapper — never released early; the outer transaction owns it
         for tx in pending_txs:
             # #5164: per-tx savepoint containment. One transaction whose apply
             # raises (oversized field, invalid text — the validation surface is
             # unbounded) must not drop the whole block: roll back only this
-            # tx's mutations, record the rejection, keep building. The savepoint
-            # is left open on success for the same reason apply_transaction_guarded
-            # documents: committing it would let the writes survive a later outer
-            # rollback under the pysqlite driver. Mutations escape neither the
-            # guarded apply nor the pipeline region outside it (pre-registered
-            # stamping, gates) because the savepoint brackets the whole iteration.
-            if not session.in_transaction():
-                session.begin()
+            # tx's mutations, record the rejection, keep building. Under the
+            # iteration wrapper the savepoint releases immediately on success
+            # (#5247) — inner (guard) first, then this one, keeping the
+            # SQLAlchemy object stack consistent; mutations escape neither the
+            # guarded apply nor the pipeline region outside it because the
+            # wrapper still brackets the whole iteration.
             tx_savepoint = session.begin_nested()
             try:
                 self._process_tx_sequential(ctx, tx)
@@ -124,6 +136,8 @@ class _TxPipelineMixin(_PoaBaseMixin):
                 tx_savepoint.rollback()
                 self._logger.warning("Failed to process transaction %s: %s", tx.tx_hash, e)
                 _seq_reject(ctx, tx, f"processing exception: {e}")
+            else:
+                tx_savepoint.commit()
         # Add transaction records only after all state transitions for
         # this block have succeeded. This keeps them inside the outer
         # transaction so a subsequent PBFT or attestation failure rolls
@@ -331,6 +345,7 @@ class _TxPipelineMixin(_PoaBaseMixin):
             self._config.chain_id,
             tx_data_for_transition,
             tx.tx_hash,
+            release_on_success=True,  # #5247: the iteration wrapper brackets this release
             block_version=ctx.block_version,
             block_height=ctx.next_height,
             block_time=ctx.timestamp,
@@ -453,6 +468,7 @@ class _TxPipelineMixin(_PoaBaseMixin):
             self._config.chain_id,
             tx_data_for_transition,
             tx.tx_hash,
+            release_on_success=True,  # #5247: the iteration wrapper brackets this release
             block_version=ctx.block_version,
             block_height=ctx.next_height,
             block_time=ctx.timestamp,

@@ -561,6 +561,7 @@ class StateTransition(_ValidationMixin, _ApplyMixin, _HandlerMixin):
         tx_data: dict[str, Any],
         tx_hash: str,
         block_version: int,
+        release_on_success: bool = False,
         **kwargs: Any,
     ) -> tuple[bool, str]:
         """``apply_transaction`` bracketed in a per-tx savepoint at v22+.
@@ -602,14 +603,28 @@ class StateTransition(_ValidationMixin, _ApplyMixin, _HandlerMixin):
             # handler residue survives — while the caller still owns the
             # outer transaction and records the deterministic failed-tx row.
             savepoint.rollback()
-        # On success the savepoint is deliberately left open: calling
-        # SessionTransaction.commit() here released the SAVEPOINT but the
-        # writes then survived a later session.rollback() under the pysqlite
-        # driver — effectively committing past the caller's transaction
-        # boundary (verified empirically; breaks proposer PBFT-failure
-        # rollback). An open savepoint costs nothing: later txs nest inside
-        # it, a later failure rolls back only to its own savepoint, and the
-        # caller's outer commit/rollback covers everything uniformly.
+        # On success the savepoint is deliberately left open — with one
+        # bracketed exception. Calling SessionTransaction.commit() here
+        # released the SAVEPOINT but the writes then survived a later
+        # session.rollback() under the pysqlite driver — effectively
+        # committing past the caller's transaction boundary (verified
+        # empirically; breaks proposer PBFT-failure rollback). The mechanism
+        # (#5247): pysqlite emits BEGIN lazily at the first write, so when
+        # nothing in the outer transaction has written yet the first
+        # SAVEPOINT itself opens the transaction implicitly — and releasing
+        # the outermost-open savepoint is then a real COMMIT. A savepoint
+        # that is NOT outermost-open releases with pure SQL merge semantics:
+        # its writes fold into the enclosing savepoint and stay rollback-
+        # covered exactly as before. Callers that bracket their iteration in
+        # a wrapper savepoint (so this one is never outermost-open) pass
+        # ``release_on_success=True``; the release is then safe AND required:
+        # the left-open chain otherwise nests one level per transaction and
+        # the commit cascade exceeds Python's call depth at ~180 txs. An
+        # open savepoint costs nothing when unbracketed: later txs nest
+        # inside it, a later failure rolls back only to its own savepoint,
+        # and the caller's outer commit/rollback covers everything uniformly.
+        if release_on_success and result[0]:
+            savepoint.commit()
         return result
 
     def _bond_release_payout(

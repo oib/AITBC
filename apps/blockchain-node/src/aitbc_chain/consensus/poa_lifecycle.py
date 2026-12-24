@@ -436,6 +436,7 @@ class _LifecycleMixin(_PoaBaseMixin):
                     chain_id,
                     tx_data,
                     tx_rec.tx_hash,
+                    release_on_success=True,  # #5247: the repair wrapper brackets this release
                     block_version=repair_version,
                     block_height=parent.height,
                     block_time=parent.timestamp,
