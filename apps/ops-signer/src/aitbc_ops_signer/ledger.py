@@ -245,6 +245,22 @@ class DailyLedger:
         )
         return [{"id": int(r[0]), "ts": r[1], "amount_units": int(r[2]), "memo": r[3], "to_addr": r[4]} for r in rows]
 
+    def hashed_spends(self) -> list[dict]:
+        """Spend rows carrying a recorded tx_hash, oldest first (#5108).
+
+        Read-only: the operator dead-hash check probes these against the
+        chain — a hash proves pool admission, not payment, and a dropped
+        transaction otherwise leaves no trace anywhere."""
+        rows = (
+            self._connect()
+            .execute("SELECT id, ts, amount_units, memo, to_addr, tx_hash FROM spends WHERE tx_hash IS NOT NULL ORDER BY id")
+            .fetchall()
+        )
+        return [
+            {"id": int(r[0]), "ts": r[1], "amount_units": int(r[2]), "memo": r[3], "to_addr": r[4], "tx_hash": r[5]}
+            for r in rows
+        ]
+
     def reconcile(self, row_id: int, tx_hash: str) -> bool:
         """Fill a hashless row's tx_hash. Returns False when the row is
         missing or already carries a hash — a recorded hash is never

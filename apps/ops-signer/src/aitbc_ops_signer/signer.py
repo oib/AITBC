@@ -217,6 +217,34 @@ class Signer:
 
         return AITBCHTTPClient(base_url=self.config.rpc_url, timeout=30)
 
+    def tx_chain_status(self, tx_hash: str) -> str | None:
+        """Read-only chain probe for one recorded hash (#5108).
+
+        Returns ``"sealed"`` when the transaction sits in a block (the only
+        shape that means paid), ``"pending"`` when the node still carries it
+        live in the pool, ``"absent"`` when the chain provably has it nowhere
+        — the dropped-payment shape — and ``None`` when the lookup itself
+        fails or answers ambiguously, so the caller can admit the unknown
+        instead of guessing either way.
+        """
+        try:
+            http = self._http()
+            try:
+                tx = http.get(f"/rpc/transaction/{tx_hash}")
+            except Exception as e:  # noqa: BLE001
+                status = _http_rejection_status(e)
+                if status == 404:
+                    return "absent"
+                return None
+        except Exception:  # noqa: BLE001
+            return None
+        if not isinstance(tx, dict):
+            return None
+        block_height = tx.get("block_height")
+        if tx.get("status") == "confirmed" and isinstance(block_height, int) and not isinstance(block_height, bool):
+            return "sealed"
+        return "pending"
+
     def sign_and_send(self, *, to: str, amount_units: int) -> str:
         """Sign a TRANSFER and submit it. Returns the transaction hash only.
 

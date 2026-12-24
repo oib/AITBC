@@ -291,8 +291,10 @@ def test_identical_retry_replays_recorded_hash(running):
     assert first["ok"] is True and first["result"] == "signed"
     second = request(cfg.socket_path, _req(amount_units=250))
     # Same memo+to+amount = same payment: no second send, same hash back —
-    # but marked as a replay, not a fresh sign (#3492).
-    assert second == {"ok": True, "result": "replay", "tx_hash": first["tx_hash"]}
+    # but marked as a replay, not a fresh sign (#3492). #5108 annotates the
+    # chain-proven sealed state; this spy signer carries no chain probe, so
+    # the answer admits the unknown (None) rather than assert either way.
+    assert second == {"ok": True, "result": "replay", "tx_hash": first["tx_hash"], "sealed": None}
     assert len(srv.signer.calls) == 1
     audit = Path(cfg.audit_path).read_text()
     assert "result=signed" in audit and "result=replay" in audit

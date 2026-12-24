@@ -262,6 +262,28 @@ def _dry_run_verdict(config: Config, ledger: DailyLedger, req: PaymentRequest) -
     return {"ok": True, "result": "dry_run_pass"}
 
 
+def _replay_sealed_state(signer: Signer, tx_hash: str) -> bool | None:
+    """Chain-proven sealed state of a replayed hash (#5108).
+
+    The recorded hash proves pool admission, not payment — a dropped
+    transaction leaves the row answering ok/replay with a dead hash for the
+    whole retention window. True only when the tx sits in a block, False
+    when it is provably unsealed (in the pool or nowhere), None when the
+    chain cannot be read — the answer admits the unknown rather than assert
+    either way. The probe failing must never break the idempotent answer
+    itself.
+    """
+    try:
+        chain_status = signer.tx_chain_status(tx_hash)
+    except Exception:  # noqa: BLE001
+        return None
+    if chain_status == "sealed":
+        return True
+    if chain_status in ("pending", "absent"):
+        return False
+    return None
+
+
 def handle_request(
     payload: dict,
     *,
@@ -292,6 +314,7 @@ def handle_request(
         row_id, replay = _admit_or_replay(config, ledger, req)
         if replay is not None:
             tx_hash = str(replay["tx_hash"])
+            replay["sealed"] = _replay_sealed_state(signer, tx_hash)
             result, reason = "replay", "-"
             return replay
         # The intent line must exist before the send — a payment with no
