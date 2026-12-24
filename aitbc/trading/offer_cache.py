@@ -245,6 +245,52 @@ class OfferCache:
             self._config.cache_ttl_seconds * 2,
         )
 
+    # How long the sync's announcement baseline survives without refresh.
+    # The baseline is the sync's memory of what it announced (#5262) — it
+    # must outlive ANY gap between syncs, because syncs are on-demand. It
+    # is rewritten at every sync, so the TTL only matters when no sync runs
+    # for a month — a horizon past which any subscriber connection is long
+    # dead, and re-announcing on the first sync after such silence is the
+    # correct recovery anyway.
+    _SYNC_BASELINE_TTL_SECONDS = 30 * 24 * 3600
+
+    @staticmethod
+    def _sync_baseline_key(chain_id: str) -> str:
+        return f"offer-sync-baseline:{chain_id}"
+
+    def get_sync_baseline(self, chain_id: str) -> dict[str, dict[str, Any]]:
+        """The sync's memory of what it announced for a chain: offer_id ->
+        the subscriber-meaningful content fields at announcement time.
+
+        #5262: this baseline is deliberately NOT the serving cache — cache
+        entries expire with the serving TTL (offer_cache_ttl_seconds, 300),
+        but syncs are on-demand and gaps longer than that are normal. An
+        announcement baseline that evaporates re-announces unchanged offers
+        as created and loses every deletion — the audit's exact matrix.
+        """
+        raw = self._cache.get(self._sync_baseline_key(chain_id))
+        if raw is None:
+            return {}
+        try:
+            data = json.loads(raw)
+        except (TypeError, ValueError) as e:
+            logger.warning("sync baseline for %s undecodable — treating as empty: %s", chain_id, e)
+            return {}
+        return data if isinstance(data, dict) else {}
+
+    def set_sync_baseline(self, chain_id: str, baseline: dict[str, dict[str, Any]]) -> None:
+        """Replace the announcement baseline for a chain (written wholesale
+        once per sync — the sync is single-flight per chain, so read-modify-
+        write inside one pass cannot race)."""
+        self._cache.set(
+            self._sync_baseline_key(chain_id),
+            json.dumps(baseline),
+            self._SYNC_BASELINE_TTL_SECONDS,
+        )
+
+    def clear_sync_baseline(self, chain_id: str) -> None:
+        self._cache.delete(self._sync_baseline_key(chain_id))
+
     def mark_syncing(self, chain_id: str, is_syncing: bool) -> None:
         """Mark a chain as currently syncing or not."""
         meta = self.get_sync_metadata(chain_id)
@@ -253,6 +299,7 @@ class OfferCache:
 
     def clear_chain(self, chain_id: str) -> int:
         """Clear all offers for a chain. Returns the number of offers removed."""
+        self.clear_sync_baseline(chain_id)
         with self._index_lock:
             offer_ids = self._get_chain_index(chain_id)
             for oid in offer_ids:

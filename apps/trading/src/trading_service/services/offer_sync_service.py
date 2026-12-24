@@ -16,7 +16,7 @@ import asyncio
 import logging
 from collections import OrderedDict
 from datetime import UTC, datetime
-from decimal import InvalidOperation
+from decimal import Decimal, InvalidOperation
 from typing import Any, ClassVar
 
 import httpx
@@ -74,6 +74,24 @@ _SYNC_PAGE_LIMIT = 500
 # beyond the cap are evicted oldest-first (locks only while unlocked,
 # status entries only while not syncing).
 _MAX_TRACKED_CHAINS = 256
+
+
+def _baseline_content_changed(prior_content: dict, fresh: SyncedOffer) -> bool:
+    """The subscriber-meaningful content fields — price, quantity, status —
+    compared between the announcement baseline and the fresh chain read.
+    ``last_synced``/sync metadata move every sync and must not count, or
+    every sync would spam updated events for nothing. A baseline entry
+    that fails to parse compares as changed — one honest updated event
+    beats a silent content drift."""
+    try:
+        prior_price = Decimal(str(prior_content.get("price", "")))
+    except (InvalidOperation, ValueError, TypeError):
+        return True
+    return (
+        prior_price != fresh.price
+        or prior_content.get("quantity") != fresh.quantity
+        or prior_content.get("status") != fresh.status
+    )
 
 
 def _map_node_gpu_offer(offer_data: dict[str, Any]) -> dict[str, Any]:
@@ -262,30 +280,44 @@ class OfferSyncService:
         except _OPS_ERRORS as e:
             logger.warning("offer event emission failed for %s on %s: %s", offer_id, chain_id, e)
 
-    @staticmethod
-    def _content_changed(cached: SyncedOffer, fresh: SyncedOffer) -> bool:
-        """The subscriber-meaningful content fields — price, quantity,
-        status. ``last_synced``/sync metadata move every sync and must not
-        count, or every sync would spam updated events for nothing."""
-        return cached.price != fresh.price or cached.quantity != fresh.quantity or cached.status != fresh.status
-
-    async def _reconcile_sync_kind(self, chain_id: str, seen_ids: set[str]) -> int:
+    async def _reconcile_sync_kind(self, chain_id: str, seen_ids: set[str], baseline: dict[str, dict]) -> int:
         """Deletion reconciliation for one sync pass (#5173 extracted for the
         complexity ratchet). Removes only offers of the kind this sync reads —
         gpu_market. Event-sourced market listings (any other service_type) are
         a different chain surface the GPU query never speaks for; deleting
         them here was the auditor's cache-loss repro. For the gpu_market kind
         the chain query IS the authority, however the entry was learned.
+
+        #5262: the iteration set is the announcement baseline UNION the
+        cache-resident gpu_market entries. The baseline is the sync's memory
+        of what it announced — it does not expire with the serving TTL, so a
+        deletion is still detected (and announced) after a sync gap longer
+        than offer_cache_ttl_seconds. The cache half keeps #5173's original
+        surface: entries that arrived outside the sync (seeded, event-
+        learned) were never announced, yet the chain query still speaks for
+        them. Entries dropped here leave the baseline (the caller persists
+        it), so a re-appearing offer correctly announces as created again.
         """
         deleted_count = 0
+        handled: set[str] = set()
+        for offer_id in list(baseline):
+            if offer_id in seen_ids:
+                continue
+            handled.add(offer_id)
+            baseline.pop(offer_id, None)
+            self._cache.delete_offer(offer_id, chain_id)
+            self._unindex_offer_for_search(offer_id, chain_id)
+            deleted_count += 1
+            await self._emit_offer_event("deleted", chain_id, None, offer_id)
         for cached in self._cache.list_offers_by_chain(chain_id):
             if cached.service_type != "gpu_market":
                 continue
-            if cached.offer_id not in seen_ids:
-                self._cache.delete_offer(cached.offer_id, chain_id)
-                self._unindex_offer_for_search(cached.offer_id, chain_id)
-                deleted_count += 1
-                await self._emit_offer_event("deleted", chain_id, None, cached.offer_id)
+            if cached.offer_id in seen_ids or cached.offer_id in handled:
+                continue
+            self._cache.delete_offer(cached.offer_id, chain_id)
+            self._unindex_offer_for_search(cached.offer_id, chain_id)
+            deleted_count += 1
+            await self._emit_offer_event("deleted", chain_id, None, cached.offer_id)
         return deleted_count
 
     async def _sync_chain_once(self, chain_id: str) -> dict[str, Any]:
@@ -303,6 +335,16 @@ class OfferSyncService:
         try:
             # Query offers from the blockchain node
             offers = await self._blockchain.query_offers(chain_id=chain_id, limit=500)
+
+            # #5262: the announcement baseline — what this sync has told
+            # subscribers about, independent of the serving cache's TTL.
+            # Cache entries evaporate after offer_cache_ttl_seconds; syncs
+            # are on-demand, so gaps longer than that are normal, and a
+            # baseline that evaporates with them re-announces unchanged
+            # offers and loses every deletion (the audit's matrix). The
+            # baseline is mutated through this pass and persisted once at
+            # the end.
+            baseline = self._cache.get_sync_baseline(chain_id)
 
             # Get staleness threshold for this chain
             threshold = settings.offer_per_chain_staleness.get(chain_id, settings.offer_staleness_threshold_seconds)
@@ -355,18 +397,25 @@ class OfferSyncService:
                     sync_status=OfferSyncStatus.FRESH.value,
                     sync_confidence=1.0,
                 )
-                prior = self._cache.get_offer(offer_id, chain_id)
+                prior_content = baseline.get(offer_id)
                 self._cache.set_offer(synced, ttl=settings.offer_cache_ttl_seconds)
                 self._index_offer_for_search(synced)
                 synced_count += 1
                 # #5173: announce what the sync observed — created when the
-                # cache did not know the offer, updated when the content
+                # offer is new to subscribers, updated when the content
                 # moved. Silent syncs are how subscribers end up offering
-                # stale quotes.
-                if prior is None:
+                # stale quotes. #5262: the comparison reads the announcement
+                # baseline, not cache presence — the serving TTL must not
+                # decide what subscribers are told.
+                if prior_content is None:
                     await self._emit_offer_event("created", chain_id, synced, offer_id)
-                elif self._content_changed(prior, synced):
+                elif _baseline_content_changed(prior_content, synced):
                     await self._emit_offer_event("updated", chain_id, synced, offer_id)
+                baseline[offer_id] = {
+                    "price": str(synced.price),
+                    "quantity": synced.quantity,
+                    "status": synced.status,
+                }
 
             # Deletion reconciliation (#1567): an offer the chain no longer
             # reports is gone — drop it instead of letting it linger until
@@ -378,7 +427,13 @@ class OfferSyncService:
                 # chain still reports must never look absent.
                 seen_ids = {str(o.get("gpu_id", o.get("id", ""))) for o in offers}
                 seen_ids.discard("")
-                deleted_count = await self._reconcile_sync_kind(chain_id, seen_ids)
+                deleted_count = await self._reconcile_sync_kind(chain_id, seen_ids, baseline)
+
+            # Persist the announcement baseline exactly once per pass. At
+            # the page limit the reconciliation was skipped — the chain
+            # tail may be unseen — and the merge falls out free: entries
+            # the pass did not see were never dropped from the baseline.
+            self._cache.set_sync_baseline(chain_id, baseline)
 
             # Update sync metadata
             self._cache.set_sync_metadata(
