@@ -539,6 +539,13 @@ ALERT_PATH_COUNTERS = (
     # class, the series must exist from process start or the first (and
     # possibly only) silent-loss event cannot fire it.
     "mempool_requeue_persist_failed_total",
+    # #5258: ConsensusStateLoadFailed reads increase()[10m] on the consensus
+    # state-row load failure — a validator that stopped voting after a failed
+    # load consumes the whole voting reserve in silence. The failure is rare
+    # (it has never fired on the fleet), so the lazy series never exists and
+    # the done-when proof "the metric arrives from all four validators" is
+    # impossible without the zero series.
+    "consensus_state_load_failed_total",
 )
 ALERT_PATH_GAUGES = ("sync_diverged",)
 
