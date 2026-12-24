@@ -74,6 +74,12 @@ async def _restore_era_chain_block(height: int):
     }
 
 
+async def _pool_proven_free_stub(get: Any, **kwargs: Any) -> tuple[list, None]:
+    """Default pool view for harnesses that predate the #5220 probe: proven
+    free. Tests exercising the probe script their own seam."""
+    return [], None
+
+
 @pytest.fixture
 def exchange_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     """Settlement-monitor environment: throwaway bridge + exchange DBs,
@@ -170,6 +176,9 @@ def exchange_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setattr(sellmon, "_account_view", _account_view)
 
     monkeypatch.setattr(sellmon, "_fetch_transfers_page", _escrow_scan_page_stub(state))
+    # #5220 seam architecture: the pool probe beside the sealed scan,
+    # proven-free by default — these pins exercise the sealed-list paths.
+    monkeypatch.setattr(esd, "pending_mempool_txs", _pool_proven_free_stub, raising=False)
     monkeypatch.setattr(sellmon, "_fetch_escrow_below", _no_escrow_below)
     monkeypatch.setattr(sellmon, "_fetch_tx_by_hash", _sell_lock_tx_stub(state))
 
