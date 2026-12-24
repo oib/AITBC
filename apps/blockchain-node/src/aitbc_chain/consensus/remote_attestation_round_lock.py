@@ -302,10 +302,64 @@ class _RoundLockMixin(_EvidenceMixin):
         return _RoundLockVerdict(True, None)
 
     def _ensure_round_locks_loaded(self) -> None:
+        """Load once, retrying a failed read until the startup grace passes.
+
+        #5213: pre-fix this latched ``_round_locks_loaded`` BEFORE the attempt,
+        so one bad moment at start meant empty locks forever. A failed read
+        leaves the latch open and every later access retries — until one lock
+        lapse since the start has passed, when whatever the file held can no
+        longer bind anything and the empty state is accepted deliberately.
+        Either way the never-resign memory is then rebuilt from
+        attestation_signed.json: the journal is on the same disk and is the
+        more complete record of what this node has signed.
+        """
         if self._round_locks_loaded:
             return
-        self._round_locks_loaded = True
+        within_grace = _ra.time.monotonic() - self._round_locks_start_mono < _lock_lapse_seconds()
+        if self._round_locks_load_failed and not within_grace:
+            # grace passed without a successful read: accept the loss —
+            # every lock the file held has lapsed by now.
+            logger.warning(
+                "round-lock file for %s never became readable within the startup grace; "
+                "accepting empty locks (any lock it held has lapsed)",
+                self._chain_id,
+            )
+            self._round_locks_loaded = True
+            self._round_locks_load_failed = False
+            self._rebuild_signed_once_from_journal()
+            return
+        # first attempt, or a retry inside the grace — the file is good,
+        # the moment was bad. A success clears the failure flag.
         self._load_round_locks()
+        if self._round_locks_load_failed:
+            return
+        self._round_locks_loaded = True
+        self._rebuild_signed_once_from_journal()
+
+    def _rebuild_signed_once_from_journal(self) -> None:
+        """Merge the signed-attestation journal into the never-resign memory (#5213).
+
+        ``attestation_signed.json`` is written at every signing and survives
+        the loss of the round-lock file — it is the proof of what this node
+        has signed. The journal carries no signing timestamps, so the timed
+        lock window cannot be rebuilt from it; the permanent memory can: a
+        hash this node signed must never be signed again, and that memory is
+        height-pruned, never time-pruned.
+        """
+        try:
+            self._ensure_signed_attestations_loaded()
+        # the journal is additive protection, never a blocker
+        except Exception:  # noqa: BLE001
+            return
+        for rec in self._signed_attestations.values():
+            try:
+                height = int(rec["height"])
+                block_hash = str(rec["hash"])
+            except (KeyError, TypeError, ValueError):
+                continue
+            domain = rec.get("signature_domain")
+            self._signed_once_add(height, block_hash, domain if isinstance(domain, str) else None)
+        self._prune_signed_once()
 
     def _load_round_locks(self) -> None:
         """Restore persisted signed (height, round, hash) records (#1242/D)
@@ -315,6 +369,9 @@ class _RoundLockMixin(_EvidenceMixin):
         load so the same U1/U2 math applies after restart. Records older than
         two lock windows are dropped — they can no longer bind anything.
         """
+        # #5213: optimistic clear — only the exception path re-marks the
+        # failure, so a missing file or a clean parse counts as success.
+        self._round_locks_load_failed = False
         try:
             if not self._round_locks_path.exists():
                 return
@@ -356,6 +413,10 @@ class _RoundLockMixin(_EvidenceMixin):
             # like live ones.
             self._prune_signed_once()
         except (ArithmeticError, AttributeError, KeyError, OSError, RecursionError, RuntimeError, TypeError, ValueError) as e:
+            # #5213: a file that exists but cannot be read is a bad moment,
+            # not an empty file — mark the failure so the load is retried and
+            # signing stays refused until it succeeds or the grace passes.
+            self._round_locks_load_failed = True
             logger.warning("Failed to load round-lock records for %s: %s", self._chain_id, e)
 
     def _load_attestation_lock_record(self, rec: dict[str, Any], now_mono: float, now_wall: float) -> None:
@@ -550,7 +611,22 @@ class _RoundLockMixin(_EvidenceMixin):
         (fail-closed): the node stops attesting until the disk recovers,
         which is the detectable liveness cost the design accepted over
         silently losing restart coverage.
+
+        #5213: while the round-lock file has never been successfully read,
+        nothing signs at all. ``_ensure_round_locks_loaded`` leaves the
+        latch open exactly while a present-but-unreadable file is still
+        inside the startup grace — the window in which the locks it holds
+        can still be live. Signing here would be the audit's double-sign.
         """
+        self._ensure_round_locks_loaded()
+        if not self._round_locks_loaded:
+            metrics_registry.increment("attestation_lock_unreadable_signing_refused_total")
+            logger.error(
+                "Round-lock file for %s present but unreadable inside the startup grace — refusing to sign at height %s",
+                self._chain_id,
+                height,
+            )
+            return False
         if round_lock and request_round is not None:
             self._record_round_lock(height, request_round, header_hash, proposer, _attestation_signature_domain(height))
             return True

@@ -125,6 +125,15 @@ class _RaBaseMixin:
         self._abandoned_path = DATA_DIR / "data" / chain_id / "attestation_abandoned.json"
         self._requests_seen: dict[int, dict[int, float]] = {}
         self._round_locks_loaded = False
+        # #5213: a file that exists but cannot be read is NOT the accepted
+        # missing-file risk — it is a good file seen at a bad moment. While
+        # the load has never succeeded, signing stays refused and every
+        # access retries, until one lock lapse since the start has passed:
+        # by then whatever the file held can no longer bind anything. The
+        # start stamp is the service construction — the closest observable
+        # to the process start the audit's window counts from.
+        self._round_locks_load_failed = False
+        self._round_locks_start_mono = time.monotonic()
         self._round_locks_path = DATA_DIR / "data" / chain_id / "attestation_round_locks.json"
         # #1245: hashes this node has already signed, per height. The lock
         # above is renewed by nothing: the first signing of (height, hash)
