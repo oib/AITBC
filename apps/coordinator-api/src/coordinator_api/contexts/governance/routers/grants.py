@@ -309,9 +309,30 @@ async def _reconcile_ambiguous_payout(
             ),
         ) from exc
     if state == "absent":
-        # Both probes answered cleanly: the submit provably never landed.
-        await run_in_threadpool(service.release_milestone_payout, grant_id, milestone.id)
-        raise HTTPException(status_code=502, detail=f"grant payout submit failed: {exc}") from exc
+        # #5215: an immediate absence is not proof. The probes run seconds
+        # after the timeout, but the node may still be writing the transfer
+        # to its mempool (up to 30s on SQLite) — "not yet visible" is not
+        # "never landed". Releasing here is the audit's double payment: the
+        # operator disburses again at the next nonce and both transfers end
+        # up valid. The reservation stays DISBURSING exactly as in the
+        # pending/unreadable shapes; the #5055 sweep — gated by #5203's
+        # min-age, far outside the mempool-write window — owns the
+        # release-or-complete decision once the transfer has had its time.
+        await run_in_threadpool(
+            service.record_milestone_payout_pending,
+            milestone.id,
+            tx_hash="unconfirmed",
+            payout=payout_meta,
+        )
+        raise HTTPException(
+            status_code=504,
+            detail=(
+                f"grant payout submit outcome unresolved for milestone {milestone.id}: no matching transfer "
+                "is visible yet, but a post-timeout absence is not proof — the node may still be processing it. "
+                "The reservation stays DISBURSING; the reconcile sweep completes or releases it once the "
+                "transfer has had time to show up — never disburse manually before then"
+            ),
+        ) from exc
     # Probe(s) unreadable — cannot prove absence; keep the reservation.
     await run_in_threadpool(
         service.record_milestone_payout_pending,

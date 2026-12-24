@@ -229,7 +229,10 @@ def test_disburse_ambiguous_submit_unknown_keeps_reservation(payout_client) -> N
 
 @pytest.mark.unit
 def test_disburse_ambiguous_submit_absent_releases(payout_client) -> None:
-    """#4382: ambiguous submit + both probes clean -> release, 502."""
+    """#4382, repinned under #5215: ambiguous submit + both probes clean is
+    NOT proof — the immediate look runs inside the node's mempool-write
+    window, so the reservation stays DISBURSING (504) and the #5055 sweep
+    owns the release once the transfer has had time to show up."""
     client, session = payout_client
     grant, milestone = _seed(session)
     _override_payout(
@@ -239,10 +242,10 @@ def test_disburse_ambiguous_submit_absent_releases(payout_client) -> None:
         )
     )
     resp = client.post(f"{BASE}/{grant.id}/disburse", json={"milestone_id": milestone.id}, headers=_admin())
-    assert resp.status_code == 502
+    assert resp.status_code == 504
     session.expire_all()
-    assert session.get(GrantMilestone, milestone.id).status == MilestoneStatus.APPROVED
-    assert session.get(GrantProposal, grant.id).payout_reserved_amount == Decimal("0")
+    assert session.get(GrantMilestone, milestone.id).status == MilestoneStatus.DISBURSING
+    assert session.get(GrantProposal, grant.id).payout_reserved_amount == Decimal("40")
 
 
 @pytest.mark.unit
