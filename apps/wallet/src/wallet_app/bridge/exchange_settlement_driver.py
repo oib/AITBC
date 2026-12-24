@@ -157,6 +157,37 @@ def _log_no_payout(trade_id: int, seller_address: str) -> None:
     )
 
 
+def _settlement_identity_mismatch(
+    existing: dict[str, Any],
+    *,
+    lock_tx_hash: str | None,
+    seller_address: str,
+    buyer_address: str,
+    amount_ait: Decimal,
+    eth_amount: Decimal,
+) -> list[str]:
+    """#5093: the identity fields where a pre-existing settlement row and the
+    trade carrying its number disagree. Empty means same trade — the normal
+    replay case, skipped silently. The lock hash is decisive only when both
+    sides carry one (legacy rows predate the column); the weaker fields are
+    compared regardless — in uncorrupted operation the row was built from
+    this very trade, so any diff there is itself corruption evidence."""
+    diffs: list[str] = []
+    ex_lock = str(existing.get("lock_tx_hash") or "").lower()
+    new_lock = (lock_tx_hash or "").lower()
+    if ex_lock and new_lock and ex_lock != new_lock:
+        diffs.append("lock_tx_hash")
+    if str(existing.get("seller_address") or "").lower() != seller_address.lower():
+        diffs.append("seller_address")
+    if str(existing.get("buyer_address") or "").lower() != buyer_address.lower():
+        diffs.append("buyer_address")
+    if Decimal(str(existing.get("amount_ait") or "0")) != amount_ait:
+        diffs.append("amount_ait")
+    if Decimal(str(existing.get("eth_amount") or "0")) != eth_amount:
+        diffs.append("eth_amount")
+    return diffs
+
+
 def _ensure_trade_rows(cfg: ExchangeCfg) -> dict[str, int]:
     """Create kind='trade' ledger rows for exchange trades the mirror says
     are not finished. Denormalizes the fields the driver needs so the
@@ -185,8 +216,6 @@ def _ensure_trade_rows(cfg: ExchangeCfg) -> dict[str, int]:
             )
             logger.error("Trade %s has no order links — no settlement row can be derived; marked terminal", trade_id)
             continue
-        if get_exchange_settlement("trade", trade_id) is not None:
-            continue
         sell_order = (
             _ro_one(
                 cfg,
@@ -206,6 +235,43 @@ def _ensure_trade_rows(cfg: ExchangeCfg) -> dict[str, int]:
             else None
         )
         seller_address = str((sell_order["user_address"] if sell_order else None) or row["seller_address"] or "")
+        buyer_address = str((buy_order["user_address"] if buy_order else None) or row["buyer_address"] or "")
+        trade_lock = (sell_order["backing_tx_hash"] if sell_order else None) or None
+        existing = get_exchange_settlement("trade", trade_id)
+        if existing is not None:
+            # #5093: an existing row is only proof of prior work when it IS
+            # this trade. exchange.db restored older than the wallet ledger
+            # re-issues trade numbers the ledger already settled — skipping
+            # on the bare number strands the new trade locked forever. The
+            # (kind, ref_id) UNIQUE constraint makes a second row impossible,
+            # so a mismatch raises the durable alert instead.
+            diffs = _settlement_identity_mismatch(
+                existing,
+                lock_tx_hash=trade_lock,
+                seller_address=seller_address,
+                buyer_address=buyer_address,
+                amount_ait=Decimal(str(row["amount"])),
+                eth_amount=Decimal(str(row["total"])),
+            )
+            if diffs:
+                mark = f"trade-id-mismatch:{trade_id}"
+                if monitor_mark(mark) is None:
+                    insert_monitor_mark(
+                        mark,
+                        detail=(
+                            f"fields={','.join(diffs)} "
+                            f"existing_lock={existing.get('lock_tx_hash') or '-'} trade_lock={trade_lock or '-'}"
+                        ),
+                        outcome="identity_mismatch",
+                    )
+                    logger.critical(
+                        "ALERT: trade %s collides with an existing settlement row it is not "
+                        "(mismatched: %s) — exchange.db/ledger divergence (#5093); "
+                        "the trade stays locked until operator reconciliation",
+                        trade_id,
+                        ",".join(diffs),
+                    )
+            continue
         seller_eth = (sell_order["seller_eth_address"] if sell_order else None) or None
         if not seller_eth:
             reg = _ro_one(cfg, "SELECT eth_address FROM node_registry WHERE address = ?", (seller_address,))
@@ -221,13 +287,13 @@ def _ensure_trade_rows(cfg: ExchangeCfg) -> dict[str, int]:
             trade_id,
             buy_order_id=row["buy_order_id"],
             sell_order_id=row["sell_order_id"],
-            buyer_address=str((buy_order["user_address"] if buy_order else None) or row["buyer_address"] or ""),
+            buyer_address=buyer_address,
             seller_address=seller_address,
             seller_eth_address=seller_eth,
             amount_ait=Decimal(str(row["amount"])),
             eth_amount=Decimal(str(row["total"])),
             fee_ait=Decimal(str(row["fee_ait"] or "0")),
-            lock_tx_hash=(sell_order["backing_tx_hash"] if sell_order else None) or None,
+            lock_tx_hash=trade_lock,
         )
         if row_id is not None:
             created += 1
