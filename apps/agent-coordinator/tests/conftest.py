@@ -93,17 +93,29 @@ class FakeTransactionService:
 class _FakeGetResponse:
     """Minimal requests.Response stand-in for the #3400 direct tx lookup."""
 
-    status_code = 404
+    def __init__(self, status_code: int = 404, record: dict | None = None) -> None:
+        self.status_code = status_code
+        self._record = record or {}
 
     def json(self):  # noqa: ANN201
-        return {}
+        return self._record
 
 
 class _FakeSession:
     """GET surface for AITBCHTTPClient.session — every lookup 404s by default;
-    tests that need a hit override ``get``."""
+    tests that need a hit override ``get``.
+
+    #5106: the execute-replay probe asks the node for the row's stored hash
+    by hash. In conftest-world ``TX_HASH`` is the one payment that ever
+    happened — every successful fake POST admits exactly it — so the by-hash
+    probe must find it (a real node that admitted a tx still has it). Any
+    other hash 404s, which is what lets the dead-hash pins prove absence.
+    """
 
     def get(self, _url: str, timeout: float | None = None, **_kwargs):  # noqa: ANN202
+        tx_hash = _url.rsplit("/", 1)[-1]
+        if tx_hash == TX_HASH:
+            return _FakeGetResponse(200, {"tx_hash": TX_HASH, "status": "confirmed"})
         return _FakeGetResponse()
 
 

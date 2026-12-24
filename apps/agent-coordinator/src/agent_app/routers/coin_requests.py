@@ -343,6 +343,45 @@ def _warn_on_mismatch(req: RemoteExecuteRequest, stored_amount: int, stored_addr
         )
 
 
+def _stored_hash_chain_state(tx_hash: str) -> str:
+    """Probe the node for a plain stored payout hash (#5106).
+
+    ``"found"`` — the node has the hash (sealed or pooled) and it is not a
+    rejected corpse; ``"lost"`` — *proven* absent (the endpoint's 404
+    covers the sealed table AND the mempool, #3026) or sealed rejected,
+    meaning the value never moved; ``"unknown"`` — the probe itself
+    failed. Unknown is never lost and never life: callers fail closed.
+    """
+    try:
+        from aitbc.network import AITBCHTTPClient
+
+        tx_service = TransactionService()
+        rpc_url = str(getattr(tx_service, "rpc_url", "") or "").rstrip("/")
+        if not rpc_url:
+            return "unknown"
+        client = AITBCHTTPClient(base_url=rpc_url, timeout=15)
+        try:
+            resp = client.session.get(f"{rpc_url}/rpc/transaction/{tx_hash}", timeout=15)
+        except Exception:  # noqa: BLE001
+            # transport failure — unknown, never death
+            return "unknown"
+        status_code = getattr(resp, "status_code", None)
+        if status_code == 404:
+            return "lost"
+        if status_code != 200:
+            return "unknown"
+        try:
+            record = resp.json()
+        except ValueError:
+            return "unknown"
+        if isinstance(record, dict) and str(record.get("status") or "").lower() == "rejected":
+            return "lost"
+        return "found"
+    except _OPS_ERRORS:
+        logger.exception("Stored-hash chain probe failed for %s", tx_hash)
+        return "unknown"
+
+
 def _replay_response(request_id: str, existing_hash: str | None, amount: int, recipient: str) -> dict[str, Any] | None:
     """Idempotent-replay handling: None means proceed to execution."""
     if not existing_hash:
@@ -366,6 +405,35 @@ def _replay_response(request_id: str, existing_hash: str | None, amount: int, re
         raise HTTPException(
             status_code=409,
             detail=f"Coin request {request_id} is already being executed",
+        )
+    # #5106: a stored hash counts as paid only while the chain actually
+    # has it. A tx dropped from the pool after admission leaves the row
+    # claiming a payment that never landed — replaying that hash as final
+    # told the agent its coins arrived when nothing did. Probe the node
+    # first: a proven absence (or a sealed rejection — the value never
+    # moved) is reported as lost and the row keeps its hash for the
+    # operator's reconcile/reopen step; an unreadable chain is not proof
+    # of life either, so the replay fails closed and retries.
+    chain_state = _stored_hash_chain_state(str(existing_hash))
+    if chain_state == "lost":
+        logger.error(
+            "Execute replay for %s: stored transaction %s is not on chain or in the pool "
+            "— the grant did not land; reconcile/reopen the row before paying again (#5106)",
+            request_id,
+            existing_hash,
+        )
+        raise HTTPException(
+            status_code=409,
+            detail=(
+                f"Coin request {request_id}'s stored transaction {existing_hash} is lost — "
+                "not on chain or in the pool. The grant did not land; reconcile/reopen the row before retrying."
+            ),
+        )
+    if chain_state != "found":
+        logger.warning("Execute replay for %s deferred: chain probe for %s unreadable", request_id, existing_hash)
+        raise HTTPException(
+            status_code=503,
+            detail=f"Could not verify coin request {request_id}'s stored transaction against the chain — retry",
         )
     logger.info("Execute request %s replayed; returning the original transaction", request_id)
     return {

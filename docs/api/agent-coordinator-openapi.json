@@ -7525,7 +7525,7 @@
             }
           },
           "409": {
-            "description": "Coin request {request_id} is already being executed / Coin request {request_id} expired at {expires_at.isoformat()} before it was executed / Coin request {request_id} is not approved (status: {status_name})",
+            "description": "Coin request {request_id} is already being executed / Coin request {request_id}'s stored transaction {existing_hash} is lost \u2014 not on chain or in the pool. The grant did not land; reconcile/reopen the row before retrying. / Coin request {request_id} expired at {expires_at.isoformat()} before it was executed / Coin request {request_id} is not approved (status: {status_name})",
             "content": {
               "application/json": {
                 "schema": {
@@ -7565,7 +7565,7 @@
             }
           },
           "503": {
-            "description": "FAUCET_PRIVATE_KEY not configured on this node / FAUCET_ADDRESS not configured on this node / faucet balance probe failed",
+            "description": "Could not verify coin request {request_id}'s stored transaction against the chain \u2014 retry / FAUCET_PRIVATE_KEY not configured on this node / FAUCET_ADDRESS not configured on this node / faucet balance probe failed",
             "content": {
               "application/json": {
                 "schema": {
