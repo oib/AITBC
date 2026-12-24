@@ -415,9 +415,14 @@ async def _scan_sealed_refund(wdm: Any, ait_tx_hash: str) -> str | None:
     A sealed-FAILED reference match is not payment (no value moved) and
     does not count; an unsealed one may still land and is inconclusive.
     """
-    from .bridge_withdraw_shared import ref_carrier_provably_dead  # deferred — the file's bridge-import pattern
+    # deferred — the file's bridge-import pattern
+    from .bridge_withdraw_shared import ref_carrier_provably_dead, scan_counter_snapshot
 
     sender = (wdm.GENESIS_WALLET_ADDRESS or "").lower()
+    # #5217: the counter snapshot comes FIRST — before the first list page —
+    # so a carrier sealing mid-scan either already shows confirmed in the
+    # list (adopted) or predates the snapshot (a live slot, never dead).
+    counter = await scan_counter_snapshot(sender)
     before_id: int | None = None
     for _page in range(_REFUND_SCAN_MAX_PAGES):
         rows = await _refund_scan_page(wdm, sender, before_id)
@@ -433,7 +438,7 @@ async def _scan_sealed_refund(wdm: Any, ait_tx_hash: str) -> str | None:
                 # #5199: a carrier whose nonce slot is consumed can never
                 # seal — dead carriers are not evidence; everything
                 # unproven keeps failing closed.
-                if not await ref_carrier_provably_dead(sender, row):
+                if not await ref_carrier_provably_dead(row, counter):
                     raise RuntimeError(f"refund scan: reference-carrying tx {row.get('tx_hash')} is not sealed — inconclusive")
             if verdict == "match":
                 return str(row.get("tx_hash") or row.get("hash") or "")

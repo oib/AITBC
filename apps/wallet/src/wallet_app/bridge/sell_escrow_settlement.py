@@ -466,12 +466,18 @@ async def _scan_outflow_by_ref(cfg: SellConfig, sell_ref: str) -> dict[str, Any]
     failure, an unsealed reference-carrier, or window machinery that
     cannot complete — the caller must fail closed, never sign.
     """
+    # #5217: the counter snapshot comes FIRST — before the first list page —
+    # a carrier sealing mid-scan either shows confirmed in the list or
+    # postdates the snapshot, and neither reads as dead.
+    from .bridge_withdraw_shared import scan_counter_snapshot
+
+    counter = await scan_counter_snapshot(cfg.escrow_address)
     try:
         txs = await _fetch_transfers_scan(cfg.escrow_address)
     # any fetch failure is inconclusive — broad catch deliberate
     except Exception as e:  # noqa: BLE001
         raise RuntimeError(f"outflow reference scan window failed: {e}") from e
-    matched = await _scan_rows_for_ref(cfg, txs, sell_ref)
+    matched = await _scan_rows_for_ref(cfg, txs, sell_ref, counter)
     if matched is not None:
         return matched
     floor = _escrow_window_floor(txs)
@@ -481,10 +487,12 @@ async def _scan_outflow_by_ref(cfg: SellConfig, sell_ref: str) -> dict[str, Any]
         deep = await _fetch_escrow_below(cfg.escrow_address, floor)
     except Exception as e:  # noqa: BLE001
         raise RuntimeError(f"outflow reference scan deep walk failed: {e}") from e
-    return await _scan_rows_for_ref(cfg, deep, sell_ref)
+    return await _scan_rows_for_ref(cfg, deep, sell_ref, counter)
 
 
-async def _scan_rows_for_ref(cfg: SellConfig, rows: list[dict[str, Any]], sell_ref: str) -> dict[str, Any] | None:
+async def _scan_rows_for_ref(
+    cfg: SellConfig, rows: list[dict[str, Any]], sell_ref: str, counter: int | None = None
+) -> dict[str, Any] | None:
     """Scan-row classification shared by the windowed page and the deep
     walk: the matched outflow, or None when every row is provably not a
     match. #5199: a reference-carrier whose nonce slot is consumed can
@@ -495,7 +503,7 @@ async def _scan_rows_for_ref(cfg: SellConfig, rows: list[dict[str, Any]], sell_r
         if verdict == "match":
             return tx
         if verdict == "inconclusive":
-            if await ref_carrier_provably_dead(cfg.escrow_address, tx):
+            if await ref_carrier_provably_dead(tx, counter):
                 continue
             raise RuntimeError(f"reference-carrying tx {tx.get('tx_hash')} unsealed — scan inconclusive")
     return None

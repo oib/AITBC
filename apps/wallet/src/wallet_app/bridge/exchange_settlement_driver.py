@@ -874,6 +874,13 @@ async def _scan_exchange_outflows_by_ref(cfg: ExchangeCfg, lock_tx_hash: str, ro
     exact: list[dict[str, Any]] = []
     legacy: list[dict[str, Any]] = []
 
+    # #5217: the counter snapshot comes FIRST — before the first list page —
+    # a carrier sealing mid-scan either shows confirmed in the list or
+    # postdates the snapshot, and neither reads as dead.
+    from .bridge_withdraw_shared import scan_counter_snapshot
+
+    counter = await scan_counter_snapshot(cfg.escrow.escrow_address)
+
     async def _classify_rows(rows: list[dict[str, Any]]) -> None:
         for tx in rows:
             verdict = _outflow_ref_verdict_exchange(tx, cfg.escrow.escrow_address, lock_tx_hash, row_id)
@@ -885,7 +892,7 @@ async def _scan_exchange_outflows_by_ref(cfg: ExchangeCfg, lock_tx_hash: str, ro
                 # #5199: a carrier whose nonce slot is consumed can never
                 # seal — the redrive dead proof generalised to scan rows;
                 # everything unproven keeps failing closed.
-                if await ref_carrier_provably_dead(cfg.escrow.escrow_address, tx):
+                if await ref_carrier_provably_dead(tx, counter):
                     continue
                 raise RuntimeError(f"reference-carrying tx {tx.get('tx_hash')} unsealed — scan inconclusive")
 

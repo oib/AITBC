@@ -220,7 +220,7 @@ def tx_sealed_confirmed(tx: dict[str, Any]) -> bool:
     return tx.get("block_height") is not None and (tx.get("status") or "") == "confirmed"
 
 
-async def ref_carrier_provably_dead(sender: str, tx: dict[str, Any]) -> bool:
+async def ref_carrier_provably_dead(tx: dict[str, Any], account_nonce: int | None) -> bool:
     """#5199: True when an unsealed reference-carrying transfer can never
     seal — its nonce slot is consumed, i.e. the sender account's nonce has
     moved past the transfer's own nonce. This is the same dead proof the
@@ -229,21 +229,44 @@ async def ref_carrier_provably_dead(sender: str, tx: dict[str, Any]) -> bool:
     identical tx can still seal while its slot is free, #2745/#3326), so
     only the nonce comparison decides.
 
+    #5217: the account nonce is the caller's — read ONCE before the first
+    transfer-list page. The node writes the counter and the confirmed
+    status in one commit, so a carrier that consumed its own nonce before
+    that read also shows confirmed in the subsequently read list; a
+    refused-looking row compared against the early counter is dead only
+    because some OTHER transfer took the slot. Comparing against a nonce
+    read AFTER the list is the auditor's race: the carrier itself can
+    seal between the two reads, move the counter past its own slot, and
+    look dead in the instant it lands — the scan then proves a false
+    absence and the lane signs the duplicate.
+
     Every unproven input reads False — a missing/unparseable nonce on the
-    row, an unreadable account view — because dead is never guessed: the
-    scans fail closed on inconclusive exactly as before."""
+    row, or a caller that could not read the counter (None) — because dead
+    is never guessed: the scans fail closed on inconclusive exactly as
+    before."""
+    if account_nonce is None:
+        return False
     try:
         nonce = int(tx.get("nonce"))  # type: ignore[arg-type]
     except (TypeError, ValueError):
         return False
+    return account_nonce > nonce
+
+
+async def scan_counter_snapshot(sender: str) -> int | None:
+    """#5217: the one account-counter read a scan compares every dead
+    verdict against — taken before the first transfer-list page so the
+    ordering above holds. None when the account view is unreadable: the
+    scan may still complete when no inconclusive carrier appears, and any
+    dead verdict it does need fails closed exactly as before."""
     try:
         from .sell_escrow_monitor import _account_view  # deferred — circular with the monitor lane
 
         account_nonce, _balance = await _account_view(sender)
+        return int(account_nonce)
     # any account-view failure is unproven — broad catch deliberate
     except Exception:  # noqa: BLE001
-        return False
-    return account_nonce > nonce
+        return None
 
 
 def canonical_recheck_verdict(canonical: dict[str, Any] | None) -> tuple[str, str | None]:
