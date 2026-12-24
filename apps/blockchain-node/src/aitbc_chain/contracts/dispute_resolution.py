@@ -147,6 +147,7 @@ class DisputeResolutionContract:
         self._owner: str | None = None
         self._state_dirty = False
         self._extinction_dirty = False
+        self._panel_config_warned = False
         self._load_state()
 
     # ------------------------------------------------------------------
@@ -254,7 +255,7 @@ class DisputeResolutionContract:
                 granted = {
                     k: v
                     for k, v in (data.get("arbitrators") or {}).items()
-                    if k not in self._PLACEHOLDER_ARBITRATORS and k not in self._arbitrators_from_env()
+                    if k not in self._PLACEHOLDER_ARBITRATORS and k not in self._arbitrators_from_env()[0]
                 }
             self._granted_arbitrators = {str(k): int(v) for k, v in (granted or {}).items()}
             self.disputes = {int(k): self._dispute_from_dict(v) for k, v in (data.get("disputes") or {}).items()}
@@ -485,7 +486,7 @@ class DisputeResolutionContract:
         wanted) and lets a vote cast before late evidence decide a dispute
         the voter never saw the end of.
         """
-        env = self._arbitrators_from_env()
+        env, env_malformed = self._arbitrators_from_env()
         if env:
             new_set = {**self._granted_arbitrators, **env}
         elif self._granted_arbitrators:
@@ -503,7 +504,38 @@ class DisputeResolutionContract:
         # vote whose arbitrator is not on the panel right now is
         # extinguished once and never comes back — validity is only ever
         # removed, never restored.
-        self._extinguish_votes_of_absent(new_set)
+        #
+        # #5231: — but only when the configuration is a positive readable
+        # act. A missing env var or one with malformed entries is a
+        # settings mistake, not a rotation: the operator's intent is
+        # unreadable, and one mistaken start plus one read used to destroy
+        # votes permanently. Env-driven extinction is suspended while the
+        # configuration is broken or absent — the revocation write carries
+        # its own targeted extinction, so no deliberate removal depends on
+        # the env shape. Suspension is delay, never escape: absence-based
+        # extinction fires at the first load whose configuration parses
+        # cleanly with the arbitrator still absent. The unavoidable
+        # residue: a mistyped-but-parseable address is indistinguishable
+        # from a deliberate rotation — only the detectable shapes
+        # (missing / malformed) are protected.
+        if env and not env_malformed:
+            self._extinguish_votes_of_absent(new_set)
+            self._panel_config_warned = False
+        else:
+            at_stake = sum(
+                1
+                for dispute_votes in self.votes.values()
+                for vote in dispute_votes
+                if vote.arbitrator not in new_set and vote.is_valid
+            )
+            if at_stake and not self._panel_config_warned:
+                self._panel_config_warned = True
+                logger.error(
+                    "AITBC_DISPUTE_ARBITRATORS is missing or has malformed entries while %s valid vote(s) belong to "
+                    "arbitrators outside the fallback panel — leaving the votes alone (#5231); fix the setting and "
+                    "the votes count again, deliberate removals resume extinguishing once it parses cleanly",
+                    at_stake,
+                )
         self.arbitrators = new_set
 
     def _extinguish_votes_of_absent(self, current_set: dict[str, int]) -> None:
@@ -535,18 +567,41 @@ class DisputeResolutionContract:
                 extinguished,
             )
 
+    def _extinguish_votes_of(self, arbitrator: str) -> None:
+        """Extinguish every valid vote of one arbitrator — permanently.
+
+        The targeted form of ``_extinguish_votes_of_absent`` for the
+        deliberate revocation write (#5231): the act is right there, so no
+        env shape may delay or shield it.
+        """
+        extinguished = 0
+        for dispute_votes in self.votes.values():
+            for vote in dispute_votes:
+                if vote.arbitrator == arbitrator and vote.is_valid:
+                    vote.is_valid = False
+                    extinguished += 1
+        if extinguished:
+            self._extinction_dirty = True
+            logger.info("Extinguished %s vote(s) of revoked arbitrator %s (#5209)", extinguished, arbitrator)
+
     @staticmethod
-    def _arbitrators_from_env() -> dict[str, int]:
-        """Parse ``AITBC_DISPUTE_ARBITRATORS`` = ``0xaddr:score[,0xaddr:score...]``."""
+    def _arbitrators_from_env() -> tuple[dict[str, int], bool]:
+        """Parse ``AITBC_DISPUTE_ARBITRATORS`` = ``0xaddr:score[,0xaddr:score...]``.
+
+        Returns the parsed set plus a malformed flag — one broken entry means
+        the operator's intent is unreadable, which the extinction gate in
+        ``_recompute_arbitrators`` treats as a settings mistake (#5231).
+        """
         raw = os.getenv("AITBC_DISPUTE_ARBITRATORS", "")
         # Nothing to parse — return before importing eth_utils so the
         # module-level singleton's _load_state does not pull eth_utils/
         # eth_hash into every importer (#3851).
         if not raw.strip(" ,"):
-            return {}
+            return {}, False
         from eth_utils import to_checksum_address
 
         out: dict[str, int] = {}
+        malformed = False
         for entry in raw.split(","):
             entry = entry.strip()
             if not entry:
@@ -557,8 +612,9 @@ class DisputeResolutionContract:
                 canon = to_checksum_address(addr)
                 out[canon] = int(score.strip() or "50")
             except (ValueError, TypeError):
+                malformed = True
                 logger.warning("Ignoring malformed AITBC_DISPUTE_ARBITRATORS entry: %r", entry)
-        return out
+        return out, malformed
 
     @staticmethod
     def _canon(address: str) -> str:
@@ -862,8 +918,16 @@ class DisputeResolutionContract:
 
         removed = self._granted_arbitrators.pop(canon, None)
         self._recompute_arbitrators()
+        # #5231: the revocation IS the deliberate act — extinguish its votes
+        # here in the write, targeted at the revoked address. Load-time
+        # extinction is suspended while the env configuration is missing or
+        # broken (a settings mistake is not a removal), so a granted-only
+        # deployment — where load-time extinction never fires at all — still
+        # ends a real removal's votes at once and durably.
+        if canon not in self.arbitrators:
+            self._extinguish_votes_of(canon)
         self._recount_open_disputes()
-        still_env = canon in self.arbitrators and canon in self._arbitrators_from_env()
+        still_env = canon in self.arbitrators and canon in self._arbitrators_from_env()[0]
         logger.info("Revoked arbitrator %s (granted=%s)", arbitrator_address, removed is not None)
         result: dict[str, Any] = {
             "success": True,
