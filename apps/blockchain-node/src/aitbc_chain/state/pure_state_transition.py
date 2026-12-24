@@ -349,7 +349,16 @@ def _upsert_ipfs_subscription(
     ).first()
     now = datetime.now(UTC)
     if existing:
-        if block_version >= 47:
+        if block_version >= 50:
+            # #5250: same proportional shortening as the sequential handler —
+            # the two write paths must never diverge inside the aux root.
+            remaining_blocks = max(0, existing.expires_at_block - current_height)
+            old_steps = max(1, -(-existing.quota_bytes // (1 << 30)))
+            new_steps = max(1, -(-quota_bytes // (1 << 30)))
+            if new_steps > old_steps:
+                remaining_blocks = remaining_blocks * old_steps // new_steps
+            existing.expires_at_block = current_height + remaining_blocks + duration_blocks
+        elif block_version >= 47:
             # #5038: same stacking arithmetic as the sequential handler —
             # the two write paths must never diverge inside the aux root.
             existing.expires_at_block = max(existing.expires_at_block, current_height) + duration_blocks

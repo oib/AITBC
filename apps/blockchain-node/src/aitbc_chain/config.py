@@ -561,6 +561,21 @@ class ChainSettings(ConsensusConfig, InfraConfig, BridgeConfig, SyncConfig, Node
     # dormant — the fleet pin is the operator's act once every validator
     # runs the code, exactly like the rungs above.
     state_transition_v49_height: int | None = None
+
+    # v50 (#5250, AUDIT-IPFS-SUB-SMALL-THEN-BIG-1): at or above this height an
+    # IPFS subscription renewal that books MORE storage shrinks the remaining
+    # time to what the money already paid buys at the bigger size — measured in
+    # the price step (whole GiB, rounded up, at least 1) — before the newly
+    # paid duration is added: ``remaining = remaining * old GiB // new GiB``.
+    # Without it a long cheap small booking followed by a one-block big
+    # renewal carries the big quota across the whole cheap window (1 PiB for
+    # five million blocks at 63 AIT in the audit's reproduction). Equality
+    # stays pure v47 stacking; less storage stays v47 untouched (the member
+    # loses, nobody gains). v49 belongs to #5249's session rule; the rungs
+    # activate independently by height. Pre-rung replay byte-identical.
+    # ``None`` (the default) keeps the rung dormant — the fleet pin is the
+    # operator's act once every validator runs the code.
+    state_transition_v50_height: int | None = None
     # v46 (#5167/#5169): agent-session consent-binding. At/after this height
     # ``AGENT_SESSION_GRANT`` writes a *pending* session that only binds once
     # the named agent signs the new zero-value lifecycle type

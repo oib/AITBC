@@ -107,7 +107,25 @@ class _HandlerMixin:
         ).first()
         now = datetime.now(UTC)
         if existing:
-            if block_version >= 47:
+            if block_version >= 50:
+                # #5250: a renewal that books more storage shrinks the
+                # remaining time to what the money already paid buys at the
+                # bigger size before the paid duration is added — measured in
+                # whole-GiB price steps (rounded up, at least 1), the step the
+                # price uses, so the remaining time keeps its paid value.
+                # Without it the v47 stack lets a long cheap small booking
+                # carry a one-block big renewal across the whole cheap window.
+                # Equality is pure v47 stacking (strictly-greater is the only
+                # trigger); less storage shortens nothing — the member loses,
+                # nobody gains. Untriggered the arithmetic is byte-identical
+                # to v47: max(old, current) == current + max(0, old - current).
+                remaining_blocks = max(0, existing.expires_at_block - current_height)
+                old_steps = max(1, -(-existing.quota_bytes // (1 << 30)))
+                new_steps = max(1, -(-quota_bytes // (1 << 30)))
+                if new_steps > old_steps:
+                    remaining_blocks = remaining_blocks * old_steps // new_steps
+                existing.expires_at_block = current_height + remaining_blocks + duration_blocks
+            elif block_version >= 47:
                 # #5038: the renewal stacks the paid time — the expiry extends
                 # from the later of the old expiry and now by exactly the paid
                 # duration. The legacy merge threw away the time still left on
