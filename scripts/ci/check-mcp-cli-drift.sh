@@ -10,8 +10,12 @@ set -euo pipefail
 
 cd "$(dirname "$0")/../.."
 
-# Shared resolution: $PYTHON env, checkout venv, then main-checkout venv.
-PYTHON="$("$(dirname "${BASH_SOURCE[0]}")/repo-python.sh")" || exit 1
+# Shared resolution: $PYTHON env, checkout venv, then main-checkout venv —
+# and (#5144) a deps-validated python3-on-PATH fallback for scratch clones.
+# The named modules are this hook's real surface: click/httpx/yaml carry the
+# CLI tree the generator imports, ruff is the `python -m ruff` formatter.
+# Anything deeper fails loudly under set -e, so it needs no probe.
+PYTHON="$("$(dirname "${BASH_SOURCE[0]}")/repo-python.sh" click httpx yaml ruff)" || exit 1
 
 # ruff must be the pinned one — a PATH ruff at a different version formats the
 # generated files differently and reports false drift. `python -m ruff` on the
