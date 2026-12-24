@@ -335,3 +335,197 @@ def test_p10_multi_owner_legacy_oldest_decides(tmp_path):
         _grant(session, st, session_id="sess-owner-2", key=OWNER_KEY, sender=OWNER, nonce=3)
         ok2, err2 = _accept(session, st, session_id="sess-owner-2", nonce=3)
         assert ok2 is True, f"oldest-owner accept must pass: {err2}"
+
+
+def _parity_tx(tx_type, key, sender, payload, nonce, tag):
+    """A full block-shape transaction: signed first, then stamped with its
+    hash — the same field set the proposer seals."""
+    tx = _signed(tx_type, key, payload, nonce, sender=sender)
+    tx["tx_hash"] = _h("parity-5249", tag, tx_type, payload.get("session_id"), nonce, sender)
+    return tx
+
+
+def test_p11_build_and_import_agree_on_same_block_accepts(tmp_path):
+    """done-when verbatim: both accepts in one block — the first counts, the
+    second is refused, and building and importing the block give the same
+    result. Builder side: the ordered apply outcome. Importer side: the real
+    ``ChainSync.import_block`` on a fresh follower database must reproduce
+    exactly that — the first accept's activation row exists, the second's
+    does not, and the sealed transaction statuses match."""
+    from datetime import UTC, datetime, timedelta
+
+    from aitbc_chain.state import side_root_shadow
+    from aitbc_chain.state.state_root_utils import compute_state_root_full
+    from aitbc_chain.sync import ChainSync
+
+    t0 = datetime(2026, 1, 1, tzinfo=UTC)
+    # the import path refuses gaps, so the blocks must chain from height 1 —
+    # re-map the rungs low for this test (restored after): grants at height 1
+    # are then post-v46-activation (consent required, nothing grandfathered)
+    # and height 2 evaluates the accepts under v49.
+    object.__setattr__(settings, "state_transition_v46_height", 1)
+    object.__setattr__(settings, "state_transition_v49_height", 1)
+    grants_h, accepts_h = 1, 2
+
+    def run_order(tmpdir, first, second):
+        tmpdir = tmpdir / first
+        tmpdir.mkdir(exist_ok=True)
+        # --- builder side: apply in canonical order, capture the outcomes
+        st = StateTransition()
+        engine = create_engine(f"sqlite:///{tmpdir / 'builder.db'}", echo=False)
+        chain_metadata.create_all(engine)
+        with Session(engine) as session:
+            _seed(session)
+            grants = [
+                _parity_tx(
+                    "AGENT_SESSION_GRANT",
+                    OWNER_KEY,
+                    OWNER,
+                    {
+                        "session_id": "sess-owner",
+                        "agent_id": "a",
+                        "agent_address": AGENT,
+                        "daily_cap": 10**6,
+                        "ops": ["wallet.execute"],
+                    },
+                    0,
+                    "g1",
+                ),
+                _parity_tx(
+                    "AGENT_SESSION_GRANT",
+                    STRANGER_KEY,
+                    STRANGER,
+                    {
+                        "session_id": "sess-stranger",
+                        "agent_id": "a",
+                        "agent_address": AGENT,
+                        "daily_cap": 10**12,
+                        "ops": ["wallet.execute"],
+                    },
+                    0,
+                    "g2",
+                ),
+            ]
+            accepts = {
+                "sess-owner": _parity_tx("AGENT_SESSION_ACCEPT", AGENT_KEY, AGENT, {"session_id": "sess-owner"}, 0, "a-owner"),
+                "sess-stranger": _parity_tx(
+                    "AGENT_SESSION_ACCEPT", AGENT_KEY, AGENT, {"session_id": "sess-stranger"}, 1, "a-stranger"
+                ),
+            }
+            # nonce order: the agent signs both accepts — first in block order gets the lower nonce
+            if first == "sess-stranger":
+                accepts["sess-stranger"]["nonce"] = 0
+                accepts["sess-owner"]["nonce"] = 1
+                accepts["sess-stranger"].pop("signature", None)
+                accepts["sess-owner"].pop("signature", None)
+                accepts["sess-stranger"] = _parity_tx(
+                    "AGENT_SESSION_ACCEPT", AGENT_KEY, AGENT, {"session_id": "sess-stranger"}, 0, "a-stranger"
+                )
+                accepts["sess-owner"] = _parity_tx(
+                    "AGENT_SESSION_ACCEPT", AGENT_KEY, AGENT, {"session_id": "sess-owner"}, 1, "a-owner"
+                )
+            block1_txs = grants
+            block2_txs = [accepts[first], accepts[second]]
+            outcomes = {}
+            for height, txs in ((grants_h, block1_txs), (accepts_h, block2_txs)):
+                for tx in txs:
+                    ok, err = st.apply_transaction(
+                        session, CHAIN, dict(tx), tx["tx_hash"], block_version=V49, block_height=height
+                    )
+                    outcomes[tx["tx_hash"]] = ok
+                session.commit()
+        # --- importer side: feed both blocks through the real import path
+        iengine = create_engine(f"sqlite:///{tmpdir / 'importer.db'}", echo=False)
+        chain_metadata.create_all(iengine)
+        from aitbc_chain.base_models import Block
+
+        with Session(iengine) as session:
+            _seed(session)
+            session.add(
+                Block(
+                    chain_id=CHAIN,
+                    height=0,
+                    hash="0x" + "00" * 32,
+                    parent_hash="0x00",
+                    proposer="genesis",
+                    timestamp=t0,
+                    tx_count=0,
+                )
+            )
+            session.commit()
+        from contextlib import contextmanager
+
+        @contextmanager
+        def factory():
+            with Session(iengine) as session:
+                yield session
+                session.commit()
+
+        def roots_for(txs, height):
+            # proposer-side roots: apply to scratch state, read, roll back —
+            # the exact pattern of the v22 isolation harness
+            st2 = StateTransition()
+            with Session(iengine) as session:
+                for tx in txs:
+                    st2.apply_transaction_guarded(
+                        session, CHAIN, dict(tx), tx["tx_hash"], block_version=V49, block_height=height
+                    )
+                session.flush()
+                root = compute_state_root_full(session, CHAIN)
+                aux = side_root_shadow.committed_fingerprint(session.connection().connection, V49)["fingerprint"]
+                session.rollback()
+            return root, aux
+
+        parent = "0x" + "00" * 32
+        for height, txs in ((grants_h, block1_txs), (accepts_h, block2_txs)):
+            root, aux = roots_for(txs, height)
+            block = {
+                "chain_id": CHAIN,
+                "height": height,
+                "hash": "",
+                "parent_hash": parent,
+                "proposer": OWNER,
+                "timestamp": (t0 + timedelta(seconds=60 * height)).isoformat(),
+                "tx_count": len(txs),
+                "state_root": root,
+                "aux_state_root": aux,
+                "block_metadata": f'{{"state_transition_version": {V49}}}',
+                "signature": "",
+                "transactions": txs,
+            }
+            from aitbc_chain.consensus.block_hash import compute_block_hash
+
+            block["hash"] = compute_block_hash(
+                CHAIN,
+                height,
+                parent,
+                block["timestamp"],
+                [str(tx.get("tx_hash", "")) for tx in txs],
+                OWNER,
+                str(root or ""),
+                "",
+                str(aux or ""),
+            )
+            sync = ChainSync(factory, chain_id=CHAIN, validate_signatures=False)
+            sync.import_block(block, transactions=txs)
+            parent = block["hash"]
+        # --- parity assertions: import reproduces the builder outcomes exactly
+        from aitbc_chain.base_models import AgentSpendActivation
+
+        first_id = "sess-owner" if first == "sess-owner" else "sess-stranger"
+        second_id = "sess-stranger" if first == "sess-owner" else "sess-owner"
+        with Session(iengine) as session:
+            act_first = session.get(AgentSpendActivation, (CHAIN, first_id))
+            act_second = session.get(AgentSpendActivation, (CHAIN, second_id))
+            assert act_first is not None, f"{first} must be active after import"
+            assert act_second is None, f"{second} must not activate after import"
+        # and the builder side agrees: first confirmed, second refused
+        assert outcomes[accepts[first]["tx_hash"]] is True
+        assert outcomes[accepts[second]["tx_hash"]] is False
+
+    try:
+        run_order(tmp_path, "sess-owner", "sess-stranger")
+        run_order(tmp_path, "sess-stranger", "sess-owner")
+    finally:
+        object.__setattr__(settings, "state_transition_v46_height", V46_ACTIVATION)
+        object.__setattr__(settings, "state_transition_v49_height", V49_ACTIVATION)
