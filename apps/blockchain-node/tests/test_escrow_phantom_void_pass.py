@@ -195,7 +195,11 @@ async def test_sealed_lock_stays_locked(wire_session, monkeypatch):
 
     stats = await ess._phantom_void_pass_once(NOW)
 
-    assert stats["alive"] == 1
+    # #5064: a row whose recorded lock is itself confirmed never enters the
+    # scan — the filter IS the alive-proof, exact and in SQL — so the pass
+    # no longer counts it "alive" the way the scan-everything shape did.
+    # The row outcome is the contract: locked, unvoided, untouched.
+    assert stats["scanned"] == 0
     assert stats["voided"] == 0
     assert session.get(Escrow, JOB).status == "locked"
 

@@ -1103,6 +1103,19 @@ def phantom_void_candidates(
     hash is actually dead is decided per candidate by the sealed/mempool
     probes in the sweeper module."""
     cutoff = now.timestamp() - min_age_seconds
+    # #5064: a row whose recorded lock hash is itself confirmed is alive and
+    # awaiting settlement — the pass has nothing to do for it, yet uncapped
+    # scanning kept it in the oldest-N window forever and starved every
+    # newer actionable row. The scan selects only rows the pass can act on:
+    # dead-lock rows the void half exists for, and rows sealed under another
+    # hash that the repair half rewrites. Both fail the anti-join below.
+    recorded_lock_sealed = (
+        select(Transaction.tx_hash)
+        .where(Transaction.tx_hash == Escrow.lock_tx_hash)
+        .where(Transaction.chain_id == Escrow.chain_id)
+        .where(Transaction.status == "confirmed")
+        .where(Transaction.block_height.is_not(None))  # type: ignore[union-attr]
+    )
     stmt = (
         select(Escrow)
         .where(Escrow.status == "locked")
@@ -1110,6 +1123,7 @@ def phantom_void_candidates(
         .where(Escrow.released_at.is_(None))  # type: ignore[union-attr]
         .where(Escrow.refunded_at.is_(None))  # type: ignore[union-attr]
         .where(col(Escrow.created_at) < datetime.fromtimestamp(cutoff, UTC))
+        .where(~recorded_lock_sealed.exists())
         .order_by(col(Escrow.created_at))
         .limit(max_rows)
     )
@@ -1142,11 +1156,26 @@ def void_escrow_candidates(session, *, max_rows: int) -> list[_PhantomVoidCandid
     The same bounded row shape as the phantom candidates keeps the write-side
     re-check simple.
     """
+    # #5064: revival requires positive confirmed-lock proof carrying this
+    # row's binding on its own chain — a void row with no such lock can
+    # never revive, yet uncapped scanning kept the oldest 50 dead rows in
+    # the window forever and starved every newer revivable row. The SQL
+    # pre-filter is deliberately loose (chain + payload job_id only): the
+    # exact buyer/provider/amount/energy binding stays with the per-
+    # candidate Python proof, so the filter is a strict superset of
+    # revivability and can never hide a revivable row — it only drops the
+    # rows that provably have nothing to revive with.
+    confirmed_lock_for_row = (
+        _where_money_sealed(select(Transaction.tx_hash).where(Transaction.type == "ESCROW_LOCK"))
+        .where(Transaction.chain_id == Escrow.chain_id)
+        .where(Transaction.payload["job_id"].as_string() == Escrow.job_id)
+    )
     stmt = (
         select(Escrow)
         .where(Escrow.status == "void")
         .where(Escrow.released_at.is_(None))  # type: ignore[union-attr]
         .where(Escrow.refunded_at.is_(None))  # type: ignore[union-attr]
+        .where(confirmed_lock_for_row.exists())
         .order_by(col(Escrow.created_at))
         .limit(max_rows)
     )
