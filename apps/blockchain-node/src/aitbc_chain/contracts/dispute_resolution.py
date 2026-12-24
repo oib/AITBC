@@ -23,7 +23,24 @@ logger = get_logger(__name__)
 
 # #5180: evidence bounds — testimony is text, artifacts live behind the hash.
 _EVIDENCE_DATA_MAX_CHARS = 8192
-_EVIDENCE_MAX_ENTRIES_PER_DISPUTE = 50
+# #5207: the count cap is per sender per dispute — never shared. Any
+# aggregate cap reintroduces the shut-out it was meant to prevent: one
+# party filling the shared places locks the other party and every
+# arbitrator out until the dispute ends. Only the two parties plus the
+# panel may submit at all (#5180), so the per-sender cap bounds the file
+# absolutely — 2 parties + panel, times this cap, times the text bound.
+_EVIDENCE_MAX_ENTRIES_PER_SENDER = 25
+# #5208: every field stored in the state file is length-bounded, not just
+# the evidence text. Type is a category label; hash carries hex digests
+# and content identifiers (a sha512 hex digest with the 0x prefix is 130);
+# the filing reason is a testimony summary — artifacts belong behind the
+# hash like evidence.
+_EVIDENCE_TYPE_MAX_CHARS = 128
+_EVIDENCE_HASH_MAX_CHARS = 256
+_FILING_REASON_MAX_CHARS = 2048
+# #5208: open filings per initiator — where the agreement gate is off any
+# wallet can file, so the cap is what bounds the pile-up regardless.
+_OPEN_DISPUTES_MAX_PER_INITIATOR = 10
 
 
 _PersistedMethod = TypeVar("_PersistedMethod", bound=Callable[..., Any])
@@ -129,6 +146,7 @@ class DisputeResolutionContract:
         self.evidence_counter = 0
         self._owner: str | None = None
         self._state_dirty = False
+        self._extinction_dirty = False
         self._load_state()
 
     # ------------------------------------------------------------------
@@ -300,21 +318,25 @@ class DisputeResolutionContract:
         except OSError as e:
             logger.error("Dispute state lock %s unavailable: %s — operating unlocked", lock_path, e)
             self._load_state()
+            extinction_pending = self._extinction_dirty
             self._state_dirty = False
             yield
             self._escalate_overdue()
-            if (always_save or self._state_dirty) and not self._save_state():
+            if (always_save or self._state_dirty or extinction_pending) and not self._save_state():
                 raise DisputeStatePersistError(f"dispute state could not be persisted to {path}") from e
+            self._extinction_dirty = False
             return
         with lock_file:
             fcntl.flock(lock_file.fileno(), fcntl.LOCK_EX)
             try:
                 self._load_state()
+                extinction_pending = self._extinction_dirty
                 self._state_dirty = False
                 yield
                 self._escalate_overdue()
-                if (always_save or self._state_dirty) and not self._save_state():
+                if (always_save or self._state_dirty or extinction_pending) and not self._save_state():
                     raise DisputeStatePersistError(f"dispute state could not be persisted to {path}")
+                self._extinction_dirty = False
             finally:
                 fcntl.flock(lock_file.fileno(), fcntl.LOCK_UN)
 
@@ -370,6 +392,13 @@ class DisputeResolutionContract:
         wins; a tie escalates. Record-only: ``winner`` and
         ``resolution_reason`` are stored for the settlement layer — no
         funds move here (#2387).
+
+        #5209 decides what removal means for a vote, written down per the
+        audit: removal is final for the votes cast before it. A vote whose
+        arbitrator leaves the effective panel — owner revocation or env
+        rotation alike — is extinguished permanently and never counts
+        again; a re-authorized arbitrator votes fresh, and the fresh vote
+        is a new act even when the verdict is unchanged.
         """
         dispute = self.disputes.get(dispute_id)
         if dispute is None or self._is_closed(dispute):
@@ -385,8 +414,11 @@ class DisputeResolutionContract:
         # votes that could never arrive: escalation without a winner every
         # time. The recount fires here after every vote and from
         # ``_recount_open_disputes`` after every authorize/revoke.
+        # #5209: ``is_valid`` completes the rule — a vote whose arbitrator
+        # left the panel is extinguished permanently, so re-authorization
+        # cannot revive it; the arbitrator votes fresh.
         current = set(self.arbitrators)
-        latest = {arb: vote for arb, vote in latest.items() if arb in current}
+        latest = {arb: vote for arb, vote in latest.items() if arb in current and vote.is_valid}
         if set(latest) != current:
             return
         for_initiator = sum(1 for v in latest.values() if v.vote_in_favor_of_initiator)
@@ -443,18 +475,65 @@ class DisputeResolutionContract:
         persisted grants must not be diluted by placeholders that nobody
         can sign for (#2460). Runs on every ``_load_state`` so an env
         removal revokes on the next transaction.
+
+        #5209: every address that *leaves* the effective set — owner
+        revocation and env rotation alike, both end the same way — has its
+        cast votes extinguished permanently. A vote whose arbitrator
+        departs never counts again: re-authorization does not revive it,
+        the arbitrator votes fresh. Anything weaker lets the owner shop
+        for panels (re-add whoever's historical votes favour the outcome
+        wanted) and lets a vote cast before late evidence decide a dispute
+        the voter never saw the end of.
         """
         env = self._arbitrators_from_env()
         if env:
-            self.arbitrators = {**self._granted_arbitrators, **env}
-            return
-        if self._granted_arbitrators:
-            self.arbitrators = dict(self._granted_arbitrators)
-            return
-        self.arbitrators = dict(self._PLACEHOLDER_ARBITRATORS)
-        logger.info(
-            "Initialized %s placeholder arbitrators (set AITBC_DISPUTE_ARBITRATORS for real identities)", len(self.arbitrators)
-        )
+            new_set = {**self._granted_arbitrators, **env}
+        elif self._granted_arbitrators:
+            new_set = dict(self._granted_arbitrators)
+        else:
+            new_set = dict(self._PLACEHOLDER_ARBITRATORS)
+            logger.info(
+                "Initialized %s placeholder arbitrators (set AITBC_DISPUTE_ARBITRATORS for real identities)", len(new_set)
+            )
+        # Absence-based, not transition-based: transition detection dies
+        # across restarts (a fresh process starts from an empty in-memory
+        # set, so the env-rotation-leave it never saw would go undetected
+        # and the votes would resurrect on re-addition). Absence is a
+        # durable fact readable from the file in every process alike: a
+        # vote whose arbitrator is not on the panel right now is
+        # extinguished once and never comes back — validity is only ever
+        # removed, never restored.
+        self._extinguish_votes_of_absent(new_set)
+        self.arbitrators = new_set
+
+    def _extinguish_votes_of_absent(self, current_set: dict[str, int]) -> None:
+        """Mark every vote cast by an arbitrator outside the current panel
+        invalid — permanently (#5209).
+
+        The rows stay in the state file — they are the forensic record of
+        who voted what when — but ``is_valid=False`` excludes them from
+        every future count. Validity is only ever removed, never restored,
+        so a leave is final for the votes cast before it no matter which
+        process observes it or how often the node restarts in between.
+        """
+        extinguished = 0
+        for dispute_votes in self.votes.values():
+            for vote in dispute_votes:
+                if vote.arbitrator not in current_set and vote.is_valid:
+                    vote.is_valid = False
+                    extinguished += 1
+        if extinguished:
+            # Durability-critical (#5209): unlike the escalation sweep this
+            # must persist even when nothing else in the transaction
+            # changes state — an extinction that never reaches the file
+            # leaves a writeless rotate-out/rotate-back window in which the
+            # vote resurrects. Any transaction (a read included) carries it
+            # to disk.
+            self._extinction_dirty = True
+            logger.info(
+                "Extinguished %s vote(s) of arbitrator(s) absent from the panel — they never count again (#5209)",
+                extinguished,
+            )
 
     @staticmethod
     def _arbitrators_from_env() -> dict[str, int]:
@@ -496,6 +575,34 @@ class DisputeResolutionContract:
         self, agreement_id: int, respondent: str, dispute_type: str, reason: str, evidence_hash: str, sender_address: str
     ) -> dict[str, Any]:
         """File a new dispute"""
+        # #5208: reason and evidence_hash are stored in the same state file
+        # as everything else — unbounded they accept attacker-chosen sizes
+        # at one request per filing, and where the agreement gate is off
+        # any wallet can file.
+        if not isinstance(reason, str) or len(reason) > _FILING_REASON_MAX_CHARS:
+            return {
+                "success": False,
+                "error": f"Filing reason exceeds the {_FILING_REASON_MAX_CHARS}-character limit — detail belongs in evidence testimony and artifacts behind the hash",
+            }
+        if not isinstance(evidence_hash, str) or len(evidence_hash) > _EVIDENCE_HASH_MAX_CHARS:
+            return {
+                "success": False,
+                "error": f"Evidence hash exceeds the {_EVIDENCE_HASH_MAX_CHARS}-character limit",
+            }
+        # #5208: open filings per initiator are capped — the agreement gate
+        # (operator config) decides WHO may file; this cap decides HOW MUCH
+        # any one wallet can pile up regardless of the gate. Resolved and
+        # escalated disputes no longer count — a wallet with a history of
+        # closed cases is not a spammer.
+        initiator_c = self._canon(sender_address)
+        open_count = sum(
+            1 for d in self.disputes.values() if not self._is_closed(d) and self._canon(d.initiator) == initiator_c
+        )
+        if open_count >= _OPEN_DISPUTES_MAX_PER_INITIATOR:
+            return {
+                "success": False,
+                "error": f"Initiator already carries the maximum of {_OPEN_DISPUTES_MAX_PER_INITIATOR} open disputes — wait for a ruling before filing more",
+            }
         self.dispute_counter += 1
         dispute_id = self.dispute_counter
         current_time = int(time.time())
@@ -559,10 +666,27 @@ class DisputeResolutionContract:
                 "success": False,
                 "error": f"Evidence text exceeds the {_EVIDENCE_DATA_MAX_CHARS}-character limit — larger artifacts belong behind the evidence hash",
             }
-        if len(self.evidence[dispute_id]) >= _EVIDENCE_MAX_ENTRIES_PER_DISPUTE:
+        # #5208: type and hash land in the same state file — unbounded they
+        # are the same write-amplification hole the text cap closed.
+        if not isinstance(evidence_type, str) or len(evidence_type) > _EVIDENCE_TYPE_MAX_CHARS:
             return {
                 "success": False,
-                "error": f"Dispute already carries the maximum of {_EVIDENCE_MAX_ENTRIES_PER_DISPUTE} evidence entries",
+                "error": f"Evidence type exceeds the {_EVIDENCE_TYPE_MAX_CHARS}-character limit",
+            }
+        if len(evidence_hash or "") > _EVIDENCE_HASH_MAX_CHARS:
+            return {
+                "success": False,
+                "error": f"Evidence hash exceeds the {_EVIDENCE_HASH_MAX_CHARS}-character limit",
+            }
+        # #5207: the count cap is per sender — never shared. An aggregate
+        # cap lets one party fill every place and shut the other party and
+        # the arbitrators out until the dispute ends; per-sender, each
+        # participant's capacity depends only on their own conduct.
+        sender_entries = sum(1 for e in self.evidence[dispute_id] if self._canon(e.submitter) == submitter_c)
+        if sender_entries >= _EVIDENCE_MAX_ENTRIES_PER_SENDER:
+            return {
+                "success": False,
+                "error": f"Submitter already carries the maximum of {_EVIDENCE_MAX_ENTRIES_PER_SENDER} evidence entries in this dispute",
             }
         self.evidence_counter += 1
         evidence_id = self.evidence_counter
@@ -629,10 +753,14 @@ class DisputeResolutionContract:
         # history made a yes/no/yes revision chain impossible — the second
         # yes duplicated the first even though the effective (latest) vote
         # was the no, so an arbitrator could never return to an earlier
-        # verdict once they had moved off it.
+        # verdict once they had moved off it. #5209: extinguished votes
+        # (invalid since the arbitrator left the panel) do not count as
+        # priors here either — a re-authorized arbitrator's fresh vote is
+        # a new act even when the verdict is unchanged, and refusing it as
+        # a duplicate would deadlock the panel.
         latest_prior: ArbitrationVote | None = None
         for prior in reversed(self.votes[dispute_id]):
-            if prior.arbitrator == arbitrator_address:
+            if prior.arbitrator == arbitrator_address and prior.is_valid:
                 latest_prior = prior
                 break
         if (
