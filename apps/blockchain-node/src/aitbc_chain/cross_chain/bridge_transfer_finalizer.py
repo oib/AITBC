@@ -278,6 +278,9 @@ class BridgeTransferFinalizerMixin(BridgeBase):
         makes the resubmission indistinguishable from the original credit,
         attempts are capped and spaced, and only the block-scoped path is
         eligible — legacy refunds moved the sender balance at refund time.
+        'Dead' is decided by the mempool alone (#5059): the same-hash
+        resubmission makes any individual transaction row's state
+        meaningless for liveness.
         Exhaustion reopens the row to 'pending' rather than marking it
         terminal: the sender's funds are still locked, and a terminal row
         could never be refunded again. While the credit is alive in the
@@ -289,14 +292,18 @@ class BridgeTransferFinalizerMixin(BridgeBase):
         refund_tx_hash = hashlib.sha256(f"{record.transfer_id}:refund:{record.source_chain}".encode()).hexdigest()
         if not block_scoped_preregistered_for_next_block(session, chain_id):
             return
-        anchor = session.exec(
-            select(Transaction).where(
-                Transaction.chain_id == chain_id,
-                Transaction.tx_hash == refund_tx_hash,
-            )
-        ).first()
-        row_status = anchor.status if anchor is not None else None
-        dead = row_status == "rejected" if row_status is not None else not self._mempool_has_tx_hash(chain_id, refund_tx_hash)
+        # #5059: proven dead means no credit for this refund is queued or
+        # sealed — never that an older transaction row says 'rejected'. The
+        # re-drive resubmits under the SAME deterministic hash, so a
+        # re-queued credit is alive in the mempool independently of the row
+        # an earlier broadcast attempt left behind; reading liveness from
+        # that row reopens the transfer to 'pending' while the credit can
+        # still seal, the claim stops renewing, the lease lapses, and the
+        # release lane slips in — the exact double-pay the mutex exists to
+        # prevent. The sealed case never reaches here (the caller flips on
+        # sealed evidence first), so death is precisely mempool absence —
+        # and the probe itself fails toward 'alive'.
+        dead = not self._mempool_has_tx_hash(chain_id, refund_tx_hash)
         if not dead:
             # The credit is alive in the mempool: renew the claim so the
             # 600s lease cannot lapse underneath a live leg — a lapse is
