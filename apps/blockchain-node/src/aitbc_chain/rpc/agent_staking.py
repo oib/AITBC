@@ -10,7 +10,7 @@ from sqlmodel import Session, func, select
 
 from aitbc.rate_limiting import rate_limit
 
-from ..base_models import AgentStakeMemo, AgentStakeRecord, _to_ait_address
+from ..base_models import AgentStakeMemo, AgentStakeRecord, Transaction, _to_ait_address
 from ..config import settings
 from ..database import session_scope
 from ..logger import get_logger
@@ -857,6 +857,31 @@ def _repair_phantom_topup_then_select(
     if not 0 < confirmed_total < int(record.amount):
         raise HTTPException(status_code=409, detail=f"Stake {record.stake_id} {first_refusal.detail}") from None
     confirmed_hashes = {str(tx.tx_hash) for tx in confirmed}
+    # #5227: absence is not death. The proposer drops txs from the mempool
+    # waiting-list while it builds a block, so an in-flight top-up is
+    # momentarily nowhere — writing it off then pays the short total while
+    # the lock can still seal and strand the delta in the escrow forever.
+    # These locks are unsigned nonce-exempt protocol writes (the nonce is
+    # rewritten at apply), so nothing about a nonce can prove them dead;
+    # the only positive proof the chain attests is the durable ``rejected``
+    # row — consensus offered this exact hash in a sealed block and refused
+    # it. Every missing recorded hash must carry that verdict; a legacy row
+    # without a recorded set cannot attribute the missing value to any hash
+    # at all, and any other shape keeps the honest retryable refusal.
+    if not record.lock_tx_hashes:
+        raise HTTPException(status_code=409, detail=f"Stake {record.stake_id} {first_refusal.detail}") from None
+    missing = [h for h in record.lock_tx_hashes if h not in confirmed_hashes]
+    if not missing:
+        raise HTTPException(status_code=409, detail=f"Stake {record.stake_id} {first_refusal.detail}") from None
+    verdicts = session.exec(
+        select(Transaction.tx_hash, Transaction.status).where(
+            Transaction.chain_id == chain_id,
+            Transaction.tx_hash.in_(missing),  # type: ignore[attr-defined]
+        )
+    ).all()
+    dead = {str(h) for h, status in verdicts if status == "rejected"}
+    if dead != {str(h) for h in missing}:
+        raise HTTPException(status_code=409, detail=f"Stake {record.stake_id} {first_refusal.detail}") from None
     record.amount = confirmed_total
     if record.lock_tx_hashes is not None:
         record.lock_tx_hashes = [h for h in record.lock_tx_hashes if h in confirmed_hashes]

@@ -107,7 +107,8 @@ def _seed_stake(engine, *, amount: int, recorded_hashes: list[str] | None) -> No
         session.commit()
 
 
-def _seed_lock(engine, *, tx_hash: str, value: int, confirmed: bool = True) -> None:
+def _seed_lock(engine, *, tx_hash: str, value: int, confirmed: bool = True, rejected: bool = False) -> None:
+    status = "confirmed" if confirmed else ("rejected" if rejected else "failed")
     with Session(engine) as session:
         session.add(
             Transaction(
@@ -117,7 +118,7 @@ def _seed_lock(engine, *, tx_hash: str, value: int, confirmed: bool = True) -> N
                 recipient=_to_ait_address("0x" + "99" * 20),
                 type="STAKE_LOCK",
                 value=value,
-                status="confirmed" if confirmed else "failed",
+                status=status,
                 block_height=42 if confirmed else None,
                 payload={"agent_stake_id": SID, "lock_days": 30},
                 created_at=datetime.now(UTC),
@@ -143,11 +144,14 @@ def _complete_body(amount: int) -> dict[str, Any]:
 
 class TestPhantomTopupCompletion:
     def test_phantom_topup_does_not_block_completion(self, engine, armed) -> None:
-        # The audit shape: principal locked and sealed, one top-up queued
-        # and counted but never sealed — the inflated total must not strand
-        # the release. Completion fires, spending exactly the confirmed lock.
+        # The audit shape: principal locked and sealed, one top-up queued,
+        # counted, and refused at apply — the chain carries the durable
+        # rejected verdict (#5227: the write-off needs exactly this proof;
+        # absence alone is none). The inflated total must not strand the
+        # release. Completion fires, spending exactly the confirmed lock.
         _seed_stake(engine, amount=PRINCIPAL + TOPUP, recorded_hashes=[LOCK_HASH, TOPUP_HASH])
         _seed_lock(engine, tx_hash=LOCK_HASH, value=PRINCIPAL)
+        _seed_lock(engine, tx_hash=TOPUP_HASH, value=TOPUP, confirmed=False, rejected=True)
         armed.clear()
 
         result = agent_staking.complete_agent_stake(
@@ -167,6 +171,7 @@ class TestPhantomTopupCompletion:
         # record and the dead hash leaves the recorded set.
         _seed_stake(engine, amount=PRINCIPAL + TOPUP, recorded_hashes=[LOCK_HASH, TOPUP_HASH])
         _seed_lock(engine, tx_hash=LOCK_HASH, value=PRINCIPAL)
+        _seed_lock(engine, tx_hash=TOPUP_HASH, value=TOPUP, confirmed=False, rejected=True)
 
         agent_staking.complete_agent_stake(
             Mock(),
@@ -177,19 +182,22 @@ class TestPhantomTopupCompletion:
         assert row.amount == PRINCIPAL
         assert row.lock_tx_hashes == [LOCK_HASH]
 
-    def test_legacy_row_phantom_topup_completes(self, engine, armed) -> None:
-        # Legacy rows (NULL hash set) disambiguate by exact sum — the
-        # write-down makes the confirmed set the trivial exact match.
+    def test_legacy_row_phantom_topup_refuses_conservatively(self, engine, armed) -> None:
+        # #5227: legacy rows (NULL hash set) cannot attribute the missing
+        # value to any exact hash, so no chain-attested death proof can ever
+        # cover them — absence is no proof, however long it lasts. The
+        # retryable refusal stands; resolution is a deliberate operator act.
         _seed_stake(engine, amount=PRINCIPAL + TOPUP, recorded_hashes=None)
         _seed_lock(engine, tx_hash=LOCK_HASH, value=PRINCIPAL)
 
-        result = agent_staking.complete_agent_stake(
-            Mock(),
-            SID,
-            _signed_body({"stake_id": SID, "user_address": USER, "chain_id": CHAIN, "to": USER, "amount": PRINCIPAL}),
-        )
-        assert result["success"] is True
-        assert result["amount"] == PRINCIPAL
+        with pytest.raises(Exception) as excinfo:
+            agent_staking.complete_agent_stake(
+                Mock(),
+                SID,
+                _signed_body({"stake_id": SID, "user_address": USER, "chain_id": CHAIN, "to": USER, "amount": PRINCIPAL}),
+            )
+        assert getattr(excinfo.value, "status_code", None) == 409 or "409" in str(excinfo.value)
+        assert _row(engine).amount == PRINCIPAL + TOPUP
 
     def test_pending_topup_keeps_the_retryable_refusal(self, engine, armed, monkeypatch) -> None:
         # Control: a top-up lock still in the mempool may yet seal — the
