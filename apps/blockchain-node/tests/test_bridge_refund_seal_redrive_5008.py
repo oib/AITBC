@@ -193,6 +193,32 @@ def _write_refund_tx(engine, *, block_height, status: str) -> None:
         session.commit()
 
 
+def _seed_chain_block(engine, height: int) -> None:
+    """Advance the chain head — the #5229 death proof reads sealed blocks."""
+    from aitbc_chain.base_models import Block
+
+    with Session(engine) as session:
+        session.add(
+            Block(
+                chain_id=SOURCE,
+                height=height,
+                hash="0x" + f"{height:064x}",
+                parent_hash="0x" + "00" * 32,
+                proposer="0xproposer",
+            )
+        )
+        session.commit()
+
+
+def _age_last_attempt(engine, seconds: int = 3600) -> None:
+    """Age the refund attempt stamp so the redrive spacing gate passes."""
+    with Session(engine) as session:
+        record = session.get(CrossChainTransfer, TID)
+        record.refund_last_attempt_at = datetime.now(UTC) - timedelta(seconds=seconds)
+        session.add(record)
+        session.commit()
+
+
 # ---------------------------------------------------------------------------
 # Keyless refusal
 # ---------------------------------------------------------------------------
@@ -289,6 +315,12 @@ def test_rejected_refund_is_redriven_under_same_hash(bridge, engine, monkeypatch
     redrive_mempool = _FakeMempool()
     monkeypatch.setattr("aitbc_chain.mempool.get_mempool", lambda: redrive_mempool)
 
+    # #5229: death is mempool absence proven across a sealed block — the
+    # first absent pass only stamps the height.
+    _seed_chain_block(engine, 100)
+    assert bridge._finalize_refunding_transfers(SOURCE) == 0
+    assert redrive_mempool.added == [], "first absence is never death — the drain window must survive it"
+    _seed_chain_block(engine, 101)
     assert bridge._finalize_refunding_transfers(SOURCE) == 0
     assert redrive_mempool.added == [_refund_hash()]
     record = _get(engine)
@@ -296,10 +328,14 @@ def test_rejected_refund_is_redriven_under_same_hash(bridge, engine, monkeypatch
     assert record.refund_attempts == 1
     assert record.refund_last_attempt_at is not None
 
-    # A second pass inside the interval must not resubmit.
+    # The spacing pin, isolated: death proven afresh but the interval
+    # unelapsed — no resubmit.
     redrive_mempool.added.clear()
     assert bridge._finalize_refunding_transfers(SOURCE) == 0
-    assert redrive_mempool.added == []
+    assert redrive_mempool.added == [], "the proof restarts after a re-drive — this pass only re-stamps"
+    _seed_chain_block(engine, 102)
+    assert bridge._finalize_refunding_transfers(SOURCE) == 0
+    assert redrive_mempool.added == [], "proven death inside the interval must not resubmit"
     assert _get(engine).refund_attempts == 1
 
 
@@ -312,8 +348,18 @@ def test_redrive_after_interval(bridge, engine, monkeypatch, keyed):
     redrive_mempool = _FakeMempool()
     monkeypatch.setattr("aitbc_chain.mempool.get_mempool", lambda: redrive_mempool)
 
-    bridge._finalize_refunding_transfers(SOURCE)
-    bridge._finalize_refunding_transfers(SOURCE)
+    # With the interval at zero every proven death re-drives — and each
+    # proof needs its own sealed-block advance (#5229).
+    _seed_chain_block(engine, 100)
+    bridge._finalize_refunding_transfers(SOURCE)  # stamps 100
+    _seed_chain_block(engine, 101)
+    bridge._finalize_refunding_transfers(SOURCE)  # proven — redrive 1
+    assert redrive_mempool.added == [_refund_hash()]
+    _seed_chain_block(engine, 102)
+    bridge._finalize_refunding_transfers(SOURCE)  # re-stamps at 102 after the re-drive cleared the proof
+    assert redrive_mempool.added == [_refund_hash()], "a re-stamped absence is not yet death"
+    _seed_chain_block(engine, 103)
+    bridge._finalize_refunding_transfers(SOURCE)  # proven again — redrive 2
     assert redrive_mempool.added == [_refund_hash(), _refund_hash()]
     assert _get(engine).refund_attempts == 2
 
@@ -334,6 +380,11 @@ def test_exhaustion_reopens_to_pending(bridge, engine, monkeypatch, keyed, caplo
     redrive_mempool = _FakeMempool()
     monkeypatch.setattr("aitbc_chain.mempool.get_mempool", lambda: redrive_mempool)
 
+    # #5229: reopening needs proven death — absence across a sealed block.
+    _seed_chain_block(engine, 100)
+    assert bridge._finalize_refunding_transfers(SOURCE) == 0
+    assert _get(engine).status == "refunding", "first absence is never death — the drain window must survive it"
+    _seed_chain_block(engine, 101)
     assert bridge._finalize_refunding_transfers(SOURCE) == 0
     assert redrive_mempool.added == []
     assert _get(engine).status == "pending"
@@ -419,6 +470,9 @@ def test_redrive_renews_claim_before_reemit(bridge, engine, monkeypatch, keyed):
 
     redrive_mempool = _FakeMempool()
     monkeypatch.setattr("aitbc_chain.mempool.get_mempool", lambda: redrive_mempool)
+    _seed_chain_block(engine, 100)
+    bridge._finalize_refunding_transfers(SOURCE)  # stamps the absence
+    _seed_chain_block(engine, 101)
     assert bridge._finalize_refunding_transfers(SOURCE) == 0
     assert redrive_mempool.added == [_refund_hash()]
     refund_claims = [c for c in claims if c[1] == "refund"]
