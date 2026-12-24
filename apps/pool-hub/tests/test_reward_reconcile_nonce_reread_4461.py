@@ -179,7 +179,9 @@ class TestSlotSpentSealedReread:
         ):
             summary = await client.reconcile_payouts(session)
 
-        assert summary["paid"] == 1
+        # #5107: the resubmit is back in flight, not paid — the bucket is
+        # 'resubmitted' and only reconcile's sealed proof may mark the row paid.
+        assert summary["resubmitted"] == 1
         assert submitted[0]["nonce"] == 5
         assert query.await_count == 2  # sweep read + post-nonce-read recheck
 
@@ -222,9 +224,11 @@ class TestDistributeReclaimSlotProof:
         ):
             payouts = await client.distribute_rewards(block_height=PAYOUT_HEIGHT, session=session)
 
-        assert [p["status"] for p in payouts] == ["paid"]
+        # #5107: a successful (re)submit answers 'submitted' — in flight,
+        # never paid before the sealed-chain proof.
+        assert [p["status"] for p in payouts] == ["submitted"]
         assert submitted[0]["nonce"] == 3  # the pin, not lowest_free(2, {}) = 2
-        assert row.status == "paid"
+        assert row.status == "submitted"
 
     @pytest.mark.asyncio
     async def test_reclaimed_retry_finds_own_sealed_tx_no_submit(self, client, payout_session):

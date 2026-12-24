@@ -144,7 +144,8 @@ class TestNonceAllocation:
         ):
             payouts = await client.distribute_rewards(block_height=PAYOUT_HEIGHT, session=session)
 
-        assert sorted(p["status"] for p in payouts) == ["paid", "paid"]
+        # #5107: successful submits answer 'submitted' — in flight, not paid.
+        assert sorted(p["status"] for p in payouts) == ["submitted", "submitted"]
         nonces = sorted(call.args[0]["nonce"] for call in submit.await_args_list)
         assert nonces == [0, 1], f"batch payouts must take sequential nonces, got {nonces}"
 
@@ -251,7 +252,8 @@ class TestEpochFinality:
             ok = await client.distribute_rewards(block_height=1003, session=session)
 
         assert too_early == []
-        assert [p["status"] for p in ok] == ["paid"]
+        # #5107: successful submit answers 'submitted'.
+        assert [p["status"] for p in ok] == ["submitted"]
         assert submit.await_count == 1
 
 
@@ -392,8 +394,10 @@ class TestReconciliation:
         ):
             summary = await client.reconcile_payouts(session)
 
-        assert summary["paid"] == 1
-        assert row.status == "paid"
+        # #5107: the resubmit is back in flight — bucket 'resubmitted', row
+        # 'submitted'; only reconcile's sealed proof may mark it paid.
+        assert summary["resubmitted"] == 1
+        assert row.status == "submitted"
         assert row.reconcile_attempts == 1
         assert submit.await_count == 1
         assert submit.await_args.args[0]["nonce"] == 3
@@ -630,7 +634,8 @@ class TestSealedMatcherRealShape:
             summary = await client.reconcile_payouts(session)
 
         # rejected row -> not paid via match; proven absent -> resubmit path
-        assert summary["paid"] == 1  # via resubmit, not via the rejected row
+        # #5107: the resubmit is back in flight — bucket 'resubmitted'.
+        assert summary["resubmitted"] == 1  # via resubmit, not via the rejected row
         assert row.tx_hash == "tx"
 
     @pytest.mark.asyncio
@@ -657,7 +662,9 @@ class TestSealedMatcherRealShape:
         ):
             await client.reconcile_payouts(session)
 
-        assert row.status == "paid"  # via resubmit — the unsealed row never matched
+        # #5107: the resubmit is back in flight — 'submitted', never paid
+        # before reconcile's sealed proof.
+        assert row.status == "submitted"  # via resubmit — the unsealed row never matched
         assert row.tx_hash == "tx"
 
     @pytest.mark.asyncio
@@ -899,7 +906,9 @@ class TestSubmissionCap:
             payouts = await capped.distribute_rewards(block_height=PAYOUT_HEIGHT, session=session)
 
         assert len(payouts) == 1
-        assert payouts[0]["status"] == "paid"
+        # #5107: the successful submit answers 'submitted' — and the budget
+        # counts it exactly the same, because the chain submit happened.
+        assert payouts[0]["status"] == "submitted"
         assert submit.await_count == 1
         # The second miner was never even claimed — pays next cycle.
         assert ("miner-2", "ait-hub", 0) not in session.claimed
@@ -930,7 +939,8 @@ class TestSubmissionCap:
             summary = await capped.reconcile_payouts(session)
 
         assert submit.await_count == 1
-        assert summary["paid"] == 1
+        # #5107: the resubmit is back in flight — bucket 'resubmitted'.
+        assert summary["resubmitted"] == 1
         assert summary["deferred"] == 1
 
 

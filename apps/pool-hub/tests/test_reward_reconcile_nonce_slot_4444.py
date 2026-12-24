@@ -115,7 +115,9 @@ class TestNonceSlotProof:
         ):
             summary = await client.reconcile_payouts(session)
 
-        assert summary["paid"] == 1
+        # #5107: resubmit-success is back in flight, not paid — the row
+        # is 'submitted' until reconcile's sealed proof.
+        assert summary["resubmitted"] == 1
         assert submitted[0]["nonce"] == 3
 
     @pytest.mark.asyncio
@@ -138,7 +140,9 @@ class TestNonceSlotProof:
         ):
             summary = await client.reconcile_payouts(session)
 
-        assert summary["paid"] == 1
+        # #5107: resubmit-success is back in flight, not paid — the row
+        # is 'submitted' until reconcile's sealed proof.
+        assert summary["resubmitted"] == 1
         assert submitted[0]["nonce"] == 5  # lowest free at/above sealed 5
         assert row.submit_nonce == 5  # re-pinned for the next resubmit
 
@@ -164,7 +168,9 @@ class TestNonceSlotProof:
         ):
             summary = await client.reconcile_payouts(session)
 
-        assert summary["paid"] == 1
+        # #5107: resubmit-success is back in flight, not paid — the row
+        # is 'submitted' until reconcile's sealed proof.
+        assert summary["resubmitted"] == 1
         assert submitted[0]["nonce"] == 6
 
     @pytest.mark.asyncio

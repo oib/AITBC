@@ -83,7 +83,8 @@ class TestSettledHistoryIsNotRescanned:
         await _share(session, "miner-2")
 
         first, _ = await _run(client, session)
-        assert sorted(p["status"] for p in first) == ["paid", "paid"]
+        # #5107: successful submits answer 'submitted' — in flight, not paid.
+        assert sorted(p["status"] for p in first) == ["submitted", "submitted"]
 
         rollbacks_before = session.rollbacks
         flushes_before = session._flush_idx
@@ -106,7 +107,8 @@ class TestSettledHistoryIsNotRescanned:
         payouts, submit = await _run(client, session)
 
         by_miner = {p["miner_id"]: p["status"] for p in payouts}
-        assert by_miner == {"miner-1": "already_paid", "miner-2": "paid"}
+        # #5107: miner-2's successful submit answers 'submitted'.
+        assert by_miner == {"miner-1": "already_paid", "miner-2": "submitted"}
         assert submit.await_count == 1
 
     @pytest.mark.asyncio
@@ -135,5 +137,6 @@ class TestSettledHistoryIsNotRescanned:
 
         payouts, submit = await _run(client, session)
 
-        assert [p["status"] for p in payouts] == ["paid"]
+        # #5107: the resurrected retry's successful submit answers 'submitted'.
+        assert [p["status"] for p in payouts] == ["submitted"]
         assert submit.await_count == 1

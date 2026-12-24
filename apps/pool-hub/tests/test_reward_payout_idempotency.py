@@ -128,7 +128,9 @@ class TestDistributionIsIdempotent:
 
             second = await client.distribute_rewards(block_height=PAYOUT_HEIGHT, session=session)
 
-        assert [p["status"] for p in first] == ["paid"]
+        # #5107: a successful submit answers 'submitted' now — the payment is
+        # in flight, not paid; only reconcile's sealed proof marks paid.
+        assert [p["status"] for p in first] == ["submitted"]
         assert [p["status"] for p in second] == ["already_paid"]
         assert submit.await_count == 1, "the reward transaction was submitted more than once"
 
@@ -187,9 +189,11 @@ class TestDistributionIsIdempotent:
             await client.distribute_rewards(block_height=PAYOUT_HEIGHT, session=session)
 
         row = session.added[-1]
-        assert row.status == "paid"
+        # #5107: admission is not payment — the row is 'submitted' with the
+        # hash recorded, and paid_at stays NULL until a sealed-chain proof.
+        assert row.status == "submitted"
         assert row.tx_hash == "tx-abc"
-        assert row.paid_at is not None
+        assert row.paid_at is None
 
     @pytest.mark.asyncio
     async def test_node_transaction_hash_key_is_accepted(self, client, payout_session):
@@ -213,10 +217,10 @@ class TestDistributionIsIdempotent:
         ):
             payouts = await client.distribute_rewards(block_height=PAYOUT_HEIGHT, session=session)
 
-        assert [p["status"] for p in payouts] == ["paid"]
+        assert [p["status"] for p in payouts] == ["submitted"]
         assert payouts[0]["tx_hash"] == "0xabc123"
         row = session.added[-1]
-        assert row.status == "paid"
+        assert row.status == "submitted"
         assert row.tx_hash == "0xabc123"
 
     @pytest.mark.asyncio
@@ -280,7 +284,7 @@ class TestRewardRecipientIsWalletAddress:
         ):
             payouts = await client.distribute_rewards(block_height=PAYOUT_HEIGHT, session=session)
 
-        assert [p["status"] for p in payouts] == ["paid"]
+        assert [p["status"] for p in payouts] == ["submitted"]
         tx_data = submit.call_args[0][0]
         assert tx_data["to"] == session.default_wallet
         assert tx_data["to"] != "miner-1"
@@ -333,7 +337,7 @@ class TestClaimIsDurableBeforeSubmit:
         ):
             payouts = await client.distribute_rewards(block_height=PAYOUT_HEIGHT, session=session)
 
-        assert [p["status"] for p in payouts] == ["paid"]
+        assert [p["status"] for p in payouts] == ["submitted"]
         # Two durable commits precede the submit: the 'pending' claim
         # (#2863) and the deterministic tx_hash/recipient write (#3058
         # respin) — both must be durable before money moves.

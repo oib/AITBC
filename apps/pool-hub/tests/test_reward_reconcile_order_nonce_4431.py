@@ -199,7 +199,9 @@ class TestResubmitNoncePin:
         ):
             summary = await client.reconcile_payouts(session)
 
-        assert summary["paid"] == 1
+        # #5107: resubmit-success is back in flight — bucket 'resubmitted',
+        # never paid before reconcile's sealed proof.
+        assert summary["resubmitted"] == 1
         assert len(submitted) == 1
         assert submitted[0]["nonce"] == 7
         # Deterministic hash: the pinned resubmit reproduces the ORIGINAL
@@ -229,7 +231,8 @@ class TestResubmitNoncePin:
         ):
             summary = await client.reconcile_payouts(session)
 
-        assert summary["paid"] == 1
+        # #5107: resubmit-success is back in flight — bucket 'resubmitted'.
+        assert summary["resubmitted"] == 1
         get_nonce.assert_awaited()
         assert len(submitted) == 1
         assert submitted[0]["nonce"] == 0  # lowest free above sealed 0, empty mempool

@@ -55,6 +55,7 @@ class TestRewardRecipient:
         ):
             payouts = await client.distribute_rewards(block_height=PAYOUT_HEIGHT, session=session)
 
-        assert payouts[0]["status"] == "paid"
+        # #5107: the successful submit answers 'submitted' — in flight, not paid.
+        assert payouts[0]["status"] == "submitted"
         tx = submit.await_args.args[0]
         assert tx["to"].startswith("0x"), f"reward recipient must be a wallet address, got miner_id {tx['to']!r}; see #1401"
