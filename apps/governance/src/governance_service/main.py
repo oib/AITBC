@@ -1268,8 +1268,22 @@ async def _reconcile_cross_chain_records(svc: GovernanceService, proposal_id: st
             except _CHAIN_SUBMIT_ERRORS as e:
                 logger.warning("cross-chain reconcile tx probe failed for %s on %s: %s", proposal_id, chain_id, e)
                 continue
-            if tx_now is not None:
+            if tx_now is not None and tx_now.get("status") != "rejected":
                 continue
+            # #5233: ``status: rejected`` is the chain's terminal verdict —
+            # the EXECUTE executed nothing and never will (a live resubmission
+            # reads as pending instead, #2745), so the hash is as good as
+            # nowhere. Treat it like the dropped shape: drop the record and
+            # send again. A second send cannot execute twice — the chain
+            # refuses a duplicate EXECUTE of the same proposal. Anything else
+            # the node answers — confirmed, pooled, statusless — is live or
+            # unknown, and neither resends.
+            if tx_now is not None:
+                logger.warning(
+                    "cross-chain EXECUTE for proposal %s on %s reads rejected on the target chain — nothing executed; sending again",
+                    proposal_id,
+                    chain_id,
+                )
         del executions[chain_id]
         reconciled = True
         logger.warning(
