@@ -528,6 +528,112 @@ def _sealed_execute_exists(session: Session, chain_id: str, proposal_id: str, be
     )
 
 
+GOVERNANCE_EXECUTE_APPLIED_RUNG = 48
+
+
+def _execute_rows_for_proposal(
+    session: Session, chain_id: str, proposal_id: str, before_height: int | None
+) -> list[Transaction]:
+    """Every sealed GOVERNANCE_EXECUTE naming ``proposal_id``, in canonical
+    evaluation order. Ascending height first; within one block ascending
+    nonce (the in-block application order within a sender) and then tx_hash
+    for a total order identical on every node regardless of physical row
+    order. ``before_height`` bounds the scan strictly, matching the ordering
+    rule the apply handler evaluates under."""
+    query = select(Transaction).where(
+        Transaction.chain_id == chain_id,
+        Transaction.type == "GOVERNANCE_EXECUTE",
+        Transaction.payload.op("->>")("proposal_id") == proposal_id,  # type: ignore
+    )
+    if before_height is not None:
+        query = query.where(Transaction.block_height < before_height)  # type: ignore[operator]
+    else:
+        query = query.where(col(Transaction.block_height).isnot(None))
+    query = query.order_by(
+        Transaction.block_height.asc(),  # type: ignore[union-attr]
+        Transaction.nonce.asc(),  # type: ignore[attr-defined]
+        Transaction.tx_hash.asc(),  # type: ignore[attr-defined]
+    )
+    return list(session.exec(query).all())
+
+
+def evaluate_governance_executions(
+    session: Session, chain_id: str, proposal_id: str, before_height: int | None = None
+) -> list[tuple[Transaction, bool]]:
+    """Evaluate every sealed GOVERNANCE_EXECUTE for ``proposal_id`` against the
+    apply handler's decline semantics, exactly as the handler evaluated them at
+    the block each sealed in. Returns ``(row, applied)`` pairs in evaluation
+    order — the one implementation the handler's duplicate check and the RPC
+    apply-truth read share (#5155: the two surfaces must never disagree).
+    The handler declines silently while the transaction seals normally, so
+    transaction existence was never execution truth (#5252): a sealed EXECUTE
+    reports ``executed`` on every surface although nothing ran, and the legacy
+    duplicate check then poisons the proposal — every resend declines as
+    "already executed" against the first sealed row, making the approved
+    change unexecutable forever. The truth is reconstructible from canonical
+    rows alone, because every decline condition is deterministic at the
+    execute's own block height:
+    - payload unusable or missing ``proposal_id`` — a property of the row;
+    - v13+: the proposal not sealed in a strictly earlier block — the same
+      ``_sealed_propose_execution_payload`` scan the handler ran;
+    - v13+: the duplicate refusal. Below
+      ``GOVERNANCE_EXECUTE_APPLIED_RUNG`` the historical semantics reproduce
+      exactly: *any* earlier sealed EXECUTE blocks (so only the first-sealed
+      execute can ever apply). At or above the rung only an earlier execution
+      that *applied* blocks — the poison fix, which this evaluation and the
+      handler share verbatim.
+    Rows in the same block never block each other under either semantics — the
+    handler's strict ``<`` bound is reproduced exactly. Pre-v13 rows apply
+    unconditionally once their payload parses: the duplicate and ordering
+    checks do not exist below v13.
+    """
+    rows = _execute_rows_for_proposal(session, chain_id, proposal_id, before_height)
+    verdicts: dict[str, bool] = {}
+    out: list[tuple[Transaction, bool]] = []
+    for row in rows:
+        applied = _evaluate_execute_row(session, chain_id, row, rows, verdicts)
+        verdicts[row.tx_hash] = applied
+        out.append((row, applied))
+    return out
+
+
+def _evaluate_execute_row(
+    session: Session,
+    chain_id: str,
+    row: Transaction,
+    all_rows: list[Transaction],
+    verdicts: dict[str, bool],
+) -> bool:
+    """Whether one sealed EXECUTE applied, mirroring the handler's decline
+    paths. ``all_rows``/``verdicts`` carry the evaluation-in-progress state:
+    ``verdicts`` already holds every row preceding ``row`` in evaluation
+    order, and every strictly-earlier row necessarily precedes it."""
+    payload: Any = row.payload or {}
+    if isinstance(payload, str):
+        try:
+            payload = json.loads(payload)
+        except (ValueError, TypeError):
+            return False
+    if not isinstance(payload, dict):
+        return False
+    proposal_id = payload.get("proposal_id")
+    if not proposal_id:
+        return False
+    height = row.block_height
+    if height is None:
+        return False
+    version = _st.get_block_version_for_height(height)
+    if version < 13:
+        return True
+    found, _stored = _sealed_propose_execution_payload(session, chain_id, str(proposal_id), height, block_version=version)
+    if not found:
+        return False
+    earlier = [r for r in all_rows if r.block_height is not None and r.block_height < height]
+    if version >= GOVERNANCE_EXECUTE_APPLIED_RUNG:
+        return not any(verdicts.get(r.tx_hash, False) for r in earlier)
+    return not earlier
+
+
 def _governance_reproposal_sender_error(
     session: Session,
     chain_id: str,
@@ -655,7 +761,22 @@ def _governance_execute_binding_verdict(
             "execute_payload_mismatch",
             f"GOVERNANCE_EXECUTE rejected: execution_payload does not match sealed proposal '{proposal_id}'",
         )
-    if _sealed_execute_exists(session, chain_id, str(proposal_id), block_height):
+    # v48 (#5252): the duplicate verdict agrees with the apply handler —
+    # only an execution that actually *applied* counts. Pre-rung any sealed
+    # EXECUTE does, reproducing the historical verdict byte-identically;
+    # post-rung a resend after a declined-at-apply execution is admissible,
+    # because the apply handler will execute it. The two surfaces share one
+    # evaluation so they can never diverge (#5155).
+    if block_version >= GOVERNANCE_EXECUTE_APPLIED_RUNG:
+        duplicate = any(
+            applied
+            for _row, applied in evaluate_governance_executions(
+                session, chain_id, str(proposal_id), before_height=block_height
+            )
+        )
+    else:
+        duplicate = _sealed_execute_exists(session, chain_id, str(proposal_id), block_height)
+    if duplicate:
         return _V13Verdict(
             "execute_already_executed",
             f"GOVERNANCE_EXECUTE rejected: proposal '{proposal_id}' already executed",

@@ -69,6 +69,8 @@ class _Chain:
         return 10**9
 
     async def get_sealed_governance_proposal(self, proposal_id, chain_id=None):
+        if callable(self.sealed):
+            return self.sealed()
         return self.sealed
 
     async def get_block(self, height, chain_id=None):
@@ -145,7 +147,24 @@ async def _row(proposal_id: str) -> Proposal | None:
 async def test_confirmed_execute_stamps_executed_with_seal_height(_exec_env):
     chain = _Chain()
     chain.txs["0xexec"] = {"tx_hash": "0xexec", "status": "confirmed", "block_height": 555}
-    chain.sealed = {"executed": False, "execution_payload": {"action": "general"}}
+
+    # #5252: the sealed view is apply-truth now — and truthfully dynamic:
+    # executed=false until the EXECUTE actually seals-and-applies, true
+    # after. The static pre-fix mock (``executed: False`` throughout) was a
+    # shape the real chain could never produce for a successful execution —
+    # the flag read bare tx-existence, so a confirmed EXECUTE always read
+    # true — and a static true would flip the entry-reconcile before the
+    # execute even happened.
+    def _sealed_answer() -> dict:
+        applied = any(chain.submitted)
+        return {
+            "executed": applied,
+            "execution_payload": {"action": "general"},
+            "execute_tx_hash": "0xexec" if applied else None,
+            "execute_block_height": 555 if applied else None,
+        }
+
+    chain.sealed = _sealed_answer
     async with _svc(chain) as svc:
         await _seed_succeeded(svc, "prop_4767_ok")
         chain.submitted.clear()

@@ -533,6 +533,20 @@ class ChainSettings(ConsensusConfig, InfraConfig, BridgeConfig, SyncConfig, Node
     # dormant rung makes deployment timing irrelevant to safety. Pre-rung
     # replay byte-identical. ``None`` (the default) keeps the rung dormant.
     state_transition_v43_height: int | None = None
+    # v48 (#5252, AUDIT-GOV-REFUSED-EXECUTE-SHOWN-EXECUTED-1): at or above this
+    # height the GOVERNANCE_EXECUTE duplicate refusal counts only executions
+    # that actually *applied*, instead of any sealed EXECUTE transaction.
+    # Pre-rung the first sealed EXECUTE poisons its proposal forever: the
+    # handler declines silently while the transaction seals (payload edge,
+    # the proposal not yet sealed in an earlier block), and every resend then
+    # declines as "already executed" against that first row — the approved
+    # change can never take effect although every surface reports it did.
+    # Applied-truth is reconstructed from canonical rows alone (every decline
+    # condition is deterministic at the execute's own height), so the
+    # evaluation is identical on every node. Pre-rung replay byte-identical.
+    # ``None`` (the default) keeps the rung dormant — the fleet pin is the
+    # operator's act once every validator runs the code.
+    state_transition_v48_height: int | None = None
     # v46 (#5167/#5169): agent-session consent-binding. At/after this height
     # ``AGENT_SESSION_GRANT`` writes a *pending* session that only binds once
     # the named agent signs the new zero-value lifecycle type

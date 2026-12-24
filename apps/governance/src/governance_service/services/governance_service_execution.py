@@ -298,6 +298,34 @@ class _ExecutionMixin:
                 proposal_id, proposal, execution_log, tx_hash=tx_hash, automation_result=automation_result
             )
             return reverted, None
+        # #5252: sealed is not executed. The handler can decline the execution
+        # at apply while the validly-formed tx seals — and pre-fix this path
+        # stamped EXECUTED on the seal alone, so a refused execution read as
+        # executed everywhere, terminally. The chain's answer is now
+        # apply-truth: probe it before the stamp. A truthful non-execution is
+        # the chain's verdict — raise like the rejected shape so the claim
+        # reverts and a retry stays possible (chain-side v48 makes the retry
+        # able to actually apply). An unreadable probe is unknown, never
+        # success: take the unconfirmed-revert path — a genuinely executed
+        # proposal is picked up by the reconcile probe on a later read, which
+        # is exactly what that path is for.
+        try:
+            sealed_view = await self._blockchain.get_sealed_governance_proposal(proposal_id, proposal.chain_id)
+        except _OPS_ERRORS:
+            sealed_view = None
+            probe_failed = True
+        else:
+            probe_failed = False
+        if probe_failed:
+            reverted = await self._revert_unconfirmed_execute(
+                proposal_id, proposal, execution_log, tx_hash=tx_hash, automation_result=automation_result
+            )
+            return reverted, None
+        if not (sealed_view or {}).get("executed"):
+            raise ValueError(
+                f"GOVERNANCE_EXECUTE tx {tx_hash} sealed but the chain declined the execution at apply "
+                f"for proposal {proposal_id} — nothing executed; the claim reverts and a retry re-sends"
+            )
         sealed_height = sealed.get("block_height")
         if isinstance(sealed_height, int) and not isinstance(sealed_height, bool):
             block_height = sealed_height

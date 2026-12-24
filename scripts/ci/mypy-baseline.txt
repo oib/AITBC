@@ -21,7 +21,6 @@ apps/bridge-monitor/src/bridge_monitor/runtime.py: error: "BridgeMonitorRuntime"
 apps/bridge-monitor/src/bridge_monitor/runtime.py: error: "BridgeMonitorRuntime" has no attribute "eth_rpc"  [attr-defined]
 apps/bridge-monitor/src/bridge_monitor/runtime.py: error: "BridgeMonitorRuntime" has no attribute "float_alert_interval"  [attr-defined]
 apps/bridge-monitor/src/bridge_monitor/runtime.py: error: "BridgeMonitorRuntime" has no attribute "funding_sources"  [attr-defined]
-apps/bridge-monitor/src/bridge_monitor/runtime.py: error: "BridgeMonitorRuntime" has no attribute "genesis_wallet_address"  [attr-defined]
 apps/bridge-monitor/src/bridge_monitor/runtime.py: error: "BridgeMonitorRuntime" has no attribute "head_stall_seconds"  [attr-defined]
 apps/bridge-monitor/src/bridge_monitor/runtime.py: error: "BridgeMonitorRuntime" has no attribute "low_float_eth"  [attr-defined]
 apps/bridge-monitor/src/bridge_monitor/runtime.py: error: "BridgeMonitorRuntime" has no attribute "low_float_units"  [attr-defined]

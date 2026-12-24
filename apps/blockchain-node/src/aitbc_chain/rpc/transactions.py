@@ -1823,15 +1823,10 @@ def get_sealed_governance_proposal(request: Request, proposal_id: str, chain_id:
                 status_code=status.HTTP_404_NOT_FOUND,
                 detail=f"No sealed GOVERNANCE_PROPOSE for proposal_id={proposal_id}",
             )
-        execute = session.exec(
-            select(Transaction)
-            .where(
-                Transaction.chain_id == resolved_chain_id,
-                Transaction.type == "GOVERNANCE_EXECUTE",
-                Transaction.payload["proposal_id"].as_string() == proposal_id,
-            )
-            .order_by(Transaction.block_height.desc())  # type: ignore[union-attr]
-        ).first()
+        from ..state.state_transition import evaluate_governance_executions
+
+        executed_rows = evaluate_governance_executions(session, resolved_chain_id, proposal_id)
+        applied_execute = next((row for row, applied in executed_rows if applied), None)
         # #5118: the lineage facts a signing layer needs to detect a stranger
         # re-proposal before it signs the newest payload. The set mirrors the
         # v42 gate exactly — sealed-history rows only (``block_height`` not
@@ -1873,7 +1868,16 @@ def get_sealed_governance_proposal(request: Request, proposal_id: str, chain_id:
             "original_sender": original_sender,
             "propose_count": len(lineage),
             "reproposal_sender_consistent": consistent,
-            "executed": execute is not None,
-            "execute_tx_hash": execute.tx_hash if execute else None,
-            "execute_block_height": execute.block_height if execute else None,
+            # #5252: ``executed`` is apply-truth, not transaction existence.
+            # The handler declines executions silently while the transaction
+            # seals normally, so existence never was execution truth — a
+            # sealed-but-declined EXECUTE flipped this flag and every consumer
+            # (the cross-chain reconcile, the direct execution path, manual
+            # probes) reported a refused execution as executed. The evaluation
+            # below is the same canonical-rows reconstruction the handler's
+            # v48 duplicate check runs, so this informational answer can never
+            # diverge from what the chain actually did (#5155).
+            "executed": applied_execute is not None,
+            "execute_tx_hash": applied_execute.tx_hash if applied_execute else None,
+            "execute_block_height": applied_execute.block_height if applied_execute else None,
         }

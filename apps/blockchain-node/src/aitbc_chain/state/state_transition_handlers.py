@@ -35,6 +35,8 @@ from .state_transition import (
     _is_bond_escrow,
     _parse_validator_deactivation_payload,
     _sealed_execute_exists,
+    evaluate_governance_executions,
+    GOVERNANCE_EXECUTE_APPLIED_RUNG,
     _sealed_propose_execution_payload,
     _validator_deactivation_authority,
     logger,
@@ -205,7 +207,26 @@ class _HandlerMixin:
             if not found:
                 logger.warning("GOVERNANCE_EXECUTE tx %s proposal %s not sealed in an earlier block", tx_hash, proposal_id)
                 return
-            if _sealed_execute_exists(session, chain_id, str(proposal_id), block_height):
+            # v48 (#5252): only an execution that actually *applied* blocks a
+            # retry. Pre-rung any sealed EXECUTE does — and since the handler
+            # declines silently while the transaction seals, the first
+            # declined-but-sealed EXECUTE poisoned its proposal forever:
+            # every resend declined as "already executed" against that row
+            # and the approved change could never take effect, while every
+            # surface reported it had. The applied-truth evaluation is the
+            # same canonical-rows reconstruction the RPC read serves, so the
+            # chain's apply behavior and its informational answer can never
+            # diverge (#5155). Pre-rung replay byte-identical.
+            if block_version >= GOVERNANCE_EXECUTE_APPLIED_RUNG:
+                duplicate = any(
+                    applied
+                    for _row, applied in evaluate_governance_executions(
+                        session, chain_id, str(proposal_id), before_height=block_height
+                    )
+                )
+            else:
+                duplicate = _sealed_execute_exists(session, chain_id, str(proposal_id), block_height)
+            if duplicate:
                 logger.warning("GOVERNANCE_EXECUTE tx %s proposal %s already executed", tx_hash, proposal_id)
                 return
             execution_payload = stored_payload or {}

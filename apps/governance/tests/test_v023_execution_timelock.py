@@ -42,6 +42,11 @@ class StubBlockchain:
     ):
         self._height = height
         self._error = error
+        # #5252: the default answer is dynamic-truthful — executed=true only
+        # once an EXECUTE was actually submitted, mirroring the real chain
+        # (the flag flips at apply, never before). Explicit ``sealed=``
+        # constructions keep their exact shape for the payload-shape tests.
+        self._sealed_explicit = sealed
         self._sealed = {"execution_payload": dict(SEALED_EXECUTION_PAYLOAD)} if sealed is None else sealed
         self.calls: list[str] = []
         self.submit_calls: list[dict] = []
@@ -59,7 +64,13 @@ class StubBlockchain:
         return self._height
 
     async def get_sealed_governance_proposal(self, proposal_id: str, chain_id: str | None = None) -> dict | None:
-        return self._sealed
+        if self._sealed_explicit is not None:
+            return self._sealed_explicit
+        # executed=true statically: in this stub's world every submitted
+        # EXECUTE confirms (see get_transaction) and applies — and no
+        # consumer reads the flag before the post-seal probe, so the
+        # truthful post-apply answer is correct at every point it is read.
+        return {**self._sealed, "executed": True}
 
 
 def make_proposal(

@@ -239,17 +239,32 @@ def test_p3_rejected_resubmission_pending_view_is_not_resent(client, monkeypatch
     assert len(submitted) == 1, f"a live resubmission must not be double-sent — sent {len(submitted)}"
 
 
-def test_p4_confirmed_execute_is_not_resent_control(client, monkeypatch, test_database_path):
-    """Control: a sealed-confirmed EXECUTE keeps the record — only the exact
-    rejected verdict means dead, anything else is live."""
+def test_p4_confirmed_but_declined_at_apply_is_sent_again(client, monkeypatch, test_database_path):
+    """Repinned by #5252. The original control — "a confirmed EXECUTE keeps
+    the record; anything but the exact rejected verdict is live" — scripted
+    ``executed=False`` beside a confirmed seal, a pair the pre-#5252 chain
+    could never produce: the sealed view's executed flag read bare
+    transaction existence, so a confirmed EXECUTE always answered
+    executed=true. Post-#5252 the flag is apply-truth, the pair is real,
+    and it means exactly one thing: the chain sealed the tx but declined
+    the execution at apply. That is a terminal death verdict like
+    rejected — the chain never unseals and nothing ran — so the EXECUTE
+    is sent again (safe: chain-side v48 counts only *applied* executions
+    as duplicates). The live-shape controls this file's rejected logic
+    must not over-fire on are now carried by p3 (pooled) and p6
+    (statusless); #5252's own file carries the full matrix."""
     pid = _create_succeeded(client, test_database_path)
     submitted: list[dict] = []
     _patch_submit(monkeypatch, submitted)
-    _ChainProbe(executed=False, tx={"tx_hash": HASH, "status": "confirmed"}).install(monkeypatch)
+    _ChainProbe(executed=False, tx={"tx_hash": HASH, "status": "confirmed", "block_height": 104}).install(monkeypatch)
     _call(client, pid)
+    assert len(submitted) == 1
     second = _call(client, pid)
-    assert len(submitted) == 1, f"a confirmed EXECUTE must not be resent — sent {len(submitted)}"
-    assert CHAIN in second["skipped_already_executed"], second
+    assert len(submitted) == 2, (
+        f"a sealed-but-declined EXECUTE must be sent again — sent {len(submitted)} total; "
+        "the confirmed seal is terminal and the apply-truth probe says nothing executed"
+    )
+    assert CHAIN not in second["skipped_already_executed"], second
 
 
 def test_p5_unreadable_probe_never_resends(client, monkeypatch, test_database_path):
