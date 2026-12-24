@@ -35,6 +35,7 @@ from aitbc.utils.units import DEFAULT_TX_FEE_AIT
 
 from . import bridge_withdraw_monitor as wdm
 from .bridge_release_gate import ReserveHeldError
+from .bridge_withdraw_shared import _OPS_ERRORS, scan_first_release_evidence
 from . import sell_escrow_monitor as sellmon
 from .bridge_withdraw_shared import ref_carrier_provably_dead
 from .bridge_db import (
@@ -1790,6 +1791,81 @@ async def _handle_released(cfg: ExchangeCfg, row: dict[str, Any]) -> None:
             await _start_refund(cfg, row, "release transaction dropped or reverted", from_status="refund_pending")
 
 
+async def _refund_eth_payment_scan_gate(cfg: ExchangeCfg, row: dict[str, Any], prior_status: str) -> bool:
+    """#5197: True when the refund sweep must NOT sign because the ETH-chain
+    scan cannot prove the customer was never paid.
+
+    Mirror of the sell lane's gate. #5014 refuses refunds for rows WITH a
+    recorded release intent; the restore gap is rows WITHOUT one — the
+    original timeline priced, paid and died before the intent write
+    survived, so the restored row carries nothing. The deadline alone is
+    not proof that nothing was paid: before the refund sweep signs, scan
+    the ETH chain with the same primitive the release gate uses. Found or
+    not provable — hold machine-terminal for operator reconciliation.
+    order_refund rows have no ETH leg at all and pass trivially; a row
+    with no valid payout address could never have been paid in any
+    timeline (release admission validates it) and passes by construction.
+    """
+    if str(row.get("kind")) != "trade":
+        return False
+
+    async def _hold(detail: str) -> bool:
+        await _set_status_and_mirror(
+            cfg,
+            row,
+            "needs_review_sweep",
+            error=(detail + "; held for operator reconciliation per the restore runbook"),
+            expected_statuses={prior_status},
+        )
+        logger.critical(
+            "ALERT: settlement %s held — automatic refund blocked: %s",
+            row["id"],
+            detail,
+        )
+        return True
+
+    seller_eth = str(row.get("seller_eth_address") or "")
+    if not wdm._is_valid_eth_address(seller_eth):
+        return False
+    eth_amount_raw = row.get("eth_amount")
+    if eth_amount_raw in (None, "", "0"):
+        return await _hold(
+            "refund-time ETH payment scan cannot run — the row carries no priced amount "
+            "(post-restore the original timeline may have priced and paid after the backup); "
+            "the deadline alone is not proof that nothing was paid"
+        )
+    try:
+        created = parse_stored(str(row.get("created_at") or ""))
+    except (TypeError, ValueError):
+        return await _hold("refund-time ETH payment scan has no usable created_at horizon")
+    amount_wei = int(Decimal(str(eth_amount_raw)) * Decimal(10**18))
+    try:
+        head = int(await wdm._eth_rpc("eth_blockNumber", []), 16)
+        scan = await scan_first_release_evidence(
+            wdm._eth_rpc,
+            wallet=str(wdm.ETH_WALLET_ADDRESS or ""),
+            dest=seller_eth,
+            amount_wei=amount_wei,
+            since_ts=int(created.timestamp()) - 3600,
+            exclude=frozenset(),
+            head=head,
+        )
+    except _OPS_ERRORS as exc:
+        return await _hold(f"refund-time ETH payment scan unreachable — absence unprovable: {exc}")
+    # fail closed on any scan fault — an undecidable scan proves nothing either way
+    except Exception as exc:  # noqa: BLE001
+        return await _hold(f"refund-time ETH payment scan errored — absence unprovable: {exc}")
+    verdict = scan.get("verdict")
+    if verdict == "clean":
+        return False
+    if verdict == "match":
+        return await _hold(
+            f"refund-time ETH payment scan found a sealed payment {scan.get('tx_hash')} "
+            f"of exactly {eth_amount_raw} ETH to {seller_eth} — refunding would double-compensate"
+        )
+    return await _hold(f"refund-time ETH payment scan verdict {verdict} — absence unprovable ({scan.get('detail')})")
+
+
 async def _start_refund(cfg: ExchangeCfg, row: dict[str, Any], reason: str, *, from_status: str | None = None) -> None:
     """Initiate the escrow refund sweep for this row (retriable until the
     intent persists; in-flight rows belong to the resolver).
@@ -1797,6 +1873,8 @@ async def _start_refund(cfg: ExchangeCfg, row: dict[str, Any], reason: str, *, f
     ``from_status`` is the ledger status the row holds *now* (#1918): a
     caller that just wrote 'refund_pending' passes it so the sweep's CAS
     does not predicate on the stale snapshot status."""
+    if await _refund_eth_payment_scan_gate(cfg, row, from_status or str(row["status"])):
+        return
     try:
         await _escrow_sweep(
             cfg,

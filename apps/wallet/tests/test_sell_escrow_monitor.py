@@ -1281,7 +1281,13 @@ class TestGraceLogLevel:
 class TestDeadlines:
     @pytest.mark.asyncio
     async def test_deadline_refund(self, sell_env, monkeypatch):
-        """A 'locked' row past SELL_RELEASE_DEADLINE is refunded, not released."""
+        """A 'locked' row past SELL_RELEASE_DEADLINE is refunded, not released.
+
+        #5197 inversion: the refund first scans the ETH chain for the
+        payment — the row is seeded PRICED so the exact scan can run and
+        prove the harness's clean chain. An unpriced row no longer
+        auto-refunds at all (unprovable — it holds needs_review_sweep;
+        pinned in test_refund_after_eth_5197)."""
         quote_id = _insert_quote()
         insert_sell_lock(
             ait_tx_hash="0x" + "de" * 32,
@@ -1289,6 +1295,7 @@ class TestDeadlines:
             shop_ait_address=SHOP_AIT,
             shop_eth_address=SHOP_ETH,
             amount_ait=Decimal("10"),
+            eth_amount=Decimal("0.00093"),
             status="locked",
             locked_height=900,
         )

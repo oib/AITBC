@@ -3172,12 +3172,15 @@ class TestRedriveRecovery5013:
         # nothing released, so its refund is honest).
         _trade_row(2, status="refund_pending", lock_tx_hash="0x" + "cd" * 32)
         # A sell-lane lock waiting on its refund sweep (same escrow account).
+        # #5197 inversion: the refund-time ETH scan decides — the row is
+        # priced so the exact scan runs and proves the harness's clean
+        # chain; unpriced rows now hold (test_refund_after_eth_5197).
         insert_sell_lock(
             ait_tx_hash="0x" + "99" * 32,
             shop_ait_address=SELLER_AIT,
             shop_eth_address=SELLER_ETH,
             amount_ait=Decimal("5"),
-            eth_amount=None,
+            eth_amount=Decimal("0.00093"),
             quote_id=None,
             status="refund_pending",
             locked_height=1,

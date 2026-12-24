@@ -224,7 +224,10 @@ nothing is stranded by a disabled monitor except time.
 - `stale_price` = feed older than `BRIDGE_PRICE_MAX_AGE`: parked while
   still escrowed, resumed when the feed recovers.
 - `orphaned` = no live quote (incl. a second lock reusing a bound quote):
-  refunded once `locked_height + SELL_LOCK_ORPHAN_BLOCKS` has passed.
+  refunded once `locked_height + SELL_LOCK_ORPHAN_BLOCKS` has passed —
+  through the same ETH payment scan gate as every automatic refund
+  (#5197), so an orphan whose payment status is unprovable holds at
+  `needs_review_sweep` instead.
 - `needs_review` = ambiguous **ETH release** outcome (receipt missing but
   nonce consumed, RPC down, shallow receipt): **never auto-refunds**;
   re-verified every poll and completes on its own when the receipt
@@ -236,6 +239,17 @@ nothing is stranded by a disabled monitor except time.
   **terminal for the monitor** — it is never auto-processed, never
   re-swept, and the row only moves by an explicit operator action via
   `sell_admin` (see "Operator command" below).
+  #5197: rows also land here when an automatic refund's **ETH payment
+  scan** cannot prove the customer was never paid — the scan found a
+  sealed payment of exactly the row's recipient+amount on the ETH chain,
+  or absence is unprovable (scan inconclusive/capped, no priced amount,
+  no usable horizon). The deadline alone is never proof that nothing was
+  paid: post-restore the original timeline may have paid ETH and died
+  before sealing the AIT settlement. Reconcile by inspecting the ETH
+  chain for the payment yourself: if paid, the customer already has the
+  ETH — resolve accordingly (never refund); if the chain is genuinely
+  clean, `requeue` returns the row to the refund lane (the scan re-runs
+  and passes once the endpoint answers honestly).
 - Escrow sweeps are **serialized** across BOTH lanes sharing the escrow
   account — sell and exchange (#5017): at most one `settling`/`refunding`
   row in either table is in flight at a time, and the union check is

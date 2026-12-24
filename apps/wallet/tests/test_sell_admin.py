@@ -16,6 +16,8 @@ import pytest
 from aitbc.security.encryption import encrypt_value
 from aitbc.utils import ait_to_units
 from wallet_app.bridge import sell_admin as admin
+from test_sell_escrow_monitor import _eth_rpc_stub
+from wallet_app.bridge import bridge_withdraw_monitor as wdm
 from wallet_app.bridge import sell_escrow_monitor as sellmon
 from wallet_app.bridge import sell_escrow_settlement as ses
 from wallet_app.bridge.bridge_db import (
@@ -148,6 +150,15 @@ def admin_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     async def _height() -> int:
         return int(state.get("chain_height", 1000))
 
+    # #5197: the refund path now scans the ETH chain before signing — the
+    # admin harness needs a chain view. The blocks-capable stub's default
+    # (unscripted heights exist, empty, densely timestamped) IS the clean
+    # chain every refund-scan pin here expects.
+    monkeypatch.setattr(
+        wdm,
+        "_eth_rpc",
+        _eth_rpc_stub(receipts=state.setdefault("receipts", {}), nonces={"latest": 0, "pending": 0}),
+    )
     monkeypatch.setattr(sellmon, "_account_view", _account_view)
 
     monkeypatch.setattr(sellmon, "_fetch_transfers_page", _escrow_scan_page_stub(state))
@@ -1176,10 +1187,16 @@ class TestRefundTargetEthGuard5014:
         assert admin_env["ait_sends"][0]["to"].lower() == SHOP_AIT.lower()
 
     def test_refund_sweep_without_release_intent_unaffected(self, admin_env, monkeypatch):
-        """Rows that never released ETH carry no intent — absence is proof
-        by construction, so the re-check passes them for free and the
-        orphan/deadline refund paths keep working."""
-        _seed_lock("refund_pending", eth=None)
+        """Rows that never released ETH carry no intent, so the #5014
+        re-check passes them for free and the refund paths keep working.
+
+        #5197 inversion: absence of intent is NO LONGER proof by
+        construction — post-restore the original timeline may have paid
+        before the backup. The refund-time ETH scan decides instead: this
+        row is seeded PRICED on the harness's clean chain, so the scan
+        proves absence and the sweep proceeds. The unpriced hold shape is
+        pinned in test_refund_after_eth_5197."""
+        _seed_lock("refund_pending", eth=Decimal("0.00093"))
         asyncio.run(sellmon._process_sell_lock(sellmon._sell_config(), get_sell_lock_by_ait_tx_hash(LOCK_HASH)))
         assert len(admin_env["ait_sends"]) == 1
 

@@ -36,7 +36,7 @@ from aitbc.utils.units import DEFAULT_TX_FEE_AIT
 
 from . import bridge_withdraw_monitor as wdm
 from .bridge_release_gate import ReserveHeldError
-from .bridge_withdraw_shared import ref_carrier_provably_dead
+from .bridge_withdraw_shared import _OPS_ERRORS, ref_carrier_provably_dead, scan_first_release_evidence
 from .bridge_db import (
     get_sell_eth_committed_since,
     get_sell_inflight_sweep,
@@ -993,6 +993,83 @@ async def _settle_lock(cfg: SellConfig, row: dict[str, Any]) -> None:
     await _escrow_sweep(cfg, row, cfg.treasury_address, "sell_settle", "settling", "queued_fee_settle")
 
 
+async def _refund_eth_payment_gate(row: dict[str, Any]) -> bool:
+    """#5197: whether an automatic AIT refund may proceed — the ETH-chain
+    scan for the payment, mirroring the first-release restore scan.
+
+    The deadline (or the orphan window) alone is never proof that no ETH
+    was paid: post-restore the original timeline may have priced, paid and
+    died before sealing the AIT treasury transfer. Before the refund sweep
+    signs anything, scan the ETH chain for the payment with the same
+    primitive the release uses:
+
+    - exact recipient+amount match or an unprovable absence (inconclusive
+      scan, cap hit, no horizon, unknowable amount, RPC failure) — HOLD
+      machine-terminal at needs_review_sweep for operator reconciliation;
+    - a clean scan — proceed;
+    - no valid payout address on the row — no timeline could ever have
+      paid it (release admission requires one), proceed by construction.
+    """
+    ait_tx_hash = str(row["ait_tx_hash"])
+
+    def _hold(detail: str) -> bool:
+        update_sell_lock_status(
+            ait_tx_hash,
+            "needs_review_sweep",
+            error=(detail + "; held for operator reconciliation per the restore runbook"),
+            expected_statuses={str(row["status"])},
+        )
+        logger.critical(
+            "ALERT: sell lock %s held — automatic refund blocked: %s",
+            ait_tx_hash,
+            detail,
+        )
+        return False
+
+    eth_address = str(row.get("shop_eth_address") or "")
+    if not wdm._is_valid_eth_address(eth_address):
+        # no timeline could have paid this sale — the release validates the
+        # payout address before signing, so absence is proven by construction
+        return True
+    eth_amount_raw = row.get("eth_amount")
+    if eth_amount_raw in (None, "", "0"):
+        return _hold(
+            "refund-time ETH payment scan cannot run — the row carries no priced amount "
+            "(post-restore the original timeline may have priced and paid after the backup); "
+            "the deadline alone is not proof that nothing was paid"
+        )
+    try:
+        created = parse_stored(str(row.get("created_at") or ""))
+    except (TypeError, ValueError):
+        return _hold("refund-time ETH payment scan has no usable created_at horizon")
+    amount_wei = int(Decimal(str(eth_amount_raw)) * Decimal(10**18))
+    try:
+        head = int(await wdm._eth_rpc("eth_blockNumber", []), 16)
+        scan = await scan_first_release_evidence(
+            wdm._eth_rpc,
+            wallet=str(wdm.ETH_WALLET_ADDRESS or ""),
+            dest=eth_address,
+            amount_wei=amount_wei,
+            since_ts=int(created.timestamp()) - 3600,
+            exclude=frozenset(),
+            head=head,
+        )
+    except _OPS_ERRORS as exc:
+        return _hold(f"refund-time ETH payment scan unreachable — absence unprovable: {exc}")
+    # fail closed on any scan fault — an undecidable scan proves nothing either way
+    except Exception as exc:  # noqa: BLE001
+        return _hold(f"refund-time ETH payment scan errored — absence unprovable: {exc}")
+    verdict = scan.get("verdict")
+    if verdict == "clean":
+        return True
+    if verdict == "match":
+        return _hold(
+            f"refund-time ETH payment scan found a sealed payment {scan.get('tx_hash')} "
+            f"of exactly {eth_amount_raw} ETH to {eth_address} — refunding would double-compensate"
+        )
+    return _hold(f"refund-time ETH payment scan verdict {verdict} — absence unprovable ({scan.get('detail')})")
+
+
 async def _refund_lock(cfg: SellConfig, row: dict[str, Any], reason: str) -> None:
     """Refund escrowed AIT to the shop.
 
@@ -1025,6 +1102,8 @@ async def _refund_lock(cfg: SellConfig, row: dict[str, Any], reason: str) -> Non
             amount_ait,
             _sweep_fee_ait(),
         )
+        return
+    if not await _refund_eth_payment_gate(row):
         return
     try:
         await _escrow_sweep(cfg, row, row["shop_ait_address"], reason, "refunding", "queued_fee_refund")
