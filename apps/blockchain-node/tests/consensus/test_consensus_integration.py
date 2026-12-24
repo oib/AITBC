@@ -11,8 +11,15 @@ from aitbc_chain.consensus.multi_validator_poa import MultiValidatorPoA, Validat
 
 
 def _make_consensus(n_validators: int = 4, chain_id: str = "test-int-chain") -> MultiValidatorPoA:
-    """Create a MultiValidatorPoA with n validators, all PROPOSER role."""
-    consensus = MultiValidatorPoA(chain_id)
+    """Create a MultiValidatorPoA with n validators, all PROPOSER role.
+
+    ``load_state=False``: these tests drive state explicitly through mocked
+    sessions and never materialize a chain.db. Post-#5212 a constructor load
+    that cannot read the row (here: chain db absent) arms the refuse-to-vote
+    / refuse-to-save degradation, which is correct in production — the node's
+    init_db always precedes consensus — but is not what this file exercises.
+    """
+    consensus = MultiValidatorPoA(chain_id, load_state=False)
     for i in range(n_validators):
         addr = f"0x{i:040x}"
         consensus.add_validator(addr, 1000.0)
@@ -107,8 +114,11 @@ def test_state_persistence_save_load():
     def mock_session_scope_load(chain_id=""):
         yield mock_session_load
 
-    # Create a fresh consensus to load into
-    fresh_consensus = MultiValidatorPoA("test-persist-chain")
+    # Create a fresh consensus to load into. load_state=False: the constructor
+    # load against the never-materialized chain.db would arm the #5212
+    # degraded-refusal before the explicit load below — the load this test
+    # exercises is the explicit one under the mock session.
+    fresh_consensus = MultiValidatorPoA("test-persist-chain", load_state=False)
     with patch("aitbc_chain.database.session_scope", mock_session_scope_load):
         result = fresh_consensus.load_state()
         assert result is True
