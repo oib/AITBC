@@ -673,15 +673,43 @@ class TestRefundNonceFloor:
 
     @pytest.mark.asyncio
     async def test_nonce_probe_miss_degrades_to_sealed(self, monitor_env, monkeypatch):
+        """A failed mempool query degrades to the sealed account nonce
+        (#2917). #5211: pre-fix this test never set a chain id, so
+        _refund_nonce stopped one step earlier ("chain id is not
+        configured") and passed WITHOUT ever making the mempool query —
+        and its result depended on the environment it ran in. Now the
+        test sets the chain id itself (its neighbour's shape), the
+        mempool answer is a real transport error — a timeout, the
+        auditor's shape — and the vacuity guard asserts the query was
+        genuinely attempted: the fallback under test is the
+        probe-failure one, not the missing-chain-id one."""
+
+        def _mempool_timeout(params):
+            import httpx
+
+            raise httpx.ConnectTimeout(
+                "mempool probe timed out", request=httpx.Request("GET", "http://chain.test/rpc/mempool")
+            )
+
         routes = {
             ("GET", "/rpc/account/"): _FakeHttpResp({"nonce": 5}),
+            ("GET", "/mempool"): _mempool_timeout,
         }
 
         def _factory(timeout=None, **kwargs):
             return _FakeHttpClient(routes)
 
         monkeypatch.setattr(monitor_env.httpx, "AsyncClient", _factory)
+        monkeypatch.setattr(monitor_env, "resolve_chain_id", lambda: "test-chain")
+        _FakeHttpClient.instances.clear()
         assert await monitor_env._refund_nonce() == 5
+        # the vacuity guard: the mempool query was really made and really
+        # failed — without it this test could silently re-vacuate through
+        # the chain-id path or an earlier exit
+        mempool_calls = [
+            call for inst in _FakeHttpClient.instances for call in inst.calls if call[0] == "GET" and "mempool" in call[1]
+        ]
+        assert mempool_calls, "the mempool query must be attempted — otherwise the probe-failure fallback is not under test"
 
     @pytest.mark.asyncio
     async def test_submit_retries_once_on_nonce_refusal(self, monitor_env, monkeypatch):
