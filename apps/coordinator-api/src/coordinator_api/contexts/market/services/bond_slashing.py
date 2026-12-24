@@ -446,6 +446,29 @@ class BondSlashingService:
         if cooldown_skip is not None:
             return cooldown_skip
 
+        # #5232: incident conditions are exactly-once per (job, condition).
+        # The #2995 dedup covers only OPEN rows — once the first slash lands
+        # EXECUTED it closes, and a re-fired decision (the service stopped
+        # after sending; the verification/dispute flow re-runs post-restart)
+        # would create a fresh row and burn the provider again for the same
+        # single incident. DOWNTIME is exempt by design: continuous outages
+        # re-slash deliberately under the cooldown above.
+        if condition != SlashingCondition.DOWNTIME:
+            executed = await run_in_threadpool(self._executed_pending_for, job.id, condition)
+            if executed is not None:
+                logger.info(
+                    "Bond slash for job %s already executed as %s (%s) — incident penalties are exactly-once",
+                    job.id,
+                    executed.id,
+                    condition.value,
+                )
+                return {
+                    "slashed": False,
+                    "reason": "incident already slashed — exactly-once per job and condition",
+                    "pending_id": executed.id,
+                    "already_slashed": True,
+                }
+
         # #2976: windowed conditions enqueue a pending row + eligibility
         # suspension instead of submitting inline; fraud, the kill-switch and
         # a 0-second window keep the immediate path.
@@ -584,6 +607,19 @@ class BondSlashingService:
                 col(PendingBondSlash.job_id) == job_id,
                 col(PendingBondSlash.condition) == condition.value,
                 col(PendingBondSlash.status).in_(_OPEN_PENDING_STATUSES),
+            )
+        ).first()
+
+    def _executed_pending_for(self, job_id: str, condition: SlashingCondition) -> PendingBondSlash | None:
+        """#5232: the EXECUTED row for this job+condition, if the incident was
+        ever slashed — the exactly-once evidence. Terminal FAILED/CANCELLED
+        rows deliberately do not surface here: they mean the slash verifiably
+        never happened, so a fresh attempt is the legitimate retry."""
+        return self.session.exec(
+            select(PendingBondSlash).where(
+                col(PendingBondSlash.job_id) == job_id,
+                col(PendingBondSlash.condition) == condition.value,
+                col(PendingBondSlash.status) == PendingBondSlashStatus.EXECUTED.value,
             )
         ).first()
 
