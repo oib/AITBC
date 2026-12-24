@@ -907,8 +907,8 @@ async def test_disputed_job_skips_release_and_refund(sweeper) -> None:
     # Resolve both — the next sweep settles them normally. Resolve bumps
     # job.updated_at, so age it past the sweeper's min_age gate first (the
     # freeze semantics are what matter, not the 60s debounce).
-    await service.resolve_market_job_dispute(released_job["job_id"])
-    await service.resolve_market_job_dispute(refunded_job["job_id"])
+    await service.resolve_market_job_dispute(released_job["job_id"], resolution="provider")
+    await service.resolve_market_job_dispute(refunded_job["job_id"], resolution="provider")
     await _age_job(released_job["job_id"])
     await _age_job(refunded_job["job_id"])
     counts = await sw.sweep_once()

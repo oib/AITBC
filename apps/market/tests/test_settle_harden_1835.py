@@ -234,7 +234,7 @@ async def test_dispute_rearm_is_capped() -> None:
         service = MarketService(session)
         for _ in range(3):
             await service.dispute_market_job(job_id, reason="cycle")
-            await service.resolve_market_job_dispute(job_id)
+            await service.resolve_market_job_dispute(job_id, resolution="provider")
         with pytest.raises(ValueError, match="dispute limit"):
             await service.dispute_market_job(job_id, reason="one too many")
     job, _ = await _fields(job_id)

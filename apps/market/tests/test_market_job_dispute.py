@@ -143,7 +143,7 @@ async def test_dispute_resolve_clears_freeze() -> None:
     with TestClient(app) as client:
         r = client.post(f"/v1/market/jobs/{job_id}/dispute", json={"reason": "operator freeze"})
         assert r.status_code == 200
-        r = client.post(f"/v1/market/jobs/{job_id}/dispute/resolve")
+        r = client.post(f"/v1/market/jobs/{job_id}/dispute/resolve", json={"resolution": "provider"})
     assert r.status_code == 200
     assert r.json()["dispute_cleared_at"] is not None
 
@@ -157,7 +157,7 @@ async def test_dispute_resolve_unknown_job_is_404() -> None:
     from market_service.main import app
 
     with TestClient(app) as client:
-        r = client.post(f"/v1/market/jobs/nonexistent_{_uid()}/dispute/resolve")
+        r = client.post(f"/v1/market/jobs/nonexistent_{_uid()}/dispute/resolve", json={"resolution": "provider"})
     assert r.status_code == 404
 
 
@@ -224,13 +224,14 @@ async def test_resolve_buyer_adjudication_flips_escrow_to_refund_pending() -> No
 
 
 async def test_resolve_provider_adjudication_keeps_release_path() -> None:
-    """Default/'provider' resolution is unchanged: escrow stays for release."""
+    """A deliberate 'provider' resolution is unchanged: escrow stays for
+    release. #5182 abolished the default argument this test also exercised —
+    the resolution must now be named, and a re-resolution is refused."""
     from market_service.services.market_service import MarketService
 
     job_id = await _seed_completed_disputed_job()
     async with get_session_context() as session:
         await MarketService(session).resolve_market_job_dispute(job_id, resolution="provider")
-        await MarketService(session).resolve_market_job_dispute(job_id)  # default arg
     assert await _payment_status(job_id) == "escrowed"
 
 
