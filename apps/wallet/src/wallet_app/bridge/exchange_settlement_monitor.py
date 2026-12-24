@@ -822,8 +822,12 @@ async def _scan_prepay_credits(cfg: ExchangeCfg, head: int | None) -> dict[str, 
         if not node_address:
             # Tag carried no address at all — nothing to credit ever. Never
             # posted, so the claim releases clean (refunding stays safe).
-            insert_monitor_mark(f"credit:{tx_hash}", detail="", outcome="malformed_tag")
+            # Release BEFORE the mark (#5152): a fault after the mark but
+            # before the release wedges the row posting-and-marked forever;
+            # release-first degrades every fault position to a converging
+            # retry instead.
             _release_prepay_claim(deposit_id)
+            insert_monitor_mark(f"credit:{tx_hash}", detail="", outcome="malformed_tag")
             logger.error("Exchange deposit %s carries an empty EXCHANGE_DEPOSIT tag — operator handling required", tx_hash)
             continue
         event: dict[str, Any] = {
@@ -844,8 +848,13 @@ async def _scan_prepay_credits(cfg: ExchangeCfg, head: int | None) -> dict[str, 
             logger.error("prepaid_credit post failed for %s: %s", tx_hash, e)
             continue
         if status_code == 200:
-            insert_monitor_mark(f"credit:{tx_hash}", detail=node_address, outcome="credited")
+            # Release BEFORE the mark (#5152) — the release here is itself
+            # the terminal write (exchange_credited), so a fault after it
+            # leaves the row correct-terminal and merely missing the mark,
+            # where mark-first would wedge the row posting-and-marked with
+            # the scan never revisiting.
             _release_prepay_claim(deposit_id, credited=True)
+            insert_monitor_mark(f"credit:{tx_hash}", detail=node_address, outcome="credited")
             stats["credited"] += 1
         elif status_code == 409:
             # #3369: the endpoint 409s for EVERY non-'registered' node —
@@ -880,9 +889,15 @@ async def _scan_prepay_credits(cfg: ExchangeCfg, head: int | None) -> dict[str, 
         elif status_code == 400:
             # Deterministic refusal (malformed address hex etc.) — retrying
             # can never credit, so mark it and leave the money for an
-            # operator refund instead of spamming the endpoint.
-            insert_monitor_mark(f"credit:{tx_hash}", detail=node_address, outcome="rejected")
+            # operator refund instead of spamming the endpoint. Release
+            # BEFORE the mark (#5152): mark-first meant a failed second
+            # write wedged the row at exchange_prepay_posting WITH the
+            # terminal mark — scan-invisible, unrefundable, unredrivable.
+            # Release-first degrades both fault positions to converging
+            # retries (posting-unmarked is reclaimed; prepay-unmarked is
+            # reposted and refused again).
             _release_prepay_claim(deposit_id)
+            insert_monitor_mark(f"credit:{tx_hash}", detail=node_address, outcome="rejected")
             stats["rejected"] += 1
             logger.error(
                 "Exchange deposit %s (%s ETH) rejected by the endpoint — tag '%s' is not a valid address; operator handling required",
@@ -971,7 +986,17 @@ def _release_prepay_claim(deposit_id: str, *, credited: bool = False) -> None:
     'exchange_prepay', so a refund can never squeeze through the release
     window onto a deposit the exchange already holds. Clean outcomes
     (deterministic refusals, retryable non-credits) release back to
-    'exchange_prepay': no credit can exist, so refunding stays safe."""
+    'exchange_prepay': no credit can exist, so refunding stays safe.
+
+    ORDERING INVARIANT (#5152): at every terminal-mark site the release
+    write goes BEFORE the mark write — the 409 path's original shape. The
+    two writes are not one transaction, so a stop or a failed write can
+    land between them; release-first makes every fault position converge
+    by itself (an unmarked posting row is reclaimed next poll, an
+    unmarked prepay row is reposted and refused again), where mark-first
+    wedges the row posting-AND-marked: scan-invisible through the mark
+    exclusion and refused by both admin verbs — unrefundable except by
+    editing the database."""
     from . import bridge_db
 
     target = "exchange_credited" if credited else "exchange_prepay"
