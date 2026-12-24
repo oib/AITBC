@@ -36,6 +36,7 @@ from aitbc.utils.units import DEFAULT_TX_FEE_AIT
 from . import bridge_withdraw_monitor as wdm
 from .bridge_release_gate import ReserveHeldError
 from . import sell_escrow_monitor as sellmon
+from .bridge_withdraw_shared import ref_carrier_provably_dead
 from .bridge_db import (
     get_exchange_eth_committed_since,
     get_exchange_inflight_sweep,
@@ -806,7 +807,7 @@ async def _scan_exchange_outflows_by_ref(cfg: ExchangeCfg, lock_tx_hash: str, ro
     exact: list[dict[str, Any]] = []
     legacy: list[dict[str, Any]] = []
 
-    def _classify_rows(rows: list[dict[str, Any]]) -> None:
+    async def _classify_rows(rows: list[dict[str, Any]]) -> None:
         for tx in rows:
             verdict = _outflow_ref_verdict_exchange(tx, cfg.escrow.escrow_address, lock_tx_hash, row_id)
             if verdict == "exact":
@@ -814,6 +815,11 @@ async def _scan_exchange_outflows_by_ref(cfg: ExchangeCfg, lock_tx_hash: str, ro
             elif verdict == "legacy":
                 legacy.append(tx)
             elif verdict == "inconclusive":
+                # #5199: a carrier whose nonce slot is consumed can never
+                # seal — the redrive dead proof generalised to scan rows;
+                # everything unproven keeps failing closed.
+                if await ref_carrier_provably_dead(cfg.escrow.escrow_address, tx):
+                    continue
                 raise RuntimeError(f"reference-carrying tx {tx.get('tx_hash')} unsealed — scan inconclusive")
 
     try:
@@ -821,7 +827,7 @@ async def _scan_exchange_outflows_by_ref(cfg: ExchangeCfg, lock_tx_hash: str, ro
     # any fetch failure is inconclusive — broad catch deliberate
     except Exception as e:  # noqa: BLE001
         raise RuntimeError(f"exchange outflow reference scan window failed: {e}") from e
-    _classify_rows(txs)
+    await _classify_rows(txs)
     floor = sellmon._escrow_window_floor(txs)
     if floor is None:
         return {"exact": exact, "legacy": legacy}
@@ -829,7 +835,7 @@ async def _scan_exchange_outflows_by_ref(cfg: ExchangeCfg, lock_tx_hash: str, ro
         deep = await sellmon._fetch_escrow_below(cfg.escrow.escrow_address, floor)
     except Exception as e:  # noqa: BLE001
         raise RuntimeError(f"exchange outflow reference scan deep walk failed: {e}") from e
-    _classify_rows(deep)
+    await _classify_rows(deep)
     return {"exact": exact, "legacy": legacy}
 
 
@@ -1066,6 +1072,19 @@ async def _prior_outflow_gate_exchange(
         found = await _scan_exchange_outflows_by_ref(cfg, str(lock_tx_hash), str(row["id"]))
     except RuntimeError as e:
         logger.error("Settlement %s: outflow reference scan inconclusive — sweep deferred: %s", row["id"], e)
+        # #5199: the auditor's second sentence — a row that cannot act must
+        # SHOW why, not just log it. Best-effort same-status error write,
+        # CAS-guarded so a moved-on row is never rewritten; a write failure
+        # must never break the sweep path itself.
+        try:
+            await _update_with_retry(
+                str(row["id"]),
+                prior_status,
+                error=f"escrow sweep deferred — the outflow scan cannot prove no prior payment: {e}",
+                expected_statuses={prior_status},
+            )
+        except Exception as write_exc:  # noqa: BLE001
+            logger.error("Settlement %s: deferral reason write failed (visibility only): %s", row["id"], write_exc)
         return "deferred"
     if not found["exact"] and not found["legacy"]:
         return None

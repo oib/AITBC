@@ -220,6 +220,32 @@ def tx_sealed_confirmed(tx: dict[str, Any]) -> bool:
     return tx.get("block_height") is not None and (tx.get("status") or "") == "confirmed"
 
 
+async def ref_carrier_provably_dead(sender: str, tx: dict[str, Any]) -> bool:
+    """#5199: True when an unsealed reference-carrying transfer can never
+    seal — its nonce slot is consumed, i.e. the sender account's nonce has
+    moved past the transfer's own nonce. This is the same dead proof the
+    redrive command applies to recorded intents (#3365), generalised to
+    scan rows: 'rejected' is a documented NON-terminal listing (the
+    identical tx can still seal while its slot is free, #2745/#3326), so
+    only the nonce comparison decides.
+
+    Every unproven input reads False — a missing/unparseable nonce on the
+    row, an unreadable account view — because dead is never guessed: the
+    scans fail closed on inconclusive exactly as before."""
+    try:
+        nonce = int(tx.get("nonce"))  # type: ignore[arg-type]
+    except (TypeError, ValueError):
+        return False
+    try:
+        from .sell_escrow_monitor import _account_view  # deferred — circular with the monitor lane
+
+        account_nonce, _balance = await _account_view(sender)
+    # any account-view failure is unproven — broad catch deliberate
+    except Exception:  # noqa: BLE001
+        return False
+    return account_nonce > nonce
+
+
 def canonical_recheck_verdict(canonical: dict[str, Any] | None) -> tuple[str, str | None]:
     """#2920: classify the canonical re-check view before release.
 

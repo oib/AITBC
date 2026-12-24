@@ -36,6 +36,7 @@ from aitbc.utils.units import DEFAULT_TX_FEE_AIT
 
 from . import bridge_withdraw_monitor as wdm
 from .bridge_release_gate import ReserveHeldError
+from .bridge_withdraw_shared import ref_carrier_provably_dead
 from .bridge_db import (
     get_sell_eth_committed_since,
     get_sell_inflight_sweep,
@@ -457,12 +458,9 @@ async def _scan_outflow_by_ref(cfg: SellConfig, sell_ref: str) -> dict[str, Any]
     # any fetch failure is inconclusive — broad catch deliberate
     except Exception as e:  # noqa: BLE001
         raise RuntimeError(f"outflow reference scan window failed: {e}") from e
-    for tx in txs:
-        verdict = _outflow_ref_verdict(tx, cfg.escrow_address, sell_ref)
-        if verdict == "match":
-            return tx
-        if verdict == "inconclusive":
-            raise RuntimeError(f"reference-carrying tx {tx.get('tx_hash')} unsealed — scan inconclusive")
+    matched = await _scan_rows_for_ref(cfg, txs, sell_ref)
+    if matched is not None:
+        return matched
     floor = _escrow_window_floor(txs)
     if floor is None:
         return None
@@ -470,11 +468,22 @@ async def _scan_outflow_by_ref(cfg: SellConfig, sell_ref: str) -> dict[str, Any]
         deep = await _fetch_escrow_below(cfg.escrow_address, floor)
     except Exception as e:  # noqa: BLE001
         raise RuntimeError(f"outflow reference scan deep walk failed: {e}") from e
-    for tx in deep:
+    return await _scan_rows_for_ref(cfg, deep, sell_ref)
+
+
+async def _scan_rows_for_ref(cfg: SellConfig, rows: list[dict[str, Any]], sell_ref: str) -> dict[str, Any] | None:
+    """Scan-row classification shared by the windowed page and the deep
+    walk: the matched outflow, or None when every row is provably not a
+    match. #5199: a reference-carrier whose nonce slot is consumed can
+    never seal — the redrive dead proof generalised to scan rows — so it
+    is not evidence; everything unproven keeps failing closed."""
+    for tx in rows:
         verdict = _outflow_ref_verdict(tx, cfg.escrow_address, sell_ref)
         if verdict == "match":
             return tx
         if verdict == "inconclusive":
+            if await ref_carrier_provably_dead(cfg.escrow_address, tx):
+                continue
             raise RuntimeError(f"reference-carrying tx {tx.get('tx_hash')} unsealed — scan inconclusive")
     return None
 
