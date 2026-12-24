@@ -82,6 +82,7 @@ def _run_release(routes, record):
         patch.object(routes, "_get_settlement_key", return_value="0x" + "22" * 32),
         patch.object(routes, "_get_settlement_address", return_value="0xabc"),
         patch.object(routes, "_find_existing_lock", AsyncMock(return_value="0xlock")),
+        patch.object(routes, "_find_pending_escrow_tx", AsyncMock(return_value=None)),
         # The sealed-lock gate (#2295/S-8) and the v2-era re-check both probe
         # the sealed ``transactions`` view; without this mock the first-release
         # path escapes to a real HTTP call and 503s on probe_ok=False.

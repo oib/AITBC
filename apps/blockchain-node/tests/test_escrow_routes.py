@@ -587,6 +587,7 @@ async def test_fee_sweep_submits_residue_to_configured_recipient(release_key, mo
 
     with (
         patch.object(escrow_routes, "_find_existing_fee_sweep", new_callable=AsyncMock, return_value=None),
+        patch.object(escrow_routes, "_find_pending_escrow_tx", new_callable=AsyncMock, return_value=None),
         patch.object(escrow_routes, "_settlement_signing_nonce", new_callable=AsyncMock, return_value=7),
         patch.object(escrow_routes.SharedHttpClient, "post", new_callable=AsyncMock, return_value=mock_response) as mock_post,
     ):
@@ -631,6 +632,7 @@ async def test_fee_sweep_failure_never_raises(release_key, monkeypatch):
 
     with (
         patch.object(escrow_routes, "_find_existing_fee_sweep", new_callable=AsyncMock, return_value=None),
+        patch.object(escrow_routes, "_find_pending_escrow_tx", new_callable=AsyncMock, return_value=None),
         patch.object(escrow_routes, "_settlement_signing_nonce", new_callable=AsyncMock, return_value=7),
         patch.object(escrow_routes.SharedHttpClient, "post", new_callable=AsyncMock, return_value=rejected),
     ):
@@ -638,6 +640,7 @@ async def test_fee_sweep_failure_never_raises(release_key, monkeypatch):
 
     with (
         patch.object(escrow_routes, "_find_existing_fee_sweep", new_callable=AsyncMock, return_value=None),
+        patch.object(escrow_routes, "_find_pending_escrow_tx", new_callable=AsyncMock, return_value=None),
         patch.object(escrow_routes, "_settlement_signing_nonce", new_callable=AsyncMock, return_value=7),
         patch.object(escrow_routes.SharedHttpClient, "post", new_callable=AsyncMock, side_effect=RuntimeError("down")),
     ):
@@ -659,6 +662,7 @@ async def test_fee_sweep_skips_when_recipient_unset(release_key, monkeypatch):
 
     with (
         patch.object(escrow_routes, "_find_existing_fee_sweep", new_callable=AsyncMock, return_value=None),
+        patch.object(escrow_routes, "_find_pending_escrow_tx", new_callable=AsyncMock, return_value=None),
         patch.object(escrow_routes.SharedHttpClient, "post", new_callable=AsyncMock) as mock_post,
     ):
         assert await escrow_routes._submit_fee_sweep_tx("job-1", "contract-1", 5_000) is None
@@ -674,6 +678,7 @@ async def test_fee_sweep_dedupes_settled_jobs(release_key, monkeypatch):
 
     with (
         patch.object(escrow_routes, "_find_existing_fee_sweep", new_callable=AsyncMock, return_value="0xswept"),
+        patch.object(escrow_routes, "_find_pending_escrow_tx", new_callable=AsyncMock, return_value=None),
         patch.object(escrow_routes.SharedHttpClient, "post", new_callable=AsyncMock) as mock_post,
     ):
         tx_hash = await escrow_routes._submit_fee_sweep_tx("job-1", "contract-1", 5_000)
@@ -728,6 +733,7 @@ async def test_retry_path_sweeps_only_the_proven_residue(release_key, monkeypatc
         patch("aitbc_chain.contracts.escrow.settlement_legs_from_chain", return_value=legs),
         patch.object(escrow_routes, "_escrow_custody_balance", new_callable=AsyncMock, return_value=5_000),
         patch.object(escrow_routes, "_find_existing_fee_sweep", new_callable=AsyncMock, return_value=None),
+        patch.object(escrow_routes, "_find_pending_escrow_tx", new_callable=AsyncMock, return_value=None),
         patch.object(escrow_routes, "_settlement_signing_nonce", new_callable=AsyncMock, return_value=9),
         patch.object(escrow_routes.SharedHttpClient, "post", new_callable=AsyncMock, return_value=mock_response) as mock_post,
     ):
@@ -796,6 +802,7 @@ async def test_retry_unpoisoned_by_unsealed_row_refund(release_key, monkeypatch)
         patch("aitbc_chain.contracts.escrow.settlement_legs_from_chain", return_value=legs),
         patch.object(escrow_routes, "_escrow_custody_balance", new_callable=AsyncMock, return_value=80_000),
         patch.object(escrow_routes, "_find_existing_fee_sweep", new_callable=AsyncMock, return_value=None),
+        patch.object(escrow_routes, "_find_pending_escrow_tx", new_callable=AsyncMock, return_value=None),
         patch.object(escrow_routes, "_settlement_signing_nonce", new_callable=AsyncMock, return_value=9),
         patch.object(escrow_routes.SharedHttpClient, "post", new_callable=AsyncMock, return_value=mock_response) as mock_post,
     ):
@@ -1273,6 +1280,7 @@ async def test_retry_sweeps_zero_change_row_from_chain_legs(release_key, monkeyp
         patch("aitbc_chain.contracts.escrow.settlement_legs_from_chain", return_value=legs),
         patch.object(escrow_routes, "_escrow_custody_balance", new_callable=AsyncMock, return_value=80_000),
         patch.object(escrow_routes, "_find_existing_fee_sweep", new_callable=AsyncMock, return_value=None),
+        patch.object(escrow_routes, "_find_pending_escrow_tx", new_callable=AsyncMock, return_value=None),
         patch.object(escrow_routes, "_settlement_signing_nonce", new_callable=AsyncMock, return_value=9),
         patch.object(escrow_routes.SharedHttpClient, "post", new_callable=AsyncMock, return_value=mock_response) as mock_post,
     ):
