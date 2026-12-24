@@ -40,6 +40,7 @@ from aitbc.rate_limiting import client_ip_for_rate_limit, get_rate_limiter, rate
 
 from .config import settings
 from .services.governance_service import GovernanceService
+from .services.governance_service_execution import _execution_payload_matches_record
 from .storage import get_session, init_db, schema_drift
 
 
@@ -1387,8 +1388,11 @@ async def execute_cross_chain(
             # the record — what voters approved. An empty record is not a
             # match: empty + non-empty diverges by definition; only
             # empty + empty passes.
-            record_payload = proposal.execution_payload or {}
-            if sealed_payload != record_payload:
+            # #5240: either-match — the sealed truth is the RESOLVED shape
+            # for every row resolution transforms (uncanonicalized records,
+            # legacy pre-#5120 seals); raw equality made recovery inert by
+            # construction. A stranger's content still matches neither shape.
+            if not _execution_payload_matches_record(proposal, sealed_payload):
                 raise ValueError(
                     f"the sealed execution_payload for proposal {proposal_id} on {chain_id} diverges "
                     "from the payload voters approved — either a re-proposal attack or a post-voting "

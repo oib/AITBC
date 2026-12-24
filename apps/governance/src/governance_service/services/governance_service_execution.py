@@ -250,9 +250,11 @@ class _ExecutionMixin:
             # keyed on ``if record_payload`` let an empty-record proposal skip
             # the comparison entirely, so empty-record + stranger-payload
             # relayed freely. Empty + empty is the only empty case that passes.
-            record_payload = proposal.execution_payload or {}
             signed_payload = (signed_tx.get("payload") or {}).get("execution_payload")
-            if signed_payload != record_payload:
+            # #5240: raw equality refused every legitimate row whose sealed
+            # truth is the resolved shape — the either-match binds exactly
+            # the record-derived shapes and nothing else.
+            if not _execution_payload_matches_record(proposal, signed_payload):
                 raise ValueError(
                     f"Refusing to relay EXECUTE for proposal {proposal_id}: the signed execution_payload "
                     "diverges from the payload voters approved — either a re-proposal attack or a "
@@ -410,8 +412,8 @@ class _ExecutionMixin:
                 "a re-proposal from a different sender than the original — the newest payload is not the "
                 "original proposer's (AUDIT-BN-REPROPOSE-REPLACES-PAYLOAD-1). Investigate before executing manually."
             )
-        record_payload = proposal.execution_payload or {}
-        if sealed_payload != record_payload:
+        # #5240: either-match — see _execution_payload_matches_record.
+        if not _execution_payload_matches_record(proposal, sealed_payload):
             raise ValueError(
                 f"Refusing to sign EXECUTE for proposal {proposal_id}: the sealed execution_payload diverges "
                 "from the payload voters approved — either a re-proposal attack or a post-voting amendment. "
@@ -684,6 +686,40 @@ class _ExecutionMixin:
                     }
         except _OPS_ERRORS as e:
             return {"applied": False, "target_service": target_service, "error": str(e)}
+
+
+def _execution_payload_matches_record(proposal: Any, candidate_payload: Any) -> bool:
+    """#5240: the composed #5194 x #5125 comparison — does a sealed or signed
+    execution_payload match what voters approved?
+
+    The record stores the canonicalized shape post-#5120, but the chain seals
+    ``resolve_execution_payload`` of the record — and rows created without an
+    explicit ``proposal_type`` never canonicalize (the canonicalization keys
+    on the caller-supplied type while resolution stamps the effective type),
+    so their raw record and their sealed truth LEGITIMATELY diverge in shape.
+    Pre-#5120 legacy rows can carry either seal shape for the same reason in
+    reverse. Either match binds — both shapes derive strictly from the
+    record's own fields, exactly as #5158 specified for the height read-back;
+    a stranger's content matches neither, so the fail-closed protection is
+    undiminished.
+    """
+    if not isinstance(candidate_payload, dict):
+        return False
+    # Rows created without an explicit payload store NULL (the
+    # canonicalization keys on the caller-supplied type) — NULL and ``{}``
+    # are the same empty record, per #5194's own empty+empty contract.
+    record = getattr(proposal, "execution_payload", None) or {}
+    if isinstance(record, dict) and candidate_payload == record:
+        return True
+    from aitbc.governance.onchain import resolve_execution_payload
+
+    resolved = resolve_execution_payload(
+        getattr(proposal, "proposal_type", "general") or "general",
+        record,
+        getattr(proposal, "proposal_value", None),
+    )
+    return candidate_payload == resolved
+
 
 def _canonicalize_execution_payload(proposal_data: dict[str, Any]) -> Any:
     """#5120: resolve the execution_payload into the chain-contract shape at
