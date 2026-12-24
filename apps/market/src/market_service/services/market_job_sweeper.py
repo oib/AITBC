@@ -104,10 +104,18 @@ def _release_due_clause(release_cutoff: datetime):
     hire expiry window serves no dispute or pricing purpose (#4598).
     """
     final_attested_billing = col(MarketJob.payload)[(PAYLOAD_BILLING_KEY, "final")].as_boolean()
+    # #5259: a stored provider ruling is itself due — the expiry-plus-grace
+    # window exists so a buyer can still dispute before the money moves, and
+    # once a dispute was opened and adjudicated that protection is spent.
+    # Without this a ruled-then-cancelled job (expires_at still in the
+    # future) holds the adjudicated escrow until the original hire expiry —
+    # the money as held, exactly as the audit reads it.
+    ruled_provider = col(MarketJob.receipt)["_dispute_resolution"].as_string() == "provider"
     return or_(
         col(MarketJob.expires_at).is_(None),
         col(MarketJob.expires_at) < release_cutoff,
         final_attested_billing,
+        ruled_provider,
     )
 
 
@@ -1205,10 +1213,21 @@ class MarketJobSweeper(VerdictMirrorMixin):
                         job.id,
                     )
                     return False
+                # #5259: the terminal write must mirror the admission the
+                # release SELECT already applied — #5176 admits ruled-provider
+                # jobs from EXPIRED/CANCELED, so COMPLETED-only here dropped
+                # their job-row write silently: the money moved (payment row
+                # released, chain released) while job.payment_status showed
+                # "escrowed" forever — the money as held. The refund path's
+                # CAS admits its full SELECTable state set for the same
+                # reason (#2852). The ruling is re-read here, not inherited:
+                # the job object in hand is the selected row.
+                ruled_provider = (job.receipt or {}).get("_dispute_resolution") == "provider"
+                release_from_states = frozenset({"COMPLETED", "EXPIRED", "CANCELED"}) if ruled_provider else "COMPLETED"
                 job_ok = await self._cas_job_state(
                     session,
                     job.id,
-                    "COMPLETED",
+                    release_from_states,
                     {
                         "state": "RELEASED",
                         "payment_status": "released",
@@ -1217,7 +1236,7 @@ class MarketJobSweeper(VerdictMirrorMixin):
                     },
                 )
                 if not job_ok:
-                    logger.info("Job %s left COMPLETED before release terminal write", job.id)
+                    logger.info("Job %s left the release-admitted states before release terminal write", job.id)
                     return False
             return True
 

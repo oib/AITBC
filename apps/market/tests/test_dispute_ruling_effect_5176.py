@@ -43,6 +43,14 @@ async def _clean_tables():
         await session.execute(delete(MarketJobPayment))
         await session.commit()
     yield
+    # #5259: clean up after too — the pre-fix release terminal write never
+    # completed for ruled rows, so leaking them was invisible; post-fix they
+    # settle for real and the next file's sweep counts them (the
+    # expired-refund invariant's released == 0 read exactly that).
+    async with get_session_context() as session:
+        await session.execute(delete(MarketJob))
+        await session.execute(delete(MarketJobPayment))
+        await session.commit()
 
 
 def _sweeper(rpc: StubRPC) -> MarketJobSweeper:

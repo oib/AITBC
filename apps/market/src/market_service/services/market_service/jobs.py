@@ -1409,7 +1409,14 @@ class _JobsMixin(_CoreMixin):
                 )
                 .values(
                     state="CANCELED",
-                    receipt={"reason": reason or "buyer_requested"},
+                    # #5259: merge, never replace — the wholesale write erased
+                    # a stored _dispute_resolution ruling, dropping the job off
+                    # the release rail so the refund pass eventually paid the
+                    # buyer despite the operator's adjudication for the
+                    # provider. A concurrent ruling cannot exist here: rulings
+                    # are written only while a dispute is open, and a cancel
+                    # during an open dispute is refused before this point.
+                    receipt={**(job.receipt or {}), "reason": reason or "buyer_requested"},
                     error=None,
                     payment_status="refund_pending" if payment_flipped else job.payment_status,
                     updated_at=now,

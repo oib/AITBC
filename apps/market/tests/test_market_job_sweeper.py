@@ -908,7 +908,16 @@ async def test_disputed_job_skips_release_and_refund(sweeper) -> None:
     # job.updated_at, so age it past the sweeper's min_age gate first (the
     # freeze semantics are what matter, not the 60s debounce).
     await service.resolve_market_job_dispute(released_job["job_id"], resolution="provider")
-    await service.resolve_market_job_dispute(refunded_job["job_id"], resolution="provider")
+    # #5259: this fixture was ruled "provider" yet asserted refunded — the
+    # exact pre-#5176 incoherence the audit rows against (a provider ruling
+    # binds the money to the release rail; refunding the buyer anyway is the
+    # inversion). Pre-fix it passed only because the release-due timing gate
+    # accidentally kept the row off the release rail. The test's intent is
+    # freeze semantics — open disputes skip both passes, resolution unblocks
+    # settlement — so the honest scenery is a buyer ruling for the refund
+    # rail. The provider-ruling-on-cancelled shape is pinned for effect in
+    # test_ruled_job_display_truth_5259.py.
+    await service.resolve_market_job_dispute(refunded_job["job_id"], resolution="buyer")
     await _age_job(released_job["job_id"])
     await _age_job(refunded_job["job_id"])
     counts = await sw.sweep_once()
