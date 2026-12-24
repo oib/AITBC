@@ -53,7 +53,18 @@ class _SealClient:
         if url.endswith("/mempool"):
             return _Resp({"transactions": []})
         if "/rpc/transactions" in url:
-            return _Resp(list(_SealClient.sealed_txs))
+            # #5201: the restore scan pages — the fake answers newest-first
+            # pages in the node shape (limit + before_id cursor), not one
+            # flat listing
+            params = kwargs.get("params") or {}
+            limit = int(params.get("limit") or 200)
+            before_id = params.get("before_id")
+            before_id = int(before_id) if before_id is not None else None
+            rows = sorted(
+                (t for t in _SealClient.sealed_txs if before_id is None or t.get("transaction_id", 0) < before_id),
+                key=lambda t: -t.get("transaction_id", 0),
+            )
+            return _Resp(rows[:limit])
         if "/rpc/transaction/" in url:
             tx_hash = url.rsplit("/", 1)[-1]
             entry = _SealClient.tx_status.get(tx_hash)
@@ -249,7 +260,11 @@ class TestPostSubmitNeverRePends:
         )
         monkeypatch.setattr(bm, "SharedHttpClient", _SealClient)
         tx_hash = "0xpaid3040"
-        _SealClient.sealed_txs = [{"tx_hash": tx_hash, "payload": {"deposit_id": deposit_id}}]
+        _SealClient.sealed_txs = [
+            # node-shape row (#5201): transaction_id carries the scan cursor;
+            # deposit_id (not deposit_ref) — a non-carrier the scan pages past
+            {"tx_hash": tx_hash, "payload": {"deposit_id": deposit_id}, "transaction_id": 5, "nonce": 0}
+        ]
         _SealClient.tx_status = {tx_hash: {"status": "confirmed", "block_height": 9}}
 
         def locked_tx_hash(dep_id, ait_tx_hash, **kwargs):

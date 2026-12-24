@@ -1121,11 +1121,78 @@ def _deposit_ref_carrier(tx: Any, tx_ref: str, sender: str) -> bool:
     return bool(payload.get("deposit_ref") == tx_ref and tx_sender.lower() == sender.lower() and tx.get("tx_hash"))
 
 
-_PRIOR_MINT_SCAN_LIMIT = 200
+_PRIOR_MINT_SCAN_LIMIT = 200  # page size for the sealed-history walk
+# The walk's fail-closed horizon: 200 rows/page → 10k mint-account transfers.
+# A cap-hit is inconclusive, never a clean absence — but the ceiling sits far
+# beyond any plausible single-account history (the pre-#5201 scan mistook the
+# first full page for that horizon, which is the auditor's "from 200 transfers
+# on, nothing is minted any more").
+_PRIOR_MINT_SCAN_MAX_PAGES = 50
 
 
-async def _scan_prior_mint(tx_ref: str, sender: str) -> tuple[str | None, str | None, str | None]:
-    """(sealed_tx_hash | None, pending_tx_hash | None, error | None) — the
+async def _scan_prior_mint_page(
+    chain_id: str | None, sender: str, before_id: int | None
+) -> tuple[list[Any] | None, str | None]:
+    """One newest-first page of the mint account's sealed TRANSFERs strictly
+    below ``before_id`` — (rows, error)."""
+    params: dict[str, Any] = {
+        "transaction_type": "TRANSFER",
+        "sender": sender,
+        "limit": _PRIOR_MINT_SCAN_LIMIT,
+        "chain_id": chain_id,
+    }
+    if before_id is not None:
+        params["before_id"] = before_id
+    try:
+        resp = await SharedHttpClient.get(f"{BLOCKCHAIN_RPC_URL}/rpc/transactions", params=params, timeout=10.0)
+        txs = resp.json()
+    except _ops_error_types() as e:
+        return None, f"sealed scan probe failed: {e}"
+    if not isinstance(txs, list):
+        return None, "sealed scan returned a malformed body"
+    return txs, None
+
+
+async def _scan_sealed_history_carriers(
+    chain_id: str | None, tx_ref: str, sender: str
+) -> tuple[str | None, list[Any], str | None]:
+    """(confirmed_hash, non_confirmed_carriers, error) — the paged walk of
+    the mint account's sealed TRANSFER history (#5201).
+
+    Newest-first ``before_id`` cursor paging; only an EMPTY page proves the
+    bottom — the server clamp may sit below the requested size, so a short
+    page proves nothing. A confirmed carrier ends the walk immediately:
+    the adoption verdict is chain truth whatever else history holds. The
+    paging budget is the fail-closed horizon — a cap-hit, an id-less page
+    or a probe failure are all inconclusive, never a clean absence.
+    """
+    from .bridge_withdraw_shared import tx_sealed_confirmed  # deferred — mirrors the mempool import shape
+
+    non_confirmed: list[dict[str, Any]] = []
+    before_id: int | None = None
+    for _ in range(_PRIOR_MINT_SCAN_MAX_PAGES):
+        txs, page_error = await _scan_prior_mint_page(chain_id, sender, before_id)
+        if page_error is not None:
+            return None, [], page_error
+        if txs is None:  # the page helper's contract: no error means rows in hand — unreached, typed narrow
+            return None, [], "sealed scan page helper returned neither rows nor error"
+        if not txs:
+            return None, non_confirmed, None
+        for tx in txs:
+            if not _deposit_ref_carrier(tx, tx_ref, sender):
+                continue
+            if tx_sealed_confirmed(tx):
+                return str(tx["tx_hash"]), [], None
+            non_confirmed.append(tx)
+        ids = [i for i in (t.get("transaction_id") for t in txs) if isinstance(i, int) and not isinstance(i, bool)]
+        if len(ids) != len(txs):
+            return None, [], "sealed scan page is missing transaction_id — cannot page backwards; absence unproven"
+        before_id = min(ids)
+    return None, [], f"sealed scan exceeds {_PRIOR_MINT_SCAN_MAX_PAGES} pages — absence unproven"
+
+
+async def _scan_prior_mint(tx_ref: str, sender: str) -> tuple[str | None, str | None, str | None, str | None]:
+    """(sealed_tx_hash, pending_tx_hash, blocking_reason, error) — the
     case-6 restore scan (#5092): is there already a TRANSFER from the mint
     account carrying ``payload.deposit_ref == tx_ref`` — the deposit's
     chain-anchored ETH-side identity?
@@ -1135,35 +1202,36 @@ async def _scan_prior_mint(tx_ref: str, sender: str) -> tuple[str | None, str | 
     mint's tag matches nothing — the auditor's exact defect. The ETH tx
     hash survives any restore boundary unchanged.
 
-    Sealed table first, then the sender-scoped mempool (an in-flight mint
-    pays the deposit when it seals — re-minting on top is the double
-    payment). Either listing coming back exactly at its limit cannot prove
-    absence beyond the window — that is an error answer, never a clean
-    one. Probe failures likewise: the caller must fail closed, because a
-    wrong absence verdict here is a double mint.
+    Sealed table first — PAGED to the bottom (#5201: the one-page scan
+    read a full page as "cannot tell" forever once the mint account
+    outgrew 200 transfers) — then the sender-scoped mempool (an in-flight
+    mint pays the deposit when it seals — re-minting on top is the double
+    payment). Only an EMPTY page proves the bottom — the server's clamp
+    may sit below the requested size, so a short page proves nothing.
+
+    Carrier classification (#5201 — pre-fix the match looked at sender
+    and reference only, so a refused earlier mint closed the deposit
+    'completed' and the customer got nothing):
+
+    * ``confirmed``+sealed — chain truth, the deposit WAS paid: adopt.
+    * anything else (rejected/failed) — no value moved. Dead when the
+      account nonce has passed the carrier's nonce slot (the identical
+      tx can never seal — stale nonce at admission); LIVE evidence
+      otherwise (#2745/#3326: sealing beats rejection), and live
+      evidence blocks — the caller re-pends, nothing signed. A carrier
+      whose nonce is missing or unreadable reads live — unproven inputs
+      fail closed, because a wrong absence verdict here is a double mint.
     """
     chain_id = resolve_chain_id()
-    try:
-        resp = await SharedHttpClient.get(
-            f"{BLOCKCHAIN_RPC_URL}/rpc/transactions",
-            params={
-                "transaction_type": "TRANSFER",
-                "sender": sender,
-                "limit": _PRIOR_MINT_SCAN_LIMIT,
-                "chain_id": chain_id,
-            },
-            timeout=10.0,
-        )
-        txs = resp.json()
-    except _ops_error_types() as e:
-        return None, None, f"sealed scan probe failed: {e}"
-    if not isinstance(txs, list):
-        return None, None, "sealed scan returned a malformed body"
-    for tx in txs:
-        if _deposit_ref_carrier(tx, tx_ref, sender):
-            return str(tx["tx_hash"]), None, None
-    if len(txs) >= _PRIOR_MINT_SCAN_LIMIT:
-        return None, None, f"sealed scan truncated at {_PRIOR_MINT_SCAN_LIMIT} — absence unproven"
+    confirmed_hash, non_confirmed, walk_error = await _scan_sealed_history_carriers(chain_id, tx_ref, sender)
+    if walk_error is not None:
+        return None, None, None, walk_error
+    if confirmed_hash is not None:
+        return confirmed_hash, None, None, None
+
+    blocking_error, scan_error = await _non_confirmed_carrier_verdict(non_confirmed, sender)
+    if blocking_error is not None or scan_error is not None:
+        return None, None, blocking_error, scan_error
 
     from .bridge_withdraw_shared import pending_mempool_txs
 
@@ -1175,11 +1243,43 @@ async def _scan_prior_mint(tx_ref: str, sender: str) -> tuple[str | None, str | 
         sender=sender,
     )
     if probe_error is not None or pending_txs is None:
-        return None, None, f"mempool probe failed: {probe_error}"
+        return None, None, None, f"mempool probe failed: {probe_error}"
     for tx in pending_txs:
         if _deposit_ref_carrier(tx, tx_ref, sender):
-            return None, str(tx["tx_hash"]), None
-    return None, None, None
+            return None, str(tx["tx_hash"]), None, None
+    return None, None, None, None
+
+
+async def _non_confirmed_carrier_verdict(carriers: list[Any], sender: str) -> tuple[str | None, str | None]:
+    """(blocking_reason, error) for the refused-carrier population (#5201).
+
+    A non-confirmed carrier moved no value — but it is only DEAD evidence
+    when the account nonce has passed its nonce slot (the identical tx can
+    never seal — stale nonce at admission). A live slot means the identical
+    tx can still seal (#2745/#3326 — sealing beats rejection), and that is
+    blocking evidence: the caller re-pends, nothing signed. Missing or
+    unreadable nonces read live — unproven inputs fail closed, because a
+    wrong absence verdict here is a double mint.
+    """
+    if not carriers:
+        return None, None
+    try:
+        account_nonce, _balance = await _mint_account_view(sender)
+    except _ops_error_types() as e:
+        return None, f"account view probe failed: {e}"
+    live: list[dict[str, Any]] = []
+    for tx in carriers:
+        carrier_nonce = tx.get("nonce")
+        if not isinstance(carrier_nonce, int) or isinstance(carrier_nonce, bool) or account_nonce <= carrier_nonce:
+            live.append(tx)
+    if not live:
+        return None, None
+    hashes = ", ".join(str(t.get("tx_hash")) for t in live[:3])
+    return (
+        f"non-confirmed mint carrier(s) with live nonce slot(s) ({hashes}) — the identical tx can "
+        "still seal; absence unproven",
+        None,
+    )
 
 
 def _refuse_over_cap_mint(deposit_id: str, amount_ait: Decimal, balance_units: int | None) -> bool:
@@ -1219,12 +1319,12 @@ async def _restore_scan_gate(deposit_id: str, tx_ref: str, sender: str) -> bool:
         )
         update_deposit_status(deposit_id, "pending", expected_statuses={"pending", "verified", "minting"})
         return True
-    prior_sealed, prior_pending, scan_error = await _scan_prior_mint(tx_ref, sender)
-    if scan_error:
+    prior_sealed, prior_pending, scan_blocking, scan_error = await _scan_prior_mint(tx_ref, sender)
+    if scan_error or scan_blocking:
         logger.error(
             "Auto-mint restore scan inconclusive for deposit %s (%s) — failing closed, nothing signed",
             deposit_id,
-            scan_error,
+            scan_error or scan_blocking,
         )
         update_deposit_status(deposit_id, "pending", expected_statuses={"pending", "verified", "minting"})
         return True

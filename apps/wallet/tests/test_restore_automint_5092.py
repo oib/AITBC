@@ -57,7 +57,17 @@ class _ChainClient:
                 raise _ChainClient.sealed_error
             if _ChainClient.sealed_raw != "use-list":
                 return _Resp(_ChainClient.sealed_raw)
-            return _Resp(list(_ChainClient.sealed_txs))
+            # #5201: the scan pages — the fake answers newest-first pages in
+            # the node shape (limit + before_id cursor), not one flat listing
+            params = kwargs.get("params") or {}
+            limit = int(params.get("limit") or 200)
+            before_id = params.get("before_id")
+            before_id = int(before_id) if before_id is not None else None
+            rows = sorted(
+                (t for t in _ChainClient.sealed_txs if before_id is None or t.get("transaction_id", 0) < before_id),
+                key=lambda t: -t.get("transaction_id", 0),
+            )
+            return _Resp(rows[:limit])
         return _Resp({})
 
 
@@ -115,13 +125,30 @@ def _arm(monkeypatch, tmp_path: Path):
     return bm, bridge_db, deposit_id, recipient
 
 
+_tid_counter = [1000]
+
+
 def _mint_tx(sender: str, tx_hash: str, ref: str | None, deposit_id: str | None = None) -> dict:
+    """A mint-shaped TRANSFER row. Sealed rows carry the node shape the
+    paged scan reads (#5201): transaction_id for the cursor, confirmed
+    status + block_height for the adoption classification, nonce for the
+    dead-carrier proof."""
+    _tid_counter[0] += 1
     payload: dict = {"amount": 100 * 10**9}
     if deposit_id is not None:
         payload["deposit_id"] = deposit_id
     if ref is not None:
         payload["deposit_ref"] = ref
-    return {"tx_hash": tx_hash, "from": sender, "payload": payload, "type": "TRANSFER"}
+    return {
+        "tx_hash": tx_hash,
+        "from": sender,
+        "payload": payload,
+        "type": "TRANSFER",
+        "transaction_id": _tid_counter[0],
+        "status": "confirmed",
+        "block_height": 100,
+        "nonce": 0,
+    }
 
 
 @pytest.mark.asyncio
@@ -175,11 +202,21 @@ async def test_p3_scan_probe_failure_fails_closed(tmp_path: Path, monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_p4_truncated_sealed_listing_fails_closed(tmp_path: Path, monkeypatch):
-    """P4 — a sealed listing exactly at the scan limit cannot prove
-    absence beyond the window."""
+async def test_p4_scan_beyond_paging_budget_fails_closed(tmp_path: Path, monkeypatch):
+    """P4 — DOCTRINE REPOSITIONED by #5201 (inversion-documented): pre-fix
+    this pin read "a sealed listing exactly at the 200-scan limit cannot
+    prove absence". Post-fix the scan PAGES — a full page is normal
+    history the walk simply continues past — and the inconclusive horizon
+    moved to the paging budget: a history deeper than
+    _PRIOR_MINT_SCAN_MAX_PAGES pages cannot prove absence. That horizon
+    keeps the fail-closed contract this pin exists for."""
     bm, bridge_db, deposit_id, recipient = _arm(monkeypatch, tmp_path)
-    _ChainClient.sealed_txs = [_mint_tx(GENESIS, f"0x{i:064x}", "0xother") for i in range(bm._PRIOR_MINT_SCAN_LIMIT)]
+    rows = []
+    for i in range(bm._PRIOR_MINT_SCAN_MAX_PAGES * bm._PRIOR_MINT_SCAN_LIMIT + 1):
+        tx = _mint_tx(GENESIS, f"0x{i:064x}", "0xother")
+        tx["transaction_id"] = i + 1  # dense ids — the walk must exhaust its budget, not the chain
+        rows.append(tx)
+    _ChainClient.sealed_txs = rows
 
     await bm._mint_deposit(deposit_id, recipient, Decimal("100"))
 
