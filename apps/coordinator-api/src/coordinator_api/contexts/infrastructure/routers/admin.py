@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from datetime import UTC, datetime, timedelta
-from typing import Annotated, Any
+from typing import Annotated, Any, cast
 
 import httpx
 from fastapi import APIRouter, Depends, HTTPException, Request
@@ -86,6 +86,50 @@ def _jobs_by_ids(session: Session, job_ids: list[str]) -> dict[str, Any]:
     return {j.id: j for j in session.execute(select(Job).where(col(Job.id).in_(job_ids))).scalars().all()}
 
 
+async def _late_ruling_skip_reason(session: Session, payment: JobPayment) -> str | None:
+    """#5192: re-read the payment row fresh immediately before a refund send.
+
+    The in-memory row is the page snapshot. A batch spends most of its life
+    waiting out earlier rows' refund sealing, and an operator ruling written
+    in that window never reaches it — refunding here would pay the buyer
+    against a ruling the operator already committed. The fresh read goes
+    through a short-lived session (guaranteed to see the latest committed
+    state regardless of the batch session's transaction shape) and fails
+    closed: an unverifiable ruling state never sends money. Returns the skip
+    reason, or None when no ruling is on record and the refund may proceed.
+    """
+    from ...payments.services.stuck_escrow_sweeper import _operator_ruling
+
+    fresh_meta: dict | None = None
+    read_ok = False
+    try:
+        from sqlmodel import Session as _FreshSession
+
+        bind = await run_in_threadpool(session.get_bind)
+
+        def _fresh_meta() -> dict | None:
+            with _FreshSession(bind) as fresh:
+                row = fresh.get(JobPayment, payment.id)
+                # A row that reads back with NULL/empty meta is a verified
+                # ABSENT ruling — the ruling lives in meta, so empty meta can
+                # never carry one. Only a failed read is unverifiable. A row
+                # that vanished mid-batch is anomalous — never verified-absent.
+                if row is None:
+                    return None
+                return dict(row.meta_data) if row.meta_data is not None else {}
+
+        fresh_meta = await run_in_threadpool(_fresh_meta)
+        read_ok = fresh_meta is not None
+    except SQLAlchemyError:
+        # Any read failure means unverifiable; never guess.
+        read_ok = False
+    if not read_ok or fresh_meta is None:
+        return "ruling re-read unavailable — refund withheld"
+    if _operator_ruling(fresh_meta) is not None:
+        return "operator ruling on record — the sweep drives it"
+    return None
+
+
 async def _store_slash_obligation(session: Session, payment: JobPayment, reason: str) -> None:
     """#5161: record the open slash obligation before money moves — the same
     durability order #5100/#5101 set for the manual ruling. A refund
@@ -129,6 +173,31 @@ async def _close_slash_obligation_if_discharged(session: Session, payment: JobPa
         await run_in_threadpool(session.commit)
 
 
+def _evidence_gate(evidence: dict[str, Any] | None) -> tuple[str, str] | None:
+    """The spot-check evidence gauntlet (extracted, c901).
+
+    Returns ``(outcome, reason)`` when the evidence decides the row's fate —
+    ``("skipped", reason)`` for evidence that refuses adjudication,
+    ``("ignored", "")`` for the historical neither-true-nor-false
+    fall-through — or ``None`` when the evidence is a genuine mismatch and
+    the refund/slash path may proceed. Only a non-empty comparison that
+    DIFFERS is evidence against anyone (#5178).
+    """
+    if not evidence:
+        return "skipped", "no spot-check evidence"
+    if evidence["match"] is True:
+        return "skipped", "spot-check matched — manual ruling needed"
+    # #5178: "could not compare" is not evidence against anyone — only a
+    # non-empty comparison that DIFFERS may refund and slash. Named in the
+    # answer rather than the silent ignored fall-through: the operator is
+    # exactly who this row is for.
+    if evidence.get("verdict") == "not_comparable" or evidence["match"] is None:
+        return "skipped", "spot-check not comparable — manual ruling needed"
+    if evidence["match"] is not False:
+        return "ignored", ""
+    return None
+
+
 async def _adjudicate_one_dispute(
     session: Session,
     payment_service: Any,
@@ -167,32 +236,26 @@ async def _adjudicate_one_dispute(
         }
 
     evidence = evidence_map.get(job.id)
-    if not evidence:
-        return "skipped", {"payment_id": payment.id, "job_id": job.id, "reason": "no spot-check evidence"}
+    evidence_outcome = _evidence_gate(evidence)
+    if evidence_outcome is not None:
+        outcome, gate_reason = evidence_outcome
+        if outcome == "ignored":
+            return "ignored", {}
+        return "skipped", {"payment_id": payment.id, "job_id": job.id, "reason": gate_reason}
 
-    if evidence["match"] is True:
-        return "skipped", {
-            "payment_id": payment.id,
-            "job_id": job.id,
-            "reason": "spot-check matched — manual ruling needed",
-        }
-
-    # #5178: "could not compare" is not evidence against anyone — only a
-    # non-empty comparison that DIFFERS may refund and slash. Named in the
-    # answer rather than the silent ignored fall-through: the operator is
-    # exactly who this row is for.
-    if evidence.get("verdict") == "not_comparable" or evidence["match"] is None:
-        return "skipped", {
-            "payment_id": payment.id,
-            "job_id": job.id,
-            "reason": "spot-check not comparable — manual ruling needed",
-        }
-
-    if evidence["match"] is not False:
-        return "ignored", {}
-
-    # Mismatch: auto-refund + slash
+    # Mismatch: auto-refund + slash. The gate returns None only for present
+    # mismatch evidence — the None case is structurally unreachable here.
+    evidence = cast(dict[str, Any], evidence)
     reason = f"Auto-adjudicated: spot-check mismatch (original={evidence['original_output_hash']}, spot={evidence['spot_output_hash']})"
+
+    # #5192: the ruling is read fresh right before the refund is sent.
+    late_skip = await _late_ruling_skip_reason(session, payment)
+    if late_skip is not None:
+        return "skipped", {
+            "payment_id": payment.id,
+            "job_id": job.id,
+            "reason": late_skip,
+        }
 
     # #4383: dispatch's full predicate — a threshold-forced or
     # COORDINATOR_BOND_REQUIRE bond has no constraint flag.
@@ -203,7 +266,11 @@ async def _adjudicate_one_dispute(
     # ruling. A refund admitted-but-unsealed answers "skipped" below, and
     # without the stored obligation nothing ever collects the slash once
     # the envelope seals; the sweep re-fires open obligations on refunded
-    # rows until the slash is recorded.
+    # rows until the slash is recorded. Ordering with #5192: the fresh
+    # ruling re-read runs strictly BEFORE this storage — an obligation must
+    # never be stored for a row an operator ruling already owns, because the
+    # stored obligation outlives the skip and would drive a slash the
+    # operator ruled against.
     bond_was_required = bond_required_for(job, payment)
     if bond_was_required:
         await _store_slash_obligation(session, payment, reason)
@@ -648,6 +715,32 @@ def ruling_replacement_verdict(
     return None
 
 
+async def _slash_after_buyer_ruling(session: Session, job: Any, payment: JobPayment, req: DisputeResolution) -> None:
+    """The post-settlement bond slash of the dispute-resolution route (extracted, c901).
+
+    G5/D1: this is the only place a dispute slashes a bond — an operator has
+    ruled against the provider and the refund has actually settled. Slashing
+    before the settlement check would burn the bond for a refund that never
+    happened, and the ruling stays re-issuable on a 502, so the order
+    matters — this helper runs strictly after the settlement gate.
+    """
+    from ..services.jobs import bond_required_for
+
+    # #4383: dispatch's full predicate — threshold-forced and
+    # COORDINATOR_BOND_REQUIRE bonds carry no constraint flag.
+    if req.outcome != "refund" or not bond_required_for(job, payment):
+        return
+    from ...market.services.bond_slashing import BondSlashingService, SlashingCondition
+
+    slash_result = await BondSlashingService(session).slash(job, SlashingCondition.FRAUD, req.reason)
+    # #5161: the obligation discharges only when the slash was submitted
+    # (the slash service's own durable pending row reconciles from here,
+    # #4429) or no bond exists — a transient refusal (unconfigured
+    # authority, miner without a wallet, zero amount) leaves it open for
+    # the sweep to re-fire.
+    await _close_slash_obligation_if_discharged(session, payment, slash_result)
+
+
 @router.post("/disputes/{job_id}/resolve", summary="Resolve a disputed job payment")
 @rate_limit(rate=20, per=60)
 async def resolve_dispute(
@@ -756,22 +849,7 @@ async def resolve_dispute(
         raise HTTPException(
             status_code=502, detail="the " + req.outcome + " did not settle on-chain; the payment stays disputed"
         )
-    # G5/D1: this is the only place a dispute slashes a bond -- an operator has ruled
-    # against the provider and the refund has actually settled. Slashing before the
-    # settlement check would burn the bond for a refund that never happened, and the
-    # ruling stays re-issuable on a 502, so the order matters.
-    # #4383: dispatch's full predicate — threshold-forced and
-    # COORDINATOR_BOND_REQUIRE bonds carry no constraint flag.
-    if req.outcome == "refund" and bond_required_for(job, payment):
-        from ...market.services.bond_slashing import BondSlashingService, SlashingCondition
-
-        slash_result = await BondSlashingService(session).slash(job, SlashingCondition.FRAUD, req.reason)
-        # #5161: the obligation discharges only when the slash was submitted
-        # (the slash service's own durable pending row reconciles from here,
-        # #4429) or no bond exists — a transient refusal (unconfigured
-        # authority, miner without a wallet, zero amount) leaves it open for
-        # the sweep to re-fire.
-        await _close_slash_obligation_if_discharged(session, payment, slash_result)
+    await _slash_after_buyer_ruling(session, job, payment, req)
     # A-1: surface spot-check evidence in the resolution response so the
     # operator can see the automatic re-execution result alongside their ruling.
     from ...payments.services.payments import PaymentService as _PS
