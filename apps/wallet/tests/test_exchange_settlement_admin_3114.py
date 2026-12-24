@@ -242,8 +242,16 @@ def _lock_state(monkeypatch, state):
     async def _head():
         return 1000
 
+    async def _block_at(height):
+        # #5151: write-off competence-checks the newest sealed block's age
+        # before trusting absence — a synced node stamps it now.
+        from wallet_app.utc_time import utc_now
+
+        return {"height": int(height), "hash": "0x" + "cc" * 32, "timestamp": utc_now().isoformat()}
+
     monkeypatch.setattr(drv, "_probe_lock_tx", _fake)
     monkeypatch.setattr(sellmon, "_chain_height", _head)
+    monkeypatch.setattr(sellmon, "_fetch_block_by_height", _block_at)
     monkeypatch.setattr(admin, "_WRITE_OFF_PROOF_INTERVAL_S", 0, raising=False)
 
 

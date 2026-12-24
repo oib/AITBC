@@ -119,6 +119,11 @@ def _stub_chain_seams(monkeypatch: pytest.MonkeyPatch, state: dict[str, Any]) ->
     async def _height() -> int:
         return int(state["chain_height"])
 
+    async def _block_at(height: int) -> dict | None:
+        from wallet_app.utc_time import utc_now
+
+        return {"height": int(height), "hash": "0x" + "cc" * 32, "timestamp": utc_now().isoformat()}
+
     async def _post_event(cfg: esm.ExchangeCfg, payload: dict[str, Any]) -> tuple[int, dict[str, Any]]:
         state["posts"].append(dict(payload))
         return 200, {"ok": True}
@@ -133,6 +138,7 @@ def _stub_chain_seams(monkeypatch: pytest.MonkeyPatch, state: dict[str, Any]) ->
     monkeypatch.setattr(sellmon, "_fetch_escrow_below", _no_escrow_below)
     monkeypatch.setattr(sellmon, "_fetch_tx_by_hash", _canonical_fetch_stub(state))
     monkeypatch.setattr(sellmon, "_chain_height", _height)
+    monkeypatch.setattr(sellmon, "_fetch_block_by_height", _block_at)
     monkeypatch.setattr(esm, "_post_event", _post_event)
 
 

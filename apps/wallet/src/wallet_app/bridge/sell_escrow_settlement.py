@@ -86,6 +86,19 @@ async def _fetch_escrow_below(address: str, before_id: int) -> list[dict[str, An
     return await _sem._fetch_escrow_below(address, before_id)
 
 
+async def _node_tip_block_age_s() -> float | None:
+    """Deferred delegate to ``sell_escrow_monitor._node_tip_block_age_s``."""
+    from . import sell_escrow_monitor as _sem
+
+    return await _sem._node_tip_block_age_s()
+
+
+def _node_tip_max_block_age_s() -> float:
+    from . import sell_escrow_monitor as _sem
+
+    return float(_sem._NODE_TIP_MAX_BLOCK_AGE_S)
+
+
 async def _fetch_tx_by_hash(tx_hash: str) -> dict[str, Any] | None:
     """Deferred delegate to ``sell_escrow_monitor._fetch_tx_by_hash``."""
     from . import sell_escrow_monitor as _sem
@@ -545,6 +558,17 @@ async def _check_inbound_lock(row: dict[str, Any]) -> tuple[str, dict[str, Any] 
         return "wait", None
     if tx is None:
         lock_hash = str(row["ait_tx_hash"])
+        # #5151: absence is only evidence when the witness is synced — a
+        # node still catching up 404s locks that exist. A stale/unreadable
+        # tip neither counts nor resets: the stale poll is simply not data.
+        tip_age = await _node_tip_block_age_s()
+        if tip_age is None or tip_age > _node_tip_max_block_age_s():
+            logger.warning(
+                "Sell lock %s: canonical tx absent but the node tip is %s — no absence evidence while the node cannot see the lock's block",
+                lock_hash,
+                "unreadable" if tip_age is None else f"{tip_age:.0f}s stale",
+            )
+            return "wait", None
         seen = _inbound_absent_counts.get(lock_hash, 0) + 1
         _inbound_absent_counts[lock_hash] = seen
         if seen < _INBOUND_ABSENT_POLLS:

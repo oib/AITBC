@@ -1533,6 +1533,18 @@ async def _inbound_lock_state(tx_hash: str) -> tuple[str, dict[str, Any] | None]
         # it breaks the consecutive-absence chain either way.)
         _inbound_absent_counts.pop(tx_hash, None)
         return state, tx
+    # #5151: a node still catching up answers 404 for locks that exist —
+    # absence is only evidence when the witness's tip is current. A stale
+    # or unreadable tip neither counts nor resets: earlier competently
+    # gathered evidence stands, the stale poll is simply not data.
+    tip_age = await sellmon._node_tip_block_age_s()
+    if tip_age is None or tip_age > sellmon._NODE_TIP_MAX_BLOCK_AGE_S:
+        logger.warning(
+            "Exchange lock %s: canonical tx absent but the node tip is %s — no absence evidence while the node cannot see the lock's block",
+            tx_hash,
+            "unreadable" if tip_age is None else f"{tip_age:.0f}s stale",
+        )
+        return "wait", None
     seen = _inbound_absent_counts.get(tx_hash, 0) + 1
     _inbound_absent_counts[tx_hash] = seen
     if seen < _INBOUND_ABSENT_POLLS:

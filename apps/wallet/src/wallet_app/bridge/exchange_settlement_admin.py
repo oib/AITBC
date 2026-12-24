@@ -1019,11 +1019,20 @@ async def _write_off_lock_absence_proof(lock_tx_hash: str) -> str | None:
     a one-shot command)."""
     from . import sell_escrow_monitor as sellmon
 
-    try:
-        await sellmon._chain_height()
-    # head probe containment — an unreadable head means an incompetent witness
-    except Exception as e:  # noqa: BLE001
-        return f"node head unreadable ({e}) — a node that cannot report its height cannot prove a lock gone"
+    # #5151: the head probe alone proves nothing — a node behind the lock's
+    # block answers 404 consistently for a lock that exists (the probes run
+    # seconds apart, one block takes ~70s). The witness's competence is the
+    # age of its newest sealed block: anything beyond the budget means the
+    # node is still catching up and its absence answers are worthless.
+    tip_age = await sellmon._node_tip_block_age_s()
+    if tip_age is None:
+        return "node tip unreadable — a node that cannot report its newest sealed block cannot prove a lock gone"
+    if tip_age > sellmon._NODE_TIP_MAX_BLOCK_AGE_S:
+        return (
+            f"node tip is {tip_age:.0f}s old (budget {sellmon._NODE_TIP_MAX_BLOCK_AGE_S:.0f}s) — the node is "
+            "still catching up and answers 404 for locks sealed above its height; "
+            "write-off refuses until the tip is current"
+        )
     from . import exchange_settlement_driver as drv
 
     # The command repeats the raw probe itself — the monitor's repeated-poll

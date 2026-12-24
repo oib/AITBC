@@ -787,6 +787,38 @@ async def _fetch_block_by_height(height: int) -> dict[str, Any] | None:
     return cast(dict[str, Any], data) if isinstance(data, dict) else None
 
 
+# #5151: absence evidence is only as good as the witness's sync state. A
+# node still catching up answers 404 for every lock sealed above its height
+# — and it answers consistently: the write-off probes run seconds apart
+# while one block takes ~70s, so repetition proves nothing about liveness.
+# The only sync-independent competence check available is the age of the
+# node's newest sealed block against the wall clock: a synced node's tip is
+# never much older than one block interval, so anything beyond this budget
+# means the node is behind (or the chain itself has stalled — either way it
+# cannot witness absence). Generous enough that a healthy node never trips
+# it: refusal is the cheap direction, a false acceptance strands escrow.
+_NODE_TIP_MAX_BLOCK_AGE_S = 180.0
+
+
+async def _node_tip_block_age_s() -> float | None:
+    """Age of the node's newest sealed block in seconds — None when the
+    height or block read fails or the timestamp is unparseable. Callers
+    treat None as 'cannot prove competence' and fail closed."""
+    try:
+        height = await _chain_height()
+        block = await _fetch_block_by_height(height)
+    # any unreadable tip reads as incompetence — the caller fails closed
+    except Exception:  # noqa: BLE001
+        return None
+    if not block:
+        return None
+    try:
+        seal = parse_stored(block.get("timestamp"))
+    except (TypeError, ValueError):
+        return None
+    return (utc_now() - seal).total_seconds()
+
+
 async def _account_view(address: str) -> tuple[int, Decimal]:
     """(nonce, balance in AIT) from the AITBC RPC in one call. A 404 (the
     account has no on-chain record yet) reads as zero.
