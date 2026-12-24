@@ -100,7 +100,7 @@ def _collect_returning(pending, mempool_hashes):
         out = kwargs.get("mempool_hashes_out")
         if out is not None:
             out.update(mempool_hashes)
-        return (list(pending), {}, {}, set(), [])
+        return (list(pending), {}, {}, set(), [], [])
 
     return _collect
 

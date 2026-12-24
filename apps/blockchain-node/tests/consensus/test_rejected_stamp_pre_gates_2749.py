@@ -89,7 +89,7 @@ async def test_rejected_and_version_stamps_present_before_gates(monkeypatch):
     monkeypatch.setattr(
         proposer,
         "_collect_proposal_txs",
-        lambda *_, **__: ([], {}, {}, set(), [_stale_tx()]),
+        lambda *_, **__: ([], {}, {}, set(), [_stale_tx()], []),
     )
     monkeypatch.setattr(proposer, "_process_proposal_txs", lambda *_a, **_k: ([], set(), True))
     monkeypatch.setattr(proposer, "_reject_if_all_invalid", lambda *_: False)

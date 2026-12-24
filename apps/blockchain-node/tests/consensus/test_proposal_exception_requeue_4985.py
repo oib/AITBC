@@ -121,7 +121,7 @@ def _collect_returning(pending, mempool_hashes, stale=()):
         out = kwargs.get("mempool_hashes_out")
         if out is not None:
             out.update(mempool_hashes)
-        return (list(pending), {}, {}, set(), list(stale))
+        return (list(pending), {}, {}, set(), list(stale), [])
 
     return _collect
 
@@ -226,9 +226,7 @@ async def test_exception_path_excludes_preregistered_db_rows(monkeypatch):
     db_tx = _tx("0x" + "66" * 32, nonce=2)  # not in mempool_hashes
     pending = [mempool_tx, db_tx]
 
-    monkeypatch.setattr(
-        proposer, "_collect_proposal_txs", _collect_returning(pending, {mempool_tx.tx_hash})
-    )
+    monkeypatch.setattr(proposer, "_collect_proposal_txs", _collect_returning(pending, {mempool_tx.tx_hash}))
     monkeypatch.setattr(proposer, "_process_proposal_txs", lambda *_a, **_k: ([mempool_tx], set(), True))
     monkeypatch.setattr(proposer, "_reject_if_all_invalid", lambda *_: False)
     monkeypatch.setattr(proposer, "_assemble_proposal_block", lambda *_: (proposer._test_block, b"hash"))

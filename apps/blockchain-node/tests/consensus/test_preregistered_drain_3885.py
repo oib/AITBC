@@ -99,7 +99,7 @@ def test_preregistered_drain_capped_and_oldest_first(tmp_path):
 
     proposer = _proposer(max_txs=3, max_bytes=1_000_000)
     with Session(engine) as session:
-        pending_txs, _accounts, _existing, _reserved, _stale = _collect(proposer, session)
+        pending_txs, _accounts, _existing, _reserved, _stale, _undecodable = _collect(proposer, session)
 
     # Only the three oldest rows are proposed; selection does not seal them —
     # the apply path stamps block_height later, so all seven stay unsealed.

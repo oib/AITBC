@@ -107,7 +107,7 @@ def pipeline(proposer, monkeypatch):
 
     def _collect(*_a, **k):
         spies["drain"] += 1
-        return ([], {}, {}, set(), [])
+        return ([], {}, {}, set(), [], [])
 
     monkeypatch.setattr(proposer, "_collect_proposal_txs", _collect)
     monkeypatch.setattr(proposer, "_process_proposal_txs", lambda *_: ([], set(), True))
@@ -185,7 +185,7 @@ async def test_commit_loss_captures_then_recovers_exact_hash_off_valve(proposer,
     def _collect(*_a, **k):
         drained["calls"] += 1
         pipeline["drain"] += 1
-        return ([tx1] if drained["calls"] == 1 else [tx2], {}, {}, set(), [])
+        return ([tx1] if drained["calls"] == 1 else [tx2], {}, {}, set(), [], [])
 
     monkeypatch.setattr(proposer, "_collect_proposal_txs", _collect)
 
@@ -472,7 +472,7 @@ async def test_no_quorum_evidence_no_capture(proposer, monkeypatch):
         proposer, "_resolve_proposal_head", lambda *_: (SimpleNamespace(timestamp=datetime.now(UTC)), 1, PARENT_HASH, 1)
     )
     monkeypatch.setattr(proposer, "_select_round_proposer", lambda *_: ("0x" + "0" * 40, 0))
-    monkeypatch.setattr(proposer, "_collect_proposal_txs", lambda *_, **__: ([], {}, {}, set(), []))
+    monkeypatch.setattr(proposer, "_collect_proposal_txs", lambda *_, **__: ([], {}, {}, set(), [], []))
     monkeypatch.setattr(proposer, "_process_proposal_txs", lambda *_: ([], set(), True))
     monkeypatch.setattr(proposer, "_reject_if_all_invalid", lambda *_: False)
     monkeypatch.setattr(proposer, "_assemble_proposal_block", lambda *_: (_valid_block(), BLOCK_HASH))
