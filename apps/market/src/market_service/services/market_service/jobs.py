@@ -26,7 +26,6 @@ from ...domain.market import Bid, IpfsRentalToken, MarketJob, MarketJobPayment, 
 from ...domain.offer_status import to_offer_status
 from ..escrow_lifecycle import BID_ESCROW_RELEASED, escrow_release_billed_units
 
-
 logger = get_logger(__name__)
 
 # #1996: payload keys the server owns — delivery evidence and the
@@ -46,9 +45,6 @@ _PAYLOAD_SERVER_KEYS = frozenset(
         "delivery_error_at",
     }
 )
-
-
-
 
 
 def _provider_delivery_confirmed(job: MarketJob) -> bool:
@@ -82,7 +78,6 @@ from .shared import (
 )
 
 from .core import _CoreMixin
-
 
 
 class _JobsMixin(_CoreMixin):
@@ -1472,57 +1467,6 @@ class _JobsMixin(_CoreMixin):
             await self.session.rollback()
             logger.error("Error in dispute_market_job: %s: %s", type(e).__name__, e)
             raise
-
-    async def write_off_pending_payment(self, payment_id: str, *, reason: str, operator: str) -> dict[str, Any]:
-        """#5150: ledger-first operator resolution for an unresolvable pending row.
-
-        A pending payment whose lock lookup stays inconclusive past the
-        escalation bound is money-truth caution with no resolution path —
-        the sweep stamps ``operator_resolution_needed`` and stops probing,
-        and this command is the way out. Ledger-first: the write-off record
-        (operator, reason, time) lands in the payment meta in the SAME
-        transaction as the status flip — never a raw db edit, never one
-        without the other. The row flips to ``expired``, the same terminal
-        state the proven-phantom path uses: no funds provably moved, so
-        expiry rewrites no money.
-
-        Refusals: anything but a ``pending`` row is not write-off-able —
-        an escrowed payment is real locked money and a terminal row is
-        already resolved. A missing reason is refused: the ledger entry
-        is the point of the command.
-        """
-        if not reason or not reason.strip():
-            raise ValueError("write-off requires a reason — the ledger entry is the point of the command")
-        payment = await self.session.get(MarketJobPayment, payment_id)
-        if payment is None:
-            raise ValueError(f"Payment not found: {payment_id}")
-        if payment.status != "pending":
-            raise ValueError(f"write-off applies only to pending payments (never locked money); got status {payment.status!r}")
-        now = datetime.now(UTC).replace(tzinfo=None)
-        meta = dict(payment.meta_data or {})
-        meta["write_off"] = {
-            "operator": operator,
-            "reason": reason.strip(),
-            "written_off_at": datetime.now(UTC).isoformat(),
-        }
-        meta.pop("operator_resolution_needed", None)
-        payment.meta_data = meta
-        payment.status = "expired"
-        payment.updated_at = now
-        self.session.add(payment)
-        job = await self.session.get(MarketJob, payment.job_id) if payment.job_id else None
-        if job is not None and job.payment_status == "pending":
-            job.payment_status = "expired"
-            job.updated_at = now
-            self.session.add(job)
-        await self.session.commit()
-        logger.warning(
-            "Operator %s wrote off pending payment %s as expired: %s",
-            operator,
-            payment_id,
-            reason.strip(),
-        )
-        return {"payment_id": payment_id, "status": "expired", "write_off": meta["write_off"]}
 
     async def resolve_market_job_dispute(self, job_id: str, resolution: str) -> dict[str, Any]:
         """#1783: clear the dispute freeze so the sweeper can settle/refund.

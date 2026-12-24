@@ -152,6 +152,77 @@ class _JobsSettlementMixin(_JobsMixin):
             payload["pin_tx_hash"] = pin_tx_hash
         return payload
 
+    async def write_off_pending_payment(self, payment_id: str, *, reason: str, operator: str) -> dict[str, Any]:
+        """#5150: ledger-first operator resolution for an unresolvable pending row.
+
+        A pending payment whose lock lookup stays inconclusive past the
+        escalation bound is money-truth caution with no resolution path —
+        the sweep stamps ``operator_resolution_needed`` and stops probing,
+        and this command is the way out. Ledger-first: the write-off record
+        (operator, reason, time) lands in the payment meta in the SAME
+        transaction as the status flip — never a raw db edit, never one
+        without the other. The row flips to ``expired``, the same terminal
+        state the proven-phantom path uses: no funds provably moved, so
+        expiry rewrites no money.
+
+        Refusals: anything but a ``pending`` row is not write-off-able —
+        an escrowed payment is real locked money and a terminal row is
+        already resolved. A missing reason is refused: the ledger entry
+        is the point of the command.
+        """
+        if not reason or not reason.strip():
+            raise ValueError("write-off requires a reason — the ledger entry is the point of the command")
+        payment = await self.session.get(MarketJobPayment, payment_id)
+        if payment is None:
+            raise ValueError(f"Payment not found: {payment_id}")
+        if payment.status != "pending":
+            raise ValueError(f"write-off applies only to pending payments (never locked money); got status {payment.status!r}")
+        # #5237: one last look at the chain before the books close. The sweep
+        # adopts a locked escrow only while the payment is still pending, so a
+        # lock that turned up after the last probe would stay locked on-chain
+        # with the payment already closed — the exact split-brain the command
+        # exists to resolve, inverted. A present lock in a non-terminal state
+        # is funded money and refuses; a terminal verdict is not funded and an
+        # unclear answer is what the command is for — both may still write off.
+        job = await self.session.get(MarketJob, payment.job_id) if payment.job_id else None
+        if job is not None:
+            escrow_key = resolve_escrow_key(job)
+            try:
+                escrow = await self._rpc_client.verify_escrow(escrow_key)
+            # rationale: the probe failing IS the unclear answer the command exists for — proceed
+            except Exception as e:  # noqa: BLE001
+                logger.info("write-off last-look probe inconclusive for payment %s (%s) — proceeding", payment_id, e)
+                escrow = None
+            if escrow and str(escrow.get("state") or "").lower() not in {"released", "refunded"}:
+                raise ValueError(
+                    f"the lock turned up on-chain in state {escrow.get('state')!r} — funded money, not a write-off; "
+                    "the sweep adopts it into the settlement rail once the payment is left pending"
+                )
+        now = datetime.now(UTC).replace(tzinfo=None)
+        meta = dict(payment.meta_data or {})
+        meta["write_off"] = {
+            "operator": operator,
+            "reason": reason.strip(),
+            "written_off_at": datetime.now(UTC).isoformat(),
+        }
+        meta.pop("operator_resolution_needed", None)
+        payment.meta_data = meta
+        payment.status = "expired"
+        payment.updated_at = now
+        self.session.add(payment)
+        if job is not None and job.payment_status == "pending":
+            job.payment_status = "expired"
+            job.updated_at = now
+            self.session.add(job)
+        await self.session.commit()
+        logger.warning(
+            "Operator %s wrote off pending payment %s as expired: %s",
+            operator,
+            payment_id,
+            reason.strip(),
+        )
+        return {"payment_id": payment_id, "status": "expired", "write_off": meta["write_off"]}
+
     async def _cas_payment_status(self, payment_id: str, from_statuses: frozenset[str] | str, values: dict[str, Any]) -> bool:
         """#1790: conditional payment-status write — the from_status predicate
         in WHERE is the compare-and-swap; True iff this call won the flip."""
