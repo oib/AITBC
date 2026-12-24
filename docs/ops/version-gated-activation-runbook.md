@@ -97,6 +97,34 @@ block height. Rung N subsumes every lower rung, so:
 - Island chains (`bc-2-island-1`, transitions=1) apply equivalent rules
   from genesis — out of scope for height pins.
 
+## New-rung sequencing — deploy THEN pin, never inverted (the #5246 lesson)
+
+Written after the 69650 incident (24 Dec 2026, #5246): a rung whose code is
+not yet running fleet-wide must never be pinned first. The strict order:
+
+1. **Land** the rung's code on main (validator-verified).
+2. **Deploy** fleet-wide: ff all five checkouts, rolling restart, height
+   continuity verified — the activation logic must be live in every
+   running process before any height exists.
+3. **Only then pin**: height = head + ~250 blocks (several hours at
+   observed cadence), identical value in `/etc/aitbc/blockchain.env` on
+   all five hosts, rolling restart, pin parity verified by env-hash and
+   live-in-process reads.
+
+Inverting 2/3 risks activation before the code runs everywhere — the
+fork class, not a config detail.
+
+**The implicit-activation pre-check (mandatory since #5246)**: before
+pinning rung N, enumerate every lower rung and its fleet pin status.
+Pins are cumulative — `version >= M` gates fire for every lower rung
+whose semantics ride along. If a lower rung is unset, its semantics
+activate implicitly at N's height: that must be a *recorded, deliberate*
+decision, not a discovery. Since #5246 the startup validation warns for
+exactly this shape (`STATE_TRANSITION_V<N>_HEIGHT is unset while
+... is pinned`) — but the warning exists to *record* decisions, not to
+make them. Parity across hosts is necessary but never sufficient:
+uniformity makes the block safe, it does not make the semantics right.
+
 ## See also
 
 - Consensus domain-separation activation runbook (`aitbc-ops:docs/ops/consensus-domain-separation-activation-runbook.md`)
