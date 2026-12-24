@@ -101,6 +101,11 @@ class TestAdmissionIsNotPaid:
                 new_callable=AsyncMock,
                 return_value=_mempool(),
             ),
+            # #5095 composition: the fresh-claim path now proves chain-truth
+            # absence before the first send, so the harness must answer that
+            # lookup — empty means absence proven, which is what this pin
+            # assumes about the chain (no restore, no prior payment).
+            patch.object(client._rpc, "query_transactions", new_callable=AsyncMock, return_value=[]),
         ):
             payouts = await client.distribute_rewards(block_height=PAYOUT_HEIGHT, session=session)
 

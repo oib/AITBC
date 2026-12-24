@@ -228,7 +228,10 @@ async def test_absence_proven_pays_normally(client, payout_session):
     ):
         outcomes = await client.distribute_rewards(block_height=PAYOUT_HEIGHT, session=session)
 
-    assert [o["status"] for o in outcomes] == ["paid"]
+    # #5107 doctrine composed: admission writes 'submitted' — 'paid' belongs
+    # to reconcile's sealed proof alone. The control's intent is unchanged:
+    # absence-proven pays exactly once, no deferral, no adoption.
+    assert [o["status"] for o in outcomes] == ["submitted"]
     assert submit.await_count == 1
 
 
