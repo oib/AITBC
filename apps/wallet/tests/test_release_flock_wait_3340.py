@@ -151,6 +151,27 @@ class TestPreIntentRetry:
         monkeypatch.setattr(monitor_env, "_release_gas_limit", lambda *a: _coro(100_000))
         monkeypatch.setattr(monitor_env, "_pending_eth_reserve", lambda **k: Decimal("0"))
 
+        # #5200: the first-release restore scan runs ahead of the flock in
+        # the release path. This test is about the flock, not the scan —
+        # but ETH_RPC_URL is localhost:0, which normalizes to port 80 and
+        # on a real host answers with something — the scan then walks
+        # whatever chain that is, slowly. Script a minimal empty chain so
+        # the scan passes clean and fast in every era; the flock timeout
+        # this test pins is unchanged.
+        import time as _time
+
+        async def _eth_rpc(method: str, params: list):
+            if method == "eth_blockNumber":
+                return hex(100)
+            if method == "eth_getBlockByNumber":
+                num = int(params[0], 16)
+                return {"timestamp": hex(int(_time.time()) - (100 - num) * 12), "transactions": []}
+            if method == "eth_getTransactionReceipt":
+                return None
+            raise AssertionError(f"unexpected eth_rpc call {method}")
+
+        monkeypatch.setattr(monitor_env, "_eth_rpc", _eth_rpc)
+
         with pytest.raises(TimeoutError):
             await monitor_env._release_eth_for_withdrawal(
                 "withdrawal_x",
