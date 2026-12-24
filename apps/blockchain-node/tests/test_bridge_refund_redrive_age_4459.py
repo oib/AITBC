@@ -39,6 +39,8 @@ from aitbc_chain.metadata import chain_metadata
 from aitbc_chain.metrics import metrics_registry
 from aitbc_chain.models import Account, CrossChainTransfer, Transaction
 
+from .test_bridge_release_redrive_4443 import _seed_chain_block
+
 SOURCE = "chain-a"
 TARGET = "chain-b"
 SENDER = "0xrefundsender"
@@ -312,6 +314,11 @@ def test_redrive_mirrors_attempt_stamps_to_source_row():
         patch("aitbc_chain.config.settings.block_scoped_preregistered_transactions", True),
         patch("aitbc_chain.mempool.get_mempool", lambda: mempool),
     ):
+        # #5239 shape: first absence stamps, the boundary-crossing pass drives.
+        _seed_chain_block(eng_t, TARGET, 100)
+        bridge._finalize_confirmed_transfers(TARGET)
+        assert mempool.added == []
+        _seed_chain_block(eng_t, TARGET, 101)
         bridge._finalize_confirmed_transfers(TARGET)
 
     assert mempool.added == [target_hash]
@@ -341,6 +348,11 @@ def test_redrive_exhaustion_increments_counter_and_fails():
         patch("aitbc_chain.config.settings.bridge_release_redrive_interval_seconds", 0),
         patch("aitbc_chain.mempool.get_mempool", lambda: mempool),
     ):
+        # #5239 shape: exhaustion waits on the proven absence too.
+        _seed_chain_block(eng_t, TARGET, 100)
+        bridge._finalize_confirmed_transfers(TARGET)
+        assert _get(eng_t).status == "confirmed"
+        _seed_chain_block(eng_t, TARGET, 101)
         bridge._finalize_confirmed_transfers(TARGET)
 
     assert mempool.added == []

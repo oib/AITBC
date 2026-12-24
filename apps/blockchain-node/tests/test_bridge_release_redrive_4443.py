@@ -92,6 +92,30 @@ def _deterministic_hash(transfer_id: str) -> str:
     return hashlib.sha256(f"{transfer_id}:{TARGET}".encode()).hexdigest()
 
 
+def _seed_chain_block(engine, chain_id: str, height: int) -> None:
+    """A sealed chain block at ``height`` — drives the #5239 absence-proof clock.
+
+    Death is 'absent across a sealed block boundary' since #5239: the first
+    absent pass only stamps the height, so harnesses asserting a re-drive or
+    an exhaustion must seed one block, pass, then seed the next and pass
+    again — the same two-beat shape the chain itself produces when a drained
+    credit fails to seal.
+    """
+    from aitbc_chain.base_models import Block
+
+    with Session(engine) as session:
+        session.add(
+            Block(
+                chain_id=chain_id,
+                height=height,
+                hash="0x" + f"{height:064x}",
+                parent_hash="0x" + "00" * 32,
+                proposer="0xproposer",
+            )
+        )
+        session.commit()
+
+
 def _confirm_block_scoped(bridge, transfer_id, proof, monkeypatch, mempool) -> str:
     """confirm_transfer on the block-scoped path; returns target_tx_hash."""
     monkeypatch.setattr("aitbc_chain.config.settings.block_scoped_preregistered_transactions", True)
@@ -137,6 +161,12 @@ def test_rejected_release_is_redriven_under_same_hash(bridge, proposer_account, 
     redrive_mempool = _FakeMempool()
     monkeypatch.setattr("aitbc_chain.mempool.get_mempool", lambda: redrive_mempool)
 
+    # #5239 shape: the first absent pass only stamps the proof height; the
+    # re-drive fires once absence outlives a sealed block boundary.
+    _seed_chain_block(engine, TARGET, 100)
+    assert bridge._finalize_confirmed_transfers(TARGET) == 0
+    assert redrive_mempool.added == []
+    _seed_chain_block(engine, TARGET, 101)
     assert bridge._finalize_confirmed_transfers(TARGET) == 0
     assert redrive_mempool.added == [tx_hash]
     record = _record(engine, transfer_id)
@@ -145,7 +175,11 @@ def test_rejected_release_is_redriven_under_same_hash(bridge, proposer_account, 
     assert record.release_last_attempt_at is not None
     assert _unsealed_gauge(TARGET) == 1.0
 
-    # A second pass inside the interval must not resubmit.
+    # A further pass inside the interval must not resubmit — and this pass
+    # genuinely reaches the interval gate: the proof completes again across
+    # the new block boundary, so only the spacing holds the resubmission.
+    _seed_chain_block(engine, TARGET, 102)
+    assert bridge._finalize_confirmed_transfers(TARGET) == 0
     assert bridge._finalize_confirmed_transfers(TARGET) == 0
     assert redrive_mempool.added == [tx_hash]
     assert _record(engine, transfer_id).release_attempts == 1
@@ -170,6 +204,12 @@ def test_redrive_stops_after_max_attempts_and_fails(bridge, proposer_account, en
     redrive_mempool = _FakeMempool()
     monkeypatch.setattr("aitbc_chain.mempool.get_mempool", lambda: redrive_mempool)
 
+    # #5239 shape: exhaustion likewise waits on the proven absence — one
+    # pass stamps, the boundary-crossing pass fails the row.
+    _seed_chain_block(engine, TARGET, 100)
+    assert bridge._finalize_confirmed_transfers(TARGET) == 0
+    assert _record(engine, transfer_id).status == "confirmed"
+    _seed_chain_block(engine, TARGET, 101)
     assert bridge._finalize_confirmed_transfers(TARGET) == 0
     assert redrive_mempool.added == []
     record = _record(engine, transfer_id)
@@ -265,10 +305,17 @@ def test_release_rows_still_deduped_after_redrive(bridge, proposer_account, engi
     monkeypatch.setattr("aitbc_chain.mempool.get_mempool", lambda: redrive_mempool)
     monkeypatch.setattr("aitbc_chain.config.settings.bridge_release_redrive_interval_seconds", 0)
 
+    _seed_chain_block(engine, TARGET, 100)
+    bridge._finalize_confirmed_transfers(TARGET)
+    _seed_chain_block(engine, TARGET, 101)
     bridge._finalize_confirmed_transfers(TARGET)
     assert len(_release_rows(engine, transfer_id)) == 1
-    # Second pass (interval elapsed) resubmits again — still one row, the
-    # mempool dedups by hash so no second credit can form.
+    # Second re-drive (interval elapsed, proof re-completed across the next
+    # boundary) resubmits again — still one row, the mempool dedups by hash
+    # so no second credit can form.
+    _seed_chain_block(engine, TARGET, 102)
+    bridge._finalize_confirmed_transfers(TARGET)
+    _seed_chain_block(engine, TARGET, 103)
     bridge._finalize_confirmed_transfers(TARGET)
     assert redrive_mempool.added == [tx_hash, tx_hash]
     assert len(_release_rows(engine, transfer_id)) == 1
@@ -401,6 +448,10 @@ def test_unstamped_nonzero_anchor_still_redrives(bridge, proposer_account, engin
     redrive_mempool = _FakeMempool()
     monkeypatch.setattr("aitbc_chain.mempool.get_mempool", lambda: redrive_mempool)
 
+    _seed_chain_block(engine, TARGET, 100)
+    assert bridge._finalize_confirmed_transfers(TARGET) == 0
+    assert redrive_mempool.added == []
+    _seed_chain_block(engine, TARGET, 101)
     assert bridge._finalize_confirmed_transfers(TARGET) == 0
     assert redrive_mempool.added == [deterministic]
     assert _record(engine, transfer_id).release_attempts == 1
