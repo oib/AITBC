@@ -813,7 +813,11 @@ async def _node_tip_block_age_s() -> float | None:
     if not block:
         return None
     try:
-        seal = parse_stored(block.get("timestamp"))
+        # #5226: parse_block_time, not parse_stored — block times are UTC
+        # even when the wire shape is zoneless; parse_stored reads naive as
+        # host-local, which on a non-UTC host ages every tip by the host's
+        # offset and turns the write-off gate into a permanent refusal.
+        seal = parse_block_time(block.get("timestamp"))
     except (TypeError, ValueError):
         return None
     return (utc_now() - seal).total_seconds()

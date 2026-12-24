@@ -92,7 +92,11 @@ async def _first_release_restore_gate(ait_tx_hash: str, eth_address: str, amount
             burn_block = await _fetch_block_by_height(int(burn_height))
             if burn_block and burn_block.get("timestamp"):
                 try:
-                    sale_seal_ts = parse_stored(str(burn_block["timestamp"])).timestamp()
+                    # #5226: parse_block_time — a block timestamp is UTC even
+                    # zoneless; parse_stored reads naive as host-local, which
+                    # shifts the scan era by the host offset (on west-of-UTC
+                    # hosts the window narrows — the money direction).
+                    sale_seal_ts = parse_block_time(str(burn_block["timestamp"])).timestamp()
                 except (TypeError, ValueError):
                     sale_seal_ts = None
         head = int(await wdm._eth_rpc("eth_blockNumber", []), 16)
