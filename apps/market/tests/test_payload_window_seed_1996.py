@@ -20,7 +20,7 @@ Pinned here:
 
 from __future__ import annotations
 
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 
 import pytest
 from market_service.domain.market import MarketJob, MarketJobPayment, SoftwareService
@@ -60,6 +60,9 @@ async def _create_seeded_job() -> tuple[str, str]:
                     "pin_tx_hash": "0xdeadbeef",
                 },
                 "payment": {"amount": "1.0", "status": "pending"},
+                # #5216: a rental fixture carries the paid-time clock
+                # ``market host`` always writes — 30 booked days ahead.
+                "expires_at": (datetime.now(UTC) + timedelta(days=30)).isoformat(),
             }
         )
         job_id = created["job_id"]
@@ -110,6 +113,10 @@ async def test_seeded_window_cannot_skip_release_gate(stub_escrow_rpc, user_tier
 
     # Provider-signed release inside the window is still refused — pre-fix
     # the seeded 2020 timestamp made opens_at already past and this returned 200.
+    # #5216 repositioned the mechanism for rentals: the release now dies at
+    # the end-of-paid-time gate, which never consults the window seed at all —
+    # the exploit is moot on rentals by construction. The window mechanism
+    # itself keeps its pins on non-rental jobs (test_provider_release_window_1976).
     proof = _settle_signature(
         job_id,
         provider_key,
@@ -119,4 +126,4 @@ async def test_seeded_window_cannot_skip_release_gate(stub_escrow_rpc, user_tier
     with TestClient(app) as client:
         r = client.post(f"/v1/market/jobs/{job_id}/release", json=proof)
     assert r.status_code == 403
-    assert "buyer-acceptance window" in r.json()["error"]
+    assert "paid rental time" in r.json()["error"]

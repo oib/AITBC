@@ -535,6 +535,40 @@ def _parse_naive_utc(value: Any) -> datetime | None:
     return parsed.astimezone(UTC).replace(tzinfo=None) if parsed.tzinfo else parsed
 
 
+def _rental_paid_time_release_gate(job: dict[str, Any]) -> JSONResponse | None:
+    """#5216: a provider may only release a rental ITSELF once the paid
+    rental time is over (operator decision, 24 Dec 2026). The 24h
+    acceptance window of #1976 is not enough for rentals: on a 30-day
+    rental the provider could sign the release at hour 25, take the
+    full price and leave the buyer without access for the 29 paid
+    days left — the escrow is spent and #2322 ends the access. The
+    end of the paid time is the job's ``expires_at``, which
+    ``market host`` sets to the booked days. The buyer's own release,
+    the operator release and the sweeper's settlement at expiry are
+    untouched; non-rental jobs keep the acceptance-window rule.
+    """
+    expires = _parse_naive_utc(job.get("expires_at"))
+    if expires is None:
+        # the end of the paid time is unreadable, so the release cannot
+        # be proven due — fail closed; the buyer or the operator can
+        # still release, and the sweeper settles by the token clock.
+        return JSONResponse(
+            status_code=403,
+            content={"error": "rental paid-time end is unreadable — refusing a provider-signed release"},
+        )
+    now = datetime.now(UTC).replace(tzinfo=None)
+    if now < expires:
+        return JSONResponse(
+            status_code=403,
+            content={
+                "error": "provider cannot release a rental before the paid rental time ends; "
+                "the buyer may release or dispute, and the sweeper pays at the end of the paid time",
+                "release_opens_at": expires.isoformat(),
+            },
+        )
+    return None
+
+
 async def _provider_release_window_gate(
     svc: MarketService,
     job_id: str,
@@ -574,6 +608,8 @@ async def _provider_release_window_gate(
             return None
     except (TypeError, ValueError):
         pass
+    if str(job.get("service_type") or "") == "ipfs":
+        return _rental_paid_time_release_gate(job)
     payload = job.get("payload") or {}
     started = _parse_naive_utc(payload.get("provider_confirmed_at")) or _parse_naive_utc(job.get("updated_at"))
     if started is None:

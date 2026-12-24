@@ -36,7 +36,12 @@ async def _seed_settle_job(state: str = "RUNNING", provider_confirmed: bool = Tr
     ``provider_confirmed=False`` models a cancel that landed before the
     provider's delivery attestation — #2609 refuses refunds on attested
     jobs outside the dispute/expiry paths, so refund-path tests that only
-    exercise signature auth seed the unattested variant."""
+    exercise signature auth seed the unattested variant.
+
+    The seed is deliberately NOT a rental: #5216 moves ipfs jobs off the
+    #1976 acceptance-window rule onto the end-of-paid-time rule, so the
+    generic release/window pins that share this seed must run on a
+    non-rental service type to keep pinning the rule they are about."""
     from aitbc.crypto.crypto import derive_ethereum_address
 
     buyer_key, provider_key = "0x" + "11" * 32, "0x" + "22" * 32
@@ -55,7 +60,7 @@ async def _seed_settle_job(state: str = "RUNNING", provider_confirmed: bool = Tr
                 id=job_id,
                 buyer_address=derive_ethereum_address(buyer_key),
                 provider_address=derive_ethereum_address(provider_key),
-                service_type="ipfs",
+                service_type="compute",
                 state=state,
                 offer_id="offer_x",
                 payload={"provider_confirmed": True} if provider_confirmed else {},
