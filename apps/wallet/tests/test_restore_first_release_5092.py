@@ -268,16 +268,46 @@ async def test_p5_attributed_payment_is_explained_not_evidence(monitor_env, driv
 
 
 @pytest.mark.asyncio
-async def test_p6_payment_before_row_horizon_does_not_hold(monitor_env, driven):
-    """A match older than the row's own creation cannot be this row's
-    payment — the time-bounded scan never reaches it."""
-    _seed(monitor_env)
-    # deep history: put the payment far back — beyond the horizon
-    old_block = 5
-    driven["blocks"][old_block] = {
-        "transactions": [_payment_tx()],
-        "timestamp": 1000000000,  # 2001 — long before the row existed
-    }
+async def test_p6_payment_before_burn_margin_does_not_hold(monitor_env, driven, monkeypatch):
+    """REPOSITIONED by #5200 — this pin asserted the creation-time horizon
+    that was the defect ('older than the row's creation cannot be this
+    row's payment'; a restored row is created NOW, so that horizon is
+    blind exactly where it matters). The honest post-#5200 boundary: the
+    horizon is the burn's chain-seal time minus the skew margin, and a
+    payment older than THAT cannot be this withdrawal's — a payment can
+    never precede the withdrawal's existence.
+
+    Chain geometry, honestly laid out: the burn is 30 minutes old, so the
+    horizon sits 90 minutes back; the harness chain spans 100 minutes at
+    12s spacing. The scan terminates where block times cross the horizon
+    (around block 50); the payment rides block 30 — inside the real
+    scanned chain's range but BELOW the termination point, 64 minutes
+    before the withdrawal existed. The scan never reaches it and the
+    release proceeds — the exact boundary the horizon exists for."""
+    import time as _time
+
+    from wallet_app.bridge import sell_escrow_monitor as sellmon
+
+    now = int(_time.time())
+    burn_ts = now - 30 * 60
+
+    async def _burn_block(height: int):
+        return {"timestamp": _time.strftime("%Y-%m-%dT%H:%M:%S", _time.gmtime(burn_ts)), "hash": "0x" + "ab" * 32}
+
+    monkeypatch.setattr(sellmon, "_fetch_block_by_height", _burn_block)
+    insert_withdrawal(
+        ait_tx_hash=TXHASH,
+        from_address="0x1111111111111111111111111111111111111111",
+        eth_address=DEST,
+        amount_ait=Decimal("10"),
+        fee_ait=Decimal("0.05"),
+        net_ait=Decimal("9.95"),
+        amount_eth=AMOUNT_ETH,
+        ait_block_height=50,
+    )
+    # block 30's position-derived timestamp is ~94 minutes back — before
+    # the 90-minute horizon, below the termination point near block 50
+    driven["blocks"][30] = {"transactions": [_payment_tx()]}
     driven["receipts"]["0xpaid"] = {"status": "0x1"}
     tx = await _release(monitor_env, TXHASH)
     assert tx
@@ -329,16 +359,25 @@ async def test_p8_wrong_recipient_does_not_hold(monitor_env, driven):
 
 
 @pytest.mark.asyncio
-async def test_p10_wrong_amount_does_not_hold(monitor_env, driven):
-    """A same-recipient payment of a DIFFERENT amount is not this row's
-    payment — the pricing-drift caveat cuts both ways: mismatched amounts
-    can neither prove nor disprove."""
+async def test_p10_wrong_amount_holds(monitor_env, driven):
+    """INVERTED by #5200 — this pin asserted the pre-#5200 doctrine
+    ('mismatched amounts can neither prove nor disprove') until the
+    auditor demonstrated the inversion is the defect: the withdrawal is
+    re-priced at release time, so the original payment's amount is
+    whatever the price was THEN — exact-amount evidence is evaded by any
+    price movement, and an unexplained same-recipient payment at ANY
+    amount is hold evidence. Every legitimate one is in the exclusion
+    set; what remains is never innocent enough to sign over."""
     _seed(monitor_env)
     driven["blocks"][499] = {"transactions": [_payment_tx(value=AMOUNT_WEI + 1)]}
     driven["receipts"]["0xpaid"] = {"status": "0x1"}
-    tx = await _release(monitor_env, TXHASH)
-    assert tx
-    assert len(driven["eth_sends"]) == 1
+    from wallet_app.bridge.bridge_release_gate import ReserveHeldError
+
+    with pytest.raises(ReserveHeldError):
+        await _release(monitor_env, TXHASH)
+    assert driven["eth_sends"] == [], (
+        f"DOUBLE PAYMENT — signed over an unexplained same-recipient payment: {driven['eth_sends']}"
+    )
 
 
 @pytest.mark.asyncio
