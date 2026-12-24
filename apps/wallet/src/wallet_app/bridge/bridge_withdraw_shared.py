@@ -458,26 +458,19 @@ async def _scan_rpc_call(rpc_call: Any, method: str, params: list[Any]) -> Any:
     raise RuntimeError("scan rpc retry loop exited without a verdict")
 
 
-def _scan_tx_matches_payment(
-    tx: dict[str, Any], *, wallet: str, dest: str, want_value: int | None, exclude: frozenset[str]
-) -> bool:
+def _scan_tx_matches_payment(tx: dict[str, Any], *, wallet: str, dest: str, want_value: int, exclude: frozenset[str]) -> bool:
     """One scanned tx's payment verdict for the first-release gate —
     sender + recipient + exact value, never a hash the ledger already
-    attributes to another row (#5022 exclusion discipline). ``want_value``
-    of None matches ANY value (#5200): the withdrawal lane re-prices at
-    release time, so the original payment's amount is whatever the price
-    was then — an unexplained payment to the same recipient is hold
-    evidence at any amount."""
+    attributes to another row (#5022 exclusion discipline)."""
     if str(tx.get("from") or "").lower() != wallet:
         return False
     if str(tx.get("to") or "").lower() != dest:
         return False
-    if want_value is not None:
-        try:
-            if int(tx.get("value") or "0x0", 16) != want_value:
-                return False
-        except (TypeError, ValueError):
+    try:
+        if int(tx.get("value") or "0x0", 16) != want_value:
             return False
+    except (TypeError, ValueError):
+        return False
     return str(tx.get("hash") or "").lower() not in exclude
 
 
@@ -486,7 +479,7 @@ async def _block_payment_verdict(
     block: dict[str, Any],
     wallet_l: str,
     dest_l: str,
-    amount_wei: int | None,
+    amount_wei: int,
     exclude: frozenset[str],
     num: int,
 ) -> tuple[str | None, dict[str, Any]]:
@@ -507,20 +500,7 @@ async def _block_payment_verdict(
             return "inconclusive", {"detail": f"receipt fetch failed: {e}"}
         status = str((receipt or {}).get("status") or "")
         if receipt is not None and status in ("0x1", "1", "0x01"):
-            try:
-                found_value: int | None = int(tx.get("value") or "0x0", 16)
-            except (TypeError, ValueError):
-                found_value = None
-            mismatch = (
-                f"; its amount {found_value} wei differs from the row's {amount_wei} wei"
-                if amount_wei is not None and found_value is not None and found_value != amount_wei
-                else ""
-            )
-            return "match", {
-                "tx_hash": tx_hash,
-                "detail": f"sealed payment in block {num}{mismatch}",
-                "value_wei": found_value,
-            }
+            return "match", {"tx_hash": tx_hash, "detail": f"sealed payment in block {num}"}
     return None, {}
 
 
@@ -529,7 +509,7 @@ async def scan_first_release_evidence(
     *,
     wallet: str,
     dest: str,
-    amount_wei: int | None,
+    amount_wei: int,
     since_ts: int,
     exclude: frozenset[str],
     head: int,
@@ -539,11 +519,7 @@ async def scan_first_release_evidence(
     """#5092: scan the ETH chain for a sealed payment of exactly
     ``amount_wei`` from ``wallet`` to ``dest`` in blocks newer than
     ``since_ts`` — the evidence a first release must rule out before
-    signing. ``amount_wei`` of None matches any amount (#5200): the
-    withdrawal lane re-prices at release, so exact-amount evidence is
-    evaded by any price movement; every legitimate payment is in the
-    exclusion set, so what remains unexplained is hold-worthy at any
-    amount. The window is time-bounded, not depth-bounded: a payment for
+    signing. The window is time-bounded, not depth-bounded: a payment for
     this row cannot predate the row, so the scan walks back only to the
     row's own horizon — cheap for fresh rows, exactly as deep as the
     uncertainty for restored ones.

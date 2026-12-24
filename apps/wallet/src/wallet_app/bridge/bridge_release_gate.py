@@ -26,7 +26,6 @@ payment, the exact compound-loss shape this gate exists to prevent.
 from __future__ import annotations
 
 from decimal import Decimal
-from typing import Any
 
 from aitbc.aitbc_logging import get_logger
 from wallet_app.utc_time import parse_block_time, parse_stored
@@ -43,24 +42,6 @@ from .bridge_withdraw_shared import _OPS_ERRORS, scan_first_release_evidence
 logger = get_logger(__name__)
 
 
-def _chain_ts_epoch(value: Any) -> float | None:
-    """#5200: epoch seconds for a chain-served block timestamp. The node's
-    wire stamps are UTC — zoneless when the storage round-trip drops the
-    offset — so naive means UTC here, never host-local. ``parse_stored``
-    is deliberately NOT used: its naive-as-host-local rule is correct for
-    ledger row stamps but misreads chain data on non-UTC hosts (the #5195
-    shape — unify with its parse_block_time when it lands)."""
-    from datetime import UTC, datetime
-
-    try:
-        dt = datetime.fromisoformat(str(value))
-    except (TypeError, ValueError):
-        return None
-    if dt.tzinfo is None:
-        dt = dt.replace(tzinfo=UTC)
-    return dt.timestamp()
-
-
 class ReserveHeldError(RuntimeError):
     """#5092: the first-release restore scan held the row — pre-flight,
     nothing signed; the caller's exception surface treats it like the
@@ -70,10 +51,8 @@ class ReserveHeldError(RuntimeError):
 async def _first_release_restore_gate(ait_tx_hash: str, eth_address: str, amount_eth: Decimal) -> None:
     """#5092: chain truth before any automatic first release — a restored
     ledger row carries no intent, so the absence of one proves nothing.
-    Scans the ETH chain for a sealed payment to this recipient at ANY
-    amount (#5200 — the row is re-priced at release time, exact-amount
-    evidence is evaded by price movement) since the withdrawal burn's
-    chain-seal time, never the row's creation. Recipient evidence is
+    Scans the ETH chain for a sealed payment of exactly this recipient+
+    amount since the row's own creation. Recipient+amount evidence is
     HOLD-only (never adoption-proof): a match or an unreachable horizon
     parks the row 'needs_review' with a critical restore-suspect alert;
     an inconclusive scan raises ReserveUnknownError — the transient-read
@@ -83,29 +62,22 @@ async def _first_release_restore_gate(ait_tx_hash: str, eth_address: str, amount
     from . import bridge_withdraw_monitor as wdm  # deferred — circular with the monitor (#3803 pattern)
 
     row = get_withdrawal_by_ait_tx_hash(ait_tx_hash)
-    # #5200: the horizon is the burn's chain-seal time, never the row's
-    # created_at — a restored row is created NOW, so a creation-anchored
-    # scan is blind to any payment older than an hour although the payment
-    # can never precede the withdrawal's burn. The burn block carries the
-    # AIT chain's own timestamp; the margin covers cross-chain clock skew
-    # generously (cost only, never coverage). A row whose burn time is
-    # unreadable scans to the bottom of the reachable chain — cap_hit
-    # holds exactly as a match does, the conservative shape.
-    since_ts = 0
-    burn_height = row.get("ait_block_height") if row else None
-    if burn_height is not None:
-        from .sell_escrow_settlement import _fetch_block_by_height
-
-        try:
-            burn_block = await _fetch_block_by_height(int(burn_height))
-        # an unreadable burn block scans deep, never skips — broad catch deliberate
-        except Exception:  # noqa: BLE001
-            burn_block = None
-        if burn_block and burn_block.get("timestamp"):
-            burn_epoch = _chain_ts_epoch(burn_block["timestamp"])
-            if burn_epoch is not None:
-                since_ts = max(0, int(burn_epoch) - 3600)
+    created = parse_stored(str(row.get("created_at") or "")) if row else None
+    if created is None:
+        # No trustworthy horizon — the scan cannot bound itself; never sign.
+        await wdm._update_status_with_retry(
+            ait_tx_hash,
+            "needs_review_release",
+            error="first-release restore scan has no created_at horizon — held for operator reconciliation",
+            expected_statuses=None,
+        )
+        logger.critical(
+            "ALERT: withdrawal %s held — no created_at horizon for the restore scan; reconcile per the restore runbook",
+            ait_tx_hash,
+        )
+        raise ReserveHeldError(f"withdrawal {ait_tx_hash} held for review — no scan horizon")
     exclude = frozenset(h.lower() for h in _first_release_exclusion_set(ait_tx_hash))
+    amount_wei = int(amount_eth * Decimal(10**18))
     try:
         # #5202: the era input is the burn's chain-seal time, never the row's
         # created_at — a row re-created from the chain post-restore is stamped
@@ -128,12 +100,10 @@ async def _first_release_restore_gate(ait_tx_hash: str, eth_address: str, amount
             wdm._eth_rpc,
             wallet=str(wdm.ETH_WALLET_ADDRESS or ""),
             dest=str(eth_address),
-            # #5200: None — any amount to this recipient is hold evidence.
-            # The withdrawal is re-priced at release time, so the original
-            # payment's amount is whatever the price was then; every
-            # legitimate same-recipient payment is in the exclusion set.
-            amount_wei=None,
-            since_ts=since_ts,
+            amount_wei=amount_wei,
+            # generous clock-skew margin — a payment can never precede the row,
+            # so this only costs false-positive margin, never coverage
+            since_ts=int(created.timestamp()) - 3600,
             exclude=exclude,
             head=head,
             sale_seal_ts=sale_seal_ts,
@@ -154,7 +124,7 @@ async def _first_release_restore_gate(ait_tx_hash: str, eth_address: str, amount
         error=(
             f"first-release restore scan verdict {scan['verdict']}"
             + (
-                f" — sealed payment {scan.get('tx_hash')} to {eth_address} already exists ({scan.get('detail')})"
+                f" — sealed payment {scan.get('tx_hash')} to {eth_address} already exists"
                 if scan["verdict"] == "match"
                 else ""
             )
@@ -276,7 +246,7 @@ async def _sell_first_release_restore_gate(row: dict, amount_eth: Decimal) -> No
         error=(
             f"first-release restore scan verdict {scan['verdict']}"
             + (
-                f" — sealed payment {scan.get('tx_hash')} to {eth_address} already exists ({scan.get('detail')})"
+                f" — sealed payment {scan.get('tx_hash')} to {eth_address} already exists"
                 if scan["verdict"] == "match"
                 else ""
             )
