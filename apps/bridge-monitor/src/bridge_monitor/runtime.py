@@ -1114,12 +1114,38 @@ class BridgeMonitorRuntime:
         configured = self.genesis_wallet_address.lower()
         legacy = (get_monitor_state("payout_account") or "").strip().lower()
         raw_history = get_monitor_state("payout_account_history")
+        # #5238: a damaged history is evidence, not a formatting problem.
+        # Rebuilding it here shortens the list to the legacy key and the
+        # configured account — every older account silently dropped — and
+        # the scan's own fail-closed never engages because the list it
+        # reads is valid again; a payout sealed from a forgotten account
+        # becomes payable a second time. Keep the exact bytes for the
+        # operator, raise the alarm, and leave the history unwritten: the
+        # scan reads the damage itself and stays stopped. The legacy key
+        # publish below is the orthogonal #2831 nonce-sharing signal and
+        # still runs — only the damaged history is left alone. An ABSENT
+        # key is a fresh ledger, not damage — the bootstrap proceeds.
+        if raw_history is not None and raw_history.strip():
+            try:
+                parsed = json.loads(raw_history)
+                damaged = not isinstance(parsed, list)
+            except (TypeError, ValueError):
+                damaged = True
+            if damaged:
+                self._float_alert(
+                    "payout_account_history_corrupt",
+                    "ALERT: payout_account_history is damaged — the dedup scan stays stopped "
+                    "(it cannot prove what the unreadable entries hide) until an operator repairs "
+                    "the ledger entry by hand. The damaged bytes are preserved as the evidence.",
+                )
+                logger.warning("payout_account_history damaged — preserved unwritten; scan stays stopped until repaired")
+                set_monitor_state("payout_account", configured)
+                return
         try:
             history = json.loads(raw_history) if raw_history else []
             if not isinstance(history, list):
                 history = []
         except (TypeError, ValueError):
-            logger.warning("payout_account_history corrupt — rebuilding from legacy key and configured account")
             history = []
         history = [str(a).strip().lower() for a in history if isinstance(a, str) and a.strip()]
         changed = False
@@ -1159,6 +1185,11 @@ class BridgeMonitorRuntime:
             parsed = json.loads(raw_history) if raw_history else []
         except (TypeError, ValueError) as e:
             logger.warning("payout_account_history unparseable: %s — failing closed", e)
+            return None
+        if raw_history and not isinstance(parsed, list):
+            # #5238: parseable-but-not-a-list is damage exactly as unreadable
+            # bytes are — the entries it hides cannot be enumerated.
+            logger.warning("payout_account_history is not a list — failing closed")
             return None
         accounts: list[str] = []
 
