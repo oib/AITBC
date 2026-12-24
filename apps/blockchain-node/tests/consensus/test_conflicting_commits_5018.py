@@ -18,6 +18,7 @@ import json
 from typing import Any
 
 import pytest
+import pytest_asyncio
 from aitbc_chain.config import settings
 
 from . import test_pbft_view_change_2005 as vc
@@ -90,7 +91,7 @@ def gates(monkeypatch):
     return monkeypatch
 
 
-@pytest.fixture
+@pytest_asyncio.fixture
 async def bus():
     net = _Bus()
     for addr in MEMBERS:
@@ -154,6 +155,7 @@ async def _late_retry(net: _Bus, **kw) -> tuple[bool, dict, dict, str]:
 # --- fault 1: votes credited to the wrong block ------------------------------
 
 
+@pytest.mark.asyncio
 async def test_retry_round_is_not_reported_as_success_for_the_new_block(gates, bus):
     ok, first, retry, who = await _late_retry(bus)
     commits = bus.nodes[who].state.committed_messages[f"{H}:0"]
@@ -164,6 +166,7 @@ async def test_retry_round_is_not_reported_as_success_for_the_new_block(gates, b
     assert {b["hash"] for _, b in bus.blocks} == {first["hash"]}
 
 
+@pytest.mark.asyncio
 async def test_retry_with_view_change_off_publishes_the_decided_block(gates, bus):
     """No follower re-seal in this mode, so the proposer must publish what was decided."""
     gates.setattr(settings, "pbft_view_change_height", None)
@@ -178,12 +181,14 @@ async def test_retry_with_view_change_off_publishes_the_decided_block(gates, bus
     assert len({c["sender"] for c in certificate if c["block_hash"] == first["hash"]}) >= 3
 
 
+@pytest.mark.asyncio
 async def test_plain_round_still_succeeds_for_the_callers_block(gates, bus):
     ok, body = await _propose(bus, _proposer(H, 0), H, 0, "0x01")
     assert ok is True
     assert len(bus.committers(H, body["hash"])) >= 3
 
 
+@pytest.mark.asyncio
 async def test_quorum_wait_ignores_votes_for_another_digest(gates, bus):
     who = _proposer(H, 0)
     node = bus.nodes[who]
@@ -230,6 +235,7 @@ async def _decide_two_heights(net: _Bus) -> tuple[str, list[str], dict[int, str]
 
 @pytest.mark.parametrize("sealed", ["both", "none", "first"])
 @pytest.mark.parametrize("f3b", [None, 0])
+@pytest.mark.asyncio
 async def test_no_second_commit_at_a_decided_height(gates, bus, sealed, f3b):
     """A lagging proposer offers another block at H. ``none`` is hub's case at
     1885: it had voted on H and H+1 but sealed neither."""
@@ -247,6 +253,7 @@ async def test_no_second_commit_at_a_decided_height(gates, bus, sealed, f3b):
     assert bus.committers(H, rival["hash"]) <= {away}
 
 
+@pytest.mark.asyncio
 async def test_unsealed_committer_neither_proposes_nor_prepares_a_rival(gates, bus):
     """drill2 heights 2021 and 2040: a node that committed H, holds its commit
     certificate and has not sealed it yet gets the turn at H again. Its floor was
@@ -266,6 +273,7 @@ async def test_unsealed_committer_neither_proposes_nor_prepares_a_rival(gates, b
     assert bus.committers(H, rival["hash"]) == set()
 
 
+@pytest.mark.asyncio
 async def test_unsealed_committer_refuses_a_rival_from_a_lagging_proposer(gates, bus):
     for node in bus.nodes.values():
         node.sync_to_head(H - 1)
@@ -281,6 +289,7 @@ async def test_unsealed_committer_refuses_a_rival_from_a_lagging_proposer(gates,
     assert not voters & set(up)
 
 
+@pytest.mark.asyncio
 async def test_certified_block_may_still_be_voted_again(gates, bus):
     """The certificate only bars rivals: the decided block stays votable."""
     for node in bus.nodes.values():
@@ -291,6 +300,7 @@ async def test_certified_block_may_still_be_voted_again(gates, bus):
     assert node._refuse_sealed_rival(H, last_view + 1, vc.HB, "prepare") is True
 
 
+@pytest.mark.asyncio
 async def test_sealed_height_still_accepts_votes_for_the_sealed_block(gates, bus):
     """Only a rival is refused; the sealed block itself can still be voted on."""
     who = _proposer(H, 0)
@@ -300,6 +310,7 @@ async def test_sealed_height_still_accepts_votes_for_the_sealed_block(gates, bus
     assert ok is True
 
 
+@pytest.mark.asyncio
 async def test_sealed_probe_failure_refuses_the_vote(gates, bus):
     who = _proposer(H, 0)
 
@@ -313,6 +324,7 @@ async def test_sealed_probe_failure_refuses_the_vote(gates, bus):
     assert not bus.commits
 
 
+@pytest.mark.asyncio
 async def test_executing_an_old_height_never_lowers_the_sequence(gates, bus):
     node = bus.nodes[MEMBERS[0]]
     node.state.current_sequence = H + 5
