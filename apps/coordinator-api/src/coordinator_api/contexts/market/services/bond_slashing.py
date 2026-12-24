@@ -379,9 +379,20 @@ class BondSlashingService:
         # proven meta at slash time (#1995), so a capabilities-wallet change
         # or removal must not hide an existing bond from this lookup.
 
+        # #5046: SHORTFALL belongs in the selection — a bond slashed below
+        # its floor still holds escrowed funds, and violations on the
+        # provider's other in-flight jobs must keep slashing it. New
+        # dispatch already excludes shortfall bonds elsewhere, so this
+        # widens nothing but the penalty path; the executor has accepted
+        # SHORTFALL all along.
+        slashable = {
+            ProviderBondStatus.ACTIVE.value,
+            ProviderBondStatus.LOCKED.value,
+            ProviderBondStatus.SHORTFALL.value,
+        }
         base_stmt = select(ProviderBond).where(
             ProviderBond.bond_id != "",
-            ProviderBond.__table__.c.status.in_({ProviderBondStatus.ACTIVE.value, ProviderBondStatus.LOCKED.value}),  # type: ignore[attr-defined]
+            ProviderBond.__table__.c.status.in_(slashable),  # type: ignore[attr-defined]
         )
 
         # If the job named an exact bond_id, prefer it.
@@ -392,17 +403,26 @@ class BondSlashingService:
                 if bond:
                     return bond
 
-        # Fall back only when the provider has exactly one active row — provider_id
-        # is indexed but not unique, so .first() can bind the wrong bond.
+        # Fall back only when the provider has exactly one candidate row —
+        # provider_id is indexed but not unique, so .first() can bind the
+        # wrong bond. The selection tiers active/locked ahead of shortfall:
+        # widening the ambiguity count naively would let a provider escape
+        # slashing entirely by carrying a dead shortfall row next to its
+        # active bond (two rows -> 'ambiguous' -> nothing slashes), which is
+        # a worse hole than the one being fixed.
         bonds = list(self.session.exec(base_stmt.where(ProviderBond.provider_id == miner.id)).all())
-        if len(bonds) == 1:
-            return bonds[0]
-        if len(bonds) > 1:
-            logger.warning(
-                "Multiple active bonds for provider %s; job %s must name bond_id in constraints",
-                miner.id,
-                job.id,
-            )
+        activeish = [b for b in bonds if b.status in {ProviderBondStatus.ACTIVE.value, ProviderBondStatus.LOCKED.value}]
+        shortfall = [b for b in bonds if b.status == ProviderBondStatus.SHORTFALL.value]
+        for tier in (activeish, shortfall):
+            if len(tier) == 1:
+                return tier[0]
+            if len(tier) > 1:
+                logger.warning(
+                    "Multiple slashable bonds for provider %s; job %s must name bond_id in constraints",
+                    miner.id,
+                    job.id,
+                )
+                return None
         return None
 
     def _compute_slash_amount(self, bond: ProviderBond, condition: SlashingCondition) -> int:
