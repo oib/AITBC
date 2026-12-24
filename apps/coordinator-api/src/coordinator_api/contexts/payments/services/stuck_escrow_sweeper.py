@@ -174,6 +174,11 @@ def _operator_ruling(meta_data: dict[str, Any] | None) -> str | None:
     if not isinstance(ruling, dict):
         logger.error("Stored operator ruling is not a dict: %r — skipping the row rather than guessing", ruling)
         return ""
+    # #5234: a withdrawn ruling is no ruling — the operator took it back
+    # through the withdraw route (the only way out of a refund that provably
+    # cannot execute); the stamped dict stays as evidence.
+    if ruling.get("withdrawn_at"):
+        return None
     outcome = ruling.get("outcome")
     if outcome in ("release", "refund"):
         return str(outcome)

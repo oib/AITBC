@@ -267,9 +267,21 @@ async def withdraw_refund_decision(
             detail="a refund is in flight on-chain — withdrawing now and releasing is the double payment; let it resolve first",
         )
     new_meta = _copy.deepcopy(meta)
-    new_meta["refund_decision"]["withdrawn_at"] = datetime.now(UTC).isoformat()
+    now_iso = datetime.now(UTC).isoformat()
+    new_meta["refund_decision"]["withdrawn_at"] = now_iso
     new_meta["refund_decision"]["withdrawn_by"] = user["sub"]
     new_meta["refund_decision"]["withdraw_reason"] = req.reason
+    # #5234: a backing "refund" ruling is taken back with the decision —
+    # withdrawing only the decision is a lie: the sweeper reads the RULING
+    # and re-generates the refund every pass, so the operator is told the
+    # refund is withdrawn while it continues, and nothing can pay the
+    # provider. The ruling is stamped, not erased — the dispute evidence
+    # chain survives exactly as the decision's does.
+    ruling = new_meta.get("operator_ruling")
+    if isinstance(ruling, dict) and ruling.get("outcome") == "refund" and not ruling.get("withdrawn_at"):
+        ruling["withdrawn_at"] = now_iso
+        ruling["withdrawn_by"] = user["sub"]
+        ruling["withdraw_reason"] = req.reason
     payment.meta_data = new_meta
     session.add(payment)
     await run_in_threadpool(session.commit)
@@ -619,6 +631,20 @@ async def resolve_dispute(
     payment.meta_data = ruling_meta
     session.add(payment)
     await run_in_threadpool(session.commit)
+    # #5234 case 2: a release ruling over a stored ACTIVE refund decision
+    # cannot drive anything — release_payment refuses before sending, and
+    # the generic 502 "did not settle on-chain" sends the operator searching
+    # in the wrong place. Name the real blocker and the way out.
+    if req.outcome == "release":
+        from ...payments.services.payments_refund import active_refund_decision
+
+        if active_refund_decision(payment.meta_data) is not None:
+            raise HTTPException(
+                status_code=409,
+                detail="a stored operator refund decision still owns this payment — withdraw it first "
+                "(POST /v1/admin/payments/{payment_id}/withdraw-refund-decision); "
+                "the release ruling is stored and re-drives once the decision is withdrawn",
+            )
     payment_service = PaymentService(session)
     if req.outcome == "refund":
         settled = await payment_service.refund_payment(job.client_id, job.id, job.payment_id, reason=req.reason, is_admin=True)

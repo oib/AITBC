@@ -1618,7 +1618,7 @@
             }
           },
           "409": {
-            "description": "job has no disputed payment to resolve (payment_status={payment.status if payment else job.payment_status})",
+            "description": "job has no disputed payment to resolve (payment_status={payment.status if payment else job.payment_status}) / a stored operator refund decision still owns this payment \u2014 withdraw it first (POST /v1/admin/payments/{payment_id}/withdraw-refund-decision); the release ruling is stored and re-drives once the decision is withdrawn",
             "content": {
               "application/json": {
                 "schema": {
