@@ -6,6 +6,15 @@ into the warning+sealed-nonce degrade, so the #2917 nonce-refusal retry
 re-read the same floor and refunds queued in one pass collided at one
 nonce slot. The probe now shares ``pending_mempool_txs`` with the mint
 floor and the refund-retry existence scan — all hitting ``/rpc/mempool``.
+
+#5241 re-pin: #5136 moved the pick from ``max+1`` to
+``first_free_nonce(sealed, pending)`` — fill the lowest hole at or above
+the sealed account nonce, because that is the only slot that can land
+immediately; the oldest waiting transaction is the one that expires or
+is refused. The original pins still expected the pre-#5136 max+1 shape
+and went red on main although the code is correct-by-design — a red
+suite hides the next genuine regression in this path, so the
+expectations are re-pinned to the intended semantics here.
 """
 
 from __future__ import annotations
@@ -63,11 +72,14 @@ def wdm():
 
 
 @pytest.mark.asyncio
-async def test_refund_nonce_floors_past_pending_occupants(wdm):
-    """Pending TRANSFERs from the refund sender bump the floor past the
-    highest occupied nonce — pre-fix the bare ``/mempool`` 404 degraded to
-    the sealed nonce on every call, so one-pass refunds all signed the
-    same slot."""
+async def test_refund_nonce_fills_hole_before_higher_pending(wdm):
+    """#5241 positive pin: a hole below the highest waiting nonce is filled
+    first. Sealed account nonce 5, pending at 5 and 7 — slot 6 is the first
+    free one at or above the sealed nonce and the only pick that can land
+    immediately; the pre-#5136 max+1 shape would sign 8 and wait on the
+    hole. (The #4230 regression shape stands: pre-fix the bare ``/mempool``
+    404 degraded to the sealed nonce on every call, so one-pass refunds all
+    signed the same slot.)"""
     from wallet_app.bridge import bridge_refund
 
     sender = wdm.GENESIS_WALLET_ADDRESS
@@ -82,8 +94,32 @@ async def test_refund_nonce_floors_past_pending_occupants(wdm):
 
     nonce = await bridge_refund._refund_nonce()
 
-    # refund floor is max(sealed, highest pending + 1) → 8
-    assert nonce == 8
+    assert nonce == 6, f"the hole at 6 must be filled before the higher waiting nonce 7 — got {nonce}"
+
+
+@pytest.mark.asyncio
+async def test_refund_nonce_floors_above_contiguous_pending(wdm):
+    """#5241: with no hole — pending occupies every slot from the sealed
+    nonce upward — the floor is the first slot past the contiguous run,
+    which coincides with the old highest+1 shape. This is the case the
+    max+1 revert cannot break by construction; the hole pin is the one
+    that must die under it."""
+    from wallet_app.bridge import bridge_refund
+
+    sender = wdm.GENESIS_WALLET_ADDRESS
+    _RouteTableClient.account = {"nonce": 5}
+    _RouteTableClient.mempool = {
+        "transactions": [
+            {"from": sender, "nonce": 5},
+            {"from": sender, "nonce": 6},
+            {"from": "0x" + "e" * 40, "nonce": 9},  # other sender — ignored
+            {"from": sender, "nonce": 7},
+        ]
+    }
+
+    nonce = await bridge_refund._refund_nonce()
+
+    assert nonce == 8, f"a contiguous run 5,6,7 leaves 8 as the first free slot — got {nonce}"
 
 
 @pytest.mark.asyncio

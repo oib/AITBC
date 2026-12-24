@@ -667,6 +667,15 @@ class TestRefundNonceFloor:
 
     @pytest.mark.asyncio
     async def test_nonce_raises_above_pending(self, monitor_env, monkeypatch):
+        """#5241 re-pin: #5136 moved the pick to first-free-nonce semantics —
+        fill the lowest hole at or above the sealed nonce. The scenario is
+        re-shaped so it still proves what the #2917 pin existed for: the pick
+        is pending-aware. Sealed 5 with a pending occupant AT 5 — the
+        pre-#2917 sealed-only degrade would re-sign 5 and collide; first-free
+        skips 5 and fills the hole at 6 before the higher waiting nonce 7.
+        (The pre-#5241 shape — pending only above the sealed slot — expects
+        max+1 = 8, which #5136 deliberately retired: a hole at the sealed
+        slot itself is signable immediately.)"""
         sender = monitor_env.GENESIS_WALLET_ADDRESS
         routes = {
             ("GET", "/rpc/account/"): _FakeHttpResp({"nonce": 5}),
@@ -675,7 +684,7 @@ class TestRefundNonceFloor:
                     "transactions": [
                         {"from": sender, "nonce": 7},
                         {"from": "0x" + "99" * 20, "nonce": 40},
-                        {"sender": sender.lower(), "nonce": 6},
+                        {"sender": sender.lower(), "nonce": 5},
                         {"from": sender, "nonce": "not-an-int"},
                     ]
                 }
@@ -687,7 +696,7 @@ class TestRefundNonceFloor:
 
         monkeypatch.setattr(monitor_env.httpx, "AsyncClient", _factory)
         monkeypatch.setattr(monitor_env, "resolve_chain_id", lambda: "test-chain")
-        assert await monitor_env._refund_nonce() == 8
+        assert await monitor_env._refund_nonce() == 6
 
     @pytest.mark.asyncio
     async def test_nonce_probe_miss_degrades_to_sealed(self, monitor_env, monkeypatch):
