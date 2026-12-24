@@ -792,6 +792,19 @@ def _operator_release_pass(mgr: Any, *, client: Any) -> OperatorPassResult:
     ]
     intent_ids = frozenset(e.task_id for e in locked)
     for entry in locked:
+        if entry.metadata.get("operator_refund_reason"):
+            # #5225: corruption shape — both directions present. Neither fires;
+            # the refund pass logs the critical. Never release against a
+            # possibly-newer refund adjudication.
+            import logging
+
+            logging.getLogger(__name__).critical(
+                "ALERT: escrow %s (task %s) carries BOTH operator release and refund intents — "
+                "contradictory adjudications; nothing fires until a human reconciles the row",
+                entry.escrow_id,
+                entry.task_id,
+            )
+            continue
         _operator_release_entry(client, mgr, entry, released)
     return OperatorPassResult(intent_task_ids=intent_ids, released=tuple(released))
 
@@ -873,6 +886,110 @@ def _operator_release_entry(client: Any, mgr: Any, entry: Any, released: list[st
         logging.getLogger(__name__).exception("operator-release pass entry failure for %s", getattr(entry, "escrow_id", "?"))
 
 
+def _operator_refund_pass(mgr: Any, *, client: Any) -> frozenset[str]:
+    """Finish operator-adjudicated refunds (#5225) — the exact mirror of the
+    release pass. For every LOCKED on-chain entry carrying
+    ``operator_refund_reason``:
+
+    * the chain record already showing the refund (the failed send actually
+      landed and sealed while the service was down) is ADOPTED — the row
+      converges to REFUNDED with the chain's own hash and no new send;
+    * otherwise the refund is re-driven through the manager with the same
+      binding as the original call;
+    * a probe or send that cannot answer defers the row to the next pass;
+    * a row carrying BOTH intents is corruption, never an adjudication —
+      neither direction fires; it waits for a human.
+
+    Returns the task ids of every refund-intent row so the expiry path can
+    leave them to this pass — including the contradiction rows, which the
+    expiry refund must never sweep either.
+    """
+    from aitbc.crypto.payment_escrow import EscrowStatus
+
+    if mgr is None:
+        return frozenset()
+    rows = [
+        e
+        for e in mgr.get_escrows_by_status(EscrowStatus.LOCKED)
+        if getattr(e, "tx_hash_lock", None) and e.metadata.get("operator_refund_reason")
+    ]
+    intent_ids = frozenset(e.task_id for e in rows)
+    if client is None:
+        # No chain client: defer — the rows report through the intent set so
+        # the expiry path never blind-refunds a contradictory one either.
+        return intent_ids
+    for entry in rows:
+        _operator_refund_entry(client, mgr, entry)
+    return intent_ids
+
+
+def _operator_refund_entry(client: Any, mgr: Any, entry: Any) -> None:
+    """One adjudicated refund row's adopt-or-redrive, per-entry containment."""
+    import logging
+
+    from .services.chain_escrow import make_refund_submitter, record_matches_entry
+
+    log = logging.getLogger(__name__)
+    try:
+        if entry.metadata.get("operator_release_reason"):
+            # Corruption, never an adjudication: post-#5225 the newest write
+            # clears the older direction atomically, so both-present means the
+            # store itself is untrustworthy for this row. Neither side fires.
+            log.critical(
+                "ALERT: escrow %s (task %s) carries BOTH operator release and refund intents — "
+                "contradictory adjudications; nothing fires until a human reconciles the row",
+                entry.escrow_id,
+                entry.task_id,
+            )
+            return
+        try:
+            record = client.get_escrow_record(entry.task_id)
+        # Probe failure defers the row, never sends blind.
+        except Exception as e:  # noqa: BLE001
+            log.warning(
+                "Operator-refund record probe failed for escrow %s (task %s) — deferring: %s",
+                entry.escrow_id,
+                entry.task_id,
+                e,
+            )
+            return
+        refunded_on_chain = isinstance(record, dict) and (record.get("refunded_at") or record.get("state") == "refunded")
+        if refunded_on_chain and record_matches_entry(record, entry):
+            # Adoption: the failed send actually landed and sealed while the
+            # service was down — converge through the manager's ordinary refund
+            # path with the chain-proven hash; no new transaction is sent.
+            chain_hash = str(record.get("refund_tx_hash") or "")
+            if not chain_hash:
+                log.warning(
+                    "Operator-refund adoption for escrow %s has no chain hash — deferring",
+                    entry.escrow_id,
+                )
+                return
+            try:
+                mgr.refund(entry.escrow_id, submitter=lambda *_a: chain_hash)
+                log.warning(
+                    "Operator refund for escrow %s (task %s) adopted from chain truth: %s",
+                    entry.escrow_id,
+                    entry.task_id,
+                    chain_hash,
+                )
+            # Per-entry containment — the adoption retries next pass.
+            except Exception as e:  # noqa: BLE001
+                log.warning("Operator-refund adoption failed for escrow %s: %s", entry.escrow_id, e)
+            return
+        # Re-drive: the chain shows no refund — the failed send never landed
+        # (or landed and died); the chain dedups a live in-flight leg.
+        submitter = make_refund_submitter(client, entry.task_id, reason="operator_refund", entry=entry)
+        try:
+            mgr.refund(entry.escrow_id, submitter=submitter)
+        # Send failures retry next pass.
+        except Exception as e:  # noqa: BLE001
+            log.warning("Operator refund re-drive failed for escrow %s (task %s): %s", entry.escrow_id, entry.task_id, e)
+    # One row's failure must never kill the pass.
+    except Exception:  # noqa: BLE001
+        logging.getLogger(__name__).exception("operator-refund pass entry failure for %s", getattr(entry, "escrow_id", "?"))
+
+
 @_sweep_thread
 def _escrow_sweep_pass(mgr: Any) -> tuple[list[Any], tuple[str, ...]]:
     """One expire/refund pass, preceded by the #2744 lock reconcile.
@@ -939,6 +1056,11 @@ def _escrow_sweep_pass(mgr: Any) -> tuple[list[Any], tuple[str, ...]]:
     # intent-carrying task id stays out of the refund path regardless.
     op_result = _operator_release_pass(mgr, client=rpc)
     skip_task_ids |= set(op_result.intent_task_ids)
+    # #5225: operator-adjudicated refunds finish here too — the pass owns
+    # these rows (expiry must not double-drive them, and a contradiction row
+    # must never be swept by anyone).
+    refund_intent = _operator_refund_pass(mgr, client=rpc)
+    skip_task_ids |= set(refund_intent)
     if rpc is None:
         # #3456: no chain client this pass — defer every on-chain row so
         # expire_stale can only take the local refund path for bookkeeping

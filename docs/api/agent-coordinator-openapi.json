@@ -1889,7 +1889,7 @@
             }
           },
           "502": {
-            "description": "On-chain escrow refund failed; the payment was not refunded",
+            "description": "Refund decision could not be stored; nothing was sent \u2014 resolve the store and retry / On-chain escrow refund failed; the payment was not refunded",
             "content": {
               "application/json": {
                 "schema": {

@@ -55,13 +55,45 @@ def _store_operator_release_decision(escrow_mgr: Any, entry: Any, body: Any, job
     exact hole this write closes, so the caller treats any raise as fatal
     for the request (nothing was sent; the operator retries).
     """
+    # #5225: symmetric newest-wins — a release decided AFTER a stored refund
+    # intent is the newer adjudication; the refund keys must not survive it
+    # or both directions could drive the sweep.
+    _clear_operator_refund_intent(entry)
     entry.metadata["operator_release_reason"] = body.reason
     entry.metadata["operator_release_at"] = time.time()
     if job_tx_hash:
         entry.metadata["attestation_job_tx_hash"] = job_tx_hash
     if body.amount_units is not None:
         entry.metadata["operator_release_amount_units"] = str(body.amount_units)
-    escrow_mgr.persist_entry(entry)
+    # strict: the write IS the precondition (#5225 — the release side's
+    # durability promise was previously unenforceable: persist_entry swallows
+    # store failures unless strict, so a failed write still let the send go).
+    escrow_mgr.persist_entry(entry, strict=True)
+
+
+def _store_operator_refund_decision(escrow_mgr: Any, entry: Any, reason: str) -> None:
+    """Persist the operator's refund adjudication BEFORE any chain send (#5225).
+
+    The exact mirror of #5103: pre-fix the refund decision reached the store
+    only on a successful send, and the release clearing never reached it at
+    all — a failed send plus a restart rehydrated the stale release intent
+    and the sweep paid the provider against the operator's newest word. The
+    write is atomic in one persist: refund keys stamped, release keys cleared.
+    A failure here must stop the send — an unpersisted adjudication that goes
+    on-chain recreates the exact hole this write closes, so the caller treats
+    any raise as fatal for the request (nothing was sent; the operator retries).
+    """
+    _clear_operator_release_intent(entry)
+    entry.metadata["operator_refund_reason"] = reason
+    entry.metadata["operator_refund_at"] = time.time()
+    escrow_mgr.persist_entry(entry, strict=True)
+
+
+def _clear_operator_refund_intent(entry: Any) -> None:
+    """Drop the refund-intent keys when the operator's NEWEST adjudication is
+    a release (#5225) — symmetric with the release clearing."""
+    for key in ("operator_refund_reason", "operator_refund_at"):
+        entry.metadata.pop(key, None)
 
 
 def _clear_operator_release_intent(entry: Any) -> None:

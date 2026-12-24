@@ -21,7 +21,7 @@ from aitbc.rate_limiting import rate_limit
 from .. import state
 from ..blocking import run_blocking
 from .tasks_escrow import (
-    _clear_operator_release_intent,
+    _store_operator_refund_decision,
     _release_submitter,
     _run_release_translated,
     _store_operator_release_decision,
@@ -1936,11 +1936,20 @@ async def admin_refund_escrow(
     if escrow_mgr is None:  # pragma: no cover - _admin_settle_entry raises first
         raise HTTPException(status_code=503, detail="Payment escrow not available")
     entry = await run_blocking(_admin_settle_entry, escrow_id)
-    # #5103: the refund is the operator's NEWEST adjudication — a stale
-    # release intent from an earlier call must never drive the sweep after
-    # this point. Cleared before the send for the same durability reason
-    # the release side stores before it.
-    _clear_operator_release_intent(entry)
+    # #5225: the refund is the operator's NEWEST adjudication — durable BEFORE
+    # the send, exactly as #5103 established for the release direction. Pre-fix
+    # this clearing was in-memory only and the decision reached the store only
+    # on success: a failed send plus a restart rehydrated the stale release
+    # intent and the sweep paid the provider against the operator's newest
+    # word. A persist failure raises — fatal for the request, nothing sent.
+    try:
+        _store_operator_refund_decision(escrow_mgr, entry, body.reason)
+    except Exception:
+        logger.exception("Operator refund decision could not persist for %s — nothing sent", escrow_id)
+        raise HTTPException(
+            status_code=502,
+            detail="Refund decision could not be stored; nothing was sent — resolve the store and retry",
+        ) from None
     submitter = None
     if state.escrow_rpc and entry.tx_hash_lock:
         from ..services.chain_escrow import make_refund_submitter
@@ -1953,8 +1962,8 @@ async def admin_refund_escrow(
     except Exception:
         logger.exception("Operator escrow refund failed for %s", escrow_id)
         raise HTTPException(status_code=502, detail="On-chain escrow refund failed; the payment was not refunded") from None
-    entry.metadata["operator_refund_reason"] = body.reason
-    entry.metadata["operator_refund_at"] = time.time()
+    # the decision keys are durable since before the send (#5225); this persist
+    # only refreshes the post-send row state.
     await run_blocking(escrow_mgr.persist_entry, entry)
     _settle_load_balancer_assignment(entry.task_id, success=False, error_message="operator_refund")
     logger.warning(
