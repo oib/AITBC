@@ -6,7 +6,7 @@
 
 from __future__ import annotations
 
-from typing import Annotated, Any
+from typing import Annotated, Any, Literal
 
 from mcp.types import ToolAnnotations
 from pydantic import Field
@@ -254,7 +254,7 @@ def aitbc_bounty_expire(
 def aitbc_bounty_resolve(
     bounty_id: Annotated[str, Field(description="Disputed bounty identifier")],
     resolution: Annotated[
-        str | None, Field(description="Uphold the submission: pay the remaining lock to the submitter")
+        Literal["pay", "refund"] | None, Field(description="Uphold the submission: pay the remaining lock to the submitter")
     ] = None,
     submission_id: Annotated[str | None, Field(description="Submission being upheld (required for --pay)")] = None,
     password_file: Annotated[
@@ -282,7 +282,6 @@ def aitbc_bounty_resolve(
         flags={"as_json": "json"},
         values={
             "bounty_id": "bounty-id",
-            "resolution": "pay",
             "submission_id": "submission-id",
             "password_file": "password-file",
             "wallet_name": "wallet-name",
@@ -290,6 +289,7 @@ def aitbc_bounty_resolve(
             "rpc_url": "rpc-url",
             "chain_id": "chain-id",
         },
+        choice_flags={"resolution": {"pay": "pay", "refund": "refund"}},
     )
     args = None
     target = _host_for_role(role, host)

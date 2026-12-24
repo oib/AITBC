@@ -925,6 +925,77 @@ def _apply_field_constraints(path: tuple[str, ...], params: list[dict[str, Any]]
             opt["field_extras"] = extra
 
 
+def _choice_flag_sets(cmd: click.Command) -> dict[str, list[click.Option]]:
+    """Group same-name option sets where every member is a flag_value switch (#5235).
+
+    Click's idiom for a choice between bare spellings::
+
+        @click.option("--pay", "resolution", flag_value="pay")
+        @click.option("--refund", "resolution", flag_value="refund")
+
+    exposes one Option per spelling, all sharing the parameter name, each
+    ``is_flag`` with a non-bool ``flag_value``. Treated as ordinary options
+    the first spelling lands in the values map and emits ``--pay=pay`` —
+    which Click rejects ("does not take a value"), making the generated
+    tool unusable for every resolution. The ``--format``/``--output`` twins
+    do not match this predicate (they are ordinary value options), so the
+    existing dedupe is undisturbed.
+    """
+    by_name: dict[str, list[click.Option]] = {}
+    for param in cmd.params:
+        if isinstance(param, click.Option):
+            by_name.setdefault(param.name or "", []).append(param)
+    out: dict[str, list[click.Option]] = {}
+    for name, members in by_name.items():
+        if len(members) < 2 or not name:
+            continue
+        if all(
+            getattr(m, "is_flag", False)
+            and getattr(m, "flag_value", None) is not None
+            and not isinstance(getattr(m, "flag_value", None), bool)
+            for m in members
+        ):
+            out[name] = members
+    return out
+
+
+def _parse_choice_flag_set(name: str, members: list[click.Option], order: int, seen_names: set[str]) -> dict[str, Any] | None:
+    """Merge one choice-flag set into a single choice-typed parameter spec.
+
+    The parameter carries the member flag_values as a Literal choice and a
+    ``choice_flags`` map value → dashless spelling; emission is the bare
+    chosen spelling (see ``_collect_options``).
+    """
+    specs = []
+    for m in members:
+        flag = get_flag_name(m)
+        value = getattr(m, "flag_value", None)
+        if not flag or value is None:
+            return None
+        specs.append((str(value), flag))
+    if is_excluded_option(members[0]):
+        return None
+    base = name.replace("-", "_")
+    if base in SKIP_OPTION_NAMES or is_secret_value_option(base):
+        return None
+    py_name = _unique_py_name(base, "opt", seen_names)
+    values = [v for v, _f in specs]
+    ptype = "Literal[" + ", ".join(repr(v) for v in values) + "]"
+    help_text = (members[0].help or "").strip() or f"{name} choice"
+    return {
+        "py_name": py_name,
+        "flag": specs[0][1],
+        "neg_flag": None,
+        "type": ptype,
+        "is_flag": False,
+        "multiple": False,
+        "required": False,
+        "help": help_text,
+        "order": order,
+        "choice_flags": dict(specs),
+    }
+
+
 def _parse_leaf_option(
     param: click.Option,
     i: int,
@@ -968,9 +1039,20 @@ def parse_command(cmd: click.Command, path: tuple[str, ...]) -> dict[str, Any]:
 
     chosen = _choose_format_options(cmd)
     group_flags = _top_group_option_flags(path)
+    choice_sets = _choice_flag_sets(cmd)
+    choice_sets_done: set[str] = set()
 
     for i, param in enumerate(cmd.params):
         if isinstance(param, click.Option):
+            pname = param.name or ""
+            if pname in choice_sets:
+                if pname in choice_sets_done:
+                    continue  # later spellings merge into the first member's spec
+                choice_sets_done.add(pname)
+                option = _parse_choice_flag_set(pname, choice_sets[pname], i, seen_names)
+                if option is not None:
+                    options.append(option)
+                continue
             option = _parse_leaf_option(
                 param,
                 i,
@@ -1052,6 +1134,14 @@ def _render_str_map(mapping: dict[str, str]) -> str:
     return "{" + ", ".join(f"{quote(k)}: {quote(v)}" for k, v in mapping.items()) + "}"
 
 
+def _render_choice_map(mapping: dict[str, dict[str, str]]) -> str:
+    """Render ``{py_name: {value: flag}}`` literals for choice-flag sets (#5235)."""
+    inner = []
+    for k, sub in mapping.items():
+        inner.append(f"{quote(k)}: {{{', '.join(f'{quote(v)}: {quote(f)}' for v, f in sub.items())}}}")
+    return "{" + ", ".join(inner) + "}"
+
+
 def _render_dual_map(mapping: dict[str, tuple[str, str]]) -> str:
     """Render ``{py_name: ("positive-flag", "negative-flag")}`` literals."""
     return "{" + ", ".join(f"{quote(k)}: ({quote(pos)}, {quote(neg)})" for k, (pos, neg) in mapping.items()) + "}"
@@ -1069,15 +1159,18 @@ def _render_options_block(spec: dict[str, Any]) -> list[str]:
     else:
         flags = {p["py_name"]: p["flag"] for p in spec["options"] if p["is_flag"] and not p.get("neg_flag")}
         dual = {p["py_name"]: (p["flag"], p["neg_flag"]) for p in spec["options"] if p.get("neg_flag")}
-        values = {p["py_name"]: p["flag"] for p in spec["options"] if not p["is_flag"]}
+        values = {p["py_name"]: p["flag"] for p in spec["options"] if not p["is_flag"] and not p.get("choice_flags")}
         lines = [
             "    options: dict[str, Any] = _collect_options(",
             "        locals(),",
             f"        flags={_render_str_map(flags)},",
             f"        values={_render_str_map(values)},",
         ]
+        choice = {p["py_name"]: p["choice_flags"] for p in spec["options"] if p.get("choice_flags")}
         if dual:
             lines.append(f"        dual_flags={_render_dual_map(dual)},")
+        if choice:
+            lines.append(f"        choice_flags={_render_choice_map(choice)},")
         lines.append("    )")
     group_params = spec.get("group_options") or []
     if group_params:

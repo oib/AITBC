@@ -334,11 +334,31 @@ def _append_cli_option_tokens(tokens: list[str], options: dict[str, Any]) -> Non
             tokens.append(f"--{key}={shlex.quote(str(value))}")
 
 
+def _emit_choice_flags(options: dict[str, Any], scope: dict[str, Any], choice_flags: dict[str, dict[str, str]] | None) -> None:
+    """Emit the bare chosen spelling for same-name Click switch pairs (#5235).
+
+    A pair of switches sharing one parameter name (``--pay``/``--refund``
+    both writing ``resolution`` as flag_value) emits the BARE spelling of
+    the chosen side — never ``--pay=pay``, which Click rejects ("does not
+    take a value"). An unknown value emits nothing: the Literal type is the
+    validation surface, and the CLI's own exactly-one check names the
+    omission.
+    """
+    for name, mapping in (choice_flags or {}).items():
+        value = scope.get(name)
+        if value is None or value == "":
+            continue
+        flag = mapping.get(str(value))
+        if flag is not None:
+            options[flag] = None
+
+
 def _collect_options(
     scope: dict[str, Any],
     flags: dict[str, str],
     values: dict[str, str],
     dual_flags: dict[str, tuple[str, str]] | None = None,
+    choice_flags: dict[str, dict[str, str]] | None = None,
 ) -> dict[str, Any]:
     """Collect CLI options from a generated tool's local scope.
 
@@ -352,6 +372,7 @@ def _collect_options(
     emits ``--negative`` and ``None`` emits nothing.
     """
     options: dict[str, Any] = {}
+    _emit_choice_flags(options, scope, choice_flags)
     for name, flag in flags.items():
         if scope.get(name):
             options[flag] = None

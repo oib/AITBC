@@ -55,7 +55,28 @@ def _literal_map(node: ast.AST) -> dict[str, object]:
             out[str(key.value)] = value.value
         elif isinstance(value, ast.Tuple) and all(isinstance(e, ast.Constant) for e in value.elts):
             out[str(key.value)] = tuple(e.value for e in value.elts)
+        elif isinstance(value, ast.Dict):
+            # nested literal maps — the #5235 choice_flags shape {param: {value: flag}}
+            out[str(key.value)] = _literal_map(value)
     return out
+
+
+def _collect_keyword_emissions(kw: ast.keyword, emitted: set[str], neg_emitted: set[str]) -> None:
+    """Classify one ``_collect_options`` keyword into the emission sets (extracted, c901)."""
+    if kw.arg in ("flags", "values"):
+        emitted.update(str(v) for v in _literal_map(kw.value).values())
+    elif kw.arg == "dual_flags":
+        for pair in _literal_map(kw.value).values():
+            if isinstance(pair, tuple):
+                emitted.add(str(pair[0]))
+                neg_emitted.add(str(pair[1]))
+    elif kw.arg == "choice_flags":
+        # #5235: a merged same-name switch pair forwards each member's
+        # spelling through the choice — the bare chosen flag IS the
+        # emission, so every spelling in the inner maps is reachable.
+        for sub in _literal_map(kw.value).values():
+            if isinstance(sub, dict):
+                emitted.update(str(v) for v in sub.values())
 
 
 def _function_emissions(node: ast.FunctionDef) -> tuple[set[str], set[str]]:
@@ -66,13 +87,7 @@ def _function_emissions(node: ast.FunctionDef) -> tuple[set[str], set[str]]:
         if not (isinstance(stmt, ast.Call) and getattr(stmt.func, "id", "") == "_collect_options"):
             continue
         for kw in stmt.keywords:
-            if kw.arg in ("flags", "values"):
-                emitted.update(str(v) for v in _literal_map(kw.value).values())
-            elif kw.arg == "dual_flags":
-                for pair in _literal_map(kw.value).values():
-                    if isinstance(pair, tuple):
-                        emitted.add(str(pair[0]))
-                        neg_emitted.add(str(pair[1]))
+            _collect_keyword_emissions(kw, emitted, neg_emitted)
     return emitted, neg_emitted
 
 
@@ -108,11 +123,15 @@ def _leaf_expected(gen, path, cmd, path_skips, chosen):
     leaf_flags: set[str] = set()
     real: set[str] = set()
     is_read_only = gen.classify_command(path) == "read_only"
+    choice_members = {id(m) for members in gen._choice_flag_sets(cmd).values() for m in members}
     for param in cmd.params:
         if not isinstance(param, click.Option):
             continue
         real.update(_real_flag_names(param))
-        if chosen.get(param.name or "") is not param:
+        if chosen.get(param.name or "") is not param and id(param) not in choice_members:
+            # every member of a same-name switch pair is a real CLI spelling and
+            # must stay reachable (#5235) — the format-twins dedupe is for twins,
+            # not for choice pairs
             continue
         if (param.name or "").replace("-", "_") in path_skips:
             continue
