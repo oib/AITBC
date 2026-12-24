@@ -16,6 +16,7 @@ from .poa import (
     _attestation_lock_peer_bases,
     _escrow_addresses_from_txs,
     _rejection_metadata,
+    _utf8_lossy,
 )
 
 from .poa_gate_release import GateReleasePlan, _NonceGapReplay
@@ -900,8 +901,16 @@ class _ProposalGatesMixin(_PoaBaseMixin):
                     Transaction(
                         chain_id=self._config.chain_id,
                         tx_hash=tx.tx_hash,
-                        sender=tx_data.get("from", ""),
-                        recipient=tx_data.get("to", ""),
+                        # #5248: the undecodable_content class must be recordable
+                        # too — the poison string itself cannot bind (that is
+                        # what killed the turn), so the persisted copy stores the
+                        # lossless replacement form. The row exists to report the
+                        # terminal outcome against the true tx_hash, never to
+                        # reproduce verbatim bytes; json-typed columns
+                        # (payload/envelope) are surrogate-safe because
+                        # json.dumps escapes them.
+                        sender=_utf8_lossy(tx_data.get("from", "")),
+                        recipient=_utf8_lossy(tx_data.get("to", "")),
                         payload=tx_data.get("payload", {}),
                         envelope=dict(tx_data),
                         value=tx_data.get("amount", 0),
@@ -910,7 +919,7 @@ class _ProposalGatesMixin(_PoaBaseMixin):
                         timestamp=None,
                         block_height=None,
                         status="rejected",
-                        type=(tx_data.get("type") or "TRANSFER").upper(),
+                        type=_utf8_lossy((tx_data.get("type") or "TRANSFER").upper()),
                         tx_metadata=_rejection_metadata(reason, next_height, timestamp),
                     )
                 )
@@ -1498,11 +1507,11 @@ class _ProposalGatesMixin(_PoaBaseMixin):
         reservation_attempt: int = 0,
         block_version: int = 0,
         mempool_hashes_out: set[str],
-    ) -> tuple[list[Any], dict[str, Account], dict[str, int], set[str], list[Any]]:
+    ) -> tuple[list[Any], dict[str, Account], dict[str, int], set[str], list[Any], list[Any]]:
         """Drain the mempool and batch-fetch the state the tx loop needs.
 
         Returns ``(pending_txs, account_map, existing_tx_map, reserved_hashes,
-        stale_nonce_txs)``:
+        stale_nonce_txs, undecodable_txs)``:
         the drained transactions plus pre-registered, still-unassigned DB
         transactions (e.g. bridge releases), the batch-fetched sender/recipient
         accounts, the tx_hash → block_height map used for duplicate detection,
@@ -1516,7 +1525,6 @@ class _ProposalGatesMixin(_PoaBaseMixin):
         round and re-adding their synthetic content would inject an unsigned
         duplicate that fails the v9 bridge-lock gate (#4607).
         """
-        from ..mempool import PendingTransaction as MempoolPendingTx
 
         max_txs = self._config.max_txs_per_block
         max_bytes = self._config.max_block_size_bytes
@@ -1533,6 +1541,15 @@ class _ProposalGatesMixin(_PoaBaseMixin):
         )
         mempool_hashes_out.update(tx.tx_hash for tx in pending_txs)
         self._logger.info("[PROPOSE] drained %s txs from mempool, chain=%s", len(pending_txs), self._config.chain_id)
+        # #5248: isolate undecodable entries before anything below reads them.
+        # The batch account lookup binds every outer ``to`` as a query
+        # parameter — one lone-surrogate address raises UnicodeEncodeError at
+        # the driver's strict UTF-8 encode and, being before the proposal
+        # try-block, killed the whole turn (and in non-reservation mode the
+        # drain had already deleted the honest rows with it). An entry that
+        # cannot be read costs only itself its place: it leaves the pool with
+        # a terminal rejection and the block builds without it.
+        pending_txs, undecodable_txs = self._partition_undecodable_entries(pending_txs)
         # Include transactions that were pre-registered in the DB (e.g. bridge releases)
         # but not yet assigned to a block. #3885: bound the drain — hydrate at
         # most ``max_txs`` rows, oldest-first (created_at, id), skipping the
@@ -1544,52 +1561,14 @@ class _ProposalGatesMixin(_PoaBaseMixin):
         # mempool), so they keep their own per-block ceiling rather than the
         # mempool's leftover capacity — which would starve them under a full
         # pool.
-        pre_registered: list[Transaction] = []
-        if max_txs > 0:
-            pre_registered = list(
-                session.exec(
-                    select(Transaction)
-                    .options(defer(Transaction.envelope))  # type: ignore[arg-type]
-                    .where(
-                        Transaction.chain_id == self._config.chain_id,
-                        Transaction.block_height.is_(None),  # type: ignore[union-attr]
-                        Transaction.status == "confirmed",
-                    )
-                    .order_by(Transaction.created_at, Transaction.id)  # type: ignore[arg-type]
-                    .limit(max_txs)
-                ).all()
-            )
         byte_budget = max_bytes - sum(getattr(tx, "size_bytes", 0) or 0 for tx in pending_txs)
-        added_pre_registered = 0
-        for tx_rec in pre_registered:
-            content = {
-                "from": tx_rec.sender or "bridge_release",
-                "to": tx_rec.recipient or "",
-                "amount": tx_rec.value or 0,
-                "value": tx_rec.value or 0,
-                "fee": tx_rec.fee or 0,
-                "nonce": tx_rec.nonce or 0,
-                "type": tx_rec.type or "TRANSFER",
-                "payload": tx_rec.payload or {},
-                "signature": "",
-            }
-            size_bytes = len(str(content).encode())
-            if size_bytes > byte_budget:
-                # Same skip-and-continue rule as the mempool drain: an
-                # over-budget row waits for the next proposal while smaller
-                # rows behind it may still fit.
-                continue
-            byte_budget -= size_bytes
-            pending_txs.append(
-                MempoolPendingTx(
-                    tx_hash=tx_rec.tx_hash,
-                    content=content,
-                    received_at=0.0,
-                    fee=content["fee"],  # type: ignore[arg-type]
-                    size_bytes=size_bytes,
-                )
-            )
-            added_pre_registered += 1
+        pre_registered, byte_budget, added_pre_registered = self._hydrate_pre_registered_txs(
+            session,
+            pending_txs,
+            undecodable_txs,
+            max_txs=max_txs,
+            byte_budget=byte_budget,
+        )
         if added_pre_registered:
             self._logger.info(
                 "[PROPOSE] added %s pre-registered DB txs (of %s candidates), chain=%s",
@@ -1636,7 +1615,7 @@ class _ProposalGatesMixin(_PoaBaseMixin):
             ).all()
             existing_tx_map = {row[0]: row[1] for row in existing_tx_rows}
         pending_txs = self._canonicalize_enforced_nonce_order(pending_txs, block_version)
-        return pending_txs, account_map, existing_tx_map, reserved_hashes, stale_nonce_txs
+        return pending_txs, account_map, existing_tx_map, reserved_hashes, stale_nonce_txs, undecodable_txs
 
     @staticmethod
     def _canonicalize_enforced_nonce_order(pending_txs: list[Any], block_version: int) -> list[Any]:
@@ -1696,6 +1675,118 @@ class _ProposalGatesMixin(_PoaBaseMixin):
         if block_version >= BRIDGE_SIGNED_NONCE_RUNG and _is_signed_bridge_lock(tx_data):
             return True
         return bool(tx_data.get("signature") or tx_data.get("sig"))
+
+    def _partition_undecodable_entries(self, pending_txs: list[Any]) -> tuple[list[Any], list[Any]]:
+        """#5248: split drained entries into live and undecodable.
+
+        The batch account lookup binds every outer ``to`` as a query
+        parameter — one lone-surrogate address raises UnicodeEncodeError at
+        the driver's strict UTF-8 encode and, being before the proposal
+        try-block, killed the whole turn (and in non-reservation mode the
+        drain had already deleted the honest rows with it). An entry that
+        cannot be read costs only itself its place: it leaves the pool with
+        a terminal rejection and the block builds without it.
+        """
+        from ..mempool import unencodable_text_path
+
+        live_txs: list[Any] = []
+        undecodable_txs: list[Any] = []
+        for tx in pending_txs:
+            if unencodable_text_path(tx.content or {}) is not None:
+                undecodable_txs.append(tx)
+                self._logger.warning(
+                    "[PROPOSE] evicting undecodable tx %s — content cannot encode as UTF-8; terminating it instead of the turn",
+                    tx.tx_hash,
+                )
+            else:
+                live_txs.append(tx)
+        return live_txs, undecodable_txs
+
+    def _hydrate_pre_registered_txs(
+        self,
+        session: Session,
+        pending_txs: list[Any],
+        undecodable_txs: list[Any],
+        *,
+        max_txs: int,
+        byte_budget: int,
+    ) -> tuple[list[Any], int, int]:
+        """Hydrate DB pre-registered rows into the proposal.
+
+        #3885: bound the drain — hydrate at most ``max_txs`` rows,
+        oldest-first (created_at, id), skipping the unused ``envelope`` JSON,
+        and stop once the remaining byte budget is spent. A stuck backlog can
+        no longer grow the proposal linearly, and oldest-first ordering drains
+        it over successive proposals instead of starving behind newer rows.
+        Legacy preregistered rows live only in this drain (the block-scoped
+        path re-submits them through the mempool), so they keep their own
+        per-block ceiling rather than the mempool's leftover capacity — which
+        would starve them under a full pool.
+        """
+        from ..mempool import PendingTransaction as MempoolPendingTx
+        from ..mempool import unencodable_text_path
+
+        pre_registered: list[Transaction] = []
+        if max_txs > 0:
+            pre_registered = list(
+                session.exec(
+                    select(Transaction)
+                    .options(defer(Transaction.envelope))  # type: ignore[arg-type]
+                    .where(
+                        Transaction.chain_id == self._config.chain_id,
+                        Transaction.block_height.is_(None),  # type: ignore[union-attr]
+                        Transaction.status == "confirmed",
+                    )
+                    .order_by(Transaction.created_at, Transaction.id)  # type: ignore[arg-type]
+                    .limit(max_txs)
+                ).all()
+            )
+        added_pre_registered = 0
+        for tx_rec in pre_registered:
+            content = {
+                "from": tx_rec.sender or "bridge_release",
+                "to": tx_rec.recipient or "",
+                "amount": tx_rec.value or 0,
+                "value": tx_rec.value or 0,
+                "fee": tx_rec.fee or 0,
+                "nonce": tx_rec.nonce or 0,
+                "type": tx_rec.type or "TRANSFER",
+                "payload": tx_rec.payload or {},
+                "signature": "",
+            }
+            if unencodable_text_path(content) is not None:
+                # #5248: same isolation for pre-registered rows — a surrogate
+                # in a stored recipient/type column must not end the turn.
+                # The row stays in the DB (it is not a mempool entry); the
+                # rejection machinery writes its terminal outcome below.
+                undecodable_txs.append(
+                    MempoolPendingTx(
+                        tx_hash=tx_rec.tx_hash,
+                        content=content,
+                        received_at=0.0,
+                        fee=content["fee"],  # type: ignore[arg-type]
+                        size_bytes=len(str(content)),
+                    )
+                )
+                continue
+            size_bytes = len(str(content).encode())
+            if size_bytes > byte_budget:
+                # Same skip-and-continue rule as the mempool drain: an
+                # over-budget row waits for the next proposal while smaller
+                # rows behind it may still fit.
+                continue
+            byte_budget -= size_bytes
+            pending_txs.append(
+                MempoolPendingTx(
+                    tx_hash=tx_rec.tx_hash,
+                    content=content,
+                    received_at=0.0,
+                    fee=content["fee"],  # type: ignore[arg-type]
+                    size_bytes=size_bytes,
+                )
+            )
+            added_pre_registered += 1
+        return pre_registered, byte_budget, added_pre_registered
 
     def _partition_stale_nonce_txs(
         self,

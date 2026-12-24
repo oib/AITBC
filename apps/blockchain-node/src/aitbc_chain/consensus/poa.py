@@ -213,6 +213,19 @@ def _sanitize_metric_suffix(value: str) -> str:
     return sanitized or "unknown"
 
 
+def _utf8_lossy(value: Any) -> str:
+    """``value`` as a UTF-8-encodable string (#5248): lone surrogates replaced
+    with U+FFFD so the service-state row can bind. Encodable text passes
+    through byte-identically — the replacement only ever fires on the exact
+    poison the row exists to report."""
+    text = value if isinstance(value, str) else str(value)
+    try:
+        text.encode("utf-8")
+        return text
+    except UnicodeEncodeError:
+        return text.encode("utf-8", errors="replace").decode("utf-8")
+
+
 def _rejection_metadata(reason: str, height: int, timestamp: datetime) -> str:
     """Serialise why a drained mempool tx was rejected at apply time (#669)."""
     return json.dumps(
@@ -974,15 +987,17 @@ class _PoaBaseMixin:
             # pool (pre-registered DB rows are re-collected every round and
             # must NOT be re-added — their synthetic content is unsigned).
             mempool_hashes: set[str] = set()
-            pending_txs, account_map, existing_tx_map, reserved_hashes, stale_nonce_txs = self._collect_proposal_txs(
-                session,
-                mempool,
-                reservation_owner=reservation_owner,
-                reservation_proposer=proposer,
-                reservation_height=next_height,
-                reservation_round=round_number,
-                block_version=get_block_version_for_height(next_height),
-                mempool_hashes_out=mempool_hashes,
+            pending_txs, account_map, existing_tx_map, reserved_hashes, stale_nonce_txs, undecodable_txs = (
+                self._collect_proposal_txs(
+                    session,
+                    mempool,
+                    reservation_owner=reservation_owner,
+                    reservation_proposer=proposer,
+                    reservation_height=next_height,
+                    reservation_round=round_number,
+                    block_version=get_block_version_for_height(next_height),
+                    mempool_hashes_out=mempool_hashes,
+                )
             )
             # #1300 §3 release map: every exit below accounts for the hashes
             # this attempt reserved; the finally is the BaseException safety
@@ -1000,6 +1015,11 @@ class _PoaBaseMixin:
             # row, a block_metadata entry for follower eviction, and mempool
             # release on every exit path.
             rejected_txs: list[tuple[Any, str]] = [(tx, "nonce_below_confirmed") for tx in stale_nonce_txs]
+            # #5248: undecodable entries are terminally dead exactly like the
+            # nonce-stale class — they join the rejected trail (terminal row,
+            # pool eviction in both mempool modes, no requeue) while every
+            # honest transaction proceeds into the block.
+            rejected_txs.extend((tx, "undecodable_content") for tx in undecodable_txs)
             # #4999: initialized so the exception path can ask the checkpoint
             # question without conflating an unassembled block with a false.
             block_hash: str | None = None

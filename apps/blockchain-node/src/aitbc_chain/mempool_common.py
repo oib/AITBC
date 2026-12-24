@@ -17,6 +17,50 @@ from sqlmodel import Field, Session, select
 
 from .metadata import ChainBase
 
+
+def _fails_utf8(text: str) -> bool:
+    """The exact predicate the SQLite driver applies at a bind — strict
+    UTF-8 encodability. A lone surrogate is a valid ``str`` until this."""
+    try:
+        text.encode("utf-8")
+    except UnicodeEncodeError:
+        return True
+    return False
+
+
+def unencodable_text_path(value: Any, _path: str = "") -> str | None:
+    """First object path whose string key or value cannot encode as UTF-8,
+    or None when everything is encodable (#5248).
+
+    A lone surrogate is a valid ``str`` — it passes every isinstance/len
+    check the intake verdicts run — and then raises UnicodeEncodeError the
+    moment the SQLite driver encodes it at a bind. ``str.encode`` is the
+    exact predicate the driver applies (the same probe #5164's
+    ``_v44_text_error`` uses on individual payload fields); this scan walks
+    the whole transaction so no field — outer or nested — can carry the
+    class past admission. Keys are scanned too: a surrogate key survives
+    the escaped-JSON round-trip exactly like a surrogate value.
+    """
+    if isinstance(value, str):
+        if _fails_utf8(value):
+            return _path or "<root>"
+        return None
+    if isinstance(value, dict):
+        for k, v in value.items():
+            if isinstance(k, str) and _fails_utf8(k):
+                return f"{_path}.<key:{k!r}>" if _path else f"<key:{k!r}>"
+            found = unencodable_text_path(v, f"{_path}.{k}" if _path else str(k))
+            if found is not None:
+                return found
+        return None
+    if isinstance(value, (list, tuple)):
+        for i, item in enumerate(value):
+            found = unencodable_text_path(item, f"{_path}[{i}]")
+            if found is not None:
+                return found
+    return None
+
+
 mempool_metadata = MetaData()
 
 

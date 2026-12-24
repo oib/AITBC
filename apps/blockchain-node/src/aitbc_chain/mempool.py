@@ -64,6 +64,7 @@ from .mempool_common import (
     _tx_slot_key as _tx_slot_key,
     compute_mempool_entry_hash as compute_mempool_entry_hash,
     compute_tx_hash as compute_tx_hash,
+    unencodable_text_path as unencodable_text_path,
     mempool_metadata as mempool_metadata,
     mempool_response_tx_hash as mempool_response_tx_hash,
 )

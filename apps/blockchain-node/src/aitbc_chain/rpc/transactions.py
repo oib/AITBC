@@ -563,7 +563,18 @@ def _validate_transaction_admission(tx_data: dict[str, Any], mempool: Any, *, tx
     serialize+sha256; the value is only a serializability probe, never
     used downstream.
     """
-    from ..mempool import compute_tx_hash
+    from ..mempool import compute_tx_hash, unencodable_text_path
+
+    # #5248: unencodable text is refused in EVERY field at intake, before any
+    # other gate — a lone surrogate is a valid str that passes every shape
+    # check and then raises UnicodeEncodeError at the driver's strict UTF-8
+    # bind, where one pooled entry used to kill every block-building turn for
+    # an hour at zero cost. The scan is node-local admission policy, not a
+    # consensus verdict: it tightens what this node accepts, never what it
+    # computes for sealed history.
+    bad_path = unencodable_text_path(tx_data)
+    if bad_path is not None:
+        raise ValueError(f"transaction field '{bad_path}' must be UTF-8 encodable")
 
     tx_type = _resolved_tx_type(tx_data)
     if tx_type in PREREGISTERED_CREDIT_TX_TYPES:
