@@ -28374,7 +28374,7 @@
             }
           },
           "503": {
-            "description": "EscrowManager not initialised / escrow state read failed; retry / Escrow settlement RPC is not configured for authentication",
+            "description": "EscrowManager not initialised / escrow state read failed; retry / escrow contract state could not be rebuilt after evicting a dead release leg; retry / Escrow settlement RPC is not configured for authentication",
             "content": {
               "application/json": {
                 "schema": {

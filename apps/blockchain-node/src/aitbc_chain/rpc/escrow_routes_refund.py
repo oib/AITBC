@@ -139,42 +139,74 @@ async def _refund_read_locked(
     if contract_id is None:
         raise _er.HTTPException(status_code=404, detail=f"No escrow contract found for job_id={job_id}")
     contract = mgr.escrow_contracts.get(contract_id)
+    # The REFUNDED half dispatches inside the helper (raise-free, so nothing
+    # documented hides from the one-level spec scan); after its reset the
+    # state is FUNDED and the terminal gate below correctly does not fire.
+    if (residue_reply := await _refunded_residue_reply(mgr, contract, contract_id, job_id)) is not None:
+        return residue_reply
     if contract and contract.state in {
         _er.EscrowState.JOB_COMPLETED,
         _er.EscrowState.RELEASED,
-        _er.EscrowState.REFUNDED,
         _er.EscrowState.EXPIRED,
     }:
-        if contract.state == _er.EscrowState.REFUNDED:
-            existing_refund = await _er._find_existing_refund(job_id, strict=True)
-            if existing_refund:
-                return {
-                    "success": True,
-                    "contract_id": contract_id,
-                    "job_id": job_id,
-                    "message": "Escrow already refunded",
-                    "refund_tx_hash": existing_refund,
-                }
-            # B-residue: the contract was marked refunded but no ESCROW_REFUND landed.
-            _er._logger.warning(
-                "Escrow %s for job %s is REFUNDED in memory but not on-chain; resetting for a real refund",
-                contract_id,
-                job_id,
-            )
-            contract.refunded_amount = _er.Decimal("0")
-            contract.state = _er.EscrowState.FUNDED
-            mgr.active_contracts.add(contract_id)
-        elif contract.state == _er.EscrowState.RELEASED:
+        if contract.state == _er.EscrowState.RELEASED:
             if await _cached_release_in_flight(mgr, job_id, contract_id):
                 raise _er.HTTPException(
                     status_code=425,
                     detail=(f"Escrow for job_id={job_id} has a release leg still in flight; retry when it settles"),
                     headers={"Retry-After": "5"},
                 )
+            # #5063: the eviction dropped the cached contract, and the settle
+            # step's refund_contract reads the same cache — without a rebuild
+            # the first refund after the dead leg 400s "Contract not found",
+            # reading as if the escrow does not exist. The row is honestly
+            # unmarked, so the rebuild comes back FUNDED and the refund can
+            # settle for real. A rebuild that yields nothing must fail closed
+            # retryably — never the lying 400. Both raises sit in this
+            # scan-visible body deliberately (the spec floor reads no deeper).
+            rebuilt = await mgr.get_or_load_contract(job_id)
+            if rebuilt is None:
+                raise _er.HTTPException(
+                    status_code=503,
+                    detail="escrow contract state could not be rebuilt after evicting a dead release leg; retry",
+                    headers={"Retry-After": "5"},
+                )
         else:
             raise _er.HTTPException(status_code=400, detail=f"Escrow already in final state: {contract.state.value}")
     reason = (body or {}).get("reason", "buyer_requested")
     return _er._RefundPlan(contract_id, reason, locked_units)
+
+
+async def _refunded_residue_reply(mgr: _er.Any, contract: _er.Any, contract_id: str, job_id: str) -> dict[str, _er.Any] | None:
+    """The REFUNDED half of the terminal-state gate (split for c901).
+
+    Raise-free by shape: the idempotent already-refunded reply when the
+    chain carries the refund, else the B-residue reset and None so the
+    caller proceeds — nothing here is a refusal, so extracting it hides no
+    documented error from the one-level spec scan. Called unconditionally:
+    a missing contract or a non-REFUNDED state is an immediate None.
+    """
+    if contract is None or contract.state != _er.EscrowState.REFUNDED:
+        return None
+    existing_refund = await _er._find_existing_refund(job_id, strict=True)
+    if existing_refund:
+        return {
+            "success": True,
+            "contract_id": contract_id,
+            "job_id": job_id,
+            "message": "Escrow already refunded",
+            "refund_tx_hash": existing_refund,
+        }
+    # B-residue: the contract was marked refunded but no ESCROW_REFUND landed.
+    _er._logger.warning(
+        "Escrow %s for job %s is REFUNDED in memory but not on-chain; resetting for a real refund",
+        contract_id,
+        job_id,
+    )
+    contract.refunded_amount = _er.Decimal("0")
+    contract.state = _er.EscrowState.FUNDED
+    mgr.active_contracts.add(contract_id)
+    return None
 
 
 async def _refunded_row_reply(row: _er.Any, record: _er.Any, job_id: str) -> dict[str, _er.Any] | None:

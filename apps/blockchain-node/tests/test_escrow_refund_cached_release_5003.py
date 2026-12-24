@@ -72,6 +72,11 @@ def _drive_mocks(
     mgr.escrow_contracts = {"c1": state.contract}
     mgr.refund_contract = AsyncMock(return_value=(True, "refunded"))
     mgr.evict_contract = MagicMock(side_effect=lambda cid: mgr.escrow_contracts.pop(cid, None))
+    # #5063: after the ghost eviction the read path rebuilds the contract —
+    # model the real manager's row-backed rebuild returning a FUNDED-shaped
+    # contract (the mock can't exercise the rebuild itself; the real-manager
+    # coverage lives in test_escrow_refund_ghost_rebuild_5063.py).
+    mgr.get_or_load_contract = AsyncMock(return_value=state.contract)
 
     session = MagicMock()
     session.get = MagicMock(return_value=state.record)
