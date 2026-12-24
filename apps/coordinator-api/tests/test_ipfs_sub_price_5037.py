@@ -57,7 +57,7 @@ def chain_db(data_dir: Path):
     db_dir.mkdir(parents=True)
     db = db_dir / "chain.db"
     with sqlite3.connect(str(db)) as conn:
-        conn.execute("CREATE TABLE block (chain_id TEXT, height INTEGER)")
+        conn.execute("CREATE TABLE block (chain_id TEXT, height INTEGER, block_metadata TEXT)")
         conn.execute(
             "CREATE TABLE ipfs_subscription (chain_id TEXT, island_id TEXT, member_address TEXT,"
             " expires_at_block INTEGER, quota_bytes INTEGER, used_bytes INTEGER)"
@@ -71,9 +71,12 @@ def chain_db(data_dir: Path):
 
 
 def _head(chain_db: Path, height: int) -> None:
+    # The tip is a max() read, so inserting suffices — and the table must keep
+    # its history: the #5265 v44-activation derivation reads version stamps
+    # off historical rows, which a wipe-and-replace head would destroy.
     with sqlite3.connect(str(chain_db)) as conn:
-        conn.execute("DELETE FROM block")
-        conn.execute("INSERT INTO block VALUES (?, ?)", (CHAIN_ID, height))
+        conn.execute("DELETE FROM block WHERE height = ?", (height,))
+        conn.execute("INSERT INTO block (chain_id, height) VALUES (?, ?)", (CHAIN_ID, height))
         conn.commit()
 
 
@@ -256,6 +259,80 @@ def test_renewal_paying_the_full_renewal_price_serves(data_dir: Path, chain_db: 
     renewal_price = _price(1, 5000) + _price(100, 4400)
     _payment(chain_db, height=1000, duration=5000, quota=GIB, value=renewal_price, tx_hash="0xb" + "0" * 63)
     assert _active(chain_db, head=5900, expires=5999, quota=101 * GIB) is True
+
+
+def _stamp(chain_db: Path, height: int, version: int) -> None:
+    """A historical block row carrying a state-transition version stamp —
+    the provenance the v44 activation derivation reads (#5265)."""
+    with sqlite3.connect(str(chain_db)) as conn:
+        conn.execute(
+            "INSERT INTO block (chain_id, height, block_metadata) VALUES (?, ?, ?)",
+            (CHAIN_ID, height, json.dumps({"state_transition_version": version})),
+        )
+        conn.commit()
+
+
+# --- #5265: the payment check must mirror the v44 renewal rule ------------
+#
+# v44 (#5189) re-books quota on renewal instead of accumulating — the
+# carried-quota extension charge only exists in the accumulate world.
+# Demanding it past the v44 activation makes every renewal at the correct
+# price book nothing: the row's exact complaint.
+
+
+def test_post_v44_renewal_at_span_price_serves(data_dir: Path, chain_db: Path) -> None:
+    """The audit case: once v44 is active, a renewal paying exactly the new
+    booking's span — the honest renewal price — must book."""
+    _payment(chain_db, height=650, duration=100, quota=GIB, value=_price(1, 100))
+    _payment(chain_db, height=700, duration=100, quota=GIB, value=_price(1, 100))
+    _stamp(chain_db, 600, 44)  # v44 active from height 600
+    # renewal purchase 699, expiry max(749, 799) = 799; head 750 is past the
+    # initial 749 expiry, so only a correctly-judged renewal can serve.
+    assert _active(chain_db, head=750, expires=799) is True
+
+
+def test_post_v44_underpaid_span_renewal_still_books_nothing(data_dir: Path, chain_db: Path) -> None:
+    """The tap stays shut: post-v44 a renewal paying less than its booking's
+    span is still invalid — the fix must not weaken the price judgment."""
+    _payment(chain_db, height=650, duration=100, quota=GIB, value=_price(1, 100))
+    _payment(chain_db, height=700, duration=100, quota=GIB, value=_price(1, 100) - 1)
+    _stamp(chain_db, 600, 44)
+    assert _active(chain_db, head=750, expires=799) is False
+
+
+def test_pre_v44_span_only_renewal_is_genuinely_underpaid(data_dir: Path, chain_db: Path) -> None:
+    """The mirror runs both ways: WITHOUT v44 the chain really accumulates, so
+    the same span-only payment IS an underpayment and must keep booking
+    nothing — the check may not apply the new rule to the old world."""
+    _payment(chain_db, height=550, duration=100, quota=GIB, value=_price(1, 100))
+    _payment(chain_db, height=580, duration=100, quota=GIB, value=_price(1, 100))
+    # no v44 stamp anywhere — today's island-chain reality
+    # renewal purchase 579, expiry max(649, 679) = 679, head 650 past 649.
+    assert _active(chain_db, head=650, expires=679) is False
+
+
+def test_pre_v44_full_price_renewal_still_serves(data_dir: Path, chain_db: Path) -> None:
+    """And pre-v44 the accumulation-honest price — span plus the carried
+    booking's extension — still books, exactly as before the fix."""
+    _payment(chain_db, height=550, duration=100, quota=GIB, value=_price(1, 100))
+    # purchase 579, expiry 679: span price 100 + carried 1 GiB for added 30
+    span = _price(1, 100)
+    carried = _price(1, 30)
+    _payment(chain_db, height=580, duration=100, quota=GIB, value=span + carried)
+    assert _active(chain_db, head=650, expires=679) is True
+
+
+def test_mixed_history_post_v44_renewal_has_no_carried_charge(data_dir: Path, chain_db: Path) -> None:
+    """A pre-v44 payment in the history must not resurrect the carried
+    charge for a post-v44 renewal: replacement discards the accumulated
+    booking, exactly as the apply handler does."""
+    _payment(chain_db, height=550, duration=100, quota=GIB, value=_price(1, 100))
+    _payment(chain_db, height=650, duration=100, quota=GIB, value=_price(1, 100))
+    _stamp(chain_db, 600, 44)
+    # initial expiry 649; renewal purchase 649, expiry max(649, 749) = 749.
+    # Under the accumulate rule the carried term here is a FULL second span —
+    # the sharpest form of the overcharge.
+    assert _active(chain_db, head=700, expires=749) is True
 
 
 def test_scan_failure_fails_closed(data_dir: Path, chain_db: Path) -> None:

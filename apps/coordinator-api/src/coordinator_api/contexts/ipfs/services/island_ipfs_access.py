@@ -238,12 +238,47 @@ def _scan_subscription_payments(
     return out
 
 
+def _replace_activation_height(conn: sqlite3.Connection, chain_id: str) -> int | None:
+    """The height the v44 renewal semantics activated on this chain, or None.
+
+    #5265: v44 (#5189) changed what a renewal books — quota re-books instead of
+    accumulating, so the carried-quota extension charge the pre-v44 pricing
+    demands can never be the right price again. The version a block applied
+    under is height-derived from operator config the scanning service does not
+    hold (coordinator-api loads the main chain's blockchain.env, never the
+    island schedule), but the proposer stamps exactly that height-derived
+    version into block metadata — so the chain speaks for itself: the earliest
+    block stamped v44-or-higher IS the activation height. Errors in the
+    derivation only ever run in the denial direction, never the exploit one:
+    if the first post-activation blocks lost their stamps (the VC re-seal
+    republishes pre-stamp bodies), the derived height sits a few blocks late
+    and renewals in the gap are overcharged — they can simply pay again —
+    while a too-early activation is impossible because honest proposers cannot
+    stamp a version before its height. The stamp's consensus-side warning does
+    not apply here: this scan already trusts the sealed local chain db for the
+    payments themselves, and an attacker who could rewrite its metadata could
+    rewrite the payments directly.
+    """
+    try:
+        row = conn.execute(
+            "SELECT MIN(height) FROM block WHERE chain_id = ?"
+            " AND CAST(json_extract(block_metadata, '$.state_transition_version') AS INTEGER) >= 44",
+            (chain_id,),
+        ).fetchone()
+    except sqlite3.Error:
+        return None
+    if row and row[0] is not None:
+        return int(row[0])
+    return None
+
+
 def payment_covered_expiry(
     payments: list[tuple[int, int, str, dict[str, Any]]],
     *,
     activation_block: int,
     payee: str,
     rate: int,
+    replace_activation: int | None = None,
 ) -> int:
     """Replay the payment history: the expiry the VALID payments actually cover (#5037).
 
@@ -261,7 +296,13 @@ def payment_covered_expiry(
     Legacy payments (sealed below the activation block) are exempt from the
     price judgment but book normally — subscriptions from before the change
     run until they expire. An invalid post-activation payment books NOTHING:
-    the minimum is per payment, partial credit does not accumulate. The
+    the minimum is per payment, partial credit does not accumulate.
+
+    The quota-booking rule mirrors the apply handler at the payment's own
+    height: pre-v44 quota accumulates and renewals must also pay the carried
+    booking's extension; at v44 and beyond (#5189, ``replace_activation``)
+    quota re-books and the renewal price is exactly the new booking's span.
+    The
     covered expiry can therefore only ever be the chain-recorded expiry or
     earlier, and case six of the done-when matrix falls out: an underpaid
     extension leaves service at the old expiry.
@@ -275,8 +316,19 @@ def payment_covered_expiry(
         quota_new = booking["quota"]
         new_expires = max(booked_expiry, purchase + duration)
         time_new = max(0, new_expires - purchase)
-        added = max(0, new_expires - max(booked_expiry, purchase))
-        price = subscription_price_cu(quota_new, time_new, rate) + subscription_price_cu(booked_quota, added, rate)
+        # #5265: v44 re-books the quota instead of accumulating it — the renewal
+        # replaces what the member holds going forward, so the honest price is
+        # exactly the new booking's span at the new quota. The carried-quota
+        # extension term only exists in the accumulate world it was invented
+        # for; demanding it past the activation makes every renewal at the
+        # correct price book nothing.
+        replacing = replace_activation is not None and height >= replace_activation
+        if replacing:
+            carried_quota = 0
+        else:
+            added = max(0, new_expires - max(booked_expiry, purchase))
+            carried_quota = subscription_price_cu(booked_quota, added, rate)
+        price = subscription_price_cu(quota_new, time_new, rate) + carried_quota
         if height >= activation_block:
             try:
                 recipient_canon = canonical_address(recipient)
@@ -294,7 +346,10 @@ def payment_covered_expiry(
                 )
                 continue
         booked_expiry = new_expires
-        booked_quota += quota_new
+        if replacing:
+            booked_quota = quota_new
+        else:
+            booked_quota += quota_new
     return booked_expiry
 
 
@@ -316,6 +371,7 @@ def get_payment_covered_expiry(chain_id: str, island_id: str, member_address: st
                 activation_block=cfg["activation_block"],
                 payee=cfg["payee"],
                 rate=cfg["rate"],
+                replace_activation=_replace_activation_height(conn, chain_id),
             )
     except Exception:
         logger.exception("Failed to scan IPFS subscription payments for %s on %s", member_address, island_id)
