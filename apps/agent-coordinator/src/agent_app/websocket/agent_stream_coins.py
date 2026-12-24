@@ -410,16 +410,20 @@ def _budgeted_claim_coin_request(
         return None, "unavailable", None
 
 
-def _annotate_claim_nonce(request_id: str, nonce: Any) -> None:
+def _annotate_claim_nonce(request_id: str, nonce: Any) -> bool:
     """Fold the attempt nonce into the ``claiming:`` marker so an ambiguous
     submit can be found by a nonce lookup later — the same convention
     ``/execute`` uses (#851/#3402). CAS on the in-flight claim; a lost race
-    is a no-op."""
+    is a no-op. Returns True only when the note verifiably landed on the
+    row — #5174: no nonce note, no send. A payment submitted without its
+    note is invisible to every reconciliation probe, and if the answer is
+    then lost the claim expires and the retry pays twice."""
     conn = _agent_db_conn()
     if conn is None:
-        return
+        logger.warning("Could not annotate coin-request claim %s with nonce: no database connection", request_id)
+        return False
     try:
-        conn.execute(
+        cur = conn.execute(
             "UPDATE coin_requests SET transaction_hash = transaction_hash || ':nonce=' || ? "  # nosec
             "WHERE id = ? AND status = 'APPROVED' AND transaction_hash LIKE 'claiming:%' "
             "AND transaction_hash NOT LIKE '%:nonce=%'",
@@ -427,8 +431,16 @@ def _annotate_claim_nonce(request_id: str, nonce: Any) -> None:
         )
         conn.commit()
         conn.close()
+        if cur.rowcount:
+            return True
+        # The CAS updated nothing: the row moved under us — a concurrent
+        # recovery or a double execution owns it now. Reporting the miss is
+        # what lets the caller refuse the send (#5174).
+        logger.warning("Coin-request claim %s nonce annotation matched no row — the claim moved", request_id)
+        return False
     except _OPS_ERRORS as e:
         logger.warning("Could not annotate coin-request claim %s with nonce: %s", request_id, e)
+        return False
 
 
 def _finish_claimed_coin_request(request_id: str, tx_hash: str, *, failed: bool = False) -> None:
@@ -608,8 +620,23 @@ def _sign_submit_claim(wallet_address: str, amount: int, claim_id: str) -> tuple
         # #3402: record the attempt nonce on the claim BEFORE submit — if the
         # outcome comes back ambiguous the row keeps enough to reconcile by
         # nonce, the same convention /execute uses (#851).
+        # #5174: no nonce note, no send. A submit whose note never landed is
+        # invisible to the nonce-reconciliation probes — if its answer is
+        # then lost the claim expires unpaid-looking and the retry pays
+        # twice. The HTTP path has refused this since #3400; aborting here
+        # is pre-send, so nothing is in flight and the claim stays live for
+        # a retry once the database answers again.
         if transaction.get("nonce") is not None:
-            _annotate_claim_nonce(claim_id, transaction["nonce"])
+            if not _annotate_claim_nonce(claim_id, transaction["nonce"]):
+                logger.error(
+                    "Coin grant for %s aborted BEFORE submit: the nonce note did not land on claim %s",
+                    wallet_address,
+                    claim_id,
+                )
+                return "", {
+                    "action": "coin_request_failed",
+                    "error": "grant temporarily unavailable — nothing was sent, retry shortly",
+                }
 
         result = _agent_stream._submit_transaction(transaction)
     outcome = result.get("_outcome") if isinstance(result, dict) else None
