@@ -40,6 +40,7 @@ from .bridge_withdraw_shared import (
     pending_mempool_txs,
     refund_scan_hold_detail,
     refund_scan_operator_clearance,
+    resolve_refund_clearance_evidence,
     scan_first_release_evidence as scan_first_release_evidence,
     try_refund_payment_scan,
 )
@@ -1820,6 +1821,28 @@ async def _handle_released(cfg: ExchangeCfg, row: dict[str, Any]) -> None:
             await _start_refund(cfg, row, "release transaction dropped or reverted", from_status="refund_pending")
 
 
+async def _evaluate_operator_clearance(cfg: ExchangeCfg, row: dict[str, Any]) -> str | None:
+    """#5242: the operator-approval verdict over resolved evidence — probes
+    wired once here so the scan gate stays linear."""
+
+    async def _outcome_probe(r: dict[str, Any]) -> tuple[str, str]:
+        return await _verify_settlement_release_outcome(r)
+
+    async def _escrow_nonce() -> int | None:
+        account_nonce, _balance = await sellmon._account_view(cfg.escrow.escrow_address)
+        return int(account_nonce)
+
+    payment_may_have_arrived, intent_live = await resolve_refund_clearance_evidence(
+        row,
+        outcome_probe=_outcome_probe,
+        find_outflow=lambda n, t, a, s: _find_escrow_outflow(cfg, n, t, a, s),
+        account_nonce_view=_escrow_nonce,
+    )
+    return refund_scan_operator_clearance(
+        row, payment_may_have_arrived=payment_may_have_arrived, refund_intent_live=intent_live
+    )
+
+
 async def _refund_eth_payment_scan_gate(cfg: ExchangeCfg, row: dict[str, Any], prior_status: str) -> bool:
     """#5197: True when the refund sweep must NOT sign because the ETH-chain
     scan cannot prove the customer was never paid.
@@ -1856,8 +1879,11 @@ async def _refund_eth_payment_scan_gate(cfg: ExchangeCfg, row: dict[str, Any], p
     # #5228: the operator's stored approval replaces the scan verdict and
     # nothing else — without honoring it the same scan re-holds an approved
     # refund forever. It never overrides chain truth: a payment recorded on
-    # this row, or evidence the AIT already left, still blocks.
-    clearance = refund_scan_operator_clearance(row)
+    # this row, or evidence the AIT already left, still blocks. #5242:
+    # presence is not truth — only a payment outcome that may have arrived
+    # contradicts, and the persisted refund envelope only while it may
+    # still seal.
+    clearance = await _evaluate_operator_clearance(cfg, row)
     if clearance == "contradiction":
         logger.critical(
             "ALERT: settlement %s carries operator clearance but also its own chain evidence "

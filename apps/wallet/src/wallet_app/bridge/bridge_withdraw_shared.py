@@ -11,6 +11,7 @@ exactly as before.
 from __future__ import annotations
 
 import asyncio
+import json
 import os
 import sqlite3
 import time
@@ -527,7 +528,9 @@ async def _block_payment_verdict(
     return None, {}
 
 
-def refund_scan_operator_clearance(row: dict[str, Any]) -> str | None:
+def refund_scan_operator_clearance(
+    row: dict[str, Any], *, payment_may_have_arrived: bool, refund_intent_live: bool
+) -> str | None:
     """#5228: the operator's stored scan-evidence approval, both refund lanes.
 
     Verdicts:
@@ -535,16 +538,104 @@ def refund_scan_operator_clearance(row: dict[str, Any]) -> str | None:
       chain evidence: the approval replaces the scan verdict, the scan does
       not run.
     - ``"contradiction"`` — the row carries clearance AND its own chain
-      evidence (a recorded ETH payment, or evidence the AIT already left):
-      the approval covers the scan's uncertainty only, never recorded chain
-      truth — the refund must hold for deliberate reconciliation.
+      evidence: the approval covers the scan's uncertainty only, never
+      recorded chain truth — the refund must hold for deliberate
+      reconciliation.
     - ``None`` — no clearance stored; the scan decides.
+
+    #5242: the evidence inputs are resolved by the caller, because presence
+    is not truth. A recorded ETH payment hash is written before the send —
+    only a payment that may have arrived contradicts (outcome ``sent`` or
+    ``unknown``; a proven ``not_sent`` moved no value and is no evidence).
+    A persisted refund envelope contradicts only while it may still seal —
+    one whose nonce a foreign transaction consumed is dead paper, and the
+    approved refund must sign fresh rather than hold forever.
     """
     if str(row.get("first_release_scan") or "") != "operator_cleared":
         return None
-    if row.get("eth_tx_hash") or row.get("escrow_out_tx"):
+    if payment_may_have_arrived or refund_intent_live:
         return "contradiction"
     return "approved"
+
+
+async def resolve_refund_clearance_evidence(
+    row: dict[str, Any],
+    *,
+    outcome_probe: Any,
+    find_outflow: Any,
+    account_nonce_view: Any,
+) -> tuple[bool, bool]:
+    """#5242: (payment_may_have_arrived, refund_intent_live) for the
+    operator-clearance verdict — both lanes share the resolution exactly.
+
+    ``outcome_probe`` is the lane's release-outcome verifier; it runs only
+    when a payment attempt is recorded. The envelope probe runs only when
+    one is persisted. Absent evidence inputs cost nothing."""
+    payment_outcome = None
+    if row.get("eth_tx_hash") or row.get("release_nonce") is not None:
+        payment_outcome, _reason = await outcome_probe(row)
+    payment_may_have_arrived = payment_outcome is not None and payment_outcome != "not_sent"
+    intent_live = False
+    if row.get("escrow_out_tx"):
+        if find_outflow is None:
+            intent_live = True  # no probe possible — fail closed
+        else:
+            intent_live = await refund_intent_still_live(row, find_outflow=find_outflow, account_nonce_view=account_nonce_view)
+    return payment_may_have_arrived, intent_live
+
+
+async def refund_intent_still_live(
+    row: dict[str, Any],
+    *,
+    find_outflow: Any,
+    account_nonce_view: Any,
+) -> bool:
+    """#5242: whether the row's persisted sweep intent is live chain evidence.
+
+    True when the signed blob may still seal (its nonce unconsumed) or the
+    AIT already left (a sealed outflow matches the blob's own nonce,
+    recipient, amount and reference). False only on positive death — the
+    exact adjudication the in-flight resolver owns: the escrow account
+    nonce moved past the blob's nonce with no matching seal, so the
+    envelope can never land. Every unreadable input fails closed True —
+    live is never guessed, and a contradiction on unverifiable evidence is
+    the safe hold."""
+    raw = row.get("escrow_out_tx")
+    if not raw:
+        return False
+    try:
+        blob = json.loads(str(raw))
+        if not isinstance(blob, dict):
+            return True
+        nonce_raw = row.get("escrow_out_nonce")
+        if nonce_raw is None:
+            nonce_raw = blob.get("nonce")
+        if nonce_raw is None:
+            return True  # no nonce anywhere — undecidable, fail closed
+        nonce = int(nonce_raw)
+        to_address = str(blob.get("to") or "")
+        amount_units = int(blob.get("amount"))  # type: ignore[arg-type]
+        payload = blob.get("payload") or {}
+        ref = str(payload.get("sell_ref") or payload.get("exs_ref") or "")
+    except (TypeError, ValueError, AttributeError):
+        return True  # unreadable intent — undecidable, fail closed
+    try:
+        outflow = await find_outflow(nonce, to_address, amount_units, ref)
+    # any scan failure is unproven — broad catch deliberate
+    except Exception:  # noqa: BLE001
+        return True
+    if outflow is not None:
+        return True  # the AIT left — real evidence, the contradiction's core case
+    try:
+        account_nonce = await account_nonce_view()
+    # any account-view failure is unproven — broad catch deliberate
+    except Exception:  # noqa: BLE001
+        return True
+    if account_nonce is None:
+        return True
+    # nonce still free -> the signed blob may seal at any time -> live.
+    # consumed with no matching seal -> a foreign tx took the slot -> dead.
+    return int(account_nonce) <= nonce
 
 
 def refund_scan_hold_detail(scan: dict[str, Any], eth_amount_raw: Any, dest: str) -> str | None:

@@ -724,6 +724,11 @@ def _write_resweep(db: Any, row: dict[str, Any], args: argparse.Namespace, lane:
         # not leak into chain data.
         error="operator:resweep",
         first_release_scan=attestation,
+        # #5242: the dead envelope leaves the row, exactly as redrive clears
+        # it in the exchange lane — the intent was just proven absent (no
+        # sell_ref outflow, nonce consumed), and keeping it made the
+        # refund-time gate read a contradiction off dead paper forever.
+        clear_escrow_intent=True,
         expected_statuses={row["status"]},
         **_audit_fields(args),
     )

@@ -40,6 +40,7 @@ from .bridge_withdraw_shared import (
     ref_carrier_provably_dead,
     refund_scan_hold_detail,
     refund_scan_operator_clearance,
+    resolve_refund_clearance_evidence,
     try_refund_payment_scan,
 )
 from .bridge_db import (
@@ -1030,7 +1031,33 @@ async def _settle_lock(cfg: SellConfig, row: dict[str, Any]) -> None:
     await _escrow_sweep(cfg, row, cfg.treasury_address, "sell_settle", "settling", "queued_fee_settle")
 
 
-async def _refund_eth_payment_gate(row: dict[str, Any]) -> bool:
+async def _evaluate_operator_clearance(row: dict[str, Any], cfg: SellConfig | None) -> str | None:
+    """#5242: the operator-approval verdict over resolved evidence — probes
+    wired once here so the scan gate stays linear. A missing config means
+    no envelope probe is possible and the helper fails closed."""
+
+    async def _outcome_probe(r: dict[str, Any]) -> tuple[str, str]:
+        return await _verify_sell_release_outcome(r)
+
+    async def _escrow_nonce() -> int | None:
+        if cfg is None:
+            return None
+        account_nonce, _balance = await _account_view(cfg.escrow_address)
+        return int(account_nonce)
+
+    find_outflow = None if cfg is None else (lambda n, t, a, s: _find_escrow_outflow(cfg, n, t, a, s))
+    payment_may_have_arrived, intent_live = await resolve_refund_clearance_evidence(
+        row,
+        outcome_probe=_outcome_probe,
+        find_outflow=find_outflow,
+        account_nonce_view=_escrow_nonce,
+    )
+    return refund_scan_operator_clearance(
+        row, payment_may_have_arrived=payment_may_have_arrived, refund_intent_live=intent_live
+    )
+
+
+async def _refund_eth_payment_gate(row: dict[str, Any], cfg: SellConfig | None = None) -> bool:
     """#5197: whether an automatic AIT refund may proceed — the ETH-chain
     scan for the payment, mirroring the first-release restore scan.
 
@@ -1066,8 +1093,12 @@ async def _refund_eth_payment_gate(row: dict[str, Any]) -> bool:
     # #5228: the operator's stored approval replaces the scan verdict and
     # nothing else — without honoring it the same scan re-holds an approved
     # refund forever. It never overrides chain truth: a payment recorded on
-    # this row, or evidence the AIT already left, still blocks.
-    clearance = refund_scan_operator_clearance(row)
+    # this row, or evidence the AIT already left, still blocks. #5242:
+    # presence is not truth — the payment hash is written before the send,
+    # so only an outcome that may have arrived contradicts (a proven
+    # not_sent moved no value), and the persisted refund envelope
+    # contradicts only while it may still seal.
+    clearance = await _evaluate_operator_clearance(row, cfg)
     if clearance == "contradiction":
         return _hold(
             "operator clearance contradicts the row's own recorded chain evidence "
@@ -1145,7 +1176,7 @@ async def _refund_lock(cfg: SellConfig, row: dict[str, Any], reason: str) -> Non
             _sweep_fee_ait(),
         )
         return
-    if not await _refund_eth_payment_gate(row):
+    if not await _refund_eth_payment_gate(row, cfg):
         return
     try:
         await _escrow_sweep(cfg, row, row["shop_ait_address"], reason, "refunding", "queued_fee_refund")
