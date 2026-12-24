@@ -51,6 +51,8 @@ class _Chain:
         return 10**9
 
     async def get_sealed_governance_proposal(self, proposal_id, chain_id=None):
+        if callable(self.sealed):
+            return self.sealed()
         return self.sealed
 
     async def get_block(self, height, chain_id=None):
@@ -151,10 +153,26 @@ async def test_successful_apply_relays_execute_then_executes(_exec_env, monkeypa
     async with _svc(chain) as svc:
         await _seed_succeeded_parameter_proposal(svc, "prop_3249_ok")
         chain.submitted.clear()
+
         # v13 binding: service-signed EXECUTE needs a sealed execution_payload.
         # post-#5120 the service canonicalizes the record at creation and the chain
         # seals exactly that canonical shape — the echo the v13/#5118 checks compare.
-        chain.sealed = {"executed": False, "execution_payload": {"parameter": "p", "value": 1}}
+        # #5252: the sealed view is apply-truth now — truthfully dynamic:
+        # executed=false until the EXECUTE actually seals-and-applies, true
+        # after (the discriminator is the EXECUTE submission, never the
+        # PROPOSE the seeding relays). The pre-fix static ``False`` here was
+        # a shape the real chain could never produce for a successful
+        # execution — the flag read bare tx-existence.
+        def _sealed_answer() -> dict:
+            applied = any(call.get("tx_type") == "GOVERNANCE_EXECUTE" for call in chain.submitted)
+            return {
+                "executed": applied,
+                "execution_payload": {"parameter": "p", "value": 1},
+                "execute_tx_hash": "0xexec" if applied else None,
+                "execute_block_height": 100 if applied else None,
+            }
+
+        chain.sealed = _sealed_answer
         monkeypatch.setattr(
             svc,
             "_apply_parameter_change",
