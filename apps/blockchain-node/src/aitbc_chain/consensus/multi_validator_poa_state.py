@@ -122,6 +122,13 @@ class _StateMixin:
         # sequence exactly like the F3-B commit locks.
         self._pbft_view_change: dict[int, dict[str, Any]] = {}
         self._pbft_vc_corrupt = False
+        # #5212: set when the consensus_state row could not be read at load.
+        # The node then holds whatever the safety file restores (locks are
+        # never skipped — the file is read independently of the row), but it
+        # must not vote — it cannot know its sequence, penalties, or the
+        # registered set — and it must never write that half-empty state over
+        # the stored row. Cleared by the next successful load.
+        self._pbft_state_load_failed = False
         # #2190: durable-before-send writes of the two records above go to this
         # file, never through save_state (a second chain.db writer deadlocks
         # inside the proposer's open write transaction).
@@ -336,6 +343,16 @@ class _StateMixin:
         from ..base_models import ConsensusState
         from ..database import session_scope
 
+        if self._pbft_state_load_failed:
+            # #5212: this instance never read its stored row — writing its
+            # half-empty state would erase the penalties, the validator
+            # flags and the mirror columns of the good row underneath. The
+            # failed load is never saved; a clean reload re-arms the write.
+            logger.error(
+                "Refusing to save consensus state for %s: the row was never read — a write would erase it",
+                self.chain_id,
+            )
+            return False
         validator_set = {
             addr: {
                 "stake": str(v.stake),
@@ -650,6 +667,9 @@ class _StateMixin:
                 )
                 if not row:
                     self._restore_pbft_safety(None)
+                    # a missing row is a first start, not a failure (#5212):
+                    # nothing was ever written, so nothing can be overwritten.
+                    self._pbft_state_load_failed = False
                     return self._load_validator_set_from_settings()
                 self._pbft_view = row.current_view
                 self._pbft_sequence = row.current_sequence
@@ -681,6 +701,8 @@ class _StateMixin:
                 self._restore_pbft_safety(row)
             if self._chain_slashing_armed():
                 self._report_slashing_divergence()
+            # #5212: a clean load re-arms participation after a degraded start.
+            self._pbft_state_load_failed = False
             return True
         except (
             ImportError,
@@ -694,6 +716,22 @@ class _StateMixin:
             KeyError,
         ) as e:
             logger.error("Failed to load consensus state for %s: %s", self.chain_id, e)
+            from ..metrics import metrics_registry
+
+            metrics_registry.increment("consensus_state_load_failed_total")
+            # #5212: the vote file is independent of the row. Whatever failed
+            # above — the row read, a column, the validator blob — the intact
+            # pbft_safety.json is still read, so a restart at an open height
+            # never forgets a lock the disk actually holds. With the sequence
+            # counter unrestored nothing is pruned on load, which is the safe
+            # direction: too many locks, never too few.
+            self._restore_pbft_safety(None)
+            # …but the node must not act on a state it could not read: it
+            # refuses to vote (the corrupt-file precedent) and save_state
+            # refuses to overwrite the stored row until a clean load. The
+            # half-applied validator set does not matter for safety because
+            # every vote is refused before it is signed.
+            self._pbft_state_load_failed = True
             return self._load_validator_set_from_settings()
 
     def _slashing_evidence_retention_floor(self, session: Session) -> int | None:
@@ -853,6 +891,11 @@ class _StateMixin:
         previous in-memory state and returns False so the caller must not
         emit the commit.
         """
+        if self._pbft_state_load_failed:
+            # #5212: a node that could not read its state row refuses to
+            # vote — the commit lock is the durable-before-send gate, so
+            # refusing here means the commit is never broadcast.
+            return False
         pruned = {
             seq: self._pbft_commit_locks.pop(seq)
             for seq in [s for s in self._pbft_commit_locks if self._pbft_prunable(s, sequence)]
@@ -924,7 +967,9 @@ class _StateMixin:
         """
         import copy
 
-        if self._pbft_vc_corrupt:
+        if self._pbft_vc_corrupt or self._pbft_state_load_failed:
+            # #5212: the degraded-load refusal joins the corrupt-file one —
+            # no VC-armed vote may be emitted while the state is unknown.
             return False
         pruned = {
             seq: self._pbft_view_change.pop(seq)

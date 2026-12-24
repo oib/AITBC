@@ -42,6 +42,20 @@ groups:
           description: |
             Receipt attestations ceased during the last five minutes. Inspect coordinator connectivity.
 
+      - alert: ConsensusStateLoadFailed
+        expr: increase(consensus_state_load_failed_total[10m]) > 0
+        for: 0m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Consensus state row unreadable — node refusing to vote"
+          description: |
+            A validator failed to load its consensus_state row. Post-#5212 the node
+            restores its vote locks independently but refuses to vote and refuses
+            to save over the stored row until a clean load. Every restart in this
+            state needs operator attention: the row may be corrupt, a column may be
+            missing after an upgrade, or the chain database may be unreachable.
+
       - alert: RpcErrorsSpiking
         expr: increase(rpc_request_failures_total[5m]) > 0
         for: 5m
