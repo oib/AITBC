@@ -391,6 +391,14 @@ if _install_auth_reload_signal is not None:
 @asynccontextmanager
 async def lifespan(app: FastAPI) -> AsyncGenerator[None]:
     init_db()
+    # #5196: the restore window's endpoints are a property of the startup
+    # event — measure them before the service accepts a single quote, or a
+    # post-startup write becomes the watermark (protection off) and the
+    # first lock's arrival becomes the start (first sale held). Must run
+    # before uvicorn serves; lifespan startup is exactly that moment.
+    from .bridge.bridge_restore_window import freeze_restore_window
+
+    freeze_restore_window()
     # WALLET-BGTASK-1 (#1606): the start_* helpers return the asyncio.Task
     # they spawned (None when disabled or when they fell back to a daemon
     # thread). Keep them so shutdown can cancel the monitor loops instead of

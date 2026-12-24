@@ -119,6 +119,26 @@ def ledger_watermark_ts() -> float | None:
     return _WATERMARK_TS
 
 
+def freeze_restore_window() -> None:
+    """Measure both window endpoints once, at service startup (#5196).
+
+    The window is a property of the startup event, but evaluating it lazily
+    at first use measures it at the wrong moment in both directions: the
+    watermark then follows rows written after startup (a new quote becomes
+    the "last write of the backup" and switches the protection off), and
+    the service start becomes the first lock's arrival (so the first sale
+    after every plain restart is born inside the window and held). The
+    service calls this before it accepts quotes — wallet-app lifespan —
+    making the endpoints what the startup event actually was. Idempotent:
+    the endpoints are frozen, a second call changes nothing. The lazy
+    first-use path below remains as a backstop for entrypoints that never
+    freeze (tests, one-shot tools) — in production the freeze always wins
+    the race.
+    """
+    service_start_ts()
+    ledger_watermark_ts()
+
+
 def in_restore_window(seal_ts: float) -> bool:
     """True when a chain-seal time falls inside the startup window — the
     population the auditor holds for review instead of auto-paying."""
