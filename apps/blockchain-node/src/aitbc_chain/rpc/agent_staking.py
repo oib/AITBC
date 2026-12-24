@@ -814,8 +814,67 @@ def _complete_stake_prechecks(
             recorded_hashes=list(record.lock_tx_hashes) if record.lock_tx_hashes else None,
         )
     except LockSelectionRefusal as exc:
-        raise HTTPException(status_code=409, detail=f"Stake {record.stake_id} {exc.detail}") from None
+        if not exc.retryable:
+            raise HTTPException(status_code=409, detail=f"Stake {record.stake_id} {exc.detail}") from None
+        lock_txs = _repair_phantom_topup_then_select(session, chain_id, record, exc)
     return None, lock_txs
+
+
+def _repair_phantom_topup_then_select(
+    session: Any, chain_id: str, record: Any, first_refusal: LockSelectionRefusal
+) -> list[Any]:
+    """#5070: write a never-sealed top-up delta down to chain truth, then retry.
+
+    ``_apply_agent_topup`` grows ``record.amount`` at queue time, before the
+    lock is in a block. A lock refused at apply never seals and nothing ever
+    lowered the total again — so the exact-sum selection refuses forever and
+    even the original principal strands in the keyless escrow (the auditor's
+    correction: no user-facing route can build the release by hand).
+
+    The repair is safe exactly when the missing value is provably dead: no
+    STAKE_LOCK for this row may still sit in the mempool (the probe fails
+    closed — an unreadable pool reads as pending and blocks the repair), the
+    confirmed locks must sum to LESS than the recorded total (a phantom delta
+    exists at all), and they must sum to something (a zero-confirmed stake is
+    a different pathology — there is nothing to release, and completing a
+    zero payout is meaningless). The write-down then drops the recorded set
+    to the hashes the chain actually confirmed and the selection retries once
+    against the true total. Every other shape keeps the first refusal
+    unchanged.
+    """
+    pending = protocol_transfer_pending(
+        chain_id,
+        "STAKE_LOCK",
+        {"agent_stake_id": str(record.stake_id)},
+        tx_match={"from": _to_ait_address(str(record.staker_address))},
+    )
+    if pending:
+        raise HTTPException(status_code=409, detail=f"Stake {record.stake_id} {first_refusal.detail}") from None
+    confirmed = confirmed_lock_txs(
+        session, chain_id, "STAKE_LOCK", "agent_stake_id", record.stake_id, sender=record.staker_address
+    )
+    confirmed_total = sum(int(tx.value or 0) for tx in confirmed)
+    if not 0 < confirmed_total < int(record.amount):
+        raise HTTPException(status_code=409, detail=f"Stake {record.stake_id} {first_refusal.detail}") from None
+    confirmed_hashes = {str(tx.tx_hash) for tx in confirmed}
+    record.amount = confirmed_total
+    if record.lock_tx_hashes is not None:
+        record.lock_tx_hashes = [h for h in record.lock_tx_hashes if h in confirmed_hashes]
+    record.updated_at = datetime.now(UTC)
+    session.add(record)
+    session.flush()
+    try:
+        return select_row_locks(
+            session,
+            chain_id,
+            "agent_stake_id",
+            record.stake_id,
+            sender=record.staker_address,
+            amount=int(record.amount),
+            recorded_hashes=list(record.lock_tx_hashes) if record.lock_tx_hashes else None,
+        )
+    except LockSelectionRefusal as exc:
+        raise HTTPException(status_code=409, detail=f"Stake {record.stake_id} {exc.detail}") from None
 
 
 def _check_lock_maturity(session: Any, chain_id: str, lock_txs: list[Any]) -> None:
