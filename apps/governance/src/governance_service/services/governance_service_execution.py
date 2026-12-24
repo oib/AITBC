@@ -19,6 +19,7 @@ import asyncio
 import logging
 import time
 from datetime import UTC, datetime
+from decimal import Decimal
 from typing import TYPE_CHECKING, Any
 
 import httpx
@@ -683,3 +684,49 @@ class _ExecutionMixin:
                     }
         except _OPS_ERRORS as e:
             return {"applied": False, "target_service": target_service, "error": str(e)}
+
+def _canonicalize_execution_payload(proposal_data: dict[str, Any]) -> Any:
+    """#5120: resolve the execution_payload into the chain-contract shape at
+    record time — the record then carries exactly what the PROPOSE seals, so
+    #5118's voted-payload equality check at execute time sees record == sealed
+    by construction. Idempotent: an explicit chain-shape payload passes through.
+    """
+    if not proposal_data.get("proposal_type"):
+        return proposal_data.get("execution_payload")
+    from aitbc.governance.onchain import resolve_execution_payload
+
+    return resolve_execution_payload(
+        proposal_data["proposal_type"],
+        proposal_data.get("execution_payload"),
+        proposal_data.get("proposal_value"),
+    )
+
+
+def _assert_payload_field_matches(key: str, actual: Any, expected: Any) -> None:
+    """One field of the signed-payload binding (#5119 extracted for c901).
+
+    Numerics compare as decimals; dict values (parameters,
+    execution_payload) compare by content — str() would make key order
+    significant and case-folding would corrupt nested values; everything
+    else compares case-folded string form.
+    """
+    if isinstance(expected, (int, float, Decimal)) and isinstance(actual, (int, float, Decimal)):
+        if Decimal(str(actual)) != Decimal(str(expected)):
+            raise ValueError(f"signed_tx.payload.{key} does not match the request")
+    elif isinstance(expected, dict):
+        if not isinstance(actual, dict) or actual != expected:
+            raise ValueError(f"signed_tx.payload.{key} does not match the request")
+    elif str(actual or "").lower() != str(expected).lower():
+        raise ValueError(f"signed_tx.payload.{key} does not match the request")
+
+
+def _payload_field_matches(actual: Any, expected: Any) -> bool:
+    """Boolean twin of ``_assert_payload_field_matches`` — same comparison
+    rules (numerics as decimals, dicts by content, everything else
+    case-folded string form), True/False instead of raising. Used where a
+    mismatch is a verdict, not caller error (#5158)."""
+    if isinstance(expected, (int, float, Decimal)) and isinstance(actual, (int, float, Decimal)):
+        return Decimal(str(actual)) == Decimal(str(expected))
+    if isinstance(expected, dict):
+        return isinstance(actual, dict) and actual == expected
+    return str(actual or "").lower() == str(expected).lower()

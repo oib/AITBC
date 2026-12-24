@@ -48,19 +48,7 @@ _PAYLOAD_SERVER_KEYS = frozenset(
 )
 
 
-class AccessKeyConflict(ValueError):
-    """#2607: a second job tried to claim an access_key already in use."""
 
-
-class ShopTokenOfferUnresolvable(ValueError):
-    """#4450: a shop-gate token registration whose offer resolves no
-    ``SoftwareService`` row — verify would answer ``provider_address``/
-    ``service_type``/``model`` as None and the gate 403s the provider call
-    after the buyer's escrow locked. Refused at registration instead."""
-
-
-class JobProviderBindingError(ValueError):
-    """#4458: a token job's provider_address must equal the offer's provider."""
 
 
 def _provider_delivery_confirmed(job: MarketJob) -> bool:
@@ -69,6 +57,10 @@ def _provider_delivery_confirmed(job: MarketJob) -> bool:
 
 
 from .shared import (
+    AccessKeyConflict,
+    DisputeAlreadyResolvedError,
+    JobProviderBindingError,
+    ShopTokenOfferUnresolvable,
     MAX_JOB_TTL_SECONDS,
     MAX_PAYMENT_AMOUNT,
     AmbiguousOfferIdError,
@@ -91,11 +83,6 @@ from .shared import (
 
 from .core import _CoreMixin
 
-
-class DisputeAlreadyResolvedError(ValueError):
-    """#5182: a re-resolution attempt on an already-resolved dispute —
-    distinct from a validation error so the route can answer 409 instead
-    of the generic 404 mapping."""
 
 
 class _JobsMixin(_CoreMixin):
