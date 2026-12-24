@@ -26,12 +26,34 @@ from .shared import (
     alias_lock_binds_market_job,
     direct_lock_ownership_proven,
     escrow_addresses_match,
+    escrow_amount_matches,
     escrow_key_claimed_by_job,
     locked_escrow_matches,
     offer_provider_address,
     resolve_escrow_key,
 )
 from .jobs import _JobsMixin
+
+
+def _validate_locked_escrow_amount(escrow: dict[str, Any], payment: MarketJobPayment, escrow_key: str) -> None:
+    """The locked-amount half of the escrow proof: when the chain row
+    carries an amount it must be this payment's — unreadable amounts are
+    their own error, mismatches another, because the operator response
+    differs (a garbled node answer is not a foreign escrow).
+
+    #5221: the comparison is the shared one — in units, exact — the same
+    rule the sweeper and access-token paths apply."""
+    amount = escrow.get("amount")
+    if amount is None:
+        return
+    try:
+        locked = Decimal(str(amount))
+    except Exception as e:
+        raise ValueError(f"On-chain escrow for job {escrow_key} has an unreadable amount") from e
+    if not locked.is_finite():
+        raise ValueError(f"On-chain escrow for job {escrow_key} has an unreadable amount")
+    if not escrow_amount_matches(amount, payment.amount):
+        raise ValueError(f"On-chain escrow amount {locked} does not match job payment amount {payment.amount}")
 
 
 def _require_successful_release(result: dict[str, Any] | None, job_id: str) -> dict[str, Any]:
@@ -356,14 +378,7 @@ class _JobsSettlementMixin(_JobsMixin):
         state = str(escrow.get("state") or "").lower()
         if state not in ESCROW_LOCKED_STATES:
             raise ValueError(f"On-chain escrow for job {escrow_key} is not locked (state={state or 'unknown'})")
-        amount = escrow.get("amount")
-        if amount is not None:
-            try:
-                locked = Decimal(str(amount))
-            except Exception as e:
-                raise ValueError(f"On-chain escrow for job {escrow_key} has an unreadable amount") from e
-            if not locked.is_finite() or locked != payment.amount:
-                raise ValueError(f"On-chain escrow amount {locked} does not match job payment amount {payment.amount}")
+        _validate_locked_escrow_amount(escrow, payment, escrow_key)
         expectation = await self._escrow_provider_expectation(job)
         if expectation is None:
             raise ValueError(f"Offer provider authority for job {job.id} is ambiguous — escrow proof denied")

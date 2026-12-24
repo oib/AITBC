@@ -782,6 +782,37 @@ def locked_escrow_matches(
     )
 
 
+def escrow_amount_matches(chain_amount: Any, expected_amount: Any) -> bool:
+    """#5221: does the chain-reported escrow amount equal the payment
+    amount? Compared in compute-units, never as decimals.
+
+    The chain answers ``str(units_to_ait(amount))`` at full precision
+    while the market stores the amount at 8 decimals (Numeric(20, 8)) —
+    exact-decimal equality only ever holds when the unit count is
+    divisible by 9, so a legitimate payment like 1/3 AIT read as a
+    foreign row: never released, never refunded. The units comparison is
+    exact, not a tolerance: the 8-decimal rounding is off by at most 0.18
+    units, so ``ait_to_units`` (HALF_UP) turns both sides back into their
+    exact whole unit counts — and an escrow off by a single unit still
+    mismatches, because both sides round-trip exactly.
+
+    Unreadable input reads False — a binding is never proven on garbage —
+    matching the fail-closed semantics of every caller."""
+    from aitbc.utils.units import ait_to_units  # deferred — the module's import pattern
+
+    try:
+        locked = Decimal(str(chain_amount))
+        expected = Decimal(str(expected_amount))
+    except (ArithmeticError, ValueError):
+        return False
+    if not locked.is_finite() or not expected.is_finite():
+        return False
+    try:
+        return ait_to_units(locked) == ait_to_units(expected)
+    except (ArithmeticError, ValueError):
+        return False
+
+
 def escrow_binding_matches(
     escrow: dict[str, Any],
     *,
@@ -800,14 +831,8 @@ def escrow_binding_matches(
     whitelist in ``locked_escrow_matches`` can never match a settled row.
     """
     raw_amount = escrow.get("amount")
-    if raw_amount is not None:
-        try:
-            locked = Decimal(str(raw_amount))
-            expected = Decimal(str(amount))
-        except (ArithmeticError, ValueError):
-            return False
-        if not locked.is_finite() or not expected.is_finite() or locked != expected:
-            return False
+    if raw_amount is not None and not escrow_amount_matches(raw_amount, amount):
+        return False
     for field, expected_addr, required in (
         ("buyer", buyer_address, False),
         ("provider", provider_address, provider_required),
