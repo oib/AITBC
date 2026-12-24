@@ -733,6 +733,146 @@ def _reconcile_candidates(mgr: Any) -> list[Any]:
     return rotated[:batch]
 
 
+@dataclass(frozen=True)
+class OperatorPassResult:
+    """Outcome of one operator-release pass (#5103).
+
+    ``intent_task_ids`` — every LOCKED on-chain row carrying the operator's
+    release adjudication, whatever happened to it this pass. The expire path
+    defers all of them: an operator-adjudicated row never refunds.
+
+    ``released`` lists ``task_id``s whose escrow released (or was adopted as
+    released) this pass — the caller settles the balancer side on the event
+    loop (#3477), exactly like the attestation pass.
+    """
+
+    intent_task_ids: frozenset = frozenset()
+    released: tuple = ()
+
+
+def _operator_release_pass(mgr: Any, *, client: Any) -> OperatorPassResult:
+    """Finish operator-adjudicated releases before the expiry refund (#5103).
+
+    The operator's decision is stored on the row the moment it is made; this
+    pass is what executes it durably. For every LOCKED on-chain entry carrying
+    ``operator_release_reason``:
+
+    * the chain record already showing the release (the in-flight leg sealed
+      while nobody retried) is ADOPTED — the row converges to RELEASED with
+      the chain's own hash and no new send;
+    * otherwise the release is re-driven through the manager with the same
+      binding as the original call (attestation hash and amount the operator
+      adjudicated, stored with the decision) — the chain dedups a live
+      in-flight leg, a dropped one is re-admitted fresh;
+    * a probe or send that cannot answer defers the row to the next pass.
+
+    Whatever the outcome, every intent-carrying task id is reported so the
+    expire path can never refund an operator-adjudicated row.
+    """
+    from aitbc.crypto.payment_escrow import EscrowStatus
+
+    released: list[str] = []
+    if client is None or mgr is None:
+        # No chain client: nothing can be probed or re-driven, but the intent
+        # set still reports so the rows defer rather than refund (#3456 shape).
+        intent = (
+            frozenset(
+                e.task_id
+                for e in mgr.get_escrows_by_status(EscrowStatus.LOCKED)
+                if getattr(e, "tx_hash_lock", None) and e.metadata.get("operator_release_reason")
+            )
+            if mgr is not None
+            else frozenset()
+        )
+        return OperatorPassResult(intent_task_ids=intent, released=())
+    locked = [
+        e
+        for e in mgr.get_escrows_by_status(EscrowStatus.LOCKED)
+        if getattr(e, "tx_hash_lock", None) and e.metadata.get("operator_release_reason")
+    ]
+    intent_ids = frozenset(e.task_id for e in locked)
+    for entry in locked:
+        _operator_release_entry(client, mgr, entry, released)
+    return OperatorPassResult(intent_task_ids=intent_ids, released=tuple(released))
+
+
+def _operator_release_entry(client: Any, mgr: Any, entry: Any, released: list[str]) -> None:
+    """One adjudicated row's adopt-or-redrive, all inside per-entry containment."""
+    import logging
+
+    from .services.chain_escrow import make_release_submitter, record_matches_entry
+
+    log = logging.getLogger(__name__)
+    try:
+        try:
+            record = client.get_escrow_record(entry.task_id)
+        # Probe failure defers the row, never refunds it.
+        except Exception as e:  # noqa: BLE001
+            log.warning(
+                "Operator-release record probe failed for escrow %s (task %s) — deferring: %s",
+                entry.escrow_id,
+                entry.task_id,
+                e,
+            )
+            return
+        if isinstance(record, dict) and record.get("released_at") and record_matches_entry(record, entry):
+            # Adoption: the chain shows the release sealed — the in-flight leg
+            # landed while nobody retried. The row converges through the
+            # manager's ordinary release path with the chain-proven hash; no
+            # new transaction is sent.
+            chain_hash = str(record.get("release_tx_hash") or entry.metadata.get("release_inflight_tx_hash") or "")
+            if not chain_hash:
+                log.warning(
+                    "Operator-release adoption for escrow %s has no chain hash — deferring",
+                    entry.escrow_id,
+                )
+                return
+            try:
+                mgr.release(entry.escrow_id, submitter=lambda *_a: chain_hash)
+                released.append(entry.task_id)
+                log.warning(
+                    "Operator release for escrow %s (task %s) adopted from chain truth: %s",
+                    entry.escrow_id,
+                    entry.task_id,
+                    chain_hash,
+                )
+            # Per-entry containment — the adoption retries next pass.
+            except Exception as e:  # noqa: BLE001
+                log.warning("Operator-release adoption failed for escrow %s: %s", entry.escrow_id, e)
+            return
+        # Re-drive: the chain shows no release — either the leg is live
+        # (dedups), dropped (re-admitted fresh), or never really sent.
+        amount_units = entry.metadata.get("operator_release_amount_units")
+        submitter = make_release_submitter(
+            client,
+            entry.task_id,
+            job_tx_hash=entry.metadata.get("attestation_job_tx_hash"),
+            amount_units=int(amount_units) if amount_units is not None else None,
+            entry=entry,
+        )
+        try:
+            mgr.release(entry.escrow_id, submitter=submitter)
+            released.append(entry.task_id)
+        # In-flight and send failures alike retry next pass.
+        except Exception as e:  # noqa: BLE001
+            from .services.chain_escrow import EscrowReleaseInflight
+
+            if isinstance(e, EscrowReleaseInflight):
+                # Re-stamp the live leg exactly like the synchronous path (#4506).
+                tx_hash = getattr(e, "tx_hash", None)
+                if tx_hash:
+                    entry.metadata["release_inflight_tx_hash"] = str(tx_hash)
+                    try:
+                        mgr.persist_entry(entry)
+                    except Exception:  # noqa: BLE001
+                        log.exception("inflight re-stamp bookkeeping failed for %s", entry.escrow_id)
+            else:
+                log.warning("Operator release re-drive failed for escrow %s (task %s): %s", entry.escrow_id, entry.task_id, e)
+    # One row's failure must never kill the pass.
+    except Exception:  # noqa: BLE001
+        logging.getLogger(__name__).exception("operator-release pass entry failure for %s", getattr(entry, "escrow_id", "?"))
+
+
 @_sweep_thread
 def _escrow_sweep_pass(mgr: Any) -> tuple[list[Any], tuple[str, ...]]:
     """One expire/refund pass, preceded by the #2744 lock reconcile.
@@ -794,6 +934,11 @@ def _escrow_sweep_pass(mgr: Any) -> tuple[list[Any], tuple[str, ...]]:
     # next sweep) expired entry out of the refund path in this pass.
     pass_result = _attestation_release_pass(mgr, client=rpc)
     skip_task_ids = set(pass_result.attested) | set(pass_result.probe_failed)
+    # #5103: operator-adjudicated rows run the same never-refunded gauntlet —
+    # the pass finishes or adopts the adjudicated release first, and every
+    # intent-carrying task id stays out of the refund path regardless.
+    op_result = _operator_release_pass(mgr, client=rpc)
+    skip_task_ids |= set(op_result.intent_task_ids)
     if rpc is None:
         # #3456: no chain client this pass — defer every on-chain row so
         # expire_stale can only take the local refund path for bookkeeping
@@ -810,7 +955,7 @@ def _escrow_sweep_pass(mgr: Any) -> tuple[list[Any], tuple[str, ...]]:
         skip_task_ids=skip_task_ids,
     )
     _flag_unattested_expiries(mgr, expired, pass_result.attested)
-    return expired, pass_result.released
+    return expired, tuple(pass_result.released) + tuple(op_result.released)
 
 
 def _escrow_sweep_once(mgr: Any) -> list[Any]:
