@@ -120,6 +120,22 @@ async def _ok_nonce():
     return 5
 
 
+def _seal_leg(wdm, monkeypatch, scripted):
+    """#5109 composition: 'refunded' means sealed, so the harness chain must
+    prove the posted envelope confirmed in a block. Keyed to the scripted
+    posts — the chain can only seal what was actually sent; before the first
+    post the read answers nothing (the honest in-flight shape). Same pattern
+    as the sibling pin in this file that already stubs the point-read.
+    """
+
+    async def _fetch(tx_hash):
+        if not scripted.posts:
+            return None
+        return {"status": "confirmed", "block_height": 100, "block_hash": "0xblock"}
+
+    monkeypatch.setattr(wdm, "_fetch_withdraw_tx", _fetch)
+
+
 # ---------------------------------------------------------------------------
 # Attack pins — the audit's repro shapes
 # ---------------------------------------------------------------------------
@@ -142,6 +158,8 @@ async def test_transient_error_failed_row_retried_by_pass(tmp_path, monkeypatch)
     first = wdm.get_withdrawal_by_ait_tx_hash(h)
     assert first["refund_tx_hash"] in (None, ""), "the transient error hit before signing — no intent may persist"
 
+    # #5109 composed: the chain seals what the pass posts — 'refunded' means sealed
+    _seal_leg(wdm, monkeypatch, scripted)
     for _ in range(3):
         await wdm._resume_interrupted_refunds(1000)
     after = wdm.get_withdrawal_by_ait_tx_hash(h)
@@ -204,6 +222,8 @@ async def test_shared_account_refusal_recovers_after_split(tmp_path, monkeypatch
 
     # operator splits the accounts — the monitor's own passes must recover
     _arm(tmp_path, monkeypatch, DISTINCT_PAYOUT, shared_posts=scripted.posts)
+    # #5109 composed: the chain seals what the pass posts — 'refunded' means sealed
+    _seal_leg(wdm, monkeypatch, scripted)
     for _ in range(3):
         await wdm._resume_interrupted_refunds(1000)
     after = wdm.get_withdrawal_by_ait_tx_hash(h)
@@ -241,14 +261,20 @@ async def test_alert_after_repeated_failures(tmp_path, monkeypatch, caplog):
 
 @pytest.mark.asyncio
 async def test_no_error_refunds_in_one_pass(tmp_path, monkeypatch):
-    """CONTROL — the happy path is exactly as before: one call, one post,
-    row refunded."""
+    """CONTROL — the happy path: one call, one post, and (#5109) the row
+    refunded once the chain proves the seal — strengthened into a
+    full-lifecycle pin, since admission alone no longer earns the status."""
     bridge_refund, wdm, bridge_db, scripted = _arm(tmp_path, monkeypatch, DISTINCT_PAYOUT)
     monkeypatch.setattr(wdm, "_refund_nonce", _ok_nonce)
     h, user = "0x" + "a1" * 32, "0x" + "d" * 40
     _seed(wdm, bridge_db, h, "failed", user)
 
+    # the chain seals what the refund posts — the seal leg is part of the
+    # happy path now, not an optional extra
+    _seal_leg(wdm, monkeypatch, scripted)
     await wdm._refund_withdrawal(h, user, Decimal("1"), "release failed", expected_statuses={"failed"})
+    for _ in range(3):
+        await wdm._resume_interrupted_refunds(1000)
     row = wdm.get_withdrawal_by_ait_tx_hash(h)
     assert row["status"] == "refunded"
     assert len(scripted.posts) == 1

@@ -87,6 +87,8 @@ class _ChainClient:
     race_mode: bool = False
     sealed_now: bool = False
     posts: list = []
+    posted_hashes: list = []
+    sealed_posts: list = []
     account: dict = {"nonce": 5}
 
     def __init__(self, *args, **kwargs):
@@ -122,11 +124,30 @@ class _ChainClient:
         if path.startswith("/rpc/account/"):
             return httpx.Response(200, json=type(self).account, request=request)
         if path.startswith("/rpc/transaction/"):
-            return httpx.Response(404, json={"detail": "not found"}, request=request)
+            return self._point_read(path, request)
         return httpx.Response(404, json={"detail": "Not Found"}, request=request)
+
+    def _point_read(self, path, request):
+        # #5109 composition: a posted envelope is provable once the test
+        # seals it — before that the point-read knows nothing, the honest
+        # in-flight shape. 'refunded' means sealed. The lane probes the
+        # deterministic envelope hash (not the node-returned one), which
+        # this fake cannot recompute — but the harness only ever carries
+        # one refund in flight, so once the test seals, the probed hash
+        # IS the posted envelope.
+        tx_hash = path.rsplit("/", 1)[-1]
+        if type(self).sealed_posts:
+            return httpx.Response(
+                200,
+                json={"status": "confirmed", "block_height": 901, "tx_hash": tx_hash},
+                request=request,
+            )
+        return httpx.Response(404, json={"detail": "not found"}, request=request)
 
     async def post(self, url, json=None, **kwargs):
         type(self).posts.append((url, json))
+        if "/rpc/transaction" in str(url):
+            type(self).posted_hashes.append("0xnewrefund")
         request = httpx.Request("POST", url)
         return httpx.Response(200, json={"transaction_hash": "0xnewrefund"}, request=request)
 
@@ -156,6 +177,8 @@ def lane(tmp_path: Path, monkeypatch):
     _ChainClient.race_mode = False
     _ChainClient.sealed_now = False
     _ChainClient.posts = []
+    _ChainClient.posted_hashes = []
+    _ChainClient.sealed_posts = []
     monkeypatch.setattr(httpx, "AsyncClient", _ChainClient)
     wdm.insert_withdrawal(
         ait_tx_hash=WTX,
@@ -220,12 +243,20 @@ async def test_p3_unreadable_pool_puts_off(lane):
 
 @pytest.mark.asyncio
 async def test_p4_no_refund_anywhere_signs_once(lane):
-    """Control: genuinely unrefunded — the lane still pays exactly once."""
+    """Control: genuinely unrefunded — the lane still pays exactly once.
+    #5109 composed: admission is not payment, so the completion waits for
+    the seal — strengthened into a full-lifecycle pin: broadcast, in-flight,
+    sealed, adopted; still exactly one envelope ever."""
     bridge_refund, wdm = lane
     await _drive(bridge_refund)
     assert len(_broadcasts()) == 1, "a genuinely unrefunded row must still be refunded"
     row = wdm.get_withdrawal_by_ait_tx_hash(WTX)
+    assert row["status"] != "refunded", "admission alone must never write refunded — #5109"
+    _ChainClient.sealed_posts.extend(_ChainClient.posted_hashes)
+    await _drive(bridge_refund)
+    row = wdm.get_withdrawal_by_ait_tx_hash(WTX)
     assert row["status"] == "refunded"
+    assert len(_broadcasts()) == 1, "the completion adopts the sealed envelope — nothing is sent twice"
 
 
 @pytest.mark.asyncio

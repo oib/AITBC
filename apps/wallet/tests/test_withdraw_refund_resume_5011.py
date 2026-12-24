@@ -269,9 +269,15 @@ async def test_p3b_failed_row_without_intent_is_redriven_5067(monitor_env, node)
     a legacy hash-only intent is still never re-signed (p4)."""
     _withdrawal(OVER_CAP_ETH, status="failed")
     await monitor_env._resume_interrupted_refunds(1000)
+    # #5109 composed: the re-driven envelope is merely pooled here — 'refunded'
+    # means sealed, so the seal leg below completes the row, exactly as the
+    # 5011 pins in this file already model.
+    assert get(HASH)["status"] != "refunded"
+    assert len(list(node.mempool.values())) == 1
+    node.seal_all()
+    await monitor_env._resume_interrupted_refunds(1000)
     row = get(HASH)
     assert row["status"] == "refunded"
-    assert len(list(node.mempool.values())) == 1
 
 
 @pytest.mark.asyncio
