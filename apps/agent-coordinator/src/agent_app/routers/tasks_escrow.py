@@ -58,6 +58,15 @@ def _store_operator_release_decision(escrow_mgr: Any, entry: Any, body: Any, job
     # #5225: symmetric newest-wins — a release decided AFTER a stored refund
     # intent is the newer adjudication; the refund keys must not survive it
     # or both directions could drive the sweep.
+    #
+    # #5260: the entry object is SHARED with the manager's memory map, so
+    # stamping keys before the persist proof diverges memory from disk on
+    # exactly the failure the strict write exists to catch: the endpoint
+    # answers "nothing was sent" while the sweep reads the live in-memory
+    # intent and executes it anyway. Snapshot first; on any persist failure
+    # the in-memory mutation rolls back with the disk write, so a failed
+    # save means the decision has no effect — what the answer promises.
+    prior_metadata = dict(entry.metadata)
     _clear_operator_refund_intent(entry)
     entry.metadata["operator_release_reason"] = body.reason
     entry.metadata["operator_release_at"] = time.time()
@@ -68,7 +77,12 @@ def _store_operator_release_decision(escrow_mgr: Any, entry: Any, body: Any, job
     # strict: the write IS the precondition (#5225 — the release side's
     # durability promise was previously unenforceable: persist_entry swallows
     # store failures unless strict, so a failed write still let the send go).
-    escrow_mgr.persist_entry(entry, strict=True)
+    try:
+        escrow_mgr.persist_entry(entry, strict=True)
+    except Exception:
+        entry.metadata.clear()
+        entry.metadata.update(prior_metadata)
+        raise
 
 
 def _store_operator_refund_decision(escrow_mgr: Any, entry: Any, reason: str) -> None:
@@ -83,10 +97,19 @@ def _store_operator_refund_decision(escrow_mgr: Any, entry: Any, reason: str) ->
     on-chain recreates the exact hole this write closes, so the caller treats
     any raise as fatal for the request (nothing was sent; the operator retries).
     """
+    # #5260: same shared-object divergence as the release side — snapshot
+    # and roll back in memory when the strict persist fails, or the sweep
+    # executes the decision the endpoint denied having sent.
+    prior_metadata = dict(entry.metadata)
     _clear_operator_release_intent(entry)
     entry.metadata["operator_refund_reason"] = reason
     entry.metadata["operator_refund_at"] = time.time()
-    escrow_mgr.persist_entry(entry, strict=True)
+    try:
+        escrow_mgr.persist_entry(entry, strict=True)
+    except Exception:
+        entry.metadata.clear()
+        entry.metadata.update(prior_metadata)
+        raise
 
 
 def _clear_operator_refund_intent(entry: Any) -> None:
