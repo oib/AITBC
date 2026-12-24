@@ -21,12 +21,18 @@ Commands:
                                         pass then proves not_sent and refunds
                                         the AIT automatically (fallback for a
                                         retry that cannot land).
-    refund-retry <ait_tx_hash>           re-issue the AIT refund for a 'failed'
-                                        row — the escape path for a refund the
-                                        monitor could not land (#2917). Dry-run
-                                        by default; --confirm signs and submits
-                                        through the same pending-aware nonce
-                                        lane the monitor uses.
+    refund-retry <ait_tx_hash>           re-issue the AIT refund for a row in a
+                                        resumable state (pending /
+                                        insufficient_reserve / failed /
+                                        rejected) — the escape path for a
+                                        refund the chain refused (#2917,
+                                        #5268). Dry-run by default; --confirm
+                                        signs and submits through the same
+                                        pending-aware nonce lane the monitor
+                                        uses. Never replaces a refund that may
+                                        still seal; never signs a first refund
+                                        for the non-'failed' states (the
+                                        automatic proof-gated drives own those).
     resolve-review <ait_tx_hash>         prove-and-resolve a 'needs_review' row
                                         (#3332) — the exit for a parked release
                                         whose outcome the monitor cannot
@@ -84,6 +90,11 @@ from typing import Any, NamedTuple
 import httpx
 
 from .url_redact import redact_text, redact_url
+
+# #5268: refund-retry drives the same resumable states the monitor's resume
+# pass owns — the row keeps its pre-refund status while the refund waits,
+# so a chain-refused refund strands all four, not just 'failed'.
+from .bridge_db_withdrawals import _REFUND_RESUMABLE_STATUSES
 import click
 
 # The aitbc-wallet unit's EnvironmentFile set, in unit order.
@@ -1246,12 +1257,29 @@ async def _find_existing_refund(wdm: Any, db: Any, ait_tx_hash: str) -> tuple[st
 
 
 async def _cmd_refund_retry(wdm: Any, db: Any, args: argparse.Namespace) -> int:
-    """Re-issue the AIT refund for a 'failed' withdrawal row (#2917).
+    """Re-issue the AIT refund for a withdrawal row (#2917, #5268).
 
     'failed' is the terminal state _refund_withdrawal writes when the refund
     submission itself fails — the AIT burn is never returned and no other
-    path revisits the row. The retry runs the monitor's own refund lane, so
-    the pending-aware nonce and CAS-on-'failed' guards apply unchanged.
+    path revisits the row. #5268: the same replacement must also reach rows
+    in the other resumable states — the row keeps its pre-refund status
+    while the refund waits (#5109), so a refund the chain refused strands
+    'pending'/'insufficient_reserve'/'rejected' rows exactly as it strands
+    'failed' ones, and the monitor's finish pass deliberately leaves every
+    rejected-dead envelope to this command. The retry runs the monitor's
+    own refund lane, so the pending-aware nonce and the CAS guards apply
+    unchanged — the probe inside the lock adjudicates the recorded envelope
+    (sealed adopts, pooled refuses, rejected/absent replaces) exactly as it
+    does for 'failed' rows.
+
+    One boundary per state: a first refund is never signed here for the
+    non-'failed' states. Their refund-owed proofs differ per lane (the
+    rejected drive's canonical-burn finality gate, the release paths' own
+    failure proofs) and belong to the automatic drives — this command
+    replaces envelopes for rows whose refund was already started (the
+    intent on the row is the proof the decision was taken), and drives
+    'failed' rows, for which the status transition itself is the
+    terminal-release proof.
     """
     ait_tx_hash = args.ait_tx_hash
     row = db.get_withdrawal_by_ait_tx_hash(ait_tx_hash)
@@ -1263,8 +1291,14 @@ async def _cmd_refund_retry(wdm: Any, db: Any, args: argparse.Namespace) -> int:
     if row["status"] == "refunded":
         _emit("refusing: already refunded — a retry would double-pay")
         return 1
-    if row["status"] != "failed":
-        _emit(f"refusing: status={row['status']} — refund-retry only drives 'failed' rows")
+    if row["status"] not in _REFUND_RESUMABLE_STATUSES:
+        _emit(f"refusing: status={row['status']} — refund-retry only drives rows in {', '.join(_REFUND_RESUMABLE_STATUSES)}")
+        return 1
+    if row["status"] != "failed" and not row.get("refund_tx_hash"):
+        _emit(
+            f"refusing: status={row['status']} carries no refund intent — the first refund belongs to the "
+            "automatic proof-gated drives; refund-retry replaces envelopes for rows whose refund already started"
+        )
         return 1
 
     amount_ait = Decimal(str(row["amount_ait"]))
@@ -1288,12 +1322,14 @@ async def _cmd_refund_retry(wdm: Any, db: Any, args: argparse.Namespace) -> int:
     # TRANSFER already on chain (mempool, or the recorded hash sealed)
     # adopts as 'refunded' instead of paying a second time; a recorded
     # hash that proves absent is a dead envelope and is replaced.
+    # #5268: the CAS predicate is the status this pass actually read —
+    # the same shape the resume pass uses for its four resumable states.
     await wdm._refund_withdrawal(
         ait_tx_hash,
         recipient,
         amount_ait,
         reason,
-        expected_statuses={"failed"},
+        expected_statuses={row["status"]},
         chain_probe=lambda: _find_existing_refund(wdm, db, ait_tx_hash),
     )
     after = db.get_withdrawal_by_ait_tx_hash(ait_tx_hash)
@@ -1408,7 +1444,19 @@ async def _apply_review_resolution(
     )
     after = db.get_withdrawal_by_ait_tx_hash(ait_tx_hash)
     _emit(f"row status now: {after['status'] if after else 'missing'}")
-    return 0 if after and after["status"] == "refunded" else 1
+    if after and after["status"] == "refunded":
+        return 0
+    # #5268: same #5109 shape refund-retry already reports — a freshly
+    # broadcast refund is in flight, not 'refunded': the row carrying the
+    # refund intent IS the success shape, the monitor's resume list owns
+    # the envelope until the seal earns the status. Exiting 1 here read as
+    # a failure and invited exactly the double-driving the row forbids.
+    if after and after.get("refund_tx_hash"):
+        _emit(
+            f"refund {after['refund_tx_hash']} in flight — the monitor finishes it; 'refunded' is written when the envelope seals"
+        )
+        return 0
+    return 1
 
 
 def _build_parser() -> argparse.ArgumentParser:
@@ -1445,7 +1493,7 @@ def _build_parser() -> argparse.ArgumentParser:
     p_review.add_argument("--operator", default=None, help="recorded operator name (default: current user)")
     p_review.add_argument("--confirm", action="store_true", help="perform the status write")
 
-    p_refund = sub.add_parser("refund-retry", help="re-issue the AIT refund for a 'failed' row (dry-run default)")
+    p_refund = sub.add_parser("refund-retry", help="re-issue the AIT refund for a resumable-state row (dry-run default)")
     p_refund.add_argument("ait_tx_hash")
     p_refund.add_argument("--note", default=None, help="written justification — mandatory with --confirm")
     p_refund.add_argument("--operator", default=None, help="recorded operator name (default: current user)")
