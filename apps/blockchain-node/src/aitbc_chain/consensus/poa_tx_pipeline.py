@@ -6,7 +6,10 @@ directly."""
 
 from __future__ import annotations
 
+import sqlite3
 from typing import Any
+
+from sqlalchemy.exc import OperationalError
 
 from . import poa as _poa
 from .poa import (
@@ -21,6 +24,24 @@ from .poa import (
 )
 
 from ..base_models import _to_ait_address
+
+
+def _is_storage_error(exc: BaseException) -> bool:
+    """True when the exception is the database's own fault, not the
+    transaction's (#5255): sqlite ``database is locked``, ``disk I/O error``
+    and kin arrive as ``sqlalchemy.exc.OperationalError`` (or the raw
+    ``sqlite3.OperationalError`` under ``.orig``); the text fallback catches
+    re-wrapped cases, mirroring ``poa_lifecycle._is_sqlite_lock_error``.
+    A storage error says nothing about the transaction — treating it as a
+    terminal rejection loses honest sends, payouts and governance executions.
+    """
+    orig = getattr(exc, "orig", None) or exc
+    if isinstance(exc, OperationalError) or isinstance(orig, sqlite3.OperationalError):
+        return True
+    text = f"{orig} {exc}".lower()
+    return "database is locked" in text or "database table is locked" in text or "disk i/o error" in text
+
+
 from ..config import settings
 from ..models import Account, Transaction
 from ..state.authoritative_reads import read_current_account
@@ -134,8 +155,19 @@ class _TxPipelineMixin(_PoaBaseMixin):
             # per-tx containment must roll back on ANY apply failure; the state-transition surface is unbounded
             except Exception as e:  # noqa: BLE001
                 tx_savepoint.rollback()
-                self._logger.warning("Failed to process transaction %s: %s", tx.tx_hash, e)
-                _seq_reject(ctx, tx, f"processing exception: {e}")
+                if _is_storage_error(e):
+                    # #5255: a storage error is not the transaction's fault — no
+                    # terminal rejection, no eviction. The tx is simply unsealed
+                    # this turn, and the post-seal requeue (#4810) returns it to
+                    # the pool; a later turn tries it again.
+                    self._logger.warning(
+                        "Storage error processing transaction %s — left in pool for a later turn: %s",
+                        tx.tx_hash,
+                        e,
+                    )
+                else:
+                    self._logger.warning("Failed to process transaction %s: %s", tx.tx_hash, e)
+                    _seq_reject(ctx, tx, f"processing exception: {e}")
             else:
                 tx_savepoint.commit()
         # Add transaction records only after all state transitions for
