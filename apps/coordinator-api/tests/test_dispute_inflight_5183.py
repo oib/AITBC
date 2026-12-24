@@ -365,3 +365,62 @@ def test_refund_inflight_leg_stamps_the_inflight_evidence_marker(db_engine):
         assert not result  # the falsy RefundInflight sentinel
         payment = session.get(JobPayment, "pay-rs-1")
         assert (payment.meta_data or {}).get("refund_inflight_first_at") is not None
+
+
+def test_inflight_refund_answer_blocks_the_withdraw_route_end_to_end(client, db_engine):
+    """The auditor's whole-path pin: the refund leg itself answers 'in flight'
+    — nothing hand-seeded — and the withdraw-refund-decision route must then
+    answer 409. The stamp is the only thing connecting the two halves, so a
+    regression in either direction breaks this test: lose the stamp and the
+    withdrawal goes through mid-flight (the double payment); lose the guard
+    and the same."""
+    from unittest.mock import AsyncMock, patch as _patch
+
+    from aitbc.auth import create_access_token
+
+    decision = {
+        "decided_at": datetime.now(UTC).isoformat(),
+        "decided_by": "operator-1",
+        "reason": "provider never delivered",
+        "refund_amount": "5",
+    }
+    with Session(db_engine) as session:
+        _make_job_and_payment(
+            session,
+            "job-e2e-5183",
+            "pay-e2e-5183",
+            state="COMPLETED",
+            payment_status="escrowed",
+            meta_data={"refund_decision": dict(decision)},
+        )
+        session.commit()
+
+        with _patch("coordinator_api.contexts.payments.services.payments.AsyncAITBCHTTPClient") as mock_client_cls:
+            mock_client = AsyncMock()
+            mock_client.get.return_value = {"state": "funded"}
+            mock_client.post.return_value = {
+                "success": False,
+                "inflight": True,
+                "settlement_status": "inflight",
+                "message": "escrow refund leg submitted and admitted; settlement pending seal",
+                "refund_tx_hash": "0xinflightrefund",
+            }
+            mock_client_cls.return_value = mock_client
+
+            from coordinator_api.contexts.payments.services.payments import PaymentService
+
+            result = asyncio.run(
+                PaymentService(session).refund_payment("client-1", "job-e2e-5183", "pay-e2e-5183", "ruling", is_admin=True)
+            )
+        assert not result, "the inflight sentinel is falsy — the refund did not complete"
+        payment = session.get(JobPayment, "pay-e2e-5183")
+        assert (payment.meta_data or {}).get("refund_inflight_first_at"), "the leg must stamp its evidence"
+        assert not payment.refund_transaction_hash, "inflight returns before the hash write — else the wrong guard fires"
+
+    resp = client.post(
+        "/v1/admin/payments/pay-e2e-5183/withdraw-refund-decision",
+        json={"reason": "operator impatient"},
+        headers={"Authorization": f"Bearer {create_access_token('admin-1', 'admin')}"},
+    )
+    assert resp.status_code == 409, resp.text
+    assert "in flight" in resp.json()["detail"], resp.json()
