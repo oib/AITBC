@@ -8,6 +8,7 @@ vocab drift test) import unchanged.
 
 from __future__ import annotations
 
+from decimal import Decimal
 from typing import Any
 
 
@@ -123,3 +124,45 @@ def _mirror_hash_fields(row: dict[str, Any]) -> dict[str, Any]:
     if row.get("refund_tx_hash"):
         hashes["ait_tx_hash"] = row["refund_tx_hash"]
     return hashes
+
+
+_LOCK_ANCHOR_COLUMN_SINCE = "2026-11-24"
+
+
+def _legacy_anchorless(row: dict[str, Any]) -> bool:
+    """True only for rows created before the lock_tx_hash column existed —
+    the sole class allowed to skip the canonical/seal-depth lock checks.
+    A missing/unparseable created_at fails CLOSED (non-legacy)."""
+    created = str(row.get("created_at") or "")
+    return bool(created) and created < _LOCK_ANCHOR_COLUMN_SINCE
+
+
+def _settlement_identity_mismatch(
+    existing: dict[str, Any],
+    *,
+    lock_tx_hash: str | None,
+    seller_address: str,
+    buyer_address: str,
+    amount_ait: Decimal,
+    eth_amount: Decimal,
+) -> list[str]:
+    """#5093: the identity fields where a pre-existing settlement row and the
+    trade carrying its number disagree. Empty means same trade — the normal
+    replay case, skipped silently. The lock hash is decisive only when both
+    sides carry one (legacy rows predate the column); the weaker fields are
+    compared regardless — in uncorrupted operation the row was built from
+    this very trade, so any diff there is itself corruption evidence."""
+    diffs: list[str] = []
+    ex_lock = str(existing.get("lock_tx_hash") or "").lower()
+    new_lock = (lock_tx_hash or "").lower()
+    if ex_lock and new_lock and ex_lock != new_lock:
+        diffs.append("lock_tx_hash")
+    if str(existing.get("seller_address") or "").lower() != seller_address.lower():
+        diffs.append("seller_address")
+    if str(existing.get("buyer_address") or "").lower() != buyer_address.lower():
+        diffs.append("buyer_address")
+    if Decimal(str(existing.get("amount_ait") or "0")) != amount_ait:
+        diffs.append("amount_ait")
+    if Decimal(str(existing.get("eth_amount") or "0")) != eth_amount:
+        diffs.append("eth_amount")
+    return diffs

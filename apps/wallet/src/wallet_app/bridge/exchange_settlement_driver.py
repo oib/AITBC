@@ -40,7 +40,7 @@ from .bridge_withdraw_shared import (
     pending_mempool_txs,
     refund_scan_hold_detail,
     refund_scan_operator_clearance,
-    scan_first_release_evidence,
+    scan_first_release_evidence as scan_first_release_evidence,
     try_refund_payment_scan,
 )
 from . import sell_escrow_monitor as sellmon
@@ -67,12 +67,14 @@ logger = get_logger("wallet_app.bridge.exchange_settlement_monitor")
 # Re-exported mirror vocabulary — the tables and path logic live in
 # exchange_settlement_mirror.py now (the driver crossed the 2000-line
 # ceiling); consumers importing them from this module keep working.
-from .exchange_settlement_mirror import (  # noqa: F401
-    _MIRROR_FORWARD,
-    _NEXT_REFUND,
-    _NEXT_SETTLE,
-    _REFUND_TARGETS,
-    _REVIEW_PARENTS,
+from .exchange_settlement_mirror import (
+    _legacy_anchorless,
+    _settlement_identity_mismatch,
+    _MIRROR_FORWARD as _MIRROR_FORWARD,
+    _NEXT_REFUND as _NEXT_REFUND,
+    _NEXT_SETTLE as _NEXT_SETTLE,
+    _REFUND_TARGETS as _REFUND_TARGETS,
+    _REVIEW_PARENTS as _REVIEW_PARENTS,
     _mirror_hash_fields,
     _mirror_path,
 )
@@ -117,16 +119,6 @@ _FEE_AIT = Decimal(str(DEFAULT_TX_FEE_AIT))
 # fails closed — new rows CAN be born anchor-less (sell order pruned or
 # NULL backing_tx_hash at first sight) and must never skip the
 # canonical/seal-depth lock checks.
-_LOCK_ANCHOR_COLUMN_SINCE = "2026-11-24"
-
-
-def _legacy_anchorless(row: dict[str, Any]) -> bool:
-    """True only for rows created before the lock_tx_hash column existed —
-    the sole class allowed to skip the canonical/seal-depth lock checks.
-    A missing/unparseable created_at fails CLOSED (non-legacy)."""
-    created = str(row.get("created_at") or "")
-    return bool(created) and created < _LOCK_ANCHOR_COLUMN_SINCE
-
 
 # The no-payout-address skip retries forever — a later registry entry
 # self-heals — so the ERROR is rate-limited to one line per trade per hour
@@ -148,37 +140,6 @@ def _log_no_payout(trade_id: int, seller_address: str) -> None:
         trade_id,
         seller_address,
     )
-
-
-def _settlement_identity_mismatch(
-    existing: dict[str, Any],
-    *,
-    lock_tx_hash: str | None,
-    seller_address: str,
-    buyer_address: str,
-    amount_ait: Decimal,
-    eth_amount: Decimal,
-) -> list[str]:
-    """#5093: the identity fields where a pre-existing settlement row and the
-    trade carrying its number disagree. Empty means same trade — the normal
-    replay case, skipped silently. The lock hash is decisive only when both
-    sides carry one (legacy rows predate the column); the weaker fields are
-    compared regardless — in uncorrupted operation the row was built from
-    this very trade, so any diff there is itself corruption evidence."""
-    diffs: list[str] = []
-    ex_lock = str(existing.get("lock_tx_hash") or "").lower()
-    new_lock = (lock_tx_hash or "").lower()
-    if ex_lock and new_lock and ex_lock != new_lock:
-        diffs.append("lock_tx_hash")
-    if str(existing.get("seller_address") or "").lower() != seller_address.lower():
-        diffs.append("seller_address")
-    if str(existing.get("buyer_address") or "").lower() != buyer_address.lower():
-        diffs.append("buyer_address")
-    if Decimal(str(existing.get("amount_ait") or "0")) != amount_ait:
-        diffs.append("amount_ait")
-    if Decimal(str(existing.get("eth_amount") or "0")) != eth_amount:
-        diffs.append("eth_amount")
-    return diffs
 
 
 def _ensure_trade_rows(cfg: ExchangeCfg) -> dict[str, int]:
