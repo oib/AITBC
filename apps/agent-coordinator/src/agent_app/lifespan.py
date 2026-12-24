@@ -476,6 +476,63 @@ def _attestation_release_pass(
     return AttestationPassResult(attested=found, probe_failed=frozenset(probe_failed), released=tuple(released_task_ids))
 
 
+def _record_inflight_release(mgr: Any, entry: Any, attestation: Any, inflight: Any) -> None:
+    """#5104: an in-flight release is neither success nor failure.
+
+    The chain admitted the release leg but it has not sealed yet — the
+    NORMAL answer while a block is pending. It must not count in
+    ``attestation_release_attempts``: five minutes of block delay is not a
+    failing release, and the false UNPAID-WORK-RISK alarm lands on the one
+    message that should mean unpaid work. The row stays LOCKED, the
+    in-flight hash is recorded as evidence, and the next pass re-drives —
+    the chain dedups to the same leg, so this posture is self-healing.
+    """
+    entry.metadata["attestation_job_tx_hash"] = attestation.tx_hash
+    if inflight.tx_hash:
+        entry.metadata["attestation_release_inflight_tx_hash"] = inflight.tx_hash
+    mgr.persist_entry(entry)
+    logger.info(
+        "Attestation release for escrow %s (task %s) in flight — awaiting seal",
+        entry.escrow_id,
+        entry.task_id,
+    )
+
+
+def _record_attestation_release_failure(mgr: Any, entry: Any, attestation: Any, e: Exception) -> None:
+    """A genuinely refused release retries next pass, never refunds — and
+    repeated failures are flagged for operator review instead of silently
+    stranding (#3085)."""
+    entry.metadata["attestation_job_tx_hash"] = attestation.tx_hash
+    entry.metadata["attestation_release_error"] = str(e)[:300]
+    try:
+        attempts = int(entry.metadata.get("attestation_release_attempts") or 0) + 1
+    except (TypeError, ValueError):
+        attempts = 1
+    entry.metadata["attestation_release_attempts"] = attempts
+    if attempts >= _ATTESTATION_RELEASE_FLAG_AFTER:
+        # Repeated failure is not silently stranded: the verified
+        # attestation keeps the escrow out of the refund path, and
+        # the operator review flag makes the stuck release visible.
+        entry.metadata["unpaid_work_review"] = "attested_release_failing"
+        entry.metadata["unpaid_work_flagged_at"] = time.time()
+        logger.error(
+            "UNPAID-WORK-RISK: attested escrow %s (task %s) release has failed %d times "
+            "— funds stay locked pending operator review (#3085): %s",
+            entry.escrow_id,
+            entry.task_id,
+            attempts,
+            e,
+        )
+    mgr.persist_entry(entry)
+    logger.warning(
+        "Attestation release failed for escrow %s (task %s, attempt %d): %s",
+        entry.escrow_id,
+        entry.task_id,
+        attempts,
+        e,
+    )
+
+
 def _attestation_release_entry(
     client: Any,
     mgr: Any,
@@ -491,7 +548,7 @@ def _attestation_release_entry(
     ``released_task_ids`` (released → event-loop balancer settle, #3477).
     """
     from .services.attestation import find_sealed_attestation
-    from .services.chain_escrow import make_release_submitter
+    from .services.chain_escrow import EscrowReleaseInflight, make_release_submitter
 
     # #3382: bind the attestation to THIS escrow instance — only a record
     # sealed after this row's own lock can be its completion proof. A
@@ -567,42 +624,18 @@ def _attestation_release_entry(
             entry=entry,
         )
         released = mgr.release(entry.escrow_id, submitter=submitter)
+    except EscrowReleaseInflight as inflight:
+        _record_inflight_release(mgr, entry, attestation, inflight)
+        return
     # per-entry containment: a failed release retries next pass, never refunds
     except Exception as e:  # noqa: BLE001
-        entry.metadata["attestation_job_tx_hash"] = attestation.tx_hash
-        entry.metadata["attestation_release_error"] = str(e)[:300]
-        try:
-            attempts = int(entry.metadata.get("attestation_release_attempts") or 0) + 1
-        except (TypeError, ValueError):
-            attempts = 1
-        entry.metadata["attestation_release_attempts"] = attempts
-        if attempts >= _ATTESTATION_RELEASE_FLAG_AFTER:
-            # Repeated failure is not silently stranded: the verified
-            # attestation keeps the escrow out of the refund path, and
-            # the operator review flag makes the stuck release visible.
-            entry.metadata["unpaid_work_review"] = "attested_release_failing"
-            entry.metadata["unpaid_work_flagged_at"] = time.time()
-            logger.error(
-                "UNPAID-WORK-RISK: attested escrow %s (task %s) release has failed %d times "
-                "— funds stay locked pending operator review (#3085): %s",
-                entry.escrow_id,
-                entry.task_id,
-                attempts,
-                e,
-            )
-        mgr.persist_entry(entry)
-        logger.warning(
-            "Attestation release failed for escrow %s (task %s, attempt %d): %s",
-            entry.escrow_id,
-            entry.task_id,
-            attempts,
-            e,
-        )
+        _record_attestation_release_failure(mgr, entry, attestation, e)
         return
     entry.metadata["attestation_job_tx_hash"] = attestation.tx_hash
     entry.metadata["released_via"] = "attestation_sweep"
     entry.metadata.pop("attestation_release_error", None)
     entry.metadata.pop("attestation_release_attempts", None)
+    entry.metadata.pop("attestation_release_inflight_tx_hash", None)
     mgr.persist_entry(released)
     # #3477: the balancer settle is deferred to the event loop — this
     # pass runs inside asyncio.to_thread and must not mutate
