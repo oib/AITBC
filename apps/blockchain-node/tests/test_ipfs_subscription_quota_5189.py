@@ -39,6 +39,7 @@ from sqlmodel import Session, create_engine, select
 CHAIN = "ipfs-quota-5189"
 VERSION_LEGACY = 2
 VERSION_RUNG = 44
+VERSION_UNION = 47
 T0 = datetime(2026, 1, 1, tzinfo=UTC)
 ONE_PIB = 2**50
 ISLAND = "isl_5189aaaa-5189-4a4a-8a8a-518951895189"
@@ -197,9 +198,24 @@ class TestRenewalQuotaReplace:
         engine.dispose()
 
     def test_p4_renewal_never_shortens_the_longer_expiry(self, tmp_path):
-        """Control: the expiry merge is untouched — a short renewal during a long
-        unexpired booking keeps the original end."""
-        engine = _engine(tmp_path, "p4.db")
+        """Time-axis control, re-pinned era-aware per the #5038/#5189 composition
+        reconciliation (validator KICKBACK-2 + Director correction on #5038): this
+        pin previously asserted the legacy merge arithmetic unconditionally,
+        which encoded the pre-composition assumption that the expiry merge is
+        never touched. The union the rows compose to — time stacks AND quota
+        re-books, gated at v47 — deliberately abolishes the bare merge post-v47
+        in favor of stacking, so the never-shortens truth is now era-split:
+
+        - pre-v47 (the post-69650 live era at v44): the legacy merge — a short
+          renewal during a long unexpired booking leaves the end unmoved;
+        - post-v47: the renewal stacks — even a tiny top-up extends the end by
+          exactly its paid duration. Never-shortens holds in both eras; what
+          changes is whether the paid time accrues.
+
+        Both eras are pinned here because this suite owns the quota axis whose
+        composition with the time axis is exactly what the union defines."""
+        # --- pre-v47 era: legacy merge, end unmoved ---
+        engine = _engine(tmp_path, "p4pre.db")
         _seed(engine, blocks_up_to=0)
         _apply(
             engine,
@@ -217,7 +233,35 @@ class TestRenewalQuotaReplace:
         )
         row = _row(engine)
         assert row is not None
-        assert int(row.expires_at_block) == first
+        assert int(row.expires_at_block) == first, (
+            f"pre-v47 the legacy merge must hold byte-identically: got {int(row.expires_at_block)}, want {first}"
+        )
+        engine.dispose()
+
+        # --- post-v47 era: the union stacks — the tiny renewal extends exactly ---
+        engine = _engine(tmp_path, "p4post.db")
+        _seed(engine, blocks_up_to=0)
+        _apply(
+            engine,
+            _signed_subscription(1, "0x" + "54" * 32, duration=100000, quota=ONE_PIB),
+            block_height=1,
+            block_version=VERSION_UNION,
+        )
+        first = int(_row(engine).expires_at_block)  # type: ignore[union-attr]
+        _grow_blocks(engine, 60)
+        _apply(
+            engine,
+            _signed_subscription(2, "0x" + "55" * 32, duration=10, quota=1),
+            block_height=60,
+            block_version=VERSION_UNION,
+        )
+        row = _row(engine)
+        assert row is not None
+        # renewal applies at height 60 → current = 59; union:
+        # max(100000, 59) + 10 = 100010 — the end extends by exactly the paid time
+        assert int(row.expires_at_block) == first + 10, (
+            f"post-v47 the renewal must stack exactly its paid duration: got {int(row.expires_at_block)}, want {first + 10}"
+        )
         engine.dispose()
 
     def test_p5_below_rung_renewal_replays_legacy_additive_quota(self, tmp_path):
