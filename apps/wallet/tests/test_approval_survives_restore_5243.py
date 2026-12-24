@@ -440,3 +440,52 @@ async def test_p13_approved_cap_hit_proceeds_unapproved_holds(sell_env, monkeypa
     row = get_sell_lock_by_ait_tx_hash(LOCK)
     with pytest.raises(rg.ReserveHeldError):
         await rg._sell_first_release_restore_gate(row, _price())
+
+
+# ------------------------------- exchange lane, refund direction
+
+
+def _seed_exchange_refund_row() -> dict:
+    """An approved, unpaid exchange row in the refund lane — dict-driven,
+    the scan-gate shape: trade kind, priced, created long enough ago that
+    the scripted payment window covers it."""
+    from datetime import UTC, datetime
+
+    return {
+        "id": "exs_test5243refund",
+        "kind": "trade",
+        "ref_id": 1,
+        "seller_eth_address": SHOP_ETH,
+        "eth_amount": str(_price()),
+        "created_at": datetime.fromtimestamp(NOW - 10800, UTC).isoformat(),
+        "first_release_scan": "operator_cleared",
+        "first_release_scan_at": _iso(APPROVAL_EPOCH),
+        "status": "refund_pending",
+    }
+
+
+@pytest.mark.asyncio
+async def test_p14_exchange_refund_evidence_after_approval_holds(sell_env, monkeypatch):
+    """The done-when matrix's fourth quadrant: exchange lane, after the
+    deadline. The restored row is approved, the payment is on chain sealed
+    after the attestation — the refund scan gate must hold, never pay AIT
+    on top of the ETH the customer already has. Control: pre-attestation
+    evidence is covered."""
+    from types import SimpleNamespace
+
+    from wallet_app.bridge import exchange_settlement_driver as xdr
+
+    _wire_scan_blocks(sell_env, monkeypatch)
+    cfg = SimpleNamespace()
+
+    row = _seed_exchange_refund_row()
+    _script_payment(sell_env, epoch=APPROVAL_EPOCH + 600)  # after the attestation
+    held = await xdr._refund_eth_payment_scan_gate(cfg, row, "refund_pending")
+    assert held is True, "evidence after the attestation must block the exchange refund"
+
+    row = _seed_exchange_refund_row()
+    sell_env["eth_blocks"].clear()
+    sell_env["receipts"].clear()
+    _script_payment(sell_env, epoch=APPROVAL_EPOCH - 600)  # before — covered
+    held = await xdr._refund_eth_payment_scan_gate(cfg, row, "refund_pending")
+    assert held is False, "covered evidence must not block the approved exchange refund"
