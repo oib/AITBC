@@ -533,7 +533,11 @@ class PoolHubBlockchainClient:
             )
             if outcome is not None:
                 payouts.append(outcome)
-                if outcome["status"] == "paid":
+                # #5107: the successful-submit outcome is 'submitted' now —
+                # it is exactly the chain submit the budget exists to bound.
+                # 'paid' stays counted: the slot-recheck path submits nothing
+                # but overcounting conservatively is the safe direction.
+                if outcome["status"] in ("paid", "submitted"):
                     submissions += 1
         return False, nonce_state, submissions
 
@@ -660,7 +664,9 @@ class PoolHubBlockchainClient:
             job_id=job_id,
             nonce=nonce,
         )
-        if outcome["status"] == "paid":
+        # #5107: the successful-submit outcome is 'submitted' — the nonce is
+        # spent the moment the pool takes the tx, sealed or not.
+        if outcome["status"] in ("paid", "submitted"):
             # Mark the spent nonce occupied so the next payout gap-fills
             # above it (and above any still-pending mempool entries).
             nonce_state = (sealed_nonce, occupied | {nonce})
@@ -909,16 +915,20 @@ class PoolHubBlockchainClient:
                     claim.tx_hash,
                     tx_hash,
                 )
-            claim.status = "paid"
+            # #5107: pool admission is not payment — the node accepted the
+            # transaction into its mempool, nothing has sealed. The row stays
+            # 'submitted' until reconcile's sealed-chain proof marks it paid:
+            # a dropped transaction must be found and resubmitted by the sweep,
+            # not sit behind a lying 'paid' that no pass ever re-reads.
+            claim.status = "submitted"
             claim.tx_hash = tx_hash
-            claim.paid_at = datetime.now(UTC)
             await session.commit()
             return {
                 "miner_id": claim.miner_id,
                 "amount": claim.amount,
                 "tx_hash": tx_hash,
                 "epoch": claim.epoch_number,
-                "status": "paid",
+                "status": "submitted",
             }
         except _OPS_ERRORS as e:
             logger.error("Failed to distribute reward to %s: %s", claim.miner_id, e)
@@ -1118,7 +1128,7 @@ class PoolHubBlockchainClient:
                 await session.execute(
                     select(RewardPayout).where(
                         RewardPayout.chain_id == self._chain_id,
-                        RewardPayout.status.in_(("pending", "failed", "retry")),
+                        RewardPayout.status.in_(("pending", "failed", "retry", "submitted")),
                         # In-flight guard on the LAST submit, not first
                         # claim: created_at never resets on resubmit/reclaim,
                         # so a freshly resubmitted row used to be re-examined
@@ -1138,6 +1148,7 @@ class PoolHubBlockchainClient:
             "paid": 0,
             "still_pending": 0,
             "retry": 0,
+            "resubmitted": 0,
             "exhausted": 0,
             "unknown": 0,
             "deferred": 0,
@@ -1308,7 +1319,9 @@ class PoolHubBlockchainClient:
             job_id=job_id,
             nonce=nonce,
         )
-        return ("retry" if outcome["status"] == "failed" else "paid"), True
+        # #5107: a successful resubmit is back in flight, not paid — the row
+        # is 'submitted' and only reconcile's sealed proof may mark it paid.
+        return ("retry" if outcome["status"] == "failed" else "resubmitted"), True
 
     async def _resubmit_nonce(self, row: RewardPayout, *, job_id: str, match_to: str | None) -> int | str | None:
         """Nonce for a proven-absent resubmit (#4431 pin, #4444 slot proof).
