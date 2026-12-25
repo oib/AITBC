@@ -382,6 +382,18 @@ class SyncManager:
         payload = json.dumps(block_data, sort_keys=True, default=str)
         return "0x" + hashlib.sha256(payload.encode("utf-8")).hexdigest()
 
+    def _block_content_key(self, chain_id: str, block_data: dict[str, Any]) -> tuple[str, str]:
+        """Dedup-memory key bound to the exact message body, not just the
+        declared hash. #5308: a corrupted copy of a block keeps the honest
+        hash in its header, and keying on that hash let one raced-in broken
+        copy poison the memory so the honest fan-out dropped as "already
+        imported" for the whole TTL. The fingerprint covers every byte of
+        the body — the honest block is a different body and must be
+        adjudicated, while the exact same copy again still dedups."""
+        payload = json.dumps(block_data, sort_keys=True, default=str)
+        fingerprint = hashlib.sha256(payload.encode("utf-8")).hexdigest()
+        return (chain_id, fingerprint)
+
     async def handle_block(
         self,
         chain_id: str,
@@ -474,7 +486,7 @@ class SyncManager:
         """Run the dedup check and import_block under the chain state lock."""
         async with state.lock:
             self._prune_seen_blocks()
-            key = (chain_id, block_hash)
+            key = self._block_content_key(chain_id, block_data)
             now = time.monotonic()
             if key in self._seen_blocks and now - self._seen_blocks[key] <= self._dedup_ttl:
                 logger.debug(
