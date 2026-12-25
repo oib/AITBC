@@ -655,6 +655,7 @@ class _PoaBaseMixin:
                 chain_id=self._config.chain_id,
                 local_validator=self._config.proposer_id,
                 sync_manager=self._sync_manager,
+                chain_state_session_factory=self._session_factory,
             )
             from ..gossip import gossip_broker
 

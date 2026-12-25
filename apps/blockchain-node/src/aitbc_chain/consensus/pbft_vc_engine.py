@@ -16,6 +16,8 @@ Import ``aitbc_chain.consensus.pbft`` (it wires these mixins into
 
 from __future__ import annotations
 
+import asyncio
+import threading
 import time
 from typing import Any
 
@@ -225,6 +227,78 @@ class _VcEngineMixin(_PbftBaseMixin):
             return False
         expected = self._vc_expected_proposer(sequence, view)
         return canonical_address(str(expected or "")) == canonical_address(sender)
+
+    async def _vc_post_state_refusal(self, sequence: int, payload: dict[str, Any]) -> str | None:
+        """#5292: the prepare-vote result check. A block whose roots do not
+        reproduce under the real importer rules must get no prepare vote from
+        any correct node — the audit's chain halt was exactly the absence of
+        this check: wrong-root blocks certified, correct nodes refused them at
+        import, and the certificate then blocked every rival forever. All
+        correct nodes share consensus state, so the verdict is uniform: the
+        bad block never certifies, the view change rotates, and the next
+        validator completes the height — the liveness the rotation was built
+        for. Gated by the same ``attestation_post_state_height`` as the
+        attestation-path probe: one setting, one semantic — the audit's "not
+        protection today" warning was precisely that it ran in only one path.
+        Fail closed: no state access, timeout, error — all refusals."""
+        from .attestation_state_probe import post_state_probe_active
+
+        if not post_state_probe_active(sequence):
+            return None
+        # #5292: the factory is constructor-wired on this engine (the same
+        # chain-state sessions the remote attester probes with) — never read
+        # off the consensus object: ``MultiValidatorPoA`` carries no such
+        # attribute in production, and a phantom lookup here fails closed on
+        # every body, halting the chain the moment the gate activates. The
+        # ``_chain_state_session_factory`` fallback is the one real attribute
+        # a state-carrying consensus object may have been built with.
+        factory = getattr(self, "_chain_state_session_factory", None)
+        if factory is None:
+            factory = getattr(self.consensus, "_chain_state_session_factory", None)
+        if factory is None:
+            logger.warning("PBFT post-state probe at seq %s has no state access — refusing the body", sequence)
+            return "no_state_access"
+        timeout = float(getattr(settings, "attestation_post_state_timeout_seconds", 10.0))
+        deadline = time.monotonic() + timeout
+        try:
+            return await asyncio.wait_for(
+                asyncio.to_thread(self._vc_post_state_worker, factory, payload, deadline),
+                timeout=timeout,
+            )
+        except TimeoutError:
+            return "post_state_timeout"
+        except Exception as e:  # noqa: BLE001
+            logger.warning("PBFT post-state probe worker errored at seq %s: %s", sequence, type(e).__name__)
+            return "post_state_error"
+
+    def _vc_post_state_worker(self, factory: Any, payload: dict[str, Any], deadline: float) -> str | None:
+        """Worker-thread body: at most one vc probe per service at a time —
+        the snapshot copies the database, so unbounded concurrency is a
+        memory fork bomb. A busy probe refuses rather than queues."""
+        lock = getattr(self, "_vc_probe_lock", None)
+        if lock is None:
+            lock = threading.Lock()
+            self._vc_probe_lock = lock
+        if not lock.acquire(blocking=False):
+            return "post_state_busy"
+        try:
+            from .attestation_state_probe import probe_post_state
+
+            txs = payload.get("transactions") or []
+            with factory() as session:
+                return probe_post_state(
+                    session,
+                    self._chain_id,
+                    payload,
+                    txs if isinstance(txs, list) else [],
+                    deadline=deadline,
+                    proposer_signature=payload.get("signature"),
+                )
+        except Exception as e:  # noqa: BLE001
+            logger.warning("PBFT post-state probe failed to run: %s", type(e).__name__)
+            return "post_state_error"
+        finally:
+            lock.release()
 
     def _vc_proposal_store(
         self, sequence: int, block_hash: str, payload: dict[str, Any], sender: str, view: int | None = None
@@ -748,6 +822,11 @@ class _VcEngineMixin(_PbftBaseMixin):
         new_view_payload = entry["payload"] if entry is not None else None
         if new_view_payload is None:
             new_view_payload = await self._build_new_view(sequence, view)
+        probe_refusal = await self._vc_post_state_refusal(sequence, block_payload)
+        if probe_refusal is not None:
+            metrics_registry.increment("pbft_view_change_proposal_post_state_refused_total")
+            logger.warning("PBFT refusing proposal body for seq %s: post-state probe — %s", sequence, probe_refusal)
+            return None
         if not self._vc_proposal_store(sequence, block_hash, block_payload, self._local_validator or "", view):
             metrics_registry.increment("pbft_view_change_persist_failed_total")
             logger.error("PBFT proposal body for seq %s could not be persisted; refusing pre-prepare", sequence)
@@ -768,6 +847,13 @@ class _VcEngineMixin(_PbftBaseMixin):
             return False
         if isinstance(pp_msg.block, dict) and proposal_body_bound(pp_msg.block, pp_msg.block_hash, sequence):
             if not pp_msg._proposal_persisted:
+                probe_refusal = await self._vc_post_state_refusal(sequence, pp_msg.block)
+                if probe_refusal is not None:
+                    metrics_registry.increment("pbft_view_change_proposal_post_state_refused_total")
+                    logger.warning(
+                        "PBFT refusing prepare at seq %s view %s: post-state probe — %s", sequence, view, probe_refusal
+                    )
+                    return False
                 pp_msg._proposal_persisted = self._vc_proposal_store(
                     sequence, pp_msg.block_hash, pp_msg.block, pp_msg.sender, view
                 )

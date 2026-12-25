@@ -148,6 +148,7 @@ class _PbftBaseMixin:
         chain_id: str,
         local_validator: str = "",
         sync_manager: Any | None = None,
+        chain_state_session_factory: Any | None = None,
     ):
         if not settings.multi_validator_consensus_enabled:
             raise RuntimeError(
@@ -165,6 +166,11 @@ class _PbftBaseMixin:
         self._chain_id = chain_id
         self._local_validator = local_validator
         self._sync_manager: Any | None = sync_manager
+        # #5292: chain-state sessions for the prepare-vote post-state probe —
+        # constructor-wired like the remote attester's, because the consensus
+        # object never carries them in production (phantom-attribute lookup
+        # there fails closed on everything once the probe gate activates).
+        self._chain_state_session_factory = chain_state_session_factory
         self._gossip_backend: Any = None
         self._view_change_count = 0
         self._message_event = asyncio.Event()
@@ -588,6 +594,9 @@ class _PbftBaseMixin:
         raise NotImplementedError
 
     def _body_hash_recomputes(self, body: Any, block_hash: str) -> bool:
+        raise NotImplementedError
+
+    async def _vc_post_state_refusal(self, sequence: int, payload: dict[str, Any]) -> str | None:
         raise NotImplementedError
 
     async def _handle_proposal_fetch(self, data: dict[str, Any]) -> None:

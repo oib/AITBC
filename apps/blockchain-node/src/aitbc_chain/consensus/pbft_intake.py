@@ -18,7 +18,7 @@ from typing import Any
 from aitbc.crypto.signature_recovery import canonical_address
 
 from ..config import settings
-from ..metrics import record_pbft_vote
+from ..metrics import metrics_registry, record_pbft_vote
 from . import pbft_trace
 from .pbft import PBFTMessage, PBFTMessageType, _PbftBaseMixin, logger
 from .pbft_view_change import (
@@ -217,6 +217,35 @@ class _IntakeMixin(_PbftBaseMixin):
             if isinstance(message.block, dict) and proposal_body_bound(
                 message.block, message.block_hash, message.sequence_number
             ):
+                # #5292: the probe runs HERE, before persistence — the vote
+                # gate only probes bodies that were never persisted, so a
+                # body persisted unprobed at intake would flow to a prepare
+                # vote with the result check never firing: the exact blind
+                # vote path the audit indicted. The invariant is
+                # ``_proposal_persisted == True`` ⟹ this node's post-state
+                # probe passed for the body (or the gate is dormant).
+                # Ordering is load-bearing: the probe copies the database,
+                # so it is gated on the cheap cryptographic checks — without
+                # them any unauthenticated gossip body could force probe work.
+                # A crypto-invalid body skips only the probe and falls through
+                # to the store gauntlet exactly as before (which refuses it);
+                # only a probe REFUSAL drops the pre-prepare, because a
+                # wrong-result block must not even engage the view machinery.
+                from .pbft_view_change import proposal_body_signed
+
+                probe_refusal = None
+                if proposal_body_signed(message.block) and self._body_hash_recomputes(message.block, message.block_hash):
+                    probe_refusal = await self._vc_post_state_refusal(message.sequence_number, message.block)
+                if probe_refusal is not None:
+                    metrics_registry.increment("pbft_view_change_proposal_post_state_refused_total")
+                    logger.warning(
+                        "PBFT dropping pre-prepare at seq %s view %s: post-state probe — %s",
+                        message.sequence_number,
+                        message.view_number,
+                        probe_refusal,
+                    )
+                    pbft_trace.intake_drop("post_state_refused", message)
+                    return
                 message._proposal_persisted = self._vc_proposal_store(
                     message.sequence_number, message.block_hash, message.block, message.sender, message.view_number
                 )
