@@ -881,6 +881,51 @@ async def _first_coin_request(sender: str, wallet_address: str, connection_manag
     }
 
 
+def _validate_coin_request_shape(amount: Any, wallet_address: str) -> dict[str, Any] | None:
+    """The admission validation prelude — a failure response, or None when
+    the request shape is valid. #837: the amount is caller-supplied JSON —
+    it must be a positive int inside the automatic ceiling before anything
+    signs with it."""
+    from ..services.coin_request_policy import auto_approve_ceiling
+
+    if not isinstance(amount, int) or isinstance(amount, bool) or amount <= 0:
+        return {"action": "coin_request_failed", "error": "amount must be a positive integer of compute-units"}
+    ceiling = auto_approve_ceiling()
+    if amount > ceiling:
+        return {
+            "action": "coin_request_failed",
+            "error": f"amount is above the automatic ceiling ({format_ait(ceiling)})",
+        }
+    if not wallet_address or wallet_address == "unknown":
+        return {"action": "coin_request_failed", "error": "No wallet address provided"}
+    return None
+
+
+async def _coin_proof_or_park(sender, amount, wallet_address, connection_manager, websocket) -> dict[str, Any] | None:
+    """#5253 (operator decision, 24 Dec): automatic payment requires proof
+    the caller holds the receiving wallet — on the stream, the connection's
+    authenticated wallet matching the payout address. Without it the request
+    is recorded and waits for a human, on the first-grant path AND on the
+    repeat path (whose approval strategy can pay automatically too). The
+    gate is coin policy and deliberately does not depend on
+    AGENT_MSG_SIGNATURE_MODE: in advisory/disabled mode an unauthenticated
+    connection used to be PAID, which is exactly the stranger-squat shape
+    the rule exists to close.
+
+    Returns None when proven, else the parking response to return.
+    """
+    auth_wallet = connection_manager.wallet_for(sender, websocket)
+    if _wallet_match(auth_wallet, wallet_address):
+        return None
+    return await _pending_coin_response(
+        sender,
+        amount,
+        wallet_address,
+        "the caller did not prove it holds the receiving wallet",
+        proven=False,
+    )
+
+
 async def request_coins_handler(
     message: dict[str, Any], connection_manager: ConnectionManager, websocket: WebSocket
 ) -> dict[str, Any]:
@@ -895,21 +940,9 @@ async def request_coins_handler(
     try:
         amount, wallet_address = _parse_coin_request(content, sender)
 
-        # #837: the amount is caller-supplied JSON — it must be a positive int
-        # inside the automatic ceiling before anything signs with it.
-        from ..services.coin_request_policy import auto_approve_ceiling
-
-        if not isinstance(amount, int) or isinstance(amount, bool) or amount <= 0:
-            return {"action": "coin_request_failed", "error": "amount must be a positive integer of compute-units"}
-        ceiling = auto_approve_ceiling()
-        if amount > ceiling:
-            return {
-                "action": "coin_request_failed",
-                "error": f"amount is above the automatic ceiling ({format_ait(ceiling)})",
-            }
-
-        if not wallet_address or wallet_address == "unknown":
-            return {"action": "coin_request_failed", "error": "No wallet address provided"}
+        invalid = _validate_coin_request_shape(amount, wallet_address)
+        if invalid is not None:
+            return invalid
 
         gate = _wallet_mismatch_response(sender, wallet_address, connection_manager, websocket)
         if gate is not None:
@@ -921,26 +954,9 @@ async def request_coins_handler(
         prior = await asyncio.to_thread(_agent_stream._has_received_initial_coins, sender, wallet_address)
         if prior is None:
             return await _pending_coin_response(sender, amount, wallet_address, "the coin-request ledger is unreadable")
-        # #5253 (operator decision, 24 Dec): automatic payment requires proof
-        # the caller holds the receiving wallet — on the stream, the
-        # connection's authenticated wallet matching the payout address.
-        # Without it the request is recorded and waits for a human, on the
-        # first-grant path AND on the repeat path (whose approval strategy
-        # can pay automatically too). The gate is coin policy and
-        # deliberately does not depend on AGENT_MSG_SIGNATURE_MODE: in
-        # advisory/disabled mode an unauthenticated connection used to be
-        # PAID, which is exactly the stranger-squat shape the rule exists
-        # to close.
-        auth_wallet = connection_manager.wallet_for(sender, websocket)
-        proven = _wallet_match(auth_wallet, wallet_address)
-        if not proven:
-            return await _pending_coin_response(
-                sender,
-                amount,
-                wallet_address,
-                "the caller did not prove it holds the receiving wallet",
-                proven=False,
-            )
+        park = await _coin_proof_or_park(sender, amount, wallet_address, connection_manager, websocket)
+        if park is not None:
+            return park
         if prior:
             # #5261: a bare ``claiming:`` marker is proof the attempt never
             # reached submit (post-#5174 nothing sends without its nonce
@@ -979,7 +995,8 @@ async def request_coins_handler(
                     "status": "completed",
                 }
             logger.info("Coin request from %s: already received initial coins — running approval strategy", sender)
-            return await _repeat_coin_request(sender, amount, wallet_address, connection_manager, proven=proven)
+            # past the gate the caller is proven by construction
+            return await _repeat_coin_request(sender, amount, wallet_address, connection_manager, proven=True)
         return await _first_coin_request(sender, wallet_address, connection_manager)
     except _OPS_ERRORS as e:
         # Log the real exception server-side; the agent gets a generic

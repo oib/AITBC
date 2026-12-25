@@ -20,6 +20,9 @@ aitbc coin-requests request [OPTIONS]
 | `--recipient` | text | `hub-coordinator` | no | Recipient agent id. |
 | `--request-id` | text | — | no | Request id (defaults to a unique value). |
 | `--yes` | flag | `false` | no | Skip the auto-execute confirmation prompt |
+| `--password-stdin` | flag | `false` | no | Read the wallet password from one line of standard input |
+| `--password-file` | file | — | no | Path to a file containing only the wallet password (mode 0600, owned by you) |
+| `--password` | text | — | no | Wallet password (deprecated: visible in process lists and shell history; prefer --password-stdin or --password-file) |
 
 ## Examples
 

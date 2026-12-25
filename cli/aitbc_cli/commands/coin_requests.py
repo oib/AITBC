@@ -1379,8 +1379,11 @@ def request_coins(ctx, wallet, amount, sender, recipient, request_id, assume_yes
         password_stdin=password_stdin,
         require_private_key=True,
     )
-    assert signing_key is not None  # require_private_key=True guarantees it
-    signing = (sender, signing_key)
+    if signing_key is None:
+        # unreachable in practice — require_private_key=True aborts inside the
+        # loader — but the type narrows here, not by assertion.
+        abort(ctx, f"wallet '{wallet}' has no usable private key for signing")
+    signing = (sender, cast(str, signing_key))
 
     base_url = f"{hub.rstrip('/')}/coin-requests"
     headers = {"x-api-key": api_key, "Content-Type": "application/json"}

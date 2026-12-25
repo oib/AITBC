@@ -36,6 +36,42 @@ def runner():
     return CliRunner()
 
 
+class _FakeResponse:
+    status_code = 200
+
+    def __init__(self, payload):
+        self._payload = payload
+        self.text = json.dumps(payload)
+
+    def json(self):
+        return self._payload
+
+
+class _NoopQuery:
+    def filter(self, *a, **kw):
+        return self
+
+    def first(self):
+        return None
+
+
+class _NoopSession:
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *a):
+        return False
+
+    def query(self, *a, **kw):
+        return _NoopQuery()
+
+    def add(self, *a, **kw):
+        pass
+
+    def commit(self):
+        pass
+
+
 def _invoke(runner, monkeypatch, capture):
     import aitbc_cli.commands.coin_requests as cr_mod
 
@@ -46,48 +82,14 @@ def _invoke(runner, monkeypatch, capture):
 
     import requests as req_mod
 
-    class FakeResponse:
-        status_code = 200
-
-        def __init__(self, payload):
-            self._payload = payload
-            self.text = json.dumps(payload)
-
-        def json(self):
-            return self._payload
-
     def fake_post(url, data=None, headers=None, timeout=None, **kw):
         capture.append({"url": url, "data": data, "headers": headers})
         if url.endswith("/register"):
-            return FakeResponse({"status": "approved", "reason": "first grant", "expires_at": None})
-        return FakeResponse({"tx_hash": "0x" + "ee" * 32})
+            return _FakeResponse({"status": "approved", "reason": "first grant", "expires_at": None})
+        return _FakeResponse({"tx_hash": "0x" + "ee" * 32})
 
     monkeypatch.setattr(req_mod, "post", fake_post)
     monkeypatch.setattr(cr_mod, "_record_local_request", lambda *a, **kw: None)
-
-    class _NoopSession:
-        def __enter__(self):
-            return self
-
-        def __exit__(self, *a):
-            return False
-
-        def query(self, *a, **kw):
-            class Q:
-                def filter(self, *a, **kw):
-                    return self
-
-                def first(self):
-                    return None
-
-            return Q()
-
-        def add(self, *a, **kw):
-            pass
-
-        def commit(self):
-            pass
-
     monkeypatch.setattr(cr_mod, "init_db", lambda *a, **kw: None)
     monkeypatch.setattr(cr_mod, "get_db_session", lambda: _NoopSession())
 
