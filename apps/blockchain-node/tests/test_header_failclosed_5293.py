@@ -48,7 +48,7 @@ def harness(tmp_path, monkeypatch):
     import aitbc_chain.state.state_transition_txmeta as txmeta
 
     for version in txmeta.state_transition_rung_versions():
-        if version >= 8 and version not in (51, 52):
+        if version >= 8 and version not in (51, 52, 53):  # 53 = #5300, same exclusion logic as 52
             monkeypatch.setattr(txmeta.settings, f"state_transition_v{version}_height", 1)
     engine = create_engine(f"sqlite:///{tmp_path}/chain.db")
     chain_metadata.create_all(engine)

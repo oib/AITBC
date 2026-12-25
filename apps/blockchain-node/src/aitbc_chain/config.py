@@ -624,6 +624,22 @@ class ChainSettings(ConsensusConfig, InfraConfig, BridgeConfig, SyncConfig, Node
     # rule unarmed: activation is a fleet-uniform operator pin.
     state_transition_v52_height: int | None = None
 
+    # v53 (#5300, AUDIT-BN-UNSIGNED-REJECTED-TXS): at or above this height the
+    # import re-validates every ``rejected_txs`` entry the block metadata
+    # carries before replicating it. The metadata is unsigned — outside the
+    # signed header and the block hash — so a relay can inject fabricated
+    # entries into served copies, and the #5070 stranded-stake repair treats
+    # any entry as chain-attested death proof. Verification ignores the
+    # free-text reason (unsigned noise) and asks the terminal-death property
+    # directly: the sender's confirmed nonce in post-application state has
+    # passed the stamped nonce — a slot that can never be retried. Entries
+    # without that proof are stripped from what the node stores and acts on:
+    # metadata becomes a hint that triggers verification, never evidence.
+    # Fail closed per the validator ruling: deaths without a reproducible
+    # terminal proof never count as death proof — stranded stakes for those
+    # shapes stay stranded rather than dying on fabricated evidence.
+    state_transition_v53_height: int | None = None
+
     state_transition_v46_height: int | None = None
 
     # v45 (#5162, AUDIT-BN-PROPOSE-SAME-BLOCK-ORDER-1): at or above this height

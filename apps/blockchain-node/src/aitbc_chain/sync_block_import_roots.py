@@ -120,6 +120,12 @@ class ImportRootsMixin(SyncBase):
         block.aux_state_root = (
             str(block_data["aux_state_root"]) if ctx.block_version >= 14 and block_data.get("aux_state_root") else None
         )
+        # #5300 (v53): the unsigned metadata is a hint that triggers verification,
+        # never evidence — strip rejected_txs entries without a reproducible
+        # terminal-death proof BEFORE the copy, so the stored metadata, the
+        # rejected-row replication, and the mempool eviction all see only
+        # verified deaths.
+        self._sanitize_rejected_entries(ctx.session, block_data, ctx.block_version)
         block.block_metadata = block_data.get("block_metadata")
         ctx.session.add(block)
         return None

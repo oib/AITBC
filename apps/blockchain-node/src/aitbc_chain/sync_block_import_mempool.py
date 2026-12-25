@@ -18,6 +18,7 @@ from sqlmodel import Session, select
 from .cross_chain import bridge_lock_guard
 from .base_models import Transaction as ChainTransaction
 from .logger import get_logger
+from .metrics import metrics_registry
 from .sync_base import SyncBase
 
 
@@ -67,6 +68,68 @@ class ImportMempoolMixin(SyncBase):
         # mempool backend is pluggable; eviction is best-effort
         except Exception as exc:  # noqa: BLE001
             logger.warning("Mempool eviction after block import failed: %s", exc)
+
+    def _verified_death_entries(self, session: Session, entries: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        """#5300: the subset of stamped entries carrying a reproducible terminal-death
+        proof. Verification ignores the free-text reason — unsigned noise — and asks
+        the property directly: the sender's confirmed nonce in post-application chain
+        state has passed the stamped nonce. Nonce slots only move forward, so a passed
+        slot can never be retried — terminal death, reproducible identically on every
+        host. Every other shape (balance, stake-existence, gate arithmetic, wall-clock
+        gap deaths, unknown strings) is non-terminal or non-deterministic and fails
+        closed per the validator ruling."""
+        from .base_models import Account
+
+        verified: list[dict[str, Any]] = []
+        for entry in entries:
+            sender = str(entry.get("sender") or "")
+            nonce = entry.get("nonce")
+            if not sender or not isinstance(nonce, int) or isinstance(nonce, bool):
+                continue
+            account = session.exec(
+                select(Account).where(Account.chain_id == self._chain_id, Account.address == sender)
+            ).first()
+            if account is not None and isinstance(account.nonce, int) and account.nonce > nonce:
+                verified.append(entry)
+        return verified
+
+    def _sanitize_rejected_entries(self, session: Session, block_data: dict[str, Any], block_version: int) -> None:
+        """#5300 (v53): rewrite the block metadata's ``rejected_txs`` in place so it
+        carries only entries with a reproducible terminal-death proof — every
+        downstream consumer (rejected-row replication, mempool eviction, the stored
+        metadata the death-proof scan reads) then sees truthful data with no
+        consumer-side changes. Pre-rung blocks pass through byte-identical."""
+        if block_version < 53:
+            return
+        entries = self._block_rejected_txs(block_data)
+        if not entries:
+            return
+        verified = self._verified_death_entries(session, entries)
+        if len(verified) == len(entries):
+            return
+        stripped = len(entries) - len(verified)
+        metrics_registry.increment("sync_rejected_entries_stripped_total", float(stripped))
+        logger.warning(
+            "Stripped %d unverifiable rejected_txs entries at height %s (kept %d) — unsigned metadata is a hint, not evidence",
+            stripped,
+            block_data.get("height"),
+            len(verified),
+        )
+        raw = block_data.get("block_metadata")
+        metadata: Any = None
+        if isinstance(raw, str):
+            try:
+                metadata = json.loads(raw)
+            except (RecursionError, TypeError, ValueError):
+                return
+        elif isinstance(raw, dict):
+            metadata = dict(raw)
+        else:
+            return
+        if not isinstance(metadata, dict):
+            return
+        metadata["rejected_txs"] = verified
+        block_data["block_metadata"] = json.dumps(metadata)
 
     @staticmethod
     def _block_rejected_txs(block_data: dict[str, Any]) -> list[dict[str, Any]]:
