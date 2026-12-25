@@ -247,14 +247,17 @@ def _uc_event_contexts(
         return None
     contexts: dict[int, UcApplyContext | None] = {}
     for event in events:
-        if event.condition is not SlashingCondition.DOUBLE_SIGN or event.block_height in contexts:
+        if event.condition is not SlashingCondition.DOUBLE_SIGN:
             continue
-        if ttl_blocks is not None and block_height - event.block_height > ttl_blocks:
+        evidence_height = _double_sign_evidence_height(event)
+        if evidence_height in contexts:
+            continue
+        if ttl_blocks is not None and block_height - evidence_height > ttl_blocks:
             continue
         ep = _evidence_json(event)
         if ep is None or ep.get("kind") != "attestation_equivocation":
             continue
-        contexts[event.block_height] = _uc_event_context(session, chain_id, block_height, block_time, base, event.block_height)
+        contexts[evidence_height] = _uc_event_context(session, chain_id, block_height, block_time, base, evidence_height)
     return contexts
 
 
@@ -687,13 +690,27 @@ def _records_to_events(records: list[Any], validator_addr: str) -> tuple[list[Sl
     return events, None
 
 
+def _double_sign_evidence_height(event: SlashingEvent) -> int:
+    """Apply-time height for DOUBLE_SIGN TTL/UC clocks (#5313).
+
+    Delegates to the slashing bucket resolver so legacy mis-stored
+    ``vote_equivocation`` records replay with the same TTL as new ones.
+    """
+    from ..consensus.slashing import _double_sign_bucket_height
+
+    return _double_sign_bucket_height(event)
+
+
 def _evidence_expired(event: SlashingEvent, ttl_blocks: int | None, apply_height: int | None) -> bool:
     """#1959 TTL predicate — the same expiry rule the loop applied inline."""
+    evidence_height = (
+        _double_sign_evidence_height(event) if event.condition is SlashingCondition.DOUBLE_SIGN else event.block_height
+    )
     return (
         ttl_blocks is not None
         and apply_height is not None
         and event.condition is SlashingCondition.DOUBLE_SIGN
-        and apply_height - event.block_height > ttl_blocks
+        and apply_height - evidence_height > ttl_blocks
     )
 
 
@@ -728,6 +745,10 @@ def _verify_equivocation_claim(
     if kind == "vote_equivocation":
         if not _verify_vote_equivocation(ep, validator_addr, chain_id):
             return False, "vote equivocation evidence failed signature verification"
+        sequence = ep.get("sequence")
+        if event.round_number is not None and isinstance(sequence, int) and not isinstance(sequence, bool):
+            if sequence != event.block_height:
+                return False, "vote equivocation sequence does not match event block_height"
         return True, None
     # PBFT_CROSS_VIEW_VOTE_EQUIVOCATION — fail closed unless the on-chain
     # cross-view evidence height is armed and the sequence sits in-window.

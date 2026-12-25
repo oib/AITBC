@@ -393,7 +393,8 @@ class TestDetection:
         assert len(events) == 1
         ep = json.loads(events[0].evidence)
         assert ep["kind"] == "vote_equivocation"  # unchanged legacy path
-        assert events[0].block_height == 2  # legacy shape: height holds the view
+        assert events[0].block_height == SEQ  # #5313: chain height, not the vote-store round
+        assert events[0].round_number == 2
 
     def test_dormant_when_gate_unset(self):
         assert settings.pbft_cross_view_commit_lock_height is None

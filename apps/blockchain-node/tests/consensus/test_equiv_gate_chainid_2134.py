@@ -19,7 +19,7 @@ from aitbc_chain.consensus.multi_validator_poa import MultiValidatorPoA, Validat
 from aitbc_chain.consensus.slashing import SlashingManager
 from aitbc_chain.metrics import metrics_registry
 
-from .test_pbft_chainid_2102 import ADDR, BH, BH2, CHAIN_A, CHAIN_B, KEY, VIEW, _commit
+from .test_pbft_chainid_2102 import ADDR, BH, BH2, CHAIN_A, CHAIN_B, KEY, SEQ, VIEW, _commit
 
 
 def _val() -> Validator:
@@ -66,7 +66,7 @@ def test_poa_manager_carries_chain_id():
 
 def _legacy_record(mgr: SlashingManager, monkeypatch) -> None:
     monkeypatch.setattr(settings, "equivocation_verify_before_record", False)
-    assert mgr.apply_slashing(_val(), mgr.detect_double_sign(ADDR, BH, BH2, VIEW)) is True
+    assert mgr.apply_slashing(_val(), mgr.detect_double_sign(ADDR, BH, BH2, SEQ)) is True
     monkeypatch.setattr(settings, "equivocation_verify_before_record", True)
 
 

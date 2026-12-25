@@ -686,7 +686,8 @@ class _EquivocationMixin(_StateMixin):
         ):
             return self._slashing_manager.vote_equivocation_event(validator, round_num, phase, signed[0], signed[1])
         hashes_list = sorted(block_hashes, key=str.lower)
-        return self._slashing_manager.detect_double_sign(validator, hashes_list[0], hashes_list[1], round_num)
+        height = sequence if sequence is not None else round_num
+        return self._slashing_manager.detect_double_sign(validator, hashes_list[0], hashes_list[1], height)
 
     def get_slashing_history(self):
         """Get slashing history (delegates to SlashingManager)"""

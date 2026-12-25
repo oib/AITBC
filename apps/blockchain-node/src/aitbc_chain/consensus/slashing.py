@@ -126,14 +126,20 @@ def _equivocation_dedup_key(event: SlashingEvent) -> str:
         "hash_a": event.hash_a,
         "hash_b": event.hash_b,
     }
+    ep = _evidence_payload(event) if (event.hash_a or event.hash_b) else None
     if not (event.hash_a or event.hash_b):
         payload["evidence"] = event.evidence
     else:
+        # #5313: vote_equivocation dedup keys on chain height + hash pair — not
+        # the vote-store round — so a legacy mis-stored record upgrades to
+        # signed evidence and new height-scoped events collapse correctly.
+        if ep is not None and ep.get("kind") == "vote_equivocation":
+            payload["block_height"] = _double_sign_bucket_height(event)
+            payload["round_number"] = None
         # #1940 F3-A: a cross-view commit equivocation keys on the view pair
         # too — two different view pairs can carry the same block-hash pair,
         # and collapsing them would silently drop a distinct offense. Every
         # other kind keeps the byte-identical pre-F3-A key.
-        ep = _evidence_payload(event)
         if ep is not None and ep.get("kind") == PBFT_CROSS_VIEW_VOTE_EQUIVOCATION:
             payload["cross_view_sequence"] = ep.get("sequence")
             payload["cross_view_phase"] = ep.get("phase")
@@ -217,10 +223,37 @@ def _max_events_per_height() -> int:
     return int(getattr(settings, "slashing_max_events_per_height", DEFAULT_SLASHING_MAX_EVENTS_PER_HEIGHT) or 0)
 
 
+def _double_sign_bucket_height(event: SlashingEvent) -> int:
+    """Height used for per-height caps, TTL, and the #2130 gate (#5313).
+
+    Legacy ``vote_equivocation`` events stored the PBFT vote-store round in
+    ``block_height`` (nearly always 0). Resolve the bucket from the evidence
+    ``sequence`` when that mis-storage shape is detectable; height-scoped events
+    (``round_number`` set since #5313) already carry the chain height.
+    """
+    if event.condition is not SlashingCondition.DOUBLE_SIGN:
+        return event.block_height
+    ep = _evidence_payload(event)
+    if ep is None or ep.get("kind") != "vote_equivocation":
+        return event.block_height
+    sequence = ep.get("sequence")
+    if not isinstance(sequence, int) or isinstance(sequence, bool):
+        return event.block_height
+    if event.round_number is not None:
+        return event.block_height
+    legacy_round = ep.get("view")
+    if event.block_height == legacy_round and sequence != event.block_height:
+        return sequence
+    return event.block_height
+
+
 def _height_key(event: SlashingEvent) -> tuple[str, str, int]:
     from aitbc.crypto.signature_recovery import canonical_address
 
-    return (canonical_address(event.validator_address), event.condition.value, event.block_height)
+    height = event.block_height
+    if event.condition is SlashingCondition.DOUBLE_SIGN:
+        height = _double_sign_bucket_height(event)
+    return (canonical_address(event.validator_address), event.condition.value, height)
 
 
 def cap_history_per_height(events: list[SlashingEvent], cap: int) -> list[SlashingEvent]:
@@ -840,7 +873,7 @@ class SlashingManager:
     def vote_equivocation_event(
         self,
         validator_address: str,
-        view: int,
+        vote_round: int,
         phase: str,
         message_a: dict,
         message_b: dict,
@@ -852,17 +885,20 @@ class SlashingManager:
         ``view_number``, ``sequence_number``, ``digest``, ``block_hash``,
         ``signature``), stored canonically sorted by ``block_hash``. Like
         ``detect_double_sign`` this only *builds* the event — the caller
-        levies it via ``apply_slashing``. The event mirrors
-        ``detect_double_sign``'s shape — ``block_height`` holds the view
-        number and ``round_number`` stays None — so the dedup key matches a
-        legacy record of the same offense.
+        levies it via ``apply_slashing``. #5313: ``block_height`` carries the
+        chain height (``sequence_number``), ``round_number`` carries the
+        vote-store round, and the evidence ``view`` field keeps the legacy
+        round slot name for byte-stable JSON aside from the new height fields.
         """
         hash_a, hash_b = _sorted_hash_pair(str(message_a.get("block_hash", "")), str(message_b.get("block_hash", "")))
         ordered = sorted((message_a, message_b), key=lambda m: str(m.get("block_hash", "")).lower())
+        sequence = message_a.get("sequence_number")
+        if not isinstance(sequence, int) or isinstance(sequence, bool):
+            raise ValueError("vote_equivocation_event requires a strict-int sequence_number on the messages")
         evidence = {
             "kind": "vote_equivocation",
-            "view": view,
-            "sequence": message_a.get("sequence_number"),
+            "view": vote_round,
+            "sequence": sequence,
             "phase": phase,
             "messages": ordered,
         }
@@ -870,9 +906,10 @@ class SlashingManager:
             validator_address=validator_address,
             condition=SlashingCondition.DOUBLE_SIGN,
             evidence=json.dumps(evidence, sort_keys=True),
-            block_height=view,
+            block_height=sequence,
             timestamp=time.time(),
             slash_rate=self.slash_rates[SlashingCondition.DOUBLE_SIGN],
+            round_number=vote_round,
             hash_a=hash_a,
             hash_b=hash_b,
         )
