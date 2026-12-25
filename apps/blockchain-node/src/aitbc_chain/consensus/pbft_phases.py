@@ -1235,12 +1235,17 @@ class _PhasesMixin(_PbftBaseMixin):
         groups: dict[tuple[int, int], list[PBFTMessage]] = {}
         for m in self._committed_candidates(block_hash, view):
             groups.setdefault((m.sequence_number, m.view_number), []).append(m)
-        validators = self.consensus.get_consensus_participants()
         best_key: tuple[int, int] | None = None
         best_certificate: list[dict[str, Any]] = []
         for (sequence, view_number), messages in groups.items():
             if not strict_certificate_active(sequence):
                 continue
+            # #5318: the strict contract sizes its quorum at the canonical
+            # chain-agreeable set at the group's own sequence — settings
+            # minus chain-recorded removals — never the node-local active
+            # view, or the maker assembles certificates every receiver
+            # refuses.
+            validators = sorted(self.consensus.strict_certificate_validator_set(sequence))
             certificate = [m.to_dict() for m in messages]
             ok, _reason = validate_commit_certificate(
                 certificate, block_hash, validators, height=sequence, view=view_number, chain_id=self._chain_id

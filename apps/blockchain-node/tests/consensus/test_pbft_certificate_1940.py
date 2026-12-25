@@ -386,6 +386,13 @@ class _FakeMultiValidator:
     def get_consensus_participants(self) -> list[str]:
         return list(self._members)
 
+    def strict_certificate_validator_set(self, height: int) -> frozenset[str]:
+        """#5318 interface growth: the canonical strict-era set. These tests
+        write no chain markers and the members ARE the configured set, so the
+        canonical derivation is exactly the member list — the same value the
+        real class computes in a marker-less test deployment."""
+        return frozenset(self._members)
+
     def reload_state_if_anomalous(self) -> None:
         pass
 

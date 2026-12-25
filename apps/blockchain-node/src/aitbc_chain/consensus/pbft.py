@@ -506,8 +506,23 @@ class _PbftBaseMixin:
         return expected is None or expected == sender
 
     def _recalculate_fault_tolerance(self) -> None:
-        """H4: dynamically recalculate fault tolerance from the current validator set."""
-        participants = self.consensus.get_consensus_participants()
+        """H4: dynamically recalculate fault tolerance from the current validator set.
+
+        #5318: in the strict certificate era the quorum sizes at the
+        CANONICAL validator set — settings-configured minus chain-recorded
+        removals at the height being built — never the node-local
+        ``is_active`` view. Pre-fix the maker sized at the locally-active
+        list: one switched-off validator shrank it to 3 (2 votes suffice)
+        while every receiver still counted the configured four (3 needed),
+        and the maker saved blocks nobody else accepted. The height basis
+        is the block under construction (``current_sequence + 1``), the
+        same height the certificate commits to.
+        """
+        height_being_built = self.state.current_sequence + 1
+        if strict_certificate_active(height_being_built):
+            participants = sorted(self.consensus.strict_certificate_validator_set(height_being_built))
+        else:
+            participants = self.consensus.get_consensus_participants()
         active_count = len(participants)
         # True BFT quorum (#1061): shared formula with /consensus/status —
         # MULTI_VALIDATOR_MIN_ATTESTATIONS clamps crash-tolerance attestation

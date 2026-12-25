@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from typing import Any, cast
 
@@ -44,12 +44,21 @@ class ProposerSignatureValidator:
         trusted_proposers: list[str] | None = None,
         *,
         parent_timestamp_resolver: Callable[[str], Any] | None = None,
+        deactivation_marker_resolver: Callable[[int], frozenset[str]] | None = None,
     ) -> None:
         self._trusted = set(trusted_proposers or [])
         # #1242: resolves a parent_hash to its block timestamp so round-bound
         # attestations (signed over the 8-field message) can be verified even
         # when the attestation entry does not carry an explicit "round".
         self._parent_timestamp_resolver = parent_timestamp_resolver
+        # #5318: resolves an upto-height to the canonical addresses carrying
+        # a chain-recorded deactivation marker at or below it — the same
+        # chain-state view the maker side derives its strict-era quorum
+        # from, so maker and receiver can never size differently. Wired by
+        # ChainSync in production; absent (tests, bare constructions) the
+        # strict verdict keeps the configured-set-only view, which is the
+        # fail-safe direction (more votes required, never fewer).
+        self._deactivation_marker_resolver = deactivation_marker_resolver
 
     @property
     def trusted_proposers(self) -> set[str]:
@@ -517,6 +526,26 @@ class ProposerSignatureValidator:
             return None, "strict-era PBFT certificate view underivable: proposer round could not be derived"
         return expected, None
 
+    def _canonical_strict_validator_set(self, configured: set[str], height: Any) -> set[str]:
+        """``configured`` minus chain-recorded deactivation markers at or
+        below ``height - 1`` (#5318). Marker resolution failures resolve to
+        no-markers — the quorum then sizes at the full configured set, the
+        fail-safe direction (more votes required, never fewer), and the same
+        leniency the maker side applies, so the two sides cannot diverge in
+        the failure case either."""
+        if self._deactivation_marker_resolver is None or not isinstance(height, int) or isinstance(height, bool):
+            return set(configured)
+        try:
+            markers = self._deactivation_marker_resolver(height - 1) or frozenset()
+        # availability over crash: the fail-safe direction is the larger quorum
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("deactivation marker resolution failed at height %s: %s", height, exc)
+            return set(configured)
+        from aitbc.crypto.signature_recovery import canonical_address
+
+        canonical_markers = {canonical_address(str(m)) for m in markers}
+        return {v for v in configured if canonical_address(v) not in canonical_markers}
+
     def _strict_certificate_verdict(
         self,
         block_data: dict[str, Any],
@@ -547,10 +576,27 @@ class ProposerSignatureValidator:
         # — a certificate can never claim a view earlier than the round the
         # block was proposed in, and an underivable round stays fail-closed —
         # while admitting the protocol's own output.
+        # #5318: the strict-era quorum derives from the CANONICAL list every
+        # node shares — the configured validator set minus chain-recorded
+        # deactivation markers at or below ``height - 1`` (the parent state
+        # the block builds on) — never the raw settings list alone. Pre-fix
+        # the receiver counted the configured four even after a removal the
+        # chain itself recorded, while the maker counted the shrunken three:
+        # symmetric derivation is the whole fix. The ``or self._trusted``
+        # fallback is untouched: it applies only when NOTHING is configured,
+        # never when the configured set is merely shrunk — a chain that
+        # removed every validator must validate nothing, not resurrect the
+        # trusted list.
+        configured = self._load_validator_set()
+        validators: Iterable[str]
+        if configured:
+            validators = sorted(self._canonical_strict_validator_set(configured, height))
+        else:
+            validators = self._trusted
         return validate_commit_certificate(
             certificate,
             str(block_data.get("hash", "")),
-            self._load_validator_set() or self._trusted,
+            validators,
             height=cast(int, height),
             min_view=expected_view,
             chain_id=str(block_data.get("chain_id") or ""),

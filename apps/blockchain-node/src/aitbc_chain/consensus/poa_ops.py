@@ -687,6 +687,18 @@ class _OpsMixin(_PoaBaseMixin):
                 else self._pbft_consensus.get_certificate(block_hash)
             )
             if strict_era:
+                multi_validator = self._multi_validator
+                if multi_validator is None:
+                    # #5318: the strict-era quorum derives from the canonical
+                    # validator set, which needs the multi-validator
+                    # machinery's chain-state access — without it no honest
+                    # quorum exists. Fail closed rather than sizing at
+                    # anything else.
+                    self._logger.warning(
+                        "PBFT strict-era proposal at height %s has no multi-validator state; refusing",
+                        block.height,
+                    )
+                    return False
                 # The certificate must be a complete coherent commit quorum
                 # for THIS block at THIS view — gossip attestations cannot
                 # substitute for it, so a missing or invalid certificate
@@ -694,7 +706,16 @@ class _OpsMixin(_PoaBaseMixin):
                 cert_ok, cert_reason = validate_commit_certificate(
                     pbft_certificate,
                     block_hash,
-                    self._consensus_participants_anomaly_checked(),
+                    # #5318: the strict-era gate sizes the quorum at the
+                    # canonical chain-agreeable set — settings minus
+                    # chain-recorded removals — never the node-local
+                    # participant view. Pre-fix a maker with one validator
+                    # switched off locally validated its own 2-vote
+                    # certificate against the shrunken three and saved a
+                    # block every receiver (counting the configured four)
+                    # refused — the chain stopped exactly as the audit
+                    # measured.
+                    sorted(multi_validator.strict_certificate_validator_set(block.height)),
                     height=block.height,
                     view=round_number,
                     chain_id=self._config.chain_id,

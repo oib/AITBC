@@ -176,6 +176,42 @@ class _StateMixin:
             and canonical_address(v.address) not in deactivated
         ]
 
+    def strict_certificate_validator_set(self, height: int) -> frozenset[str]:
+        """The canonical strict-era certificate validator set at ``height`` (#5318).
+
+        ONE derivation both sides of the strict certificate contract must
+        share: the deployment-configured validators (``settings.validator_set``)
+        minus the removals recorded ON THE CHAIN at or below ``height - 1``
+        (the parent state a block at ``height`` builds on) — never the
+        node-local ``is_active``/role records, which is exactly the
+        asymmetry that stopped the chain in the audit: the maker sized its
+        quorum at the locally-active three (2 votes) while every receiver
+        sized it at the configured four (3 votes).
+
+        Reads the marker table ungated — the strict contract is itself the
+        deliberate arming and the chain's own apply reads the same table
+        ungated; ``consensus_chain_slashing_enabled`` is migration
+        scaffolding for the legacy selection paths only. When no
+        ``validator_set`` is configured (test deployments drive rows
+        directly), the row set stands in — production strict deployments
+        always configure the settings list, and the receiver side derives
+        from it exclusively.
+        """
+        from ..chain_markers import configured_validator_addresses, read_validator_deactivation_markers
+
+        configured = configured_validator_addresses()
+        if not configured:
+            configured = frozenset(canonical_address(v.address) for v in self.validators.values())
+        try:
+            with self._chain_state_session() as session:
+                markers = read_validator_deactivation_markers(session, self.chain_id, height - 1)
+        except (SQLAlchemyError, OSError, RuntimeError) as e:
+            if self._chain_state_session_factory is not None:
+                raise
+            logger.error("Failed to open chain session for strict validator set at %s: %s", height, e)
+            markers = frozenset()
+        return configured - markers
+
     def pbft_vc_validator_set(self, sequence: int) -> frozenset[str]:
         """Canonical VC member set at ``sequence`` (#2133 item 1).
 

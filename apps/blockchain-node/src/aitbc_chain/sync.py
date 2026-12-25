@@ -55,6 +55,7 @@ class ChainSync(BulkSyncMixin, StateSyncMixin, BlockImportMixin, DivergenceMixin
         self._validator = validator or ProposerSignatureValidator(
             [p.strip() for p in settings.trusted_proposers.split(",") if p.strip()],
             parent_timestamp_resolver=self._resolve_attestation_parent_timestamp,
+            deactivation_marker_resolver=self._resolve_deactivation_markers,
         )
         self._validate_signatures = validate_signatures
         self._batch_size = batch_size
@@ -190,6 +191,22 @@ class ChainSync(BulkSyncMixin, StateSyncMixin, BlockImportMixin, DivergenceMixin
                 select(Block).where(Block.chain_id == self._chain_id).order_by(text("height DESC")).limit(1)
             ).first()
         return local_block.height if local_block else -1
+
+    def _resolve_deactivation_markers(self, upto_height: int) -> frozenset[str]:
+        """Chain-recorded validator deactivation markers at or below
+        ``upto_height`` (#5318) — the receiver-side half of the canonical
+        strict-era quorum derivation. Reads the same table the chain's own
+        apply writes, so importer and maker size the strict quorum from one
+        and the same list."""
+        from .chain_markers import read_validator_deactivation_markers
+
+        try:
+            with self._session_factory() as session:
+                return read_validator_deactivation_markers(session, self._chain_id, upto_height)
+        # the validator treats failure as no-markers anyway — no stricter handling needed here
+        except Exception as exc:  # noqa: BLE001
+            self._logger.error("deactivation marker read failed for %s: %s", self._chain_id, exc)
+            return frozenset()
 
     def _resolve_attestation_parent_timestamp(self, parent_hash: str) -> Any:
         """Parent block timestamp for #1242 round-bound attestation checks."""
