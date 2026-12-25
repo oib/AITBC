@@ -49,6 +49,36 @@ def http_server(tmp_path):
     thread.join(timeout=5)
 
 
+class TestFleetUrlsAllowedWhenFlagged:
+    def test_private_lan_resolves_with_fleet_flag(self, monkeypatch):
+        import socket
+
+        from miner_job_execution import _resolve_media_target
+
+        monkeypatch.setenv("MINER_MEDIA_ALLOW_FLEET_URLS", "1")
+        monkeypatch.setattr(
+            socket,
+            "getaddrinfo",
+            lambda *a, **k: [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("10.103.5.113", 8203))],
+        )
+        _parsed, pinned = _resolve_media_target("http://hub.test.aitbc.local:8203/v1/media/download/" + "a" * 32)
+        assert pinned == "10.103.5.113"
+
+    def test_loopback_still_refused_with_fleet_flag(self, monkeypatch):
+        import socket
+
+        from miner_job_execution import _resolve_media_target
+
+        monkeypatch.setenv("MINER_MEDIA_ALLOW_FLEET_URLS", "1")
+        monkeypatch.setattr(
+            socket,
+            "getaddrinfo",
+            lambda *a, **k: [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("127.0.0.1", 8203))],
+        )
+        with pytest.raises(ValueError, match="forbidden"):
+            _resolve_media_target("http://hub.test.aitbc.local:8203/v1/media/download/" + "b" * 32)
+
+
 class TestRefusesNonPublicTargets:
     def test_loopback_url_is_refused(self, http_server, tmp_path):
         dest = tmp_path / "out.bin"

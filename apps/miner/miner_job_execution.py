@@ -18,7 +18,6 @@ split. ``production_miner`` re-exports every moved name, so
 
 import base64
 import http.client
-import ipaddress
 import json
 import math
 import os
@@ -36,6 +35,7 @@ import requests
 
 from aitbc.aitbc_logging import get_logger
 from aitbc.exceptions import AITBCError
+from aitbc.network.url_safety import check_resolved_http_host
 from aitbc.market import is_market_ipfs_escrow_rail
 from aitbc.zk_model_circuits import ModelCircuit, get_model, text_to_field_array
 
@@ -115,6 +115,8 @@ _OPS_ERRORS = (
 # Media download bounds (#800): job payloads are buyer-controlled, so the
 # fetch must refuse non-public targets and stop at a byte cap + deadline.
 _MEDIA_MAX_BYTES_ENV = "MINER_MEDIA_MAX_BYTES"
+_MEDIA_FLEET_URLS_ENV = "MINER_MEDIA_ALLOW_FLEET_URLS"
+_MEDIA_ALLOWED_TARGETS_ENV = "MINER_MEDIA_ALLOWED_TARGETS"
 _MEDIA_DEFAULT_MAX_BYTES = 512 * 1024 * 1024  # sized to the ffmpeg upload limit
 _MEDIA_MAX_REDIRECTS = 5
 _MEDIA_TOTAL_DEADLINE_S = 600
@@ -233,17 +235,19 @@ def _resolve_media_target(url: str) -> tuple[urllib.parse.ParseResult, str]:
         infos = socket.getaddrinfo(host, port, proto=socket.IPPROTO_TCP)
     except OSError as e:
         raise ValueError(f"media URL host does not resolve: {host}: {e}") from e
-    if not infos:
-        raise ValueError(f"media URL host does not resolve: {host}")
-    pinned: str | None = None
-    for info in infos:
-        addr = ipaddress.ip_address(info[4][0])
-        if not addr.is_global:
-            raise ValueError(f"media URL host resolves to a non-public address: {addr}")
-        if pinned is None:
-            pinned = str(addr)
-    if pinned is None:
-        raise ValueError(f"media URL host does not resolve: {host}")
+    addrs = [str(info[4][0]) for info in infos]
+    fleet_ok = os.environ.get(_MEDIA_FLEET_URLS_ENV, "").strip().lower() in {"1", "true", "yes", "on"}
+    try:
+        check_resolved_http_host(
+            host,
+            port,
+            addrs,
+            fleet_private_ok=fleet_ok,
+            allowlist_env=_MEDIA_ALLOWED_TARGETS_ENV,
+        )
+    except ValueError as err:
+        raise ValueError(f"media URL host {err}") from err
+    pinned = addrs[0]
     return parsed, pinned
 
 

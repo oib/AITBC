@@ -114,7 +114,24 @@ class TestAValidateOutboundUrl:
 # --- SSRF-AUDIT-1 (#1523): fleet variant — private LAN allowed, forbidden
 # classes still refused, base-URL shape enforced ---
 
-from aitbc.network.url_safety import avalidate_fleet_outbound_url, validate_fleet_outbound_url
+from aitbc.network.url_safety import (
+    avalidate_fleet_outbound_url,
+    check_resolved_http_host,
+    validate_fleet_outbound_url,
+)
+
+
+class TestCheckResolvedHttpHost:
+    def test_private_refused_in_public_mode(self, private_dns):
+        with pytest.raises(ValueError, match="non-public"):
+            check_resolved_http_host("internal.corp", 443, ["10.1.2.3"], fleet_private_ok=False)
+
+    def test_private_allowed_in_fleet_mode(self, private_dns):
+        check_resolved_http_host("mesh.internal", 8203, ["10.1.2.3"], fleet_private_ok=True)
+
+    def test_loopback_refused_in_fleet_mode(self):
+        with pytest.raises(ValueError, match="forbidden"):
+            check_resolved_http_host("loopback", 8203, ["127.0.0.1"], fleet_private_ok=True)
 
 
 class TestValidateFleetOutboundUrl:

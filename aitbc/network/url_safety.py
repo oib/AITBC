@@ -55,6 +55,29 @@ def _check_resolved(host: str, port: int, addrs: list[str]) -> None:
             raise ValueError(f"{host} resolves to a non-public address: {ip}")
 
 
+def check_resolved_http_host(
+    host: str,
+    port: int,
+    addrs: list[str],
+    *,
+    fleet_private_ok: bool = False,
+    allowlist_env: str = "AITBC_OUTBOUND_URL_ALLOWED_TARGETS",
+) -> None:
+    """Raise ValueError unless every resolved address passes the SSRF policy.
+
+    ``fleet_private_ok`` permits RFC-1918 targets (fleet/sandbox meshes) while
+    still refusing loopback, link-local/metadata, multicast and reserved
+    classes. An allowlisted ``host`` or ``host:port`` bypasses address checks.
+    """
+    allowed = _allowlist(allowlist_env)
+    if host.lower() in allowed or f"{host.lower()}:{port}" in allowed:
+        return
+    if fleet_private_ok:
+        _check_resolved_fleet(host, port, addrs)
+    else:
+        _check_resolved(host, port, addrs)
+
+
 def validate_outbound_url(url: str, *, allowlist_env: str = "AITBC_OUTBOUND_URL_ALLOWED_TARGETS") -> None:
     """Raise ValueError unless *url* is http(s) targeting a public host.
 

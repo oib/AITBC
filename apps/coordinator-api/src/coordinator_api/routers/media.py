@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
 import re
 import time
 from pathlib import Path
@@ -40,6 +41,40 @@ _OPS_ERRORS = (
 )
 
 router = APIRouter(tags=["media"])
+
+
+def _configured_media_download_base() -> str | None:
+    """Public base for download URLs — never derived from client Host headers (#5299).
+
+    Mirrors blockchain ``_join_public_base_url``: operator config only, so a
+    coordinator reached via loopback still advertises a routable download URL.
+    """
+    explicit = os.getenv("MEDIA_DOWNLOAD_PUBLIC_BASE_URL") or getattr(settings, "media_download_public_base_url", None)
+    if explicit:
+        return str(explicit).strip().rstrip("/")
+    hostname = (os.getenv("AITBC_HOSTNAME") or "").strip()
+    if not hostname:
+        return None
+    protocol = (os.getenv("AITBC_PROTOCOL") or "https").lower()
+    if protocol not in ("http", "https"):
+        protocol = "https"
+    host = hostname.split(":")[0]
+    prefix = (os.getenv("COORDINATOR_PUBLIC_PATH_PREFIX") or os.getenv("COORDINATOR_PATH_PREFIX") or "").strip("/")
+    base = f"{protocol}://{host}"
+    if prefix:
+        base = f"{base}/{prefix}"
+    return base
+
+
+def _media_download_base(request: Request) -> str:
+    """Return the scheme+host (+ optional nginx prefix) for download URLs."""
+    configured = _configured_media_download_base()
+    if configured:
+        return configured
+    prefix = request.headers.get("x-forwarded-prefix", "")
+    if prefix:
+        prefix = "/" + prefix.strip("/")
+    return f"{str(request.base_url).rstrip('/')}{prefix}"
 
 
 def _media_dir() -> Path:
@@ -232,13 +267,8 @@ async def upload_media(
     # #1752: the meta write is blocking filesystem IO — keep it off the loop.
     await asyncio.to_thread(meta_path.write_text, json.dumps(meta))
 
-    # Build a public download URL that respects any reverse-proxy path prefix
-    # (e.g. /c on the hub node) so workers receive an externally routable URL.
-    prefix = request.headers.get("x-forwarded-prefix", "")
-    if prefix:
-        prefix = "/" + prefix.strip("/")
-    base = str(request.base_url).rstrip("/")
-    download_url = f"{base}{prefix}/v1/media/download/{token}"
+    base = _media_download_base(request)
+    download_url = f"{base}/v1/media/download/{token}"
     return {
         "success": True,
         "token": token,

@@ -53,6 +53,20 @@ _OPS_ERRORS = (
 
 _device = os.getenv("FFMPEG_GPU_DEVICE", "0")
 _hw_accel = os.getenv("FFMPEG_HW_ACCEL", "cuda")
+# When the configured accelerator is missing, optional software transcode (#5299).
+_active_hw_accel: str | None = None
+_ALLOW_SOFTWARE_FALLBACK = os.getenv("FFMPEG_ALLOW_SOFTWARE_FALLBACK", "").strip().lower() in {"1", "true", "yes", "on"}
+
+
+def _effective_hw_accel() -> str:
+    if _active_hw_accel is not None:
+        return _active_hw_accel
+    return _hw_accel
+
+
+def _software_fallback_allowed() -> bool:
+    return _ALLOW_SOFTWARE_FALLBACK
+
 
 # Island IPFS daemon — the delivered output is uploaded here so the buyer can
 # fetch it, then the local file is deleted (#799). Same env name the miner's
@@ -650,20 +664,38 @@ async def capabilities():
 
 async def _require_hwaccel() -> None:
     """Probe `ffmpeg -hwaccels`; 503 when the configured accelerator is absent."""
+    global _active_hw_accel
+    accel = _hw_accel
+    if not accel or accel.lower() in {"none", "software", "cpu"}:
+        _active_hw_accel = ""
+        return
     try:
         result = await _run_cmd(["ffmpeg", "-hwaccels"], timeout=15)
     except _OPS_ERRORS as exc:
         # #3920: probe error text can carry ffmpeg stderr — log it,
         # generic 503 (detail var keeps the 5xx-inline-fstring pin happy).
         logger.warning("Unable to check FFmpeg accelerator: %s", exc)
-        detail = f"Unable to check FFmpeg accelerator '{_hw_accel}'"
+        if _software_fallback_allowed():
+            _active_hw_accel = ""
+            logger.warning("FFmpeg accelerator probe failed — using software fallback (%s)", accel)
+            return
+        detail = f"Unable to check FFmpeg accelerator '{accel}'"
         raise HTTPException(status_code=503, detail=detail) from exc
     if result.returncode != 0:
-        detail = f"Unable to check FFmpeg accelerator '{_hw_accel}'"
+        if _software_fallback_allowed():
+            _active_hw_accel = ""
+            logger.warning("FFmpeg accelerator probe failed — using software fallback (%s)", accel)
+            return
+        detail = f"Unable to check FFmpeg accelerator '{accel}'"
         raise HTTPException(status_code=503, detail=detail)
-    if _hw_accel not in {line.strip() for line in result.stdout.splitlines()}:
-        detail = f"FFmpeg accelerator '{_hw_accel}' is not available"
+    if accel not in {line.strip() for line in result.stdout.splitlines()}:
+        if _software_fallback_allowed():
+            _active_hw_accel = ""
+            logger.warning("FFmpeg accelerator '%s' unavailable — using software fallback", accel)
+            return
+        detail = f"FFmpeg accelerator '{accel}' is not available"
         raise HTTPException(status_code=503, detail=detail)
+    _active_hw_accel = accel
 
 
 def _validate_process_params(codec: str, bitrate: str, output_format: str) -> tuple[str, str, str]:
@@ -698,7 +730,7 @@ def _validate_process_params(codec: str, bitrate: str, output_format: str) -> tu
             status_code=400,
             detail=f"output_format must be one of {sorted(_OUTPUT_FORMATS)}",
         )
-    if _hw_accel == "cuda" and codec_key == "vp9":
+    if _effective_hw_accel() == "cuda" and codec_key == "vp9":
         raise HTTPException(status_code=400, detail="vp9 is not supported by the CUDA encoder")
     if (output_format_key == "webm" and codec_key != "vp9") or (output_format_key == "mov" and codec_key == "vp9"):
         raise HTTPException(status_code=400, detail=f"codec '{codec_key}' is not supported in '{output_format_key}'")
@@ -715,11 +747,12 @@ def _normalize_resolution(resolution: str) -> str:
 def _resolve_encoder(codec_key: str) -> str:
     """Map the short codec label to an FFmpeg encoder name for the active
     hardware accelerator (nvenc/vaapi/qsv, else the CPU x264/x265 pair)."""
-    if _hw_accel == "cuda":
+    accel = _effective_hw_accel()
+    if accel == "cuda":
         return f"{codec_key}_nvenc"
-    if _hw_accel == "vaapi":
+    if accel == "vaapi":
         return f"{codec_key}_vaapi"
-    if _hw_accel == "qsv":
+    if accel == "qsv":
         return f"{codec_key}_qsv"
     if codec_key == "h264":
         return "libx264"
@@ -741,26 +774,29 @@ def _build_ffmpeg_cmd(codec_key: str, bitrate_value: str, resolution: str, input
     bufsize = f"{numeric}{unit}"
 
     # Build FFmpeg command. Hardware-accelerated decode + encode when possible.
-    cmd = [
-        "ffmpeg",
-        "-hwaccel",
-        _hw_accel,
-        # CE-001 (#1170): the upload is untrusted and FFmpeg sniffs content, so a
-        # playlist named .mp4 would otherwise fetch nested resources of its choosing.
-        *ffmpeg_input_guard(),
-        "-i",
-        input_path,
-        "-c:v",
-        encoder,
-        "-preset",
-        "p6" if "_nvenc" in encoder else "medium",
-        "-b:v",
-        bitrate_value,
-        "-maxrate",
-        bitrate_value,
-        "-bufsize",
-        bufsize,
-    ]
+    cmd = ["ffmpeg"]
+    accel = _effective_hw_accel()
+    if accel:
+        cmd.extend(["-hwaccel", accel])
+    cmd.extend(
+        [
+            # CE-001 (#1170): the upload is untrusted and FFmpeg sniffs content, so a
+            # playlist named .mp4 would otherwise fetch nested resources of its choosing.
+            *ffmpeg_input_guard(),
+            "-i",
+            input_path,
+            "-c:v",
+            encoder,
+            "-preset",
+            "p6" if "_nvenc" in encoder else "medium",
+            "-b:v",
+            bitrate_value,
+            "-maxrate",
+            bitrate_value,
+            "-bufsize",
+            bufsize,
+        ]
+    )
 
     # Add resolution scaling if specified
     if resolution != "original":

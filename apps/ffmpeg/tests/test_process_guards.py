@@ -25,6 +25,18 @@ assert _spec.loader is not None
 _spec.loader.exec_module(ffmpeg_main)
 
 
+@pytest.fixture(autouse=True)
+def _reset_hw_accel_cache() -> None:
+    """#5299: ``_require_hwaccel()`` memoizes into ``_active_hw_accel`` — a
+    software-fallback test must not leak into later encoder/validation pins."""
+    saved_inflight = ffmpeg_main._inflight
+    ffmpeg_main._active_hw_accel = None
+    ffmpeg_main._inflight = 0
+    yield
+    ffmpeg_main._inflight = saved_inflight
+    ffmpeg_main._active_hw_accel = None
+
+
 class _FakeUpload:
     filename = "clip.mp4"
 
@@ -76,6 +88,22 @@ def test_health_and_process_agree_when_accelerator_unavailable(monkeypatch, retu
     assert refused.value.status_code == 503
     assert "cuda" in refused.value.detail
     assert health["error"] == refused.value.detail
+
+
+def test_hwaccel_missing_uses_software_fallback_when_allowed(monkeypatch) -> None:
+    async def fake_run(cmd, timeout):
+        if cmd == ["ffmpeg", "-hwaccels"]:
+            return subprocess.CompletedProcess(cmd, 0, "vaapi\n", "")
+        raise AssertionError(f"unexpected cmd {cmd}")
+
+    monkeypatch.setattr(ffmpeg_main, "_hw_accel", "cuda")
+    monkeypatch.setattr(ffmpeg_main, "_software_fallback_allowed", lambda: True)
+    monkeypatch.setattr(ffmpeg_main, "_run_cmd", fake_run)
+    asyncio.run(ffmpeg_main._require_hwaccel())
+    assert ffmpeg_main._effective_hw_accel() == ""
+    cmd = ffmpeg_main._build_ffmpeg_cmd("h264", "5M", "original", "/in.mp4", "/out.mp4")
+    assert "-hwaccel" not in cmd
+    assert "libx264" in cmd
 
 
 # --- FFMPEG-ARGV-1: codec / bitrate validation ---

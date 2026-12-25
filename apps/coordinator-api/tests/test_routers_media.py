@@ -13,6 +13,25 @@ def client_token() -> str:
 
 
 @pytest.mark.unit
+def test_media_upload_download_url_uses_configured_public_base(client, client_token, tmp_path, monkeypatch):
+    """#5299: download URLs must be miner-routable, not the request loopback base."""
+    from coordinator_api.config import settings
+
+    monkeypatch.setattr(settings, "media_storage_dir", str(tmp_path / "media"))
+    monkeypatch.setenv("MEDIA_DOWNLOAD_PUBLIC_BASE_URL", "http://hub.test.aitbc.local/c")
+
+    resp = client.post(
+        "/v1/media/upload",
+        files={"file": ("clip.wav", io.BytesIO(b"RIFF"), "audio/wav")},
+        headers={"Authorization": f"Bearer {client_token}"},
+    )
+    assert resp.status_code == 200
+    url = resp.json()["download_url"]
+    assert url.startswith("http://hub.test.aitbc.local/c/v1/media/download/")
+    assert "127.0.0.1" not in url
+
+
+@pytest.mark.unit
 def test_media_upload_requires_auth(client):
     """POST /v1/media/upload requires an authenticated client/admin."""
     resp = client.post(
