@@ -238,18 +238,25 @@ class TestFailedApplyStoredFailed:
             assert row is not None and row.status == "failed"
 
 
-class TestHeaderTxCountKept:
-    def test_header_tx_count_stored_at_v20(self, session_factory):
-        """v20 stores the header's declared tx_count — the integrity field —
-        not len(delivered). The count itself is unsigned, so an honest block
-        can legitimately carry a header count the served rows don't prove."""
+class TestHeaderTxCountRefused:
+    def test_divergent_header_tx_count_refused_at_v20(self, session_factory):
+        """#5282 repin (inverted): this test previously pinned ACCEPTING a v20
+        block whose header count diverges from the served list, on the premise
+        that "the served rows don't prove" the count. That premise is void in
+        the v20 era: the block hash signs the exact transaction list, so the
+        served rows are the complete proven list — a partial serving fails the
+        signed-list hash check regardless (see the empty-list pin above).
+        Since v20 nothing legitimate ever diverges — zero divergence across
+        all 70,737 live bc-2 blocks — so the unsigned divergent count is pure
+        manipulation surface and the block is refused."""
         _seed_genesis(session_factory)
         sync = ChainSync(session_factory, chain_id=CHAIN, validate_signatures=False)
         tx = _signed_tx()
         b = _block(1, [tx], tx_count=5)  # header declares 5, serves 1
         b["hash"] = _signed_hash(b, [tx["tx_hash"]])
         result = _import(sync, b)
-        assert result.accepted, f"block rejected: {result.reason}"
+        assert not result.accepted, "divergent header count must be refused since #5282"
+        assert "tx_count mismatch" in (result.reason or "")
         with session_factory() as session:
-            row = session.exec(select(Block).where(Block.chain_id == CHAIN, Block.height == 1)).one()
-            assert row.tx_count == 5  # header value, not len(transactions)==1
+            row = session.exec(select(Block).where(Block.chain_id == CHAIN, Block.height == 1)).first()
+            assert row is None  # refused blocks persist nothing

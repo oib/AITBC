@@ -938,6 +938,24 @@ class BlockImportMixin(
                 reason="missing/unreadable header timestamp",
             )
 
+        # #5282: tx_count is not covered by the block hash or any signature,
+        # so a relay can rewrite it and the block still verifies — the row
+        # stored whatever arrived and the explorer served the lie. Since v20
+        # the transaction LIST is signed, which makes the counted list the
+        # only honest source and the wire field redundant: refuse a block
+        # whose count disagrees with the list it carries. An absent list is
+        # an empty one — a block claiming transactions it does not carry
+        # cannot be applied honestly either. Verified against the live chain:
+        # zero of 70,737 bc-2 blocks diverge, so no honest catch-up breaks.
+        counted = len(transactions) if transactions else 0
+        if tx_count != counted:
+            return self._make_import_result(
+                accepted=False,
+                height=block_data["height"],
+                block_hash=block_hash,
+                reason=f"tx_count mismatch: header claims {tx_count}, block carries {counted}",
+            )
+
         block = self._build_import_block(block_data, timestamp, tx_count)
 
         # v0.25.6: when multi-validator consensus is configured, ensure the
