@@ -710,6 +710,20 @@ class BlockDeltaJournal:
         self._in_flush = False
 
     def _on_txn_end(self, session: Session) -> None:
+        # SQLAlchemy fires after_commit/after_rollback for SAVEPOINT-level
+        # transactions too, not just the outermost one — and since #5247 every
+        # applied transaction releases its savepoint, so the first good
+        # transaction in a block read as "the database transaction ended" and
+        # killed the undo journal for that block (a node on the losing branch
+        # stayed there). Only the outermost ending is a real boundary: during
+        # a savepoint event the session is still inside its nested transaction.
+        # Savepoint rollbacks leave the failed transaction's captured entries
+        # in the journal — benign by construction, because their before-images
+        # are continuous with the reality chain the rollback restored (the
+        # rollback erases exactly that transaction's own writes), so reverse
+        # replay passes through them as no-ops.
+        if session.in_nested_transaction():
+            return
         # A commit or rollback before persist means subsequent work runs on a
         # different transaction/connection the listeners do not cover.
         if not self._persisted:
