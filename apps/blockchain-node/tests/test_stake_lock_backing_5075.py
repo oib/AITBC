@@ -277,7 +277,7 @@ def _pass_module():
     return sps
 
 
-async def _run_pass(engine, monkeypatch, *, pending: "set[str] | None", now: datetime = NOW) -> dict[str, int]:
+async def _run_pass(engine, monkeypatch, *, pending: set[str] | None, now: datetime = NOW) -> dict[str, int]:
     sps = _pass_module()
     monkeypatch.setattr(sps, "session_scope", _scope_for(engine))
     monkeypatch.setattr(sps, "_proposer_pending_hashes", AsyncMock(return_value=pending))

@@ -55,6 +55,8 @@ def _prefixed_hex(value: Any) -> str:
         return "0x" + bytes(value).hex()
     text = str(value)
     return text if text.startswith("0x") else "0x" + text
+
+
 def _redact_url_fragments(text: str, rpc_url: str) -> str:
     """Redact the sensitive path/query of ``rpc_url`` echoed without a scheme.
 

@@ -20,7 +20,7 @@ from fastapi import HTTPException
 from sqlmodel import Session, create_engine, select
 from sqlmodel.pool import StaticPool
 
-from aitbc_chain.base_models import BountyContract, BountySubmissionRecord, Transaction, _to_ait_address
+from aitbc_chain.base_models import BountySubmissionRecord, Transaction, _to_ait_address
 from aitbc_chain.config import settings
 from aitbc_chain.metadata import chain_metadata
 from aitbc_chain.models import Account

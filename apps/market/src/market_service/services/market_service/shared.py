@@ -1064,8 +1064,10 @@ async def _direct_lock_temporal_proven(rpc_client: Any, job: MarketJob, height: 
         )
     return proven
 
+
 class AccessKeyConflict(ValueError):
     """#2607: a second job tried to claim an access_key already in use."""
+
 
 class ShopTokenOfferUnresolvable(ValueError):
     """#4450: a shop-gate token registration whose offer resolves no
@@ -1073,8 +1075,10 @@ class ShopTokenOfferUnresolvable(ValueError):
     ``service_type``/``model`` as None and the gate 403s the provider call
     after the buyer's escrow locked. Refused at registration instead."""
 
+
 class JobProviderBindingError(ValueError):
     """#4458: a token job's provider_address must equal the offer's provider."""
+
 
 class DisputeAlreadyResolvedError(ValueError):
     """#5182: a re-resolution attempt on an already-resolved dispute —

@@ -82,7 +82,9 @@ def test_grant_vote_ignores_body_power_uses_profile(db_session):
     from coordinator_api.contexts.governance.domain.grant import GrantVote
     from sqlmodel import select as _select
 
-    row = db_session.exec(_select(GrantVote).where(GrantVote.grant_id == grant.id, GrantVote.voter_id == "powerless-voter")).first()
+    row = db_session.exec(
+        _select(GrantVote).where(GrantVote.grant_id == grant.id, GrantVote.voter_id == "powerless-voter")
+    ).first()
     assert row is not None
 
 

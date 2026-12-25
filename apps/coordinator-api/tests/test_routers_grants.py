@@ -105,7 +105,10 @@ class TestGrantLifecycle:
         from coordinator_api.contexts.governance.domain.grant import GrantVote
         from sqlmodel import select as _select
 
-        assert db_session.exec(_select(GrantVote).where(GrantVote.grant_id == gid, GrantVote.voter_id == "voter-broke")).first() is None
+        assert (
+            db_session.exec(_select(GrantVote).where(GrantVote.grant_id == gid, GrantVote.voter_id == "voter-broke")).first()
+            is None
+        )
 
     def test_vote_tallies_profile_power(self, client: TestClient, db_session) -> None:
         """#2356: votes_for must actually increment by the profile's power."""
