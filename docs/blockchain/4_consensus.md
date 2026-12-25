@@ -25,7 +25,8 @@ set and optional PBFT finality:
   with role-based permissions when `multi_validator_consensus_enabled=true`
 - Round-robin proposer selection over the active validator set in MV-PoA mode
 - Optional Byzantine fault tolerance via the PBFT protocol
-  (`pbft_consensus_enabled`, disabled on the live fleet)
+  (`pbft_consensus_enabled`, enabled on the live fleet together with the
+  view-change protections — see below)
 - Transaction finality on each block
 
 ## Block Production
@@ -161,7 +162,7 @@ ATTESTATION_WAIT_WHEN_CERTIFICATE_COVERS_SECONDS= # unset = full wait; seconds c
 # CONSENSUS_VALIDATOR_SET_EPOCH_BLOCKS removed (#848) — validator-set epoch rotation no longer exists
 CONSENSUS_ENFORCE_PROPOSER_SCHEDULE=true  # drop pre-prepares from off-schedule proposers
 
-# PBFT (implemented, disabled on the live fleet)
+# PBFT (enabled on the live fleet, with the view-change protections armed)
 PBFT_CONSENSUS_ENABLED=false
 PBFT_REQUIRE_SIGNATURES=true
 PBFT_VIEW_CHANGE_TIMEOUT=30
@@ -173,7 +174,7 @@ CONSENSUS_ROUND_TIMEOUT_SECONDS=10
 
 - **Single-validator (code default)**: `multi_validator_consensus_enabled=False`. `PoAProposer` in `poa.py` produces every block with the configured `proposer_id` — a simple setup where the hub is the only validator.
 - **Multi-validator (this deployment)**: `multi_validator_consensus_enabled=true` with a `VALIDATOR_SET` configured identically on every node. `MultiValidatorPoA` selects proposers round-robin per height and round, and requires `multi_validator_min_attestations` validator attestations on each block. The engine is regression-tested and covered by a 1000-round soak test.
-- **PBFT**: `pbft_consensus_enabled=true` runs full pre-prepare / prepare / commit phases before commit. Implemented and tested; **disabled on the live fleet** (`PBFT_CONSENSUS_ENABLED=false`).
+- **PBFT**: `pbft_consensus_enabled=true` runs full pre-prepare / prepare / commit phases before commit. **Enabled on the live fleet** — always together with `PBFT_VIEW_CHANGE_HEIGHT` (and `PBFT_LOCKED_CROSS_AUTHOR_HEIGHT`): voting without the view-change protection leaves a finished vote unprotected, so two different blocks at one height can each collect a full vote (#5319). A node started in that combination warns loudly and refuses in production.
 
 ## Consensus Flag Matrix and Dormant Paths
 

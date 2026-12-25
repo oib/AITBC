@@ -239,7 +239,9 @@ topology" lines describe late August, not the fleet today. As last recorded:
   follower, no block production.
 - **Consensus:** `MultiValidatorPoA` round-robin over four validators with
   `MULTI_VALIDATOR_MIN_ATTESTATIONS=2`, so each block carries three of four
-  signatures; PBFT stays disabled (`docs/blockchain/4_consensus.md`). The
+  signatures; PBFT voting is enabled together with the view-change
+  protections (`PBFT_VIEW_CHANGE_HEIGHT`, `PBFT_LOCKED_CROSS_AUTHOR_HEIGHT` —
+  the combination is mandatory, #5319; `docs/blockchain/4_consensus.md`). The
   chain survives one validator outage, not two.
 - **Validator identities:** all four rotated in KR-5 on 2026-10-07
   (v0.25.11 log). Addresses are deliberately not listed here.

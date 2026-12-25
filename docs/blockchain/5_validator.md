@@ -83,7 +83,7 @@ designed boundary, not a fault.
 
 - Maintain the gossip mesh (`gossip_mesh_peer_urls`, validator-only)
 - Attest to proposals within `multi_validator_attestation_timeout_seconds`
-- Participate in PBFT phases when `pbft_consensus_enabled` (off on the live fleet)
+- Participate in PBFT phases when `pbft_consensus_enabled` (on on the live fleet, together with the view-change protections)
 
 ## Validator Monitoring
 

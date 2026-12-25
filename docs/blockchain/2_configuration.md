@@ -103,7 +103,18 @@ MULTI_VALIDATOR_CONSENSUS_ENABLED=false   # code default; live fleet sets true
 VALIDATOR_SET='[{"address":"0x...","stake":"1000"}]'   # MV-PoA validator set (JSON)
 VALIDATOR_KEYS='{"0x...":"<private key>"}'             # this node's keys — keep in validator-secrets.env
 MULTI_VALIDATOR_MIN_ATTESTATIONS=2        # attestation quorum for MV-PoA blocks
-PBFT_CONSENSUS_ENABLED=false              # PBFT is implemented but disabled on the live fleet
+PBFT_CONSENSUS_ENABLED=true               # live fleet: PBFT voting is on
+PBFT_VIEW_CHANGE_HEIGHT=<n>               # REQUIRED with voting on — see the warning below
+PBFT_LOCKED_CROSS_AUTHOR_HEIGHT=<n>       # belongs together with the view-change height
+
+# WARNING (#5319): PBFT_CONSENSUS_ENABLED without PBFT_VIEW_CHANGE_HEIGHT leaves a
+# finished vote unprotected — two different blocks at one height can each collect a
+# full vote, and a finished block can be stored and then removed again (a payment in
+# it shows as done, then disappears). A slow disk freezing the author right after the
+# vote is enough; it takes no attacker. These settings belong together: never switch
+# voting on without arming the view-change height fleet-uniform on every validator.
+# A node that starts with voting on and no view-change height warns loudly, and
+# refuses to start in production.
 ```
 
 ## Storage

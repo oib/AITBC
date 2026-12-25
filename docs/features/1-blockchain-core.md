@@ -23,7 +23,7 @@
 | Feature | Description | Documentation | Status | Release |
 |---------|-------------|---------------|--------|---------|
 | Multi-Validator PoA | Multiple validators with PROPOSER, VALIDATOR, STANDBY roles — config-gated (`multi_validator_consensus_enabled`), enabled on this deployment | [docs/blockchain/4_consensus.md](../blockchain/4_consensus.md) | ⚠️ | v0.7.5 |
-| PBFT Consensus | Byzantine fault tolerance via PBFT protocol — implemented but disabled (`pbft_consensus_enabled=false`) | [docs/blockchain/4_consensus.md](../blockchain/4_consensus.md) | ⚠️ | v0.7.5 |
+| PBFT Consensus | Byzantine fault tolerance via PBFT protocol — live on the fleet together with the view-change protections (`PBFT_VIEW_CHANGE_HEIGHT`); never arm voting without them (#5319) | [docs/blockchain/4_consensus.md](../blockchain/4_consensus.md) | ✅ | v0.7.5 |
 | Validator Rotation | Removed (#848) — epoch set-rotation was never invoked and would have demoted validators; proposer selection is per-height/round round-robin | [docs/blockchain/4_consensus.md](../blockchain/4_consensus.md) | — | — |
 | Proposer Selection | Round-robin, stake-weighted, reputation-based, hybrid — `select_proposer` | [docs/blockchain/4_consensus.md](../blockchain/4_consensus.md) | ✅ | — |
 | Network Partition Handling | Partition detection with 5-second cooldown — `NetworkPartitionManager` | [docs/blockchain/4_consensus.md](../blockchain/4_consensus.md) | ✅ | — |

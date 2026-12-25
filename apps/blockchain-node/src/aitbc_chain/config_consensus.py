@@ -46,6 +46,45 @@ def _abandon_gap_findings(s: Any, journal: bool) -> list[str]:
     return out
 
 
+def pbft_protection_findings(s: Any) -> tuple[list[str], list[str]]:
+    """(errors, warnings) for PBFT armed without the finished-vote protections (#5319).
+
+    ``pbft_consensus_enabled`` with ``pbft_view_change_height`` unset leaves a
+    finished vote unprotected: ``_decided_rival_reason`` only refuses a rival
+    block at a decided height while the view-change protocol is active, and
+    the reseal machinery that gossips a finished block for its frozen author
+    is gated the same way. Without them two different blocks at one height can
+    each collect a full vote — a slow disk freezing the author right after the
+    vote is enough, no attacker — and the finished block can even be stored
+    and then removed again, so a payment in it shows as done and then
+    disappears. Measured live twice by the audit (drill2, Dec 2026).
+
+    Error class (refused in production, warned elsewhere — the #1722 shape):
+    voting on with no view-change height at all. Warning class:
+    view-change armed but ``pbft_locked_cross_author_height`` unset — the
+    live fleet itself ran that shape mid-rollout (the two heights armed
+    ~600 blocks apart), so it cannot be a startup refusal, but the settings
+    belong together and the gap should be visible.
+    """
+    errors: list[str] = []
+    warnings: list[str] = []
+    if not getattr(s, "pbft_consensus_enabled", False):
+        return errors, warnings
+    if getattr(s, "pbft_view_change_height", None) is None:
+        errors.append(
+            "pbft_consensus_enabled without pbft_view_change_height: a finished vote is unprotected — "
+            "two different blocks at one height can each collect a full vote, and a finished block can be "
+            "stored and then removed again (#5319, measured on drill2). Set PBFT_VIEW_CHANGE_HEIGHT — "
+            "fleet-uniform, on all validators before the height — or switch voting off"
+        )
+    elif getattr(s, "pbft_locked_cross_author_height", None) is None:
+        warnings.append(
+            "pbft_view_change_height is armed without pbft_locked_cross_author_height: the locked "
+            "cross-author re-proposal protection is off — the two settings belong together (#5319)"
+        )
+    return errors, warnings
+
+
 def uc_combo_findings(s: Any) -> tuple[list[str], list[str]]:
     """(errors, warnings) for UC flag combinations that freeze or silently disable liveness.
 

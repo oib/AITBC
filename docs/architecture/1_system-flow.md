@@ -174,7 +174,7 @@ Verified binds on hub (proposer) and node2 (shop follower), 2026-10-13:
 - **Authentication:** `Authorization: Bearer <jwt>` is the working header. `X-Api-Key` is still accepted by some services (the chain RPC's keyed routes require it).
 - **Escrow:** the buyer locks funds with a locally signed `ESCROW_LOCK`; the coordinator cannot lock funds itself. Release pays only the escrow's recorded `agent_address`. The release signer is `ESCROW_RELEASE_PRIVATE_KEY`; a key/address mismatch is refused.
 - **Bridge:** unrelated to the AI-job escrow path. On the live hub `BRIDGE_MULTISIG_ENABLED=true` with a 2-of-2 threshold (env-verified 2026-10-13); see `docs/releases/STATUS.md` for the trust model.
-- **Consensus:** MultiValidatorPoA (`MULTI_VALIDATOR_CONSENSUS_ENABLED=true`, `MIN_ATTESTATIONS=2`) with a 4-validator active set; PBFT is implemented but disabled (`PBFT_CONSENSUS_ENABLED=false`). Measured block interval ~65–70 s.
+- **Consensus:** MultiValidatorPoA (`MULTI_VALIDATOR_CONSENSUS_ENABLED=true`, `MIN_ATTESTATIONS=2`) with a 4-validator active set; PBFT voting is enabled (`PBFT_CONSENSUS_ENABLED=true`) together with the view-change protections (`PBFT_VIEW_CHANGE_HEIGHT`, `PBFT_LOCKED_CROSS_AUTHOR_HEIGHT`) — the combination is mandatory, see #5319. Measured block interval ~65–70 s.
 - **Dispatch:** reputation data ranks miners and `min_reputation` filters them (P1.1 shipped).
 
 ## Message flow timeline

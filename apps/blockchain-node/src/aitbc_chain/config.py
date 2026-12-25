@@ -17,6 +17,7 @@ from .config_consensus import (
     _JOURNAL_DEPENDENT_FLAGS as _JOURNAL_DEPENDENT_FLAGS,
     ConsensusConfig,
     _abandon_gap_findings as _abandon_gap_findings,
+    pbft_protection_findings,
     uc_combo_findings,
 )
 from .config_env import (
@@ -1268,6 +1269,28 @@ class ChainSettings(ConsensusConfig, InfraConfig, BridgeConfig, SyncConfig, Node
             raise ValueError("unsafe UC flag combination: " + "; ".join(errors))
         for message in errors:
             logger.warning("UC flag guard (refused in production): %s", message)
+        return self
+
+    @model_validator(mode="after")
+    def _guard_pbft_without_finished_vote_protection(self) -> ChainSettings:
+        """Refuse (production) or warn about PBFT armed without the finished-vote
+        protections (#5319). Non-consensus: reads settings only — replay of
+        existing history is byte-identical, exactly as the audit's done-when
+        requires; the guard affects startup, never block validation. The
+        remediation is operational: arm PBFT_VIEW_CHANGE_HEIGHT fleet-uniform
+        on every validator before the height (or switch voting off)."""
+        import logging
+
+        from aitbc.utils.env import is_production
+
+        errors, warnings = pbft_protection_findings(self)
+        logger = logging.getLogger(__name__)
+        for message in warnings:
+            logger.warning("PBFT protection guard: %s", message)
+        if errors and is_production():
+            raise ValueError("pbft without finished-vote protection: " + "; ".join(errors))
+        for message in errors:
+            logger.warning("PBFT protection guard (refused in production): %s", message)
         return self
 
     def served_chain_ids(self) -> list[str]:

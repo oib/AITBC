@@ -144,6 +144,12 @@ def render_node_env(node_dir: Path, name: str, mode: str, peer_rpc: str, ctx: di
             ("MULTI_VALIDATOR_ATTESTATION_TIMEOUT_SECONDS", "15"),
             ("ATTESTATION_POST_QUORUM_LINGER_SECONDS", "2.0"),
             ("PBFT_CONSENSUS_ENABLED", "true"),
+            # #5319: voting without the finished-vote protections let two
+            # blocks at one height each collect a full vote. A fresh testnet
+            # arms both from genesis — there is no legacy history to replay,
+            # so no unprotected window need exist.
+            ("PBFT_VIEW_CHANGE_HEIGHT", "0"),
+            ("PBFT_LOCKED_CROSS_AUTHOR_HEIGHT", "0"),
             ("PBFT_VIEW_CHANGE_TIMEOUT", "30"),
             ("VALIDATOR_SET", validator_set),
             ("TRUSTED_PROPOSERS", trusted),
