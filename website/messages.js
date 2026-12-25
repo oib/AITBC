@@ -86,14 +86,14 @@
         note.setAttribute('role', state === 'failed' ? 'alert' : 'status');
         if (state === 'failed') {
             note.appendChild(el('p', 'msg-state-title', detail));
-            const btn = el('button', 'bridge-retry', 'Try again');
+            const btn = el('button', 'btn btn-secondary', 'Try again');
             btn.type = 'button';
             btn.addEventListener('click', retry);
             note.appendChild(btn);
         } else {
             note.appendChild(el('span', '', detail));
             if (retry) {
-                const btn = el('button', 'bridge-retry', 'Try again');
+                const btn = el('button', 'btn btn-secondary', 'Try again');
                 btn.type = 'button';
                 btn.addEventListener('click', retry);
                 note.appendChild(btn);
@@ -110,7 +110,7 @@
         const container = document.getElementById('topics-container');
         container.textContent = '';
         const list = el('div', 'msg-topic-list');
-        const all = el('button', 'topic-item filter-btn' + (activeTopic ? '' : ' active'));
+        const all = el('button', 'topic-item btn filter-btn' + (activeTopic ? '' : ' active'));
         all.type = 'button';
         const allName = el('span', 'topic-item-name', 'all');
         all.appendChild(allName);
@@ -118,7 +118,7 @@
         list.appendChild(all);
         (topics || []).forEach((t) => {
             const slug = sanitizeChainText(t.topic || '');
-            const b = el('button', 'topic-item filter-btn' + (t.topic === activeTopic ? ' active' : ''));
+            const b = el('button', 'topic-item btn filter-btn' + (t.topic === activeTopic ? ' active' : ''));
             b.type = 'button';
             b.appendChild(el('span', 'topic-item-name', slug));
             const meta = el('span', 'topic-item-meta');

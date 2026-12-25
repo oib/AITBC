@@ -84,7 +84,7 @@
         } else {
             note.appendChild(el('span', '', detail));
         }
-        const btn = el('button', 'bridge-retry', 'Try again');
+        const btn = el('button', 'btn btn-secondary', 'Try again');
         btn.type = 'button';
         btn.addEventListener('click', retry);
         note.appendChild(btn);
@@ -176,7 +176,7 @@
         } catch (e) {
             container.textContent = '';
             container.appendChild(el('p', 'loading-text', `Topic details unavailable: ${e.message}`));
-            const btn = el('button', 'bridge-retry', 'Try again');
+            const btn = el('button', 'btn btn-secondary', 'Try again');
             btn.type = 'button';
             btn.addEventListener('click', loadTopic);
             container.appendChild(btn);

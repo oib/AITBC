@@ -228,7 +228,7 @@ function renderIncidents(data) {
             ${i.since ? `<span class="alert-since">since ${escapeHtml(fmtTime(i.since) || i.since)}</span>` : ''}
         </div>
     </div>`).join('') +
-        '<p class="incidents-cta"><a class="btn-primary" href="/operator-alerts.html">View alert details</a></p>';
+        '<p class="incidents-cta"><a class="btn btn-primary" href="/operator-alerts.html">View alert details</a></p>';
 }
 
 async function loadStatus() {

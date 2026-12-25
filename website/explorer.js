@@ -221,7 +221,7 @@ document.addEventListener('DOMContentLoaded', function() {
         const src = document.getElementById(id);
         if (!src) return;
         const text = src.querySelector('.panel-src-text');
-        const retry = src.querySelector('.bridge-retry');
+        const retry = src.querySelector('.panel-retry');
         if (state === 'live') {
             src.dataset.lastGoodAt = String(Date.now());
             src.className = 'panel-source is-live';

@@ -90,7 +90,7 @@
     }
 
     function retryButton(fn) {
-        const btn = el('button', 'bridge-retry', 'Try again');
+        const btn = el('button', 'btn btn-secondary', 'Try again');
         btn.type = 'button';
         btn.addEventListener('click', fn);
         return btn;

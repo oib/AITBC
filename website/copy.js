@@ -122,7 +122,7 @@
     // copied, e.g. "Copy transaction hash" (WCAG label-in-name).
     window.aitbcCopyBtn = function (value, what) {
         var w = what ? String(what) : 'value';
-        return '<button type="button" class="copy-btn" aria-live="polite" data-copy="' +
+        return '<button type="button" class="btn btn-small btn-secondary copy-btn" aria-live="polite" data-copy="' +
             esc(value == null ? '' : value) +
             '" aria-label="Copy ' + esc(w) + '" title="Copy ' + esc(w) + '">copy</button>';
     };

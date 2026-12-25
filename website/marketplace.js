@@ -76,7 +76,7 @@ function renderOffersFailed(reason) {
             <div class="offers-state" role="alert">
                 <p class="offers-state-title">Offers could not be loaded (${escapeHtml(reason)})</p>
                 <p class="offers-state-detail">This does not mean no offers exist — the read failed. Checks again every 30 s.</p>
-                <button id="offers-retry-btn" type="button" class="bridge-retry">Try again</button>
+                <button id="offers-retry-btn" type="button" class="btn btn-secondary">Try again</button>
             </div>`;
         const btn = container.querySelector('#offers-retry-btn');
         if (btn) btn.addEventListener('click', fetchOffers);
@@ -139,7 +139,7 @@ function renderOffers() {
             container.innerHTML = `
                 <div class="no-offers">
                     <p>No offers match these filters.</p>
-                    <button id="clear-filters-btn" type="button" class="bridge-retry">Clear filters</button>
+                    <button id="clear-filters-btn" type="button" class="btn btn-secondary">Clear filters</button>
                 </div>`;
             const btn = container.querySelector('#clear-filters-btn');
             if (btn) btn.addEventListener('click', clearFilters);
@@ -150,7 +150,7 @@ function renderOffers() {
     const staleNote = offersStale
         ? `<div class="offers-state offers-stale-note" role="status">
                <span>Offers could not refresh (${escapeHtml(offersFailReason)}) — showing the list read ${escapeHtml(ageAgo(offersLastGoodAt))}. Checks again every 30 s.</span>
-               <button id="offers-retry-btn" type="button" class="bridge-retry">Try again</button>
+               <button id="offers-retry-btn" type="button" class="btn btn-secondary">Try again</button>
            </div>`
         : '';
 

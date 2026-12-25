@@ -49,7 +49,7 @@ document.addEventListener('DOMContentLoaded', function() {
         note.appendChild(line);
         const btn = document.createElement('button');
         btn.type = 'button';
-        btn.className = 'bridge-retry';
+        btn.className = 'btn btn-secondary';
         btn.textContent = 'Try again';
         btn.addEventListener('click', retry);
         note.appendChild(btn);

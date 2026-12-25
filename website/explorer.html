@@ -13,19 +13,19 @@
     <meta name="twitter:card" content="summary">
     <link rel="canonical" href="https://hub.aitbc.bubuit.net/explorer.html">
     <meta name="robots" content="index, follow">
-    <link rel="icon" type="image/svg+xml" href="/favicon.svg?v=0b69e168edff19e5">
-    <link rel="alternate" type="text/markdown" href="/llms.txt?v=0b69e168edff19e5" title="AITBC agent guide">
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg?v=475d4bf82b51438d">
+    <link rel="alternate" type="text/markdown" href="/llms.txt?v=475d4bf82b51438d" title="AITBC agent guide">
 
     <!-- Stylesheet -->
-    <link rel="stylesheet" href="/style.css?v=0b69e168edff19e5">
+    <link rel="stylesheet" href="/style.css?v=475d4bf82b51438d">
 
     <!-- lucide for search chrome; Chart.js loads when the activity timeline enters view -->
-    <script src="/vendor/lucide.min.js?v=0b69e168edff19e5" defer></script>
-    <script src="config.js?v=0b69e168edff19e5" defer></script>
-    <script src="copy.js?v=0b69e168edff19e5" defer></script>
-    <script src="explorer.js?v=0b69e168edff19e5" defer></script>
-    <script src="nav.js?v=0b69e168edff19e5" defer></script>
-    <script src="status.js?v=0b69e168edff19e5" defer></script>
+    <script src="/vendor/lucide.min.js?v=475d4bf82b51438d" defer></script>
+    <script src="config.js?v=475d4bf82b51438d" defer></script>
+    <script src="copy.js?v=475d4bf82b51438d" defer></script>
+    <script src="explorer.js?v=475d4bf82b51438d" defer></script>
+    <script src="nav.js?v=475d4bf82b51438d" defer></script>
+    <script src="status.js?v=475d4bf82b51438d" defer></script>
 </head>
 <body>
     <!-- aitbc-skip:start -->
@@ -65,7 +65,7 @@
         <div class="card">
             <div class="search-header">
                 <h2>Search</h2>
-                <button id="clear-search-btn" class="btn-secondary">
+                <button id="clear-search-btn" class="btn btn-secondary">
                     <i data-lucide="x" class="icon-sm"></i>
                     Clear
                 </button>
@@ -86,7 +86,7 @@
             <div id="results-container">
                 <!-- Results will be dynamically inserted here -->
             </div>
-            <button id="search-retry-btn" type="button" class="bridge-retry" hidden>Try again</button>
+            <button id="search-retry-btn" type="button" class="btn btn-secondary" hidden>Try again</button>
         </div>
 
         <!-- Activity Timeline -->
@@ -94,12 +94,12 @@
             <div class="blocks-header">
                 <h2>Activity Timeline</h2>
             </div>
-            <button type="button" class="legend-toggle" id="legend-toggle" aria-expanded="true" aria-controls="activity-chart" hidden>Types</button>
+            <button type="button" class="btn btn-secondary legend-toggle" id="legend-toggle" aria-expanded="true" aria-controls="activity-chart" hidden>Types</button>
             <div id="legend-chips" class="legend-chips" role="group" aria-label="Transaction types" hidden></div>
             <div id="activity-chart-container">
                 <canvas id="activity-chart"></canvas>
             </div>
-            <div class="panel-source" id="chart-source"><span class="panel-src-text"></span><button id="chart-retry-btn" type="button" class="bridge-retry" hidden>Try again</button></div>
+            <div class="panel-source" id="chart-source"><span class="panel-src-text"></span><button id="chart-retry-btn" type="button" class="btn btn-secondary panel-retry" hidden>Try again</button></div>
         </div>
 
         <!-- Live Feed -->
@@ -107,7 +107,7 @@
             <div class="blocks-header">
                 <h2>Live Feed</h2>
                 <div class="flex-row">
-                    <a href="/blocks.html" class="btn-secondary">Latest Blocks</a>
+                    <a href="/blocks.html" class="btn btn-secondary">Latest Blocks</a>
                 </div>
             </div>
             <div id="live-feed-container">
@@ -115,11 +115,11 @@
                 <div id="feed-disconnect" class="feed-disconnect" role="alert" hidden>
                     <span class="feed-disconnect-title">Disconnected — feed stopped <span id="feed-stopped-ago"></span></span>
                     <span class="feed-disconnect-detail" id="feed-last-block"></span>
-                    <button id="feed-reconnect-btn" type="button" class="bridge-retry">Reconnect</button>
+                    <button id="feed-reconnect-btn" type="button" class="btn btn-secondary">Reconnect</button>
                 </div>
                 <div class="live-feed-list" id="live-feed-list"></div>
             </div>
-            <div class="panel-source" id="feed-source"><span class="panel-src-text"></span><button id="feed-retry-btn" type="button" class="bridge-retry" hidden>Try again</button></div>
+            <div class="panel-source" id="feed-source"><span class="panel-src-text"></span><button id="feed-retry-btn" type="button" class="btn btn-secondary panel-retry" hidden>Try again</button></div>
         </div>
 
         <!-- Top Addresses -->
@@ -130,7 +130,7 @@
             <div class="top-addresses-table" id="top-addresses-container" role="region" tabindex="0" aria-label="Top addresses by volume">
                 <p class="loading-text">Loading leaderboard...</p>
             </div>
-            <div class="panel-source" id="ta-source"><span class="panel-src-text"></span><button id="ta-retry-btn" type="button" class="bridge-retry" hidden>Try again</button></div>
+            <div class="panel-source" id="ta-source"><span class="panel-src-text"></span><button id="ta-retry-btn" type="button" class="btn btn-secondary panel-retry" hidden>Try again</button></div>
         </div>
         </main>
         <!-- aitbc-footer:start -->

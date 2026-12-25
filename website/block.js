@@ -24,7 +24,7 @@ function showError(msg, retry) {
     if (retry) {
         const btn = document.createElement('button');
         btn.type = 'button';
-        btn.className = 'bridge-retry detail-retry';
+        btn.className = 'btn btn-secondary ml-1';
         btn.textContent = 'Try again';
         btn.addEventListener('click', retry);
         errEl.appendChild(btn);

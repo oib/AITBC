@@ -690,8 +690,12 @@ _VERIFY_JS = """
     faucetNoticeBorder: fn ? getComputedStyle(fn).borderTopWidth : null,
     content: document.getElementById('content')
         ? (shown(document.getElementById('content')) ? 'shown' : 'hidden') : null,
-    visibleRetries: [...document.querySelectorAll('.bridge-retry')].filter(shown).length,
-    visibleRetryIds: [...document.querySelectorAll('.bridge-retry')].filter(shown).map(b => b.id || b.className),
+    visibleRetries: [...document.querySelectorAll(
+      'button[id$="-retry-btn"], button#feed-reconnect-btn, button.panel-retry, button.speed-meter-retry'
+    )].filter(shown).length,
+    visibleRetryIds: [...document.querySelectorAll(
+      'button[id$="-retry-btn"], button#feed-reconnect-btn, button.panel-retry, button.speed-meter-retry'
+    )].filter(shown).map(b => b.id || b.className),
   });
 })()
 """

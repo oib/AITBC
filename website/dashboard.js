@@ -219,7 +219,7 @@ function renderFailure(container, label, reason) {
     p.className = 'endpoint-note dash-note';
     const retry = /^Credential rejected/.test(reason)
         ? ''
-        : ' <button type="button" class="bridge-retry dash-retry">Try again</button>';
+        : ' <button type="button" class="btn btn-secondary dash-retry">Try again</button>';
     p.innerHTML = stale
         ? `Stale — last good ${escapeHtml(label)} shown (${escapeHtml(reason)}).` + retry
         : `${escapeHtml(label)} unavailable: ${escapeHtml(reason)}.` + retry;
@@ -428,7 +428,7 @@ async function loadCustomerDashboard() {
         const rejected = /^Credential rejected/.test(keyedErr);
         panelNote('cust-jobs-table', rejected
             ? `${escapeHtml(keyedErr)} — showing public network data. Check the key/token, then Clear and Apply.`
-            : `Couldn't load your view (${escapeHtml(keyedErr)}) — showing public network data instead. <button type="button" class="bridge-retry dash-retry">Try again</button>`);
+            : `Couldn't load your view (${escapeHtml(keyedErr)}) — showing public network data instead. <button type="button" class="btn btn-secondary dash-retry">Try again</button>`);
     }
 
     // Payments are reflected in the job payment_status column. The wallet

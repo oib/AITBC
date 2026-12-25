@@ -13,17 +13,17 @@
     <meta name="twitter:card" content="summary">
     <link rel="canonical" href="https://hub.aitbc.bubuit.net/exchange.html">
     <meta name="robots" content="index, follow">
-    <link rel="icon" type="image/svg+xml" href="/favicon.svg?v=0b69e168edff19e5">
-    <link rel="alternate" type="text/markdown" href="/llms.txt?v=0b69e168edff19e5" title="AITBC agent guide">
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg?v=475d4bf82b51438d">
+    <link rel="alternate" type="text/markdown" href="/llms.txt?v=475d4bf82b51438d" title="AITBC agent guide">
 
     <!-- Stylesheet -->
-    <link rel="stylesheet" href="/style.css?v=0b69e168edff19e5">
-    <script src="config.js?v=0b69e168edff19e5" defer></script>
-    <script src="copy.js?v=0b69e168edff19e5" defer></script>
-    <script src="exchange.js?v=0b69e168edff19e5" defer></script>
-    <script src="exchange-book.js?v=0b69e168edff19e5" defer></script>
-    <script src="nav.js?v=0b69e168edff19e5" defer></script>
-    <script src="status.js?v=0b69e168edff19e5" defer></script>
+    <link rel="stylesheet" href="/style.css?v=475d4bf82b51438d">
+    <script src="config.js?v=475d4bf82b51438d" defer></script>
+    <script src="copy.js?v=475d4bf82b51438d" defer></script>
+    <script src="exchange.js?v=475d4bf82b51438d" defer></script>
+    <script src="exchange-book.js?v=475d4bf82b51438d" defer></script>
+    <script src="nav.js?v=475d4bf82b51438d" defer></script>
+    <script src="status.js?v=475d4bf82b51438d" defer></script>
 </head>
 <body>
     <!-- aitbc-skip:start -->
@@ -148,13 +148,13 @@
             <div id="bridge-offline-note" class="error-box" hidden>
                 Bridge is currently offline — ETH deposits are disabled. Check back later.
             </div>
-            <button id="bridge-retry-btn" type="button" class="bridge-retry my-0-5" hidden>Try again</button>
+            <button id="bridge-retry-btn" type="button" class="btn btn-secondary my-0-5" hidden>Try again</button>
 
             <!-- Wallet connection (shown only if window.ethereum is detected) -->
             <div id="wallet-connect-row" class="wallet-row" hidden>
-                <button id="connect-wallet-btn" class="btn-secondary">Connect MetaMask</button>
+                <button id="connect-wallet-btn" class="btn btn-secondary">Connect MetaMask</button>
                 <span id="connected-account" class="connected-account"></span>
-                <button type="button" class="copy-btn" id="copy-account-btn" aria-live="polite" data-copy="" aria-label="Copy wallet address" title="Copy wallet address">copy</button>
+                <button type="button" class="btn btn-small btn-secondary copy-btn" id="copy-account-btn" aria-live="polite" data-copy="" aria-label="Copy wallet address" title="Copy wallet address">copy</button>
             </div>
 
             <div class="bridge-form" id="deposit-form">
@@ -166,7 +166,7 @@
                     <label for="ait-address">Your AIT wallet address</label>
                     <input type="text" id="ait-address" placeholder="0x..." class="endpoint">
                 </div>
-                <button id="calculate-deposit-btn" class="btn-primary w-full">Calculate AIT</button>
+                <button id="calculate-deposit-btn" class="btn btn-primary w-full">Calculate AIT</button>
             </div>
 
             <!-- Estimate result -->
@@ -181,7 +181,7 @@
                     <p><strong>Exchange rate:</strong> 1 ETH &asymp; <span id="est-rate">-</span> AIT (reference-derived)</p>
                 </div>
                 <!-- Buy button (shown when wallet is connected) -->
-                <button id="buy-with-eth-btn" class="btn-primary w-full mt-1" hidden>Buy AIT with ETH</button>
+                <button id="buy-with-eth-btn" class="btn btn-primary w-full mt-1" hidden>Buy AIT with ETH</button>
             </div>
 
             <div id="deposit-error" class="error-box" hidden></div>
@@ -190,7 +190,7 @@
             <div id="deposit-tx-result" class="estimate-box" hidden>
                 <h3>ETH transaction sent</h3>
                 <p class="muted-text">Tx hash: <span id="eth-tx-hash" class="deposit-address"></span>
-                <button type="button" class="copy-btn" aria-live="polite" data-copy-from="eth-tx-hash" aria-label="Copy transaction hash" title="Copy transaction hash">copy</button></p>
+                <button type="button" class="btn btn-small btn-secondary copy-btn" aria-live="polite" data-copy-from="eth-tx-hash" aria-label="Copy transaction hash" title="Copy transaction hash">copy</button></p>
                 <p class="muted-text">Wait for confirmation, then track your AIT delivery below.</p>
             </div>
 
@@ -200,12 +200,12 @@
                 <p><strong>1.</strong> Send <span id="instruction-eth-amount">-</span> ETH to:</p>
                 <div id="deposit-address-box" class="deposit-address">
                     <span id="deposit-address">Loading...</span>
-                    <button type="button" class="copy-btn" aria-live="polite" data-copy-from="deposit-address" aria-label="Copy deposit address" title="Copy deposit address">copy</button>
+                    <button type="button" class="btn btn-small btn-secondary copy-btn" aria-live="polite" data-copy-from="deposit-address" aria-label="Copy deposit address" title="Copy deposit address">copy</button>
                 </div>
                 <p><strong>2.</strong> Paste this hex value into your wallet's "hex data" / "advanced" field:</p>
                 <div id="tx-data-hex-box" class="deposit-address">
                     <span id="tx-data-hex">-</span>
-                    <button type="button" class="copy-btn" aria-live="polite" data-copy-from="tx-data-hex" aria-label="Copy transaction data" title="Copy transaction data">copy</button>
+                    <button type="button" class="btn btn-small btn-secondary copy-btn" aria-live="polite" data-copy-from="tx-data-hex" aria-label="Copy transaction data" title="Copy transaction data">copy</button>
                 </div>
                 <p><strong>3.</strong> AIT will be sent automatically to your wallet</p>
                 <p class="muted-text">Minimum deposit: <span id="min-deposit">-</span> ETH &middot; Network: Sepolia testnet</p>
@@ -223,10 +223,10 @@
                     <div class="form-row">
                         <input type="text" id="track-input" aria-label="Track deposit: ETH transaction hash or AIT address" placeholder="0x... ETH tx hash  or  0x... AIT address" class="endpoint">
                     </div>
-                    <button id="track-deposit-btn" class="btn-primary w-full">Check Status</button>
+                    <button id="track-deposit-btn" class="btn btn-primary w-full">Check Status</button>
                 </div>
                 <div id="track-error" class="error-box" hidden></div>
-                <button id="track-retry-btn" type="button" class="bridge-retry mt-0-5" hidden>Try again</button>
+                <button id="track-retry-btn" type="button" class="btn btn-secondary mt-0-5" hidden>Try again</button>
                 <div id="track-result" class="estimate-box" hidden></div>
             </div>
 
@@ -241,7 +241,7 @@
             <p class="muted-text">Estimated reference value: &asymp; &euro;0.75</p>
             <p class="muted-text my-0-5">No ETH required — one 3 AIT grant per new node.</p>
             <p class="paused-note my-0-5"><strong>Faucet open:</strong> a request is paid once approved under the coin-request policy.</p>
-            <a href="https://github.com/oib/AITBC/blob/main/docs/getting-started/free-ait.md" class="btn-secondary mt-1" target="_blank" rel="noopener noreferrer">How to claim</a>
+            <a href="https://github.com/oib/AITBC/blob/main/docs/getting-started/free-ait.md" class="btn btn-secondary mt-1" target="_blank" rel="noopener noreferrer">How to claim</a>
         </div>
 
         <!-- ═══ Value Model Documentation ═══ -->
