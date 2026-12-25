@@ -292,12 +292,42 @@ def test_post_v44_renewal_at_span_price_serves(data_dir: Path, chain_db: Path) -
 
 
 def test_post_v44_underpaid_span_renewal_still_books_nothing(data_dir: Path, chain_db: Path) -> None:
-    """The tap stays shut: post-v44 a renewal paying less than its booking's
-    span is still invalid — the fix must not weaken the price judgment."""
+    """The tap stays shut: post-v44 a renewal paying less than the coverage it
+    newly books is still invalid — the fix must not weaken the price judgment.
+    The honest price of a same-quota renewal is the EXTENSION alone (coverage
+    through the old expiry is already paid): here purchase 699 against expiry
+    749, renewal to 799 — 50 blocks of extension, so extension-price-minus-one
+    must book nothing even though it exceeds half the span price."""
     _payment(chain_db, height=650, duration=100, quota=GIB, value=_price(1, 100))
-    _payment(chain_db, height=700, duration=100, quota=GIB, value=_price(1, 100) - 1)
+    _payment(chain_db, height=700, duration=100, quota=GIB, value=_price(1, 50) - 1)
     _stamp(chain_db, 600, 44)
     assert _active(chain_db, head=750, expires=799) is False
+
+
+def test_post_v44_overlap_upgrade_is_charged(data_dir: Path, chain_db: Path) -> None:
+    """The exploit the extension-only rule would open: renewing with a LARGER
+    quota re-books the overlap immediately — the upgrade over the covered
+    remainder must be priced, or long-small-then-short-big is free storage."""
+    _payment(chain_db, height=650, duration=100, quota=GIB, value=_price(1, 100))
+    # at 700: 50 blocks of cover left. renewing 2 GiB for 100 blocks extends
+    # to 799 — the honest price is the extension at the new quota PLUS the
+    # overlap upgrade (the added GiB over the 50 covered blocks). Paying only
+    # the extension at the new quota books nothing, so head 750 — past the
+    # first booking's 749 — stays unserved.
+    _payment(chain_db, height=700, duration=100, quota=2 * GIB, value=_price(2, 50))
+    _stamp(chain_db, 600, 44)
+    assert _active(chain_db, head=750, expires=799, quota=2 * GIB) is False
+
+
+def test_post_v44_overlap_upgrade_paid_serves(data_dir: Path, chain_db: Path) -> None:
+    """...and paying the full honest price — extension plus overlap upgrade —
+    books, so the charge is a price and not a refusal."""
+    _payment(chain_db, height=650, duration=100, quota=GIB, value=_price(1, 100))
+    upgrade = _price(1, 50)  # the added GiB over the 50 covered blocks
+    extension = _price(2, 50)  # the 50 new blocks at the re-booked 2 GiB
+    _payment(chain_db, height=700, duration=100, quota=2 * GIB, value=upgrade + extension)
+    _stamp(chain_db, 600, 44)
+    assert _active(chain_db, head=750, expires=799, quota=2 * GIB) is True
 
 
 def test_pre_v44_span_only_renewal_is_genuinely_underpaid(data_dir: Path, chain_db: Path) -> None:
@@ -335,6 +365,31 @@ def test_mixed_history_post_v44_renewal_has_no_carried_charge(data_dir: Path, ch
     assert _active(chain_db, head=700, expires=749) is True
 
 
+def test_v47_stacked_renewal_at_normal_price_serves(data_dir: Path, chain_db: Path) -> None:
+    """The auditor's v47 table row: renewing BEFORE the end stacks the paid
+    time — expiry extends from the old expiry by exactly the duration — so
+    the extension IS the duration and the normal price must book exactly."""
+    _payment(chain_db, height=650, duration=100, quota=GIB, value=_price(1, 100))
+    _payment(chain_db, height=700, duration=100, quota=GIB, value=_price(1, 100))
+    _stamp(chain_db, 600, 44)
+    _stamp(chain_db, 690, 47)
+    # v47 renewal: expiry = max(749, 699) + 100 = 849 — under v46 arithmetic
+    # it would be 799, so head 800 discriminates the regime the check uses.
+    assert _active(chain_db, head=800, expires=849) is True
+
+
+def test_pre_v47_same_bookings_do_not_stack(data_dir: Path, chain_db: Path) -> None:
+    """The time arithmetic itself is version-gated: the identical payment
+    history with v47 activating only AFTER the renewal pools by max instead —
+    the check may not apply tonight's rule to yesterday's blocks."""
+    _payment(chain_db, height=650, duration=100, quota=GIB, value=_price(1, 100))
+    _payment(chain_db, height=700, duration=100, quota=GIB, value=_price(1, 100))
+    _stamp(chain_db, 600, 44)
+    _stamp(chain_db, 750, 47)  # v47 only after the renewal
+    # v46 arithmetic: expiry max(749, 799) = 799 — head 800 must refuse.
+    assert _active(chain_db, head=800, expires=849) is False
+
+
 def test_scan_failure_fails_closed(data_dir: Path, chain_db: Path) -> None:
     """The module's #4394 doctrine extended: payment that cannot be read
     cannot be proven — no key, never a guess."""
@@ -342,3 +397,44 @@ def test_scan_failure_fails_closed(data_dir: Path, chain_db: Path) -> None:
         conn.execute('DROP TABLE "transaction"')
         conn.commit()
     assert _active(chain_db, head=1000, expires=1599, quota=GIB) is False
+
+
+# --- #5288: the production probe sequence, exactly -------------------------
+#
+# The operator-ratified renewal probe on bc-2 (evidence #5265 comment
+# 159227): a fresh booking sealed at 70695 with duration 150 booked expiry
+# 70844; a same-quota renewal sealed at 70697 re-booked it to 70994 — the
+# v47 stacking arithmetic exactly. The merge arithmetic the scan replayed
+# before this row credits 70846 — 148 blocks short of chain truth. The fleet
+# stamps: v44 from 69650, v47 from 70077.
+
+
+def _probe_sequence(chain_db: Path, v47_at: int) -> None:
+    _payment(chain_db, height=70695, duration=150, quota=GIB, value=_price(1, 150))
+    _payment(chain_db, height=70697, duration=150, quota=GIB, value=_price(1, 150))
+    _stamp(chain_db, 69650, 44)
+    _stamp(chain_db, v47_at, 47)
+
+
+def test_probe_sequence_covered_expiry_is_exactly_70994(data_dir: Path, chain_db: Path) -> None:
+    """The probe heights verbatim: the covered expiry must reproduce the
+    chain-booked 70994 — not the merge arithmetic's 70846. Every head in
+    (70846, 70994] must serve: that range is exactly what the unmirrored
+    scan denied a member who validly paid for it."""
+    _probe_sequence(chain_db, v47_at=70077)
+    # The expiry is exclusive (`head >= covered` refuses), so the last
+    # serving head is 70993 — one block past the merge arithmetic's 70846
+    # boundary the unmirrored scan enforced.
+    assert _active(chain_db, head=70993, expires=70994) is True
+    assert _active(chain_db, head=70846, expires=70994) is True
+    assert _active(chain_db, head=70994, expires=70994) is False
+
+
+def test_probe_sequence_pre_v47_era_would_merge_to_70846(data_dir: Path, chain_db: Path) -> None:
+    """The era boundary on the same heights: when v47 activates only after
+    the renewal, the identical sequence pools by max — expiry 70846 — and
+    the stacked range must refuse. The mirror applies tonight's rule only
+    to tonight's blocks."""
+    _probe_sequence(chain_db, v47_at=70698)
+    assert _active(chain_db, head=70845, expires=70846) is True
+    assert _active(chain_db, head=70846, expires=70846) is False
