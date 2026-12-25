@@ -31,10 +31,12 @@ def _reset_hw_accel_cache() -> None:
     software-fallback test must not leak into later encoder/validation pins."""
     saved_inflight = ffmpeg_main._inflight
     ffmpeg_main._active_hw_accel = None
+    ffmpeg_main._hw_accel_downgraded_at = None
     ffmpeg_main._inflight = 0
     yield
     ffmpeg_main._inflight = saved_inflight
     ffmpeg_main._active_hw_accel = None
+    ffmpeg_main._hw_accel_downgraded_at = None
 
 
 class _FakeUpload:
@@ -104,6 +106,75 @@ def test_hwaccel_missing_uses_software_fallback_when_allowed(monkeypatch) -> Non
     cmd = ffmpeg_main._build_ffmpeg_cmd("h264", "5M", "original", "/in.mp4", "/out.mp4")
     assert "-hwaccel" not in cmd
     assert "libx264" in cmd
+    assert ffmpeg_main._hw_accel_downgraded_at is not None
+
+
+def test_hwaccel_downgrade_reprobes_on_admission_and_recovers(monkeypatch) -> None:
+    """#5302: transient startup miss must not stick — admission re-probes until HW returns."""
+    from unittest.mock import AsyncMock
+
+    probe_stdout = iter(["vaapi\n", "cuda\n"])
+    commands: list[list[str]] = []
+
+    async def fake_run(cmd, timeout):
+        commands.append(list(cmd))
+        if cmd == ["ffmpeg", "-hwaccels"]:
+            return subprocess.CompletedProcess(cmd, 0, next(probe_stdout), "")
+        if cmd[0] == "ffprobe":
+            return subprocess.CompletedProcess(cmd, 0, "12.5\n", "")
+        if "-i" in cmd:
+            Path(cmd[-1]).write_bytes(b"out")
+        return subprocess.CompletedProcess(cmd, 0, "", "")
+
+    async def fake_verify(access_key, access_secret):
+        return {"job_id": "job", "service_type": "ffmpeg", "provider_address": "wallet"}
+
+    monkeypatch.setattr(ffmpeg_main, "_hw_accel", "cuda")
+    monkeypatch.setattr(ffmpeg_main, "_software_fallback_allowed", lambda: True)
+    monkeypatch.setattr(ffmpeg_main, "_run_cmd", fake_run)
+    monkeypatch.setattr(ffmpeg_main, "_ipfs_add_file", lambda path, name: "bafycid")
+    monkeypatch.setattr(shop_gate, "_verify", fake_verify)
+    monkeypatch.setattr(shop_gate, "SHOP_GATE_SERVICE_TYPES", frozenset({"ffmpeg"}))
+    monkeypatch.setattr(shop_gate, "_provider_signing_key", lambda _addr: "0xkey")
+    report = AsyncMock(return_value=True)
+    monkeypatch.setattr(ffmpeg_main, "report_request_billing", report)
+
+    with TestClient(ffmpeg_main.app) as client:
+        # Lifespan startup probe — cuda missing, software fallback.
+        assert ffmpeg_main._effective_hw_accel() == ""
+        assert ffmpeg_main._software_fallback_downgraded()
+        resp = client.post(
+            "/process",
+            files={"file": ("clip.mp4", b"fakevideo", "video/mp4")},
+            data={"output_format": "mp4", "codec": "h264", "resolution": "1080p", "bitrate": "5M"},
+            headers={"X-Access-Key": "a" * 32, "X-Access-Secret": "secret", "X-Job-Id": "job"},
+        )
+        assert resp.status_code == 200, resp.text
+
+    assert ffmpeg_main._effective_hw_accel() == "cuda"
+    assert ffmpeg_main._hw_accel_downgraded_at is None
+    hwaccel_probes = sum(cmd == ["ffmpeg", "-hwaccels"] for cmd in commands)
+    assert hwaccel_probes == 2
+    transcode = next(c for c in commands if "-c:v" in c)
+    assert "-hwaccel" in transcode
+    assert "cuda" in transcode
+
+
+def test_health_surfaces_software_fallback_downgrade(monkeypatch) -> None:
+    async def fake_run(cmd, timeout):
+        if cmd == ["ffmpeg", "-hwaccels"]:
+            return subprocess.CompletedProcess(cmd, 0, "vaapi\n", "")
+        raise AssertionError(f"unexpected cmd {cmd}")
+
+    monkeypatch.setattr(ffmpeg_main, "_hw_accel", "cuda")
+    monkeypatch.setattr(ffmpeg_main, "_software_fallback_allowed", lambda: True)
+    monkeypatch.setattr(ffmpeg_main, "_run_cmd", fake_run)
+    asyncio.run(ffmpeg_main._require_hwaccel())
+    body = asyncio.run(ffmpeg_main.health())
+    assert body["software_fallback_active"] is True
+    assert body["effective_hw_accel"] == "software"
+    assert body["hw_accel_configured"] == "cuda"
+    assert body["hw_accel_downgraded_since"] is not None
 
 
 # --- FFMPEG-ARGV-1: codec / bitrate validation ---

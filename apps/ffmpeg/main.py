@@ -55,7 +55,15 @@ _device = os.getenv("FFMPEG_GPU_DEVICE", "0")
 _hw_accel = os.getenv("FFMPEG_HW_ACCEL", "cuda")
 # When the configured accelerator is missing, optional software transcode (#5299).
 _active_hw_accel: str | None = None
+# Wall-clock epoch when a configured hwaccel first fell back to software (#5302).
+_hw_accel_downgraded_at: float | None = None
 _ALLOW_SOFTWARE_FALLBACK = os.getenv("FFMPEG_ALLOW_SOFTWARE_FALLBACK", "").strip().lower() in {"1", "true", "yes", "on"}
+
+
+def _configured_hw_wants_hardware() -> bool:
+    if not _hw_accel or _hw_accel.lower() in {"none", "software", "cpu"}:
+        return False
+    return True
 
 
 def _effective_hw_accel() -> str:
@@ -66,6 +74,46 @@ def _effective_hw_accel() -> str:
 
 def _software_fallback_allowed() -> bool:
     return _ALLOW_SOFTWARE_FALLBACK
+
+
+def _software_fallback_downgraded() -> bool:
+    """True when configured hardware is absent but optional software mode is active."""
+    return _configured_hw_wants_hardware() and _effective_hw_accel() == "" and _software_fallback_allowed()
+
+
+def _hw_accel_probe_needed() -> bool:
+    """Whether the next admission or health probe should re-run ``ffmpeg -hwaccels``."""
+    if _active_hw_accel is None:
+        return True
+    if not _configured_hw_wants_hardware():
+        return False
+    if _active_hw_accel == _hw_accel:
+        return False
+    return _active_hw_accel == "" and _software_fallback_allowed()
+
+
+def _mark_hw_accel_downgraded(configured_accel: str) -> None:
+    global _active_hw_accel, _hw_accel_downgraded_at
+    if _hw_accel_downgraded_at is None:
+        _hw_accel_downgraded_at = time.time()
+        logger.warning(
+            "FFmpeg downgraded to software encoding (configured accelerator '%s' unavailable)",
+            configured_accel,
+        )
+    _active_hw_accel = ""
+
+
+def _hw_accel_health_fields() -> dict[str, Any]:
+    effective = _effective_hw_accel()
+    downgraded = _software_fallback_downgraded()
+    fields: dict[str, Any] = {
+        "hw_accel_configured": _hw_accel,
+        "effective_hw_accel": effective or "software",
+        "software_fallback_active": downgraded,
+    }
+    if downgraded and _hw_accel_downgraded_at is not None:
+        fields["hw_accel_downgraded_since"] = _hw_accel_downgraded_at
+    return fields
 
 
 # Island IPFS daemon — the delivered output is uploaded here so the buyer can
@@ -209,7 +257,14 @@ async def lifespan(app: FastAPI):
         logger.warning("FFmpeg not ready: %s", exc.detail)
     else:
         app.state.accelerator_error = None
-        logger.info("FFmpeg service ready with %s hardware acceleration", _hw_accel)
+        if _software_fallback_downgraded():
+            logger.warning(
+                "FFmpeg service ready in software fallback (configured %s unavailable)",
+                _hw_accel,
+            )
+        else:
+            effective = _effective_hw_accel() or "software"
+            logger.info("FFmpeg service ready with %s acceleration", effective)
     # Output-pin retention sweeper (#3765): releases island-IPFS pins whose
     # TTL has passed. Started after the ffmpeg probe so a missing binary
     # does not delay the sweep; cancelled cleanly on shutdown.
@@ -606,7 +661,8 @@ async def health():
     """Health check endpoint"""
     error = None
     try:
-        await _require_hwaccel()
+        if _hw_accel_probe_needed():
+            await _require_hwaccel()
     except HTTPException as exc:
         error = exc.detail
     return create_simple_health_response(
@@ -618,6 +674,7 @@ async def health():
         market_verify_url=MARKET_VERIFY_URL,
         # #4415: empty allowlist 403s every gated call — surface it here.
         shop_gate_service_types=sorted(service_types_allowlist()),
+        **_hw_accel_health_fields(),
         **({"error": error} if error is not None else {}),
     )
 
@@ -664,11 +721,12 @@ async def capabilities():
 
 async def _require_hwaccel() -> None:
     """Probe `ffmpeg -hwaccels`; 503 when the configured accelerator is absent."""
-    global _active_hw_accel
+    global _active_hw_accel, _hw_accel_downgraded_at
     accel = _hw_accel
     if not accel or accel.lower() in {"none", "software", "cpu"}:
         _active_hw_accel = ""
         return
+    was_downgraded = _software_fallback_downgraded()
     try:
         result = await _run_cmd(["ffmpeg", "-hwaccels"], timeout=15)
     except _OPS_ERRORS as exc:
@@ -676,25 +734,25 @@ async def _require_hwaccel() -> None:
         # generic 503 (detail var keeps the 5xx-inline-fstring pin happy).
         logger.warning("Unable to check FFmpeg accelerator: %s", exc)
         if _software_fallback_allowed():
-            _active_hw_accel = ""
-            logger.warning("FFmpeg accelerator probe failed — using software fallback (%s)", accel)
+            _mark_hw_accel_downgraded(accel)
             return
         detail = f"Unable to check FFmpeg accelerator '{accel}'"
         raise HTTPException(status_code=503, detail=detail) from exc
     if result.returncode != 0:
         if _software_fallback_allowed():
-            _active_hw_accel = ""
-            logger.warning("FFmpeg accelerator probe failed — using software fallback (%s)", accel)
+            _mark_hw_accel_downgraded(accel)
             return
         detail = f"Unable to check FFmpeg accelerator '{accel}'"
         raise HTTPException(status_code=503, detail=detail)
     if accel not in {line.strip() for line in result.stdout.splitlines()}:
         if _software_fallback_allowed():
-            _active_hw_accel = ""
-            logger.warning("FFmpeg accelerator '%s' unavailable — using software fallback", accel)
+            _mark_hw_accel_downgraded(accel)
             return
         detail = f"FFmpeg accelerator '{accel}' is not available"
         raise HTTPException(status_code=503, detail=detail)
+    if was_downgraded:
+        logger.info("FFmpeg hardware acceleration recovered (%s)", accel)
+    _hw_accel_downgraded_at = None
     _active_hw_accel = accel
 
 
@@ -963,6 +1021,10 @@ class _PaidUploadRoute(APIRoute):
             error = getattr(request.app.state, "accelerator_error", None)
             if error is not None:
                 raise HTTPException(status_code=503, detail=error)
+            # Sticky software downgrade from a transient startup miss (#5302):
+            # re-probe before admitting paid work; stable hardware skips (#3762).
+            if _hw_accel_probe_needed():
+                await _require_hwaccel()
             request.state.accelerator_admitted = True
             # Reserve before FastAPI reads the form, and release even on malformed input.
             _inflight += 1
