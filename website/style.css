@@ -2023,6 +2023,11 @@ a.btn-secondary {
     color: var(--text);
 }
 
+/* Chain speed meter — reuses facts-strip live/unknown/loading states */
+.speed-meter.facts-strip {
+    margin-bottom: 1rem;
+}
+
 .join-steps { list-style: none; margin: 0; padding: 0; }
 .join-steps > li {
     border-left: 3px solid var(--border);

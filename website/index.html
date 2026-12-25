@@ -13,16 +13,18 @@
     <meta name="twitter:card" content="summary_large_image">
     <link rel="canonical" href="https://hub.aitbc.bubuit.net/">
     <meta name="robots" content="index, follow">
-    <link rel="icon" type="image/svg+xml" href="/favicon.svg?v=868ca28e71d26c11">
-    <link rel="alternate" type="text/markdown" href="/llms.txt?v=868ca28e71d26c11" title="AITBC agent guide">
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg?v=60930d00b9303aa2">
+    <link rel="alternate" type="text/markdown" href="/llms.txt?v=60930d00b9303aa2" title="AITBC agent guide">
 
     <!-- Stylesheet -->
-    <link rel="stylesheet" href="/style.css?v=868ca28e71d26c11">
-    <script src="copy.js?v=868ca28e71d26c11" defer></script>
-    <script src="index.js?v=868ca28e71d26c11" defer></script>
+    <link rel="stylesheet" href="/style.css?v=60930d00b9303aa2">
+    <script src="copy.js?v=60930d00b9303aa2" defer></script>
+    <script src="index.js?v=60930d00b9303aa2" defer></script>
 
-    <script src="nav.js?v=868ca28e71d26c11" defer></script>
-    <script src="status.js?v=868ca28e71d26c11" defer></script>
+    <script src="nav.js?v=60930d00b9303aa2" defer></script>
+    <script src="status.js?v=60930d00b9303aa2" defer></script>
+    <script src="config.js?v=60930d00b9303aa2" defer></script>
+    <script src="block-speed.js?v=60930d00b9303aa2" defer></script>
     <!-- Agent Discovery Links -->
     <link rel="alternate" type="application/json" href="/rpc/network-info" title="AITBC Network Discovery">
     <link rel="alternate" type="application/json" href="/agent/openapi.json" title="AITBC API Specification">
@@ -100,6 +102,21 @@
                 <span class="fact">validators <strong id="fact-validators">…</strong></span>
             </div>
             <noscript><p class="endpoint-note-sm">These facts are live chain data, rendered by JavaScript. Without JavaScript, read them as JSON: node = <code>p2p_node_id</code> and island = <code>chain_id</code> and validators = <code>validators</code> length in <a href="/rpc/network-info">/rpc/network-info</a>; height in <a href="/rpc/head">/rpc/head</a>.</p></noscript>
+        </div>
+
+        <div class="speed-meter facts-strip is-loading" data-block-speed role="status" aria-live="polite">
+            <div class="facts-strip-head">
+                <span class="facts-strip-dot" aria-hidden="true"></span>
+                <span class="facts-strip-title">Chain speed</span>
+                <span class="facts-strip-detail speed-meter-detail"></span>
+                <button type="button" class="bridge-retry speed-meter-retry" hidden>Try again</button>
+            </div>
+            <div class="facts-cells">
+                <span class="fact">blocks/hr <strong class="speed-meter-rate">…</strong></span>
+                <span class="fact">head <strong class="speed-meter-head">…</strong></span>
+                <span class="fact">last block <strong class="speed-meter-age">…</strong></span>
+            </div>
+            <noscript><p class="endpoint-note-sm">Speed is derived from recent blocks in <a href="/explorer-api/api/blocks/latest?limit=10">/explorer-api/api/blocks/latest</a>.</p></noscript>
         </div>
 
         <!-- aitbc-status:start -->

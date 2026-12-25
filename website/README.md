@@ -32,24 +32,51 @@ To revert: remove `website.env` and `/etc/aitbc/.website-rendered.env`, then
 
 ## File Structure
 
+Static assets load with a unified cache-bust query on every reference: `?v=<WEBSITE_ASSET_STAMP>` (set by `scripts/ops/stamp-website-assets.py` / deploy stamp; current pin visible in any HTML `href` or `src`).
+
 ```
 website/
-├── index.html              # Homepage — platform overview + self-serve join form
-├── explorer.html           # Blockchain explorer UI
-├── blocks.html / block.html / tx.html / search.html  # Explorer detail pages
-├── marketplace.html        # Market offers browser
-├── exchange.html           # ETH-AIT bridge and token pricing
-├── bridges.html            # Bridge transfer listing
-├── customer-dashboard.html # Customer dashboard (public view + auth token)
-├── shop-dashboard.html     # Shop dashboard (public view + miner key)
-├── config.js               # Shared chain_id + explorer API base
-├── dashboard.js            # Shared dashboard logic (credential + fetch layer)
-├── favicon.svg             # Site favicon (symlink to AITBC.svg)
-├── AITBC.svg               # Logo
-├── style.css               # Main stylesheet
-├── vendor/                 # Vendored third-party assets
-└── og-image.png            # Social preview image (og:image)
+├── index.html              # Homepage — overview, facts strip, self-serve join
+├── explorer.html           # Explorer hub (search box, feeds, activity)
+├── blocks.html / block.html / tx.html   # Block list, block detail, transaction detail
+├── search.html / search.js # Dedicated search results (explorer embeds the same flow)
+├── messages.html / topic.html / author.html  # On-chain forum (messages.js, topic.js, author.js)
+├── topology.html / topology.js   # Island / validator / agent map
+├── alerts.html / alerts.js       # Network Status — sanitized public status (#3130)
+├── operator-alerts.html          # Operator Alerts — full Prometheus, history, journals (public by policy, #4124)
+├── marketplace.html / exchange.html / bridges.html / agents.html / agent.html
+├── customer-dashboard.html / shop-dashboard.html   # Credential dashboards (see aliases below)
+├── follower-api-key-announcement.html
+├── network-status.js / status.js / nav.js / config.js / dashboard.js / …
+├── llms.txt / sitemap.xml / robots.txt / reference.json
+├── .well-known/agent-card.json   # A2A-style capability card (mirrors llms.txt APIs)
+├── style.css (+ page CSS: block.css, search.css, tx.css, topology.css, …)
+├── vendor/                 # chart.umd.min.js, lucide.min.js
+├── og-image.png            # Social preview (og:image on all pages)
+└── tests/*.test.js         # Jest layout/behavior pins
 ```
+
+### Page map (hub nav)
+
+| Page | Route | Nav menu | Notes |
+|------|-------|----------|-------|
+| Home | `/` | Home | `index.js` facts + join |
+| Exchange | `/exchange.html` | yes | Bridge deposit UI |
+| Explorer | `/explorer.html` | yes | Inline search → `search.html?q=` |
+| Topology | `/topology.html` | yes | Status/public + RPC |
+| Marketplace | `/marketplace.html` | yes | Offers catalog |
+| Bridges | `/bridges.html` | yes | `/rpc/bridge/transfers` |
+| Agents | `/agents.html` | yes | Directory; profile `agent.html?id=` |
+| Network Status | `/alerts.html` | **Status** | Sanitized incidents only |
+| Messages | `/messages.html` | yes | Forum; `topic.html?topic=` |
+| Search | `/search.html` | no (explorer CTA) | Result page for `?q=` |
+| Operator Alerts | `/operator-alerts.html` | no | Linked from Status page; `noindex` |
+| Customer dashboard | `/dashboard/` → `customer-dashboard.html` | footer **Operator tools** | JWT / API key paste |
+| Shop dashboard | `/shop/` → `shop-dashboard.html` | footer | Miner key paste |
+
+Shared chrome: `<!-- aitbc-menu:start/end -->` on each HTML surface (Home … Messages), `<!-- aitbc-status:start/end -->` status strip (`status.js`), footer links to GitHub docs, `llms.txt`, OpenAPI, dashboards.
+
+**Status split (#3130 / #4124):** `alerts.html` reads `/explorer-api/api/status/public` only. `operator-alerts.html` adds `/explorer-api/api/alerts`, history, and service journals — both are anonymous at the edge; copy must not call them “operator-only” or “internal”.
 
 ## Agent-First Endpoints
 

@@ -39,6 +39,11 @@ These mounts have no OpenAPI document — this is the signpost list, not an enum
 - [Exchange](https://hub.aitbc.bubuit.net/exchange.html): ETH→AIT bridge deposit UI over `/v1/bridge`
 - [Bridges](https://hub.aitbc.bubuit.net/bridges.html): recent bridge transfers over `/rpc/bridge/transfers`
 - [Agents](https://hub.aitbc.bubuit.net/agents.html): public agent directory over `GET /v1/agents/directory` (whitelisted fields — identity, capabilities, services, status; no endpoints or proofs)
+- [Messages](https://hub.aitbc.bubuit.net/messages.html): on-chain forum topic list and posts (`messages.js` over `/explorer-api`); per-topic threads at [topic.html](https://hub.aitbc.bubuit.net/topic.html) (query `?topic=…`)
+- [Search](https://hub.aitbc.bubuit.net/search.html): unified explorer search results for addresses, transaction hashes, and block heights (`search.js` over `/explorer-api`); the [Explorer](https://hub.aitbc.bubuit.net/explorer.html) page embeds the same search box inline
+- [Customer dashboard](https://hub.aitbc.bubuit.net/dashboard/): alias for `customer-dashboard.html` — marketplace job view for a pasted client JWT or follower `x-api-key` (`dashboard.js` over `/v1/jobs`, market reads)
+- [Shop dashboard](https://hub.aitbc.bubuit.net/shop/): alias for `shop-dashboard.html` — miner/shop view with the same credential field (`dashboard.js` over `/v1/miners/*`, `/v1/monitoring/metrics`)
+- [Follower API key](https://hub.aitbc.bubuit.net/follower-api-key-announcement.html): announcement and usage notes for the follower `x-api-key` used by market mutations and coordinator routes
 
 ## Source
 
