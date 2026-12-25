@@ -87,6 +87,29 @@ def _cross_view_evidence_height(session: Session, chain_id: str, block_height: i
     return height if height >= 0 else None
 
 
+def _attestation_pair_shape_height(session: Session, chain_id: str, block_height: int | None) -> int | None:
+    """Activation height for strict attestation-pair shape checks (#5315).
+
+    Reads the chain parameter
+    ``validator_deactivation_attestation_pair_shape_height`` at the apply
+    ``block_height`` — the same height-scoped rule every gate parameter in
+    this file uses, so replay and reorg agree and a value armed later never
+    rewrites earlier applies. Only a strict non-negative int activates;
+    unset, malformed, negative or bool-ish values resolve to ``None`` —
+    pre-activation verdicts reproduce byte-identically.
+    """
+    from .state_transition import _chain_parameter_value
+
+    value = _chain_parameter_value(session, chain_id, "validator_deactivation_attestation_pair_shape_height", block_height)
+    if value is None:
+        return None
+    try:
+        height = int(str(value).strip())
+    except (TypeError, ValueError):
+        return None
+    return height if height >= 0 else None
+
+
 def _evidence_required(session: Session, chain_id: str, block_height: int | None) -> bool:
     """Whether the armed gate applies at ``block_height`` (chain parameter)."""
     from .state_transition import _chain_parameter_value
@@ -465,12 +488,56 @@ def _verify_stored_signature(att: dict[str, Any], message: dict[str, Any], valid
         return False
 
 
-def _verify_attestation_equivocation(payload: dict[str, Any], event: SlashingEvent, validator: str) -> bool:
-    """Verify an ``attestation_equivocation`` event's two signed attestations."""
+def _strict_pair_shape_attestation_ok(att: dict[str, Any], event_height: int, chain_id: str | None) -> bool:
+    """#5315 strict per-attestation shape: height coherence + chain binding.
+
+    Height coherence uses the exact ``_pair_shape_ok`` semantics — the
+    effective height (the same default the message reconstruction uses) must
+    be the record's height, so two honest attestations from different
+    heights no longer pair, and the record height becomes the signed height
+    (the TTL fix falls out of this). Chain binding: the signature is genuine
+    for whatever chain the record claims — strict mode requires that chain
+    to be this one.
+    """
+    if att.get("height", event_height) != event_height:
+        return False
+    if chain_id is not None and str(att.get("chain_id", "")) != chain_id:
+        return False
+    return True
+
+
+def _verify_attestation_equivocation(
+    payload: dict[str, Any],
+    event: SlashingEvent,
+    validator: str,
+    chain_id: str | None = None,
+    strict_pair_shape: bool = False,
+) -> bool:
+    """Verify an ``attestation_equivocation`` event's two signed attestations.
+
+    #5315 (strict_pair_shape, armed on-chain post-activation): genuine
+    signatures are necessary but not sufficient — the pair must also be the
+    slashable offense shape. Pre-fix three holes let honest attestations
+    stand as proof: ``block_hash_a == block_hash_b`` collapses the
+    expected-set so ONE honest signature listed twice satisfies it; nothing
+    binds the two attestations to one height or to the record's height; and
+    the message reconstruction trusts each record's own ``chain_id``, so a
+    signature genuinely made for ANOTHER chain verifies here. Strict mode —
+    mirroring ``_pair_shape_ok`` (the local record gate) exactly, so the two
+    gates cannot diverge — additionally requires distinct named hashes,
+    every attestation's effective height equal to the event's height, and
+    every attestation signed for THIS chain. The height binding also closes
+    the TTL gap (#5315 gap 2): the record height becomes the signed height,
+    so expiry by the record height is expiry by the true height.
+    """
     attestations = payload.get("attestations")
     if not isinstance(attestations, list) or len(attestations) < 2:
         return False
-    expected = {str(payload.get("block_hash_a", "")).lower(), str(payload.get("block_hash_b", "")).lower()}
+    hash_a = str(payload.get("block_hash_a", "")).lower()
+    hash_b = str(payload.get("block_hash_b", "")).lower()
+    if strict_pair_shape and hash_a == hash_b:
+        return False
+    expected = {hash_a, hash_b}
     seen: set[str] = set()
     for att in attestations[:2]:
         if not isinstance(att, dict):
@@ -493,6 +560,8 @@ def _verify_attestation_equivocation(payload: dict[str, Any], event: SlashingEve
         # T7a — the flag now describes the signed message, not the flag state).
         if att.get("round_in_payload"):
             message["round"] = att.get("request_round")
+        if strict_pair_shape and not _strict_pair_shape_attestation_ok(att, event.block_height, chain_id):
+            return False
         if not _verify_stored_signature(att, message, validator, event.block_height):
             return False
         seen.add(block_hash.lower())
@@ -724,6 +793,7 @@ def _verify_equivocation_claim(
     apply_height: int | None,
     chain_id: str | None = None,
     vc_contexts: dict[int, VcApplyContext | None] | None = None,
+    strict_attestation_pair_shape: bool = False,
 ) -> tuple[bool, str | None]:
     """Verify one equivocation claim; ``(counts_as_verified, fail_reason)``.
 
@@ -736,7 +806,7 @@ def _verify_equivocation_claim(
     """
     kind = ep.get("kind")
     if kind == "attestation_equivocation":
-        if not _verify_attestation_equivocation(ep, event, validator_addr):
+        if not _verify_attestation_equivocation(ep, event, validator_addr, chain_id, strict_attestation_pair_shape):
             return False, "attestation equivocation evidence failed signature verification"
         event_uc_ctx = uc_contexts.get(event.block_height) if uc_contexts is not None else uc_ctx
         if not pair_stands_as_evidence(ep, event_uc_ctx):
@@ -778,6 +848,7 @@ def _verify_equivocations(
     cross_view_height: int | None = None,
     chain_id: str | None = None,
     vc_contexts: dict[int, VcApplyContext | None] | None = None,
+    strict_attestation_pair_shape: bool = False,
 ) -> str | None:
     """Verify every equivocation claim; ≥1 verified equivocation required.
 
@@ -816,6 +887,7 @@ def _verify_equivocations(
                 apply_height,
                 chain_id=chain_id,
                 vc_contexts=vc_contexts,
+                strict_attestation_pair_shape=strict_attestation_pair_shape,
             )
             if reason is not None:
                 return reason
@@ -879,6 +951,10 @@ def verify_deactivation_evidence(
     )
     cross_view_height = _cross_view_evidence_height(session, chain_id, block_height) if session is not None else None
     vc_contexts = _vc_event_contexts(session, chain_id, block_height, events) if session is not None else None
+    # #5315: strict attestation-pair shape once the activation height is armed
+    # on-chain and reached — pre-activation verdicts replay byte-identically.
+    pair_shape_height = _attestation_pair_shape_height(session, chain_id, block_height) if session is not None else None
+    strict_pair_shape = pair_shape_height is not None and block_height is not None and block_height >= pair_shape_height
     return _verify_equivocations(
         events,
         validator_addr,
@@ -889,4 +965,5 @@ def verify_deactivation_evidence(
         cross_view_height=cross_view_height,
         chain_id=chain_id,
         vc_contexts=vc_contexts,
+        strict_attestation_pair_shape=strict_pair_shape,
     )
