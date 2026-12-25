@@ -50,10 +50,10 @@ repos:
       - id: ruff
         args: [--fix, --unsafe-fixes, --exit-non-zero-on-fix]
         exclude: cli/templates/.*|tests/cli/.*|mutants/.*
-        stages: [pre-commit]
+        stages: [pre-commit, pre-push]
       - id: ruff-format
         exclude: cli/templates/.*|tests/cli/.*|mutants/.*
-        stages: [pre-commit]
+        stages: [pre-commit, pre-push]
 
   # MyPy type checking on the 12 clean apps
   - repo: local
@@ -64,7 +64,7 @@ repos:
         language: system
         pass_filenames: false
         always_run: true
-        stages: [pre-commit]
+        stages: [pre-commit, pre-push]
 
   # Conflict markers that survived a bad resolution (V23-23 note)
   - repo: local
@@ -74,7 +74,7 @@ repos:
         entry: python3 scripts/ci/check-merge-markers.py
         language: system
         types: [text]
-        stages: [pre-commit]
+        stages: [pre-commit, pre-push]
 
   # Shell strict mode, as a ratchet on scripts being touched (V23-23)
   - repo: local
@@ -84,7 +84,7 @@ repos:
         entry: python3 scripts/ci/check-shell-strict-mode.py
         language: system
         types: [shell]
-        stages: [pre-commit]
+        stages: [pre-commit, pre-push]
 
   # A directory installing with one package manager while another's lockfile sits next to it
   # (V23-27a). Scans the working tree, not the index: the lockfile that caused V23-27a was
@@ -97,7 +97,7 @@ repos:
         language: system
         pass_filenames: false
         always_run: true
-        stages: [pre-commit]
+        stages: [pre-commit, pre-push]
 
   # Documentation validation
   - repo: local
@@ -108,7 +108,7 @@ repos:
         language: system
         pass_filenames: false
         always_run: true
-        stages: [pre-commit]
+        stages: [pre-commit, pre-push]
 
       - id: check-master-index
         name: validate-docs-master-index
@@ -116,7 +116,7 @@ repos:
         language: system
         pass_filenames: false
         always_run: true
-        stages: [pre-commit]
+        stages: [pre-commit, pre-push]
 
       - id: check-orphan-docs
         name: validate-no-new-orphan-docs
@@ -124,7 +124,7 @@ repos:
         language: system
         pass_filenames: false
         always_run: true
-        stages: [pre-commit]
+        stages: [pre-commit, pre-push]
 
       - id: check-docs-path-refs
         name: validate-docs-path-refs
@@ -132,7 +132,7 @@ repos:
         language: system
         pass_filenames: false
         always_run: true
-        stages: [pre-commit]
+        stages: [pre-commit, pre-push]
 
       - id: check-docs-script-refs
         name: validate-docs-script-refs
@@ -140,7 +140,7 @@ repos:
         language: system
         pass_filenames: false
         always_run: true
-        stages: [pre-commit]
+        stages: [pre-commit, pre-push]
 
       - id: check-zk-circuit-sync
         name: validate-zk-circuit-source-sync
@@ -148,7 +148,7 @@ repos:
         language: system
         pass_filenames: false
         always_run: true
-        stages: [pre-commit]
+        stages: [pre-commit, pre-push]
 
       - id: check-feature-status
         name: validate-feature-status-evidence
@@ -164,7 +164,7 @@ repos:
         language: system
         pass_filenames: false
         always_run: true
-        stages: [pre-commit]
+        stages: [pre-commit, pre-push]
 
       - id: check-bind-policy
         name: validate-service-bind-policy
@@ -172,7 +172,7 @@ repos:
         language: system
         pass_filenames: false
         always_run: true
-        stages: [pre-commit]
+        stages: [pre-commit, pre-push]
 
       - id: check-cli-docs
         name: validate-cli-docs
@@ -191,7 +191,7 @@ repos:
         language: system
         pass_filenames: false
         always_run: true
-        stages: [pre-commit]
+        stages: [pre-commit, pre-push]
 
   # Money must be Decimal (CLAUDE.md). Fails only on violations not already in
   # scripts/lint/no_float_money_baseline.json, so the existing backlog does not block
@@ -213,6 +213,19 @@ repos:
       # that keeps the number from growing back; the baseline it reads carries a reviewed
       # verdict for every entry, so a 'keep' is a decision on record rather than a file
       # nobody got around to.
+
+      # Unconditional push-time twin of no-float-money (#5143): the entry above keeps the
+      # measured commit-time files-economy, but files-gating is a measured silent-pass
+      # path — and cherry-pick/rebase/merge never fire the pre-commit stage at all
+      # (git-level, measured on 2.47.3). The invariant is tree-global, so the one
+      # choke point every commit path funnels through evaluates it unconditionally.
+      - id: no-float-money-push
+        name: no-float-money-push
+        entry: python3 scripts/lint/no_float_money.py
+        language: system
+        pass_filenames: false
+        always_run: true
+        stages: [pre-push]
       - id: no-orphan-modules
         name: no-orphan-modules
         entry: python3 scripts/lint/no_orphan_modules.py
@@ -242,6 +255,19 @@ repos:
         files: ^(cli/aitbc_cli/|mcp-server/|apps/.*/src/|scripts/(dev/(generate_mcp_cli_tools|gen_mcp_tool_inventory)\.py|ci/(check-mcp-cli-drift\.sh|check-mcp-tool-surface\.py)|docs/gen_(doc_mesh|cli_command_docs)\.py)|docs/reference/mcp-tool-inventory\.md)
         stages: [pre-commit]
 
+
+      # Unconditional push-time twin of mcp-cli-drift (#5143): the entry above keeps the
+      # measured commit-time files-economy, but files-gating is a measured silent-pass
+      # path — and cherry-pick/rebase/merge never fire the pre-commit stage at all
+      # (git-level, measured on 2.47.3). The invariant is tree-global, so the one
+      # choke point every commit path funnels through evaluates it unconditionally.
+      - id: mcp-cli-drift-push
+        name: mcp-cli-drift-push
+        entry: bash scripts/ci/check-mcp-cli-drift.sh
+        language: system
+        pass_filenames: false
+        always_run: true
+        stages: [pre-push]
       - id: website-asset-stamp
         name: website-asset-stamp
         entry: bash scripts/ci/check-website-stamp.sh
@@ -254,6 +280,19 @@ repos:
         files: ^(website/.*\.(css|js|html)|scripts/ci/stamp-website-assets\.py|scripts/ci/check-website-stamp\.sh)$
         stages: [pre-commit]
 
+
+      # Unconditional push-time twin of website-asset-stamp (#5143): the entry above keeps the
+      # measured commit-time files-economy, but files-gating is a measured silent-pass
+      # path — and cherry-pick/rebase/merge never fire the pre-commit stage at all
+      # (git-level, measured on 2.47.3). The invariant is tree-global, so the one
+      # choke point every commit path funnels through evaluates it unconditionally.
+      - id: website-asset-stamp-push
+        name: website-asset-stamp-push
+        entry: bash scripts/ci/check-website-stamp.sh
+        language: system
+        pass_filenames: false
+        always_run: true
+        stages: [pre-push]
       - id: openapi-drift
         name: openapi-specs-match-the-apps
         entry: bash scripts/ci/check-openapi-drift.sh
@@ -267,6 +306,19 @@ repos:
         files: ^(aitbc/|aitbc_agent_core/|packages/py/|packages/aitbc-shared/|apps/(agent-coordinator|api-gateway|blockchain-node|coordinator-api|market|wallet|governance|pool-hub|trading)/src/|apps/blockchain-explorer/|docs/api/.*\.(json|ya?ml)$|scripts/(extract_openapi_specs|openapi_error_responses)\.py|scripts/ci/(check-openapi-drift\.sh|unaccounted_openapi_specs\.py))
         stages: [pre-commit]
 
+
+      # Unconditional push-time twin of openapi-drift (#5143): the entry above keeps the
+      # measured commit-time files-economy, but files-gating is a measured silent-pass
+      # path — and cherry-pick/rebase/merge never fire the pre-commit stage at all
+      # (git-level, measured on 2.47.3). The invariant is tree-global, so the one
+      # choke point every commit path funnels through evaluates it unconditionally.
+      - id: openapi-drift-push
+        name: openapi-drift-push
+        entry: bash scripts/ci/check-openapi-drift.sh
+        language: system
+        pass_filenames: false
+        always_run: true
+        stages: [pre-push]
   # Security checks with Bandit (only on pre-push to save time).
   #
   # The args used to read `-x, cli/templates, tests/cli, tests/`. `-x` takes one
@@ -416,6 +468,19 @@ repos:
         files: ^(examples/nginx/|scripts/ci/check-nginx-agent-api-key\.py$)
         pass_filenames: false
         stages: [pre-commit]
+
+      # Unconditional push-time twin of nginx-agent-api-key-passthrough (#5143): the entry above keeps the
+      # measured commit-time files-economy, but files-gating is a measured silent-pass
+      # path — and cherry-pick/rebase/merge never fire the pre-commit stage at all
+      # (git-level, measured on 2.47.3). The invariant is tree-global, so the one
+      # choke point every commit path funnels through evaluates it unconditionally.
+      - id: nginx-agent-api-key-passthrough-push
+        name: nginx-agent-api-key-passthrough-push
+        entry: python3 scripts/ci/check-nginx-agent-api-key.py
+        language: system
+        pass_filenames: false
+        always_run: true
+        stages: [pre-push]
   - repo: local
     hooks:
       - id: unawaited-async-ratchet
