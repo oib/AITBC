@@ -50,7 +50,6 @@ from aitbc.crypto.consensus_signing import verify_consensus_message, verify_cons
 from aitbc.crypto.signature_recovery import SignatureMalformed, canonical_address
 
 from ..base_models import Block, ValidatorDeactivation
-from ..config import legacy_attestation_dual_accept_open, settings
 from ..consensus.equivocation_policy import UcApplyContext, VcApplyContext, pair_stands_as_evidence, view_change_justified
 from ..consensus.slashing import PBFT_CROSS_VIEW_VOTE_EQUIVOCATION, SlashingCondition, SlashingEvent, SlashingManager
 
@@ -118,6 +117,44 @@ def _evidence_required(session: Session, chain_id: str, block_height: int | None
     return bool(value and value.strip().lower() in ("true", "1", "yes"))
 
 
+def _canonical_validator_set(session: Session, chain_id: str, block_height: int | None) -> frozenset[str] | None:
+    """The validator set the evidence verdict uses (#5309) — chain state, never host env.
+
+    Reads the on-chain parameter ``validator_deactivation_canonical_validator_set``:
+    the canonical validator addresses, sorted, joined by newlines — the exact
+    preimage the digest parameters pin. The verdict on evidence decides whether a
+    marker writes fleet-wide, so every input must be identical on every node; the
+    host-local ``VALIDATOR_SET`` env it replaced is not (operators rotate or typo it
+    per host), and differently configured hosts would write or miss the same
+    removal. Strict shape or nothing: unset, malformed, non-canonical, duplicated or
+    unsorted values resolve to ``None`` — fail closed, uniformly.
+    """
+    from ..consensus.unavail_core import canonical_address
+    from .state_transition import _chain_parameter_value
+
+    value = _chain_parameter_value(session, chain_id, "validator_deactivation_canonical_validator_set", block_height)
+    if not value:
+        return None
+    entries = [line.strip() for line in value.splitlines() if line.strip()]
+    if not entries:
+        return None
+    canonical: list[str] = []
+    for entry in entries:
+        # strict shape first — canonical_address passes non-hex input through
+        # unchanged, so it cannot be the shape check itself
+        if len(entry) != 42 or not entry.startswith("0x") or any(c not in "0123456789abcdefABCDEF" for c in entry[2:]):
+            return None
+        canon = canonical_address(entry)
+        if canon != entry:
+            # the parameter must carry the canonical (checksummed) form byte-exactly,
+            # so the digest preimage is unambiguous on every node
+            return None
+        canonical.append(canon)
+    if len(set(canonical)) != len(canonical) or canonical != sorted(canonical):
+        return None
+    return frozenset(canonical)
+
+
 def _uc_context(
     session: Session, chain_id: str, block_height: int | None, block_time: datetime | None
 ) -> UcApplyContext | None:
@@ -132,7 +169,6 @@ def _uc_context(
     digest parameter is updated: #1281 option-3 slice; replaying pre-rotation
     excusals is NOT supported, see the issue).
     """
-    from ..consensus.unavail import validator_addresses
     from .state_transition import _chain_parameter_value
 
     if block_height is None or block_time is None:
@@ -150,7 +186,12 @@ def _uc_context(
     except (TypeError, ValueError):
         return None
     digest = (param("validator_set_digest") or "").strip().lower()
-    vset = validator_addresses()
+    # #5309: the set comes from chain state, not the host env — the verdict must be
+    # identical on every node. The digest cross-check is unchanged: it pins the same
+    # newline-joined sorted preimage, now of the canonical parameter.
+    vset = _canonical_validator_set(session, chain_id, block_height)
+    if vset is None:
+        return None
     local_digest = hashlib.sha256("\n".join(sorted(vset)).encode()).hexdigest()
     if min_responses < 1 or not (max_age > 0) or not vset or digest != local_digest:
         return None
@@ -310,8 +351,8 @@ def _vc_evidence_height(session: Session, chain_id: str, block_height: int | Non
 def _vc_validator_set(session: Session, chain_id: str, sequence: int) -> frozenset[str] | None:
     """Active canonical validator set a proposal at ``sequence`` builds on.
 
-    The env ``VALIDATOR_SET`` parse (``validator_addresses`` — the same
-    source the ``uc`` proof binds) minus every on-chain
+    The chain-carried canonical validator set (#5309 — the same source the
+    ``uc`` proof binds) minus every on-chain
     ``ValidatorDeactivation`` marker at or below ``sequence - 1`` — the
     parent state, matching ``MultiValidatorPoA._chain_deactivated_addresses``.
     The result must additionally match the on-chain digest parameter
@@ -321,10 +362,11 @@ def _vc_validator_set(session: Session, chain_id: str, sequence: int) -> frozens
     is updated. ``None`` on any mismatch or empty set — fail closed.
     """
     from ..consensus.pbft_view_change import vc_active_set
-    from ..consensus.unavail import validator_addresses
     from .state_transition import _chain_parameter_value
 
-    vset = validator_addresses()
+    # #5309: chain state, not host env — see ``_canonical_validator_set``. Read at
+    # the sequence, matching the digest parameter's own height scoping.
+    vset = _canonical_validator_set(session, chain_id, sequence)
     if not vset:
         return None
     try:
@@ -440,7 +482,38 @@ def _evidence_json(event: SlashingEvent) -> dict[str, Any] | None:
     return payload if isinstance(payload, dict) else None
 
 
-def _verify_stored_signature(att: dict[str, Any], message: dict[str, Any], validator: str, event_height: int) -> bool:
+def _chain_cutover_heights(
+    session: Session | None, chain_id: str | None, apply_height: int | None
+) -> tuple[int | None, int | None]:
+    """(activation, legacy_until) cutover heights from chain parameters (#5309).
+    ``(None, None)`` when the session/chain context is missing or the parameters
+    are unset, malformed or negative — pre-activation semantics, uniformly."""
+    if session is None or chain_id is None:
+        return None, None
+    from .state_transition import _chain_parameter_value
+
+    def _height_param(name: str) -> int | None:
+        raw = _chain_parameter_value(session, chain_id, name, apply_height)
+        if raw is None:
+            return None
+        try:
+            parsed = int(str(raw).strip())
+        except (TypeError, ValueError):
+            return None
+        return parsed if parsed >= 0 else None
+
+    return _height_param("consensus_domain_separation_height"), _height_param("consensus_legacy_attestation_until_height")
+
+
+def _verify_stored_signature(
+    att: dict[str, Any],
+    message: dict[str, Any],
+    validator: str,
+    event_height: int,
+    session: Session | None = None,
+    chain_id: str | None = None,
+    apply_height: int | None = None,
+) -> bool:
     """Verify one stored consensus signature under its recorded domain (#1298).
 
     ``signature_domain`` names the preimage the signer actually used; the
@@ -462,7 +535,13 @@ def _verify_stored_signature(att: dict[str, Any], message: dict[str, Any], valid
         if not isinstance(domain, str) or not domain:
             return False
         return verify_consensus_message_domain(message, signature, validator, domain)
-    activation = getattr(settings, "consensus_domain_separation_height", None)
+    # #5309: the cutover heights are consensus inputs — they decide whether an
+    # unlabeled signature verifies, hence whether evidence stands, hence whether a
+    # marker writes. Read from chain parameters in force at the apply height, never
+    # the host env. Unset parameters mean exactly what unset env meant — domain
+    # separation not activated, legacy verification — applied uniformly on every
+    # node. Arming the evidence gate implies pinning them (the arming checklist).
+    activation, legacy_until = _chain_cutover_heights(session, chain_id, apply_height)
     height: int | None = None
     if activation is not None:
         try:
@@ -472,7 +551,12 @@ def _verify_stored_signature(att: dict[str, Any], message: dict[str, Any], valid
         if height is None or height >= activation:
             # Dual-accept window: an unlabeled legacy signature whose height
             # sits in [H, S) still verifies under the shared preimage.
-            if height is not None and legacy_attestation_dual_accept_open(height):
+            if (
+                height is not None
+                and activation is not None
+                and legacy_until is not None
+                and activation <= height < legacy_until
+            ):
                 try:
                     if verify_consensus_message(message, signature, validator):
                         from ..metrics import metrics_registry
@@ -512,6 +596,8 @@ def _verify_attestation_equivocation(
     validator: str,
     chain_id: str | None = None,
     strict_pair_shape: bool = False,
+    session: Session | None = None,
+    apply_height: int | None = None,
 ) -> bool:
     """Verify an ``attestation_equivocation`` event's two signed attestations.
 
@@ -562,7 +648,7 @@ def _verify_attestation_equivocation(
             message["round"] = att.get("request_round")
         if strict_pair_shape and not _strict_pair_shape_attestation_ok(att, event.block_height, chain_id):
             return False
-        if not _verify_stored_signature(att, message, validator, event.block_height):
+        if not _verify_stored_signature(att, message, validator, event.block_height, session, chain_id, apply_height):
             return False
         seen.add(block_hash.lower())
     return seen == expected
@@ -794,6 +880,7 @@ def _verify_equivocation_claim(
     chain_id: str | None = None,
     vc_contexts: dict[int, VcApplyContext | None] | None = None,
     strict_attestation_pair_shape: bool = False,
+    session: Session | None = None,
 ) -> tuple[bool, str | None]:
     """Verify one equivocation claim; ``(counts_as_verified, fail_reason)``.
 
@@ -806,7 +893,9 @@ def _verify_equivocation_claim(
     """
     kind = ep.get("kind")
     if kind == "attestation_equivocation":
-        if not _verify_attestation_equivocation(ep, event, validator_addr, chain_id, strict_attestation_pair_shape):
+        if not _verify_attestation_equivocation(
+            ep, event, validator_addr, chain_id, strict_attestation_pair_shape, session, apply_height
+        ):
             return False, "attestation equivocation evidence failed signature verification"
         event_uc_ctx = uc_contexts.get(event.block_height) if uc_contexts is not None else uc_ctx
         if not pair_stands_as_evidence(ep, event_uc_ctx):
@@ -849,6 +938,7 @@ def _verify_equivocations(
     chain_id: str | None = None,
     vc_contexts: dict[int, VcApplyContext | None] | None = None,
     strict_attestation_pair_shape: bool = False,
+    session: Session | None = None,
 ) -> str | None:
     """Verify every equivocation claim; ≥1 verified equivocation required.
 
@@ -888,6 +978,7 @@ def _verify_equivocations(
                 chain_id=chain_id,
                 vc_contexts=vc_contexts,
                 strict_attestation_pair_shape=strict_attestation_pair_shape,
+                session=session,
             )
             if reason is not None:
                 return reason
@@ -966,4 +1057,5 @@ def verify_deactivation_evidence(
         chain_id=chain_id,
         vc_contexts=vc_contexts,
         strict_attestation_pair_shape=strict_pair_shape,
+        session=session,
     )

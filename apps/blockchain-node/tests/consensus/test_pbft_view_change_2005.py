@@ -1350,6 +1350,8 @@ class TestEvidenceGate:
         return {
             "validator_deactivation_pbft_view_change_evidence_height": "5",
             "validator_deactivation_pbft_view_change_validator_set_digest": _vc_digest_for(vset),
+            # #5309: the verdict reads the set from chain state, never the host env
+            "validator_deactivation_canonical_validator_set": "\n".join(sorted(vset)),
             # The F3-A cross-view gate must also be armed for the pair to be
             # evidence at all.
             "validator_deactivation_pbft_cross_view_evidence_height": "5",

@@ -24,6 +24,34 @@ from aitbc_chain.consensus.slashing import SlashingManager, event_signature_evid
 from aitbc_chain.consensus.remote_attestation import RemoteAttestationService
 from aitbc_chain.state.deactivation_evidence import verify_deactivation_evidence
 
+
+from datetime import UTC, datetime
+
+BLOCK_TIME = datetime(2026, 1, 1, tzinfo=UTC)
+
+
+def _verdict_session():
+    """#5309: the verdict reads the cutover heights from chain parameters, never
+    the host env. Test harness: translate the currently-armed env values into the
+    equivalent chain parameters over a throwaway in-memory session."""
+    from sqlmodel import Session, create_engine
+
+    from aitbc_chain.base_models import ChainParameter
+    from aitbc_chain.metadata import chain_metadata
+
+    engine = create_engine("sqlite:///:memory:")
+    chain_metadata.create_all(engine)
+    session = Session(engine)
+    for name, env_value in (
+        ("consensus_domain_separation_height", settings.consensus_domain_separation_height),
+        ("consensus_legacy_attestation_until_height", getattr(settings, "consensus_legacy_attestation_until_height", None)),
+    ):
+        if env_value is not None:
+            session.add(ChainParameter(chain_id="test-chain", parameter=name, value=str(env_value), applied_height=0))
+    session.commit()
+    return session
+
+
 from .test_deactivation_evidence_1263 import (
     ADDR,
     ADDR_KEY,
@@ -102,6 +130,9 @@ def _verdict(payload: dict) -> str | None:
         chain_id="test-chain",
         validator_addr=payload["validator_address"],
         evidence_hash=payload["evidence_hash"],
+        session=_verdict_session(),
+        block_height=10**6,
+        block_time=BLOCK_TIME,
     )
 
 

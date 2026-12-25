@@ -118,6 +118,12 @@ COMMITTED_TABLES_V21: tuple[str, ...] = COMMITTED_TABLES_V18 + (
 # digest instead of gating cleanly on block version. The earlier sets stay
 # frozen exactly as with v21.
 COMMITTED_TABLES_V46: tuple[str, ...] = COMMITTED_TABLES_V21 + ("agent_spend_activation",)
+# v55 (#5309): the validator-deactivation marker table joins the committed
+# set. Single apply-only writer (the VALIDATOR_DEACTIVATE marker handler) as
+# a pure function of the sealed tx — no RPC writer exists — so the aux check
+# stays verifiable, exactly the v46 shape. The separate-table versioned-set
+# mechanism keeps pre-v55 digests byte-identical across the upgrade.
+COMMITTED_TABLES_V55: tuple[str, ...] = COMMITTED_TABLES_V46 + ("validator_deactivation",)
 
 
 def committed_tables_for_version(block_version: int | None) -> tuple[str, ...]:
@@ -125,6 +131,8 @@ def committed_tables_for_version(block_version: int | None) -> tuple[str, ...]:
     the historical default — so unversioned callers keep byte-identical
     behaviour on already-recorded eras; consensus paths must pass the sealed
     or computed block version."""
+    if block_version is not None and block_version >= 55:
+        return COMMITTED_TABLES_V55
     if block_version is not None and block_version >= 46:
         return COMMITTED_TABLES_V46
     if block_version is not None and block_version >= 21:

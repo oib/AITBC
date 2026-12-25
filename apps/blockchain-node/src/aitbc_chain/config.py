@@ -657,6 +657,21 @@ class ChainSettings(ConsensusConfig, InfraConfig, BridgeConfig, SyncConfig, Node
     # dormant.
     state_transition_v54_height: int | None = None
 
+    # v55 (#5309, AUDIT-BN-VALIDATOR-REMOVAL-UNHASHED-1): the
+    # ``validator_deactivation`` table joins the committed side-table hash
+    # set. Pre-rung a validator removal applied on one node and skipped on
+    # another diverged the table with no block ever refused — invisible
+    # until chain slashing arms and the divergent sets produce divergent
+    # consensus. The table is written only inside apply as a pure function
+    # of the sealed tx (single writer, the marker handler), so the aux
+    # check stays verifiable; it is empty fleet-wide at registration, so a
+    # rung pinned before the first marker is ever written transitions the
+    # hash cleanly. ``None`` (the default) keeps the rung dormant — and it
+    # MUST be pinned before ``CONSENSUS_CHAIN_SLASHING_ENABLED`` is armed
+    # anywhere: arming slashing without the hash leg means silent divergent
+    # validator sets, exactly the failure this rung exists to prevent.
+    state_transition_v55_height: int | None = None
+
     state_transition_v46_height: int | None = None
 
     # v45 (#5162, AUDIT-BN-PROPOSE-SAME-BLOCK-ORDER-1): at or above this height
