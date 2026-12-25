@@ -20,6 +20,8 @@ from ..config import settings
 from ..metrics import metrics_registry
 from ..models import Block
 from ..state.v9_policy import count_v9_would_reject
+
+
 from . import abandon, attest_response_diag, evidence_replication, unavail
 from .vote_journal import vote_journal_enabled
 from .remote_attestation_crypto import (
@@ -39,6 +41,51 @@ if TYPE_CHECKING:
     logger: logging.Logger
 else:
     logger = _ra.logger
+
+# #5298 (OBS-DEADRULE-EVENTONLY-1): the per-reason v9 shadow-reject series
+# are created on first increment, so a refusal that never fires leaves no
+# series at all — and the dead-rule checker reads a never-fired event
+# counter as a dead rule. The aggregate series already follows the
+# eager-zero principle in v9_policy ("an eager 0 is evidence, an absent
+# series is not"); the same applies per reason. The increment wiring is
+# real — every reason below reaches ``count_v9_would_reject`` when its
+# event occurs — so registration is the whole fix, and the pin test
+# ratchets the list against the refusal literals in the source.
+ATTEST_V9_REFUSAL_REASONS = (
+    # listener pre-checks
+    "unsigned_request",
+    "transactions_absent",
+    "request_too_large",
+    # remote_attestation_v9._run_v9_check refusals
+    "post_state_timeout",
+    "post_state_error",
+    "post_state_busy",
+    "malformed_tx",
+    "missing_bridge_state_root",
+    "bridge_state_root_mismatch",
+    "no_state_access",
+    "db_corrupt",
+    "check_error",
+    "bad_header",
+    "unbound_tx_set",
+    "tx_count_mismatch",
+    "tx_set_mismatch",
+    "not_at_parent",
+    "bad_nonce",
+    "nonce_order",
+    "tx_not_in_block",
+    # transaction-level authorization refusals (caught by the pin ratchet —
+    # these are equally event-only series)
+    "bridge_authority_unset",
+    "bridge_signature_invalid",
+    "bridge_signature_missing",
+    "invalid_payload_auth",
+    "invalid_signature",
+    "missing_sender",
+    "missing_signature",
+)
+for _reason in ATTEST_V9_REFUSAL_REASONS:
+    metrics_registry.increment(f"v9_would_reject_attest_{_reason}_total", 0.0)
 
 from .remote_attestation import _RaBaseMixin
 
