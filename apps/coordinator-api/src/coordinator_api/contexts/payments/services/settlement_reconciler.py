@@ -464,6 +464,25 @@ class SettlementReconciler:
         return self._audit_candidates(session, stmt, "sf_chain_audit_at")
 
     @staticmethod
+    def _close_escrow_for_chain_closure(session: Any, payment: Any, *, released: bool, at: datetime) -> None:
+        """#5272: closing a payment from the chain's own record closes its
+        escrow entry in the same save — mirroring the normal release/refund
+        paths exactly. Without it the row stays open here while the money has
+        already moved on chain, and ``escrow_locked`` in the economy figures
+        counts it as locked forever: the reconcile pass itself runs only over
+        pending rows, so nothing ever repairs it."""
+        escrow = session.execute(select(PaymentEscrow).where(PaymentEscrow.payment_id == payment.id)).scalars().first()
+        if escrow is None:
+            return
+        if released:
+            escrow.is_released = True
+            escrow.released_at = at
+        else:
+            escrow.is_refunded = True
+            escrow.is_active = False
+            escrow.refunded_at = at
+
+    @staticmethod
     def _adopt_sealed_release(session: Any, payment: Any, new_hash: str, counts: dict[str, int]) -> None:
         # sync Session (sqlmodel)
         session.refresh(payment)  # ratchet: unawaited-async
@@ -492,6 +511,7 @@ class SettlementReconciler:
         if job is not None and getattr(job, "payment_status", None) == SETTLEMENT_FAILED:
             job.payment_status = "released"
             session.add(job)
+        SettlementReconciler._close_escrow_for_chain_closure(session, payment, released=True, at=payment.released_at)
         # sync Session (sqlmodel)
         session.commit()  # ratchet: unawaited-async
         counts["sf_adopted_released"] += 1
@@ -598,6 +618,7 @@ class SettlementReconciler:
         if job is not None and getattr(job, "payment_status", None) == probed_status:
             job.payment_status = "refunded"
             session.add(job)
+        SettlementReconciler._close_escrow_for_chain_closure(session, payment, released=False, at=payment.refunded_at)
         # sync Session (sqlmodel)
         session.commit()  # ratchet: unawaited-async
         counts[status_key + "_adopted_refunded"] += 1
@@ -655,6 +676,7 @@ class SettlementReconciler:
         if job is not None and getattr(job, "payment_status", None) == DISPUTED:
             job.payment_status = "released"
             session.add(job)
+        SettlementReconciler._close_escrow_for_chain_closure(session, payment, released=True, at=payment.released_at)
         # sync Session (sqlmodel)
         session.commit()  # ratchet: unawaited-async
         counts["disp_adopted_released"] += 1
