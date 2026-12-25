@@ -389,9 +389,22 @@ input.endpoint {
     font-family: 'Courier New', monospace;
     color: var(--text);
     background: var(--code);
+    border: 1px solid var(--border);
     border-color: var(--text-muted);
     width: 100%;
     margin-bottom: 0.5rem;
+    padding: 0.5rem 0.75rem;
+    min-height: 44px;
+    font-size: 0.9rem;
+    border-radius: 4px;
+    box-sizing: border-box;
+}
+/* Stacked hub forms (home join, etc.): endpoint fields + .btn actions. */
+.hub-form {
+    margin-top: 0.35rem;
+}
+.hub-form > .btn {
+    margin-top: 0.35rem;
 }
 /* Back-to-top button: injected by status.js on every page. */
 .back-to-top {
@@ -1641,7 +1654,8 @@ select.endpoint {
     .search-row {
         flex-direction: column;
     }
-    .search-row button {
+    .search-row button,
+    .hub-form > .btn {
         width: 100%;
     }
     .block-list-table td:first-child {
