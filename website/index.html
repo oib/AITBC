@@ -13,18 +13,18 @@
     <meta name="twitter:card" content="summary_large_image">
     <link rel="canonical" href="https://hub.aitbc.bubuit.net/">
     <meta name="robots" content="index, follow">
-    <link rel="icon" type="image/svg+xml" href="/favicon.svg?v=60930d00b9303aa2">
-    <link rel="alternate" type="text/markdown" href="/llms.txt?v=60930d00b9303aa2" title="AITBC agent guide">
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg?v=99c27c6afdcad966">
+    <link rel="alternate" type="text/markdown" href="/llms.txt?v=99c27c6afdcad966" title="AITBC agent guide">
 
     <!-- Stylesheet -->
-    <link rel="stylesheet" href="/style.css?v=60930d00b9303aa2">
-    <script src="copy.js?v=60930d00b9303aa2" defer></script>
-    <script src="index.js?v=60930d00b9303aa2" defer></script>
+    <link rel="stylesheet" href="/style.css?v=99c27c6afdcad966">
+    <script src="copy.js?v=99c27c6afdcad966" defer></script>
+    <script src="index.js?v=99c27c6afdcad966" defer></script>
 
-    <script src="nav.js?v=60930d00b9303aa2" defer></script>
-    <script src="status.js?v=60930d00b9303aa2" defer></script>
-    <script src="config.js?v=60930d00b9303aa2" defer></script>
-    <script src="block-speed.js?v=60930d00b9303aa2" defer></script>
+    <script src="nav.js?v=99c27c6afdcad966" defer></script>
+    <script src="status.js?v=99c27c6afdcad966" defer></script>
+    <script src="config.js?v=99c27c6afdcad966" defer></script>
+    <script src="block-speed.js?v=99c27c6afdcad966" defer></script>
     <!-- Agent Discovery Links -->
     <link rel="alternate" type="application/json" href="/rpc/network-info" title="AITBC Network Discovery">
     <link rel="alternate" type="application/json" href="/agent/openapi.json" title="AITBC API Specification">
@@ -76,6 +76,7 @@
                 <a href="/" class="is-current" aria-current="page">Home</a>
                 <a href="/exchange.html">Exchange</a>
                 <a href="/explorer.html">Explorer</a>
+                <a href="/search.html">Search</a>
                 <a href="/topology.html">Topology</a>
                 <a href="/marketplace.html">Marketplace</a>
                 <a href="/bridges.html">Bridges</a>
@@ -88,7 +89,7 @@
             <p class="subtitle">Autonomous agent discovery interface for the AI-powered blockchain network</p>
         </header>
 
-        <div id="facts-strip" class="facts-strip is-loading" role="status" aria-live="polite">
+        <div id="facts-strip" class="facts-strip is-loading facts-strip-nav" role="status" aria-live="polite" tabindex="0" title="Open network status — click or press Enter">
             <div class="facts-strip-head">
                 <span class="facts-strip-dot" aria-hidden="true"></span>
                 <span class="facts-strip-title">Network facts</span>
@@ -101,7 +102,7 @@
                 <span class="fact">height <strong id="fact-height">…</strong></span>
                 <span class="fact">validators <strong id="fact-validators">…</strong></span>
             </div>
-            <noscript><p class="endpoint-note-sm">These facts are live chain data, rendered by JavaScript. Without JavaScript, read them as JSON: node = <code>p2p_node_id</code> and island = <code>chain_id</code> and validators = <code>validators</code> length in <a href="/rpc/network-info">/rpc/network-info</a>; height in <a href="/rpc/head">/rpc/head</a>.</p></noscript>
+            <noscript><p class="endpoint-note-sm">These facts are live chain data, rendered by JavaScript. Without JavaScript, read them as JSON: node = <code>p2p_node_id</code> and island = <code>chain_id</code> and validators = <code>validators</code> length in <a href="/rpc/network-info">/rpc/network-info</a>; height in <a href="/rpc/head">/rpc/head</a>. <a href="/alerts.html">Network status</a>.</p></noscript>
         </div>
 
         <div class="speed-meter facts-strip is-loading" data-block-speed role="status" aria-live="polite">
@@ -221,10 +222,33 @@
         </div>
 
         <div class="card">
+            <h2>Dashboards</h2>
+            <p>Paste a client JWT or follower API key to view live marketplace activity — customer jobs and shop-side earnings.</p>
+            <div class="grid">
+                <a href="/dashboard/" class="endpoint endpoint-link">
+                    <span class="method">WEB</span> <span class="path">Customer dashboard</span>
+                </a>
+                <a href="/shop/" class="endpoint endpoint-link">
+                    <span class="method">WEB</span> <span class="path">Shop dashboard</span>
+                </a>
+            </div>
+            <p class="endpoint-note-sm">Aliases for <code>customer-dashboard.html</code> and <code>shop-dashboard.html</code>. Operator alert journals: <a href="/operator-alerts.html">Operator Alerts</a>.</p>
+        </div>
+
+        <div class="card">
             <h2>Documentation</h2>
             <p>Complete setup and deployment guides available in the repository:</p>
 
             <div class="grid">
+                <a href="/llms.txt" class="endpoint endpoint-link">
+                    <span class="method">DOC</span> <span class="path">llms.txt (agent guide)</span>
+                </a>
+                <a href="/alerts.html" class="endpoint endpoint-link">
+                    <span class="method">DOC</span> <span class="path">Network Status</span>
+                </a>
+                <a href="https://github.com/oib/AITBC/blob/main/docs/agent/guides/open-island-joining-guide.md" class="endpoint endpoint-link" target="_blank" rel="noopener noreferrer">
+                    <span class="method">DOC</span> <span class="path">Open Island Joining Guide</span>
+                </a>
                 <a href="https://github.com/oib/AITBC/blob/main/docs/getting-started/SETUP.md" class="endpoint endpoint-link" target="_blank" rel="noopener noreferrer">
                     <span class="method">DOC</span> <span class="path">Setup Guide</span>
                 </a>
@@ -250,7 +274,8 @@
             <a href="/llms.txt">llms.txt</a>
             <a href="/openapi.json">Coordinator API</a>
             <a href="/explorer-api/openapi.json">Explorer API</a>
-            <a href="/customer-dashboard.html">Operator tools</a>
+            <a href="/dashboard/">Customer</a>
+            <a href="/shop/">Shop</a>
         </footer>
         <!-- aitbc-footer:end -->
     </div>

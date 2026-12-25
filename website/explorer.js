@@ -146,6 +146,55 @@ document.addEventListener('DOMContentLoaded', function() {
     // and started three intervals polling the explorer API for nothing.
     if (!document.getElementById('live-feed-list')) return;
 
+    function stampedVendorUrl(path) {
+        const probe = document.querySelector('link[href*="style.css?v="]');
+        const href = probe && probe.getAttribute('href');
+        const m = href && href.match(/[?&]v=([a-f0-9]+)/);
+        return m ? `${path}?v=${m[1]}` : path;
+    }
+    let chartLibReady = null;
+    let chartPollEnabled = false;
+
+    function loadChartLibrary() {
+        if (typeof Chart !== 'undefined') {
+            return Promise.resolve();
+        }
+        if (chartLibReady) {
+            return chartLibReady;
+        }
+        chartLibReady = new Promise(function (resolve, reject) {
+            const s = document.createElement('script');
+            s.src = stampedVendorUrl('/vendor/chart.umd.min.js');
+            s.onload = function () { resolve(); };
+            s.onerror = function () {
+                chartLibReady = null;
+                reject(new Error('chart vendor failed'));
+            };
+            document.head.appendChild(s);
+        });
+        return chartLibReady;
+    }
+
+    function armActivityChartLazy() {
+        const target = document.getElementById('activity-chart-container');
+        if (!target) {
+            return;
+        }
+        const obs = new IntersectionObserver(function (entries) {
+            if (!entries.some(function (e) { return e.isIntersecting; })) {
+                return;
+            }
+            obs.disconnect();
+            loadChartLibrary().then(function () {
+                chartPollEnabled = true;
+                return loadActivityChart();
+            }).catch(function () {
+                renderPanelSource('chart-source', 'failed', 'activity chart library could not load');
+            });
+        }, { rootMargin: '120px' });
+        obs.observe(target);
+    }
+
     // Initialize icons
     lucide.createIcons();
 
@@ -217,7 +266,9 @@ document.addEventListener('DOMContentLoaded', function() {
     // calling it here too made the page read the feed ~3x a minute
     // instead of the documented once-a-minute (#4119).
     async function refreshData() {
-        await loadActivityChart();
+        if (chartPollEnabled) {
+            await loadActivityChart();
+        }
         await loadTopAddresses();
     }
 
@@ -343,6 +394,9 @@ document.addEventListener('DOMContentLoaded', function() {
     }
 
     async function loadActivityChart() {
+        if (typeof Chart === 'undefined') {
+            return;
+        }
         const canvas = document.getElementById('activity-chart');
         const r = await readJson(`${EXPLORER_API_URL}/api/analytics/activity?chain_id=${currentChain}&days=30`);
         if (!canvas) return;
@@ -791,12 +845,18 @@ document.addEventListener('DOMContentLoaded', function() {
     wire('search-retry-btn', performSearch);
     wire('feed-reconnect-btn', updateLiveFeed);
     wire('feed-retry-btn', updateLiveFeed);
-    wire('chart-retry-btn', loadActivityChart);
+    wire('chart-retry-btn', function () {
+        loadChartLibrary().then(function () {
+            chartPollEnabled = true;
+            return loadActivityChart();
+        });
+    });
     wire('legend-toggle', toggleLegend);
     wire('ta-retry-btn', loadTopAddresses);
 
-    // Initial load — the feed starts on its own 60 s cadence, not via
-    // refreshData (#4119).
+    // Initial load — chart deferred until the timeline is near viewport;
+    // the feed starts on its own 60 s cadence, not via refreshData (#4119).
+    armActivityChartLazy();
     refreshData();
     updateLiveFeed();
 

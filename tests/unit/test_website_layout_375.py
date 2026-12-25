@@ -167,6 +167,16 @@ class TestLayoutHeuristics(unittest.TestCase):
                     bad.append(f"{name}: .{cls} is display:flex without flex-wrap but holds {n} controls")
         self.assertEqual([], bad, "control-bearing flex rows that cannot wrap:\n" + "\n".join(sorted(bad)))
 
+    def test_global_search_link_in_menu_blocks(self) -> None:
+        bad: list[str] = []
+        for path in WEBSITE.glob("*.html"):
+            text = path.read_text(encoding="utf-8")
+            if "<!-- aitbc-menu:start -->" not in text:
+                continue
+            if '/search.html">Search</a>' not in text and '/search.html" class="is-current"' not in text:
+                bad.append(path.name)
+        self.assertEqual([], bad, "pages missing Search nav item:\n" + "\n".join(sorted(bad)))
+
     def test_phone_breakpoint_form_controls_get_16px(self) -> None:
         m = re.search(
             r"@media\s*\(pointer:\s*coarse\)\s*,\s*\(max-width:\s*640px\)\s*\{(?P<body>.*?)^\}",

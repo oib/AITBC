@@ -128,6 +128,10 @@
         update();
     })();
 
+    // Polling cadence (#4119 alignment): status strip ~45 s (+ jitter) for
+    // chain head + firing count; explorer live feed 60 s; public status page
+    // 60 s; homepage facts strip 60 s (index.js). Tabs hidden via
+    // document.visibilityState pause the timer until focus returns.
     var POLL_MS = 45000;            // one request per endpoint per cycle; >= 30 s
     var JITTER_MS = 8000;           // desynchronize visitors
     var STALE_AFTER_MS = 300000;    // ~4.5x the ~67 s block cadence -> "stale"

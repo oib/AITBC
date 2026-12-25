@@ -187,6 +187,11 @@ summary:focus-visible {
 .site-footer a:visited {
     color: var(--text-muted);
     text-decoration: none;
+    overflow-wrap: anywhere;
+    min-width: 0;
+}
+main p a {
+    overflow-wrap: anywhere;
 }
 .site-footer a:hover {
     color: var(--primary);
@@ -1502,6 +1507,11 @@ a.btn-secondary {
     margin-left: 1rem;
 }
 @media (max-width: 640px) {
+    /* Customer/shop dashboard: minmax(0,1fr) stops long stat labels from
+       forcing horizontal scroll at 375px (WEB-FIX-1 W1 follow-up). */
+    .stats-grid {
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
     /* Phone: a 100px label column leaves ~106px for long endpoint/record
        values — stack the label above the value so the row stays readable. */
     .offer-list-item {
@@ -2009,6 +2019,11 @@ a.btn-secondary {
 .facts-strip.is-unknown .facts-strip-dot { color: #f59e0b; }
 .facts-strip.is-unknown .facts-strip-dot { background: transparent; border: 2px solid currentColor; }
 .facts-strip.is-loading .facts-strip-title { color: var(--text-muted); }
+.facts-strip-nav { cursor: pointer; }
+.facts-strip-nav:hover { border-color: #3f3f46; }
+.facts-strip-nav.is-degraded { border-color: #78350f; box-shadow: 0 0 0 1px #78350f33; }
+.facts-strip-nav:focus-visible { outline: 2px solid #3b82f6; outline-offset: 2px; }
+.incidents-cta { margin-top: 1rem; }
 .facts-cells {
     display: flex;
     flex-wrap: wrap;

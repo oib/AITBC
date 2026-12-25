@@ -13,17 +13,17 @@
     <meta name="twitter:card" content="summary">
     <link rel="canonical" href="https://hub.aitbc.bubuit.net/topology.html">
     <meta name="robots" content="index, follow">
-    <link rel="icon" type="image/svg+xml" href="/favicon.svg?v=60930d00b9303aa2">
-    <link rel="alternate" type="text/markdown" href="/llms.txt?v=60930d00b9303aa2" title="AITBC agent guide">
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg?v=99c27c6afdcad966">
+    <link rel="alternate" type="text/markdown" href="/llms.txt?v=99c27c6afdcad966" title="AITBC agent guide">
 
     <!-- Stylesheet -->
-    <link rel="stylesheet" href="/style.css?v=60930d00b9303aa2">
-    <link rel="stylesheet" href="/topology.css?v=60930d00b9303aa2">
-    <script src="config.js?v=60930d00b9303aa2" defer></script>
-    <script src="copy.js?v=60930d00b9303aa2" defer></script>
-    <script src="topology.js?v=60930d00b9303aa2" defer></script>
-    <script src="nav.js?v=60930d00b9303aa2" defer></script>
-    <script src="status.js?v=60930d00b9303aa2" defer></script>
+    <link rel="stylesheet" href="/style.css?v=99c27c6afdcad966">
+    <link rel="stylesheet" href="/topology.css?v=99c27c6afdcad966">
+    <script src="config.js?v=99c27c6afdcad966" defer></script>
+    <script src="copy.js?v=99c27c6afdcad966" defer></script>
+    <script src="topology.js?v=99c27c6afdcad966" defer></script>
+    <script src="nav.js?v=99c27c6afdcad966" defer></script>
+    <script src="status.js?v=99c27c6afdcad966" defer></script>
 </head>
 <body>
     <!-- aitbc-skip:start -->
@@ -37,6 +37,7 @@
                 <a href="/">Home</a>
                 <a href="/exchange.html">Exchange</a>
                 <a href="/explorer.html">Explorer</a>
+                <a href="/search.html">Search</a>
                 <a href="/topology.html" class="is-current" aria-current="page">Topology</a>
                 <a href="/marketplace.html">Marketplace</a>
                 <a href="/bridges.html">Bridges</a>
@@ -46,7 +47,7 @@
             </nav>
             <!-- aitbc-menu:end -->
             <h1>Network Topology</h1>
-            <p class="subtitle">Live view of islands, validators, agents and block production</p>
+            <p class="subtitle">Live view of islands, validators, agents and block production — see also <a href="/alerts.html">Network Status</a> for incidents and service health.</p>
         </header>
 
         <!-- aitbc-status:start -->
@@ -57,7 +58,7 @@
 
         <div class="card">
             <h2>Topology</h2>
-            <p class="endpoint-note">Composed live from public endpoints: <code>/rpc/network-info</code>, <code>/explorer-api/api/status/public</code>, recent block proposers, <code>/v1/reputation/metrics</code> and the public agent directory. Only publicly reported fields are shown — internal fleet membership and peer addresses stay private. Click an island for its statistics.</p>
+            <p class="endpoint-note">Composed live from public endpoints: <code>/rpc/network-info</code>, <code>/explorer-api/api/status/public</code>, recent block proposers, <code>/v1/reputation/metrics</code> and the public agent directory. Only publicly reported fields are shown — internal fleet membership and peer addresses stay private. Click an island for its statistics. Incident summary: <a href="/alerts.html">Network Status</a>.</p>
             <div id="topo-summary" class="endpoint" role="status" aria-live="polite"></div>
             <div id="topo-canvas" class="topo-canvas" role="img" aria-label="Network topology diagram"></div>
             <div id="topo-loading" class="loading">Loading topology...</div>
@@ -81,7 +82,8 @@
             <a href="/llms.txt">llms.txt</a>
             <a href="/openapi.json">Coordinator API</a>
             <a href="/explorer-api/openapi.json">Explorer API</a>
-            <a href="/customer-dashboard.html">Operator tools</a>
+            <a href="/dashboard/">Customer</a>
+            <a href="/shop/">Shop</a>
         </footer>
         <!-- aitbc-footer:end -->
     </div>

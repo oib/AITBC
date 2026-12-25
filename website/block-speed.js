@@ -149,7 +149,15 @@
         var rateEl = root.querySelector('.speed-meter-rate');
         var headEl = root.querySelector('.speed-meter-head');
         var ageEl = root.querySelector('.speed-meter-age');
-        if (rateEl) rateEl.textContent = formatRate(result);
+        if (rateEl) {
+            rateEl.textContent = formatRate(result);
+            if (result && result.state === 'live' && isFinite(result.ratePerHour) && result.ratePerHour > 0.05) {
+                var impliedSec = Math.round(3600 / result.ratePerHour);
+                rateEl.title = 'Implied mean block interval ~' + impliedSec + ' s (from last hour of blocks)';
+            } else {
+                rateEl.removeAttribute('title');
+            }
+        }
         if (headEl) {
             headEl.textContent = result && result.headHeight != null ? String(result.headHeight) : '—';
         }

@@ -227,7 +227,8 @@ function renderIncidents(data) {
             <span class="alert-name">${escapeHtml(i.category || 'network service')}</span>
             ${i.since ? `<span class="alert-since">since ${escapeHtml(fmtTime(i.since) || i.since)}</span>` : ''}
         </div>
-    </div>`).join('');
+    </div>`).join('') +
+        '<p class="incidents-cta"><a class="btn-primary" href="/operator-alerts.html">View alert details</a></p>';
 }
 
 async function loadStatus() {
@@ -243,7 +244,31 @@ async function loadStatus() {
         `Checked ${aitbcFmt.time ? aitbcFmt.time() : new Date().toISOString()} — auto-refresh every ${REFRESH_MS / 1000}s`;
 }
 
+let statusRefreshTimer = null;
+
+function armStatusRefresh() {
+    if (statusRefreshTimer) {
+        clearInterval(statusRefreshTimer);
+        statusRefreshTimer = null;
+    }
+    if (document.hidden) {
+        return;
+    }
+    statusRefreshTimer = setInterval(loadStatus, REFRESH_MS);
+}
+
 document.addEventListener('DOMContentLoaded', () => {
     loadStatus();
-    setInterval(loadStatus, REFRESH_MS);
+    armStatusRefresh();
+    document.addEventListener('visibilitychange', () => {
+        if (document.hidden) {
+            if (statusRefreshTimer) {
+                clearInterval(statusRefreshTimer);
+                statusRefreshTimer = null;
+            }
+        } else {
+            loadStatus();
+            armStatusRefresh();
+        }
+    });
 });

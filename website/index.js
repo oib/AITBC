@@ -71,6 +71,31 @@ function setFact(id, value) {
     if (el) el.textContent = value;
 }
 
+function applyFactsNavHint(strip, degraded) {
+    if (!strip) return;
+    strip.classList.toggle('is-degraded', !!degraded);
+    const detail = document.getElementById('facts-detail');
+    if (degraded && detail && !detail.textContent.includes('network status')) {
+        detail.textContent = (detail.textContent ? detail.textContent + ' · ' : '') + 'open network status for incidents';
+    }
+}
+
+async function fetchPublicStatusHint() {
+    try {
+        const r = await fetch('/explorer-api/api/status/public');
+        if (!r.ok) return false;
+        const data = await r.json();
+        const incidents = (data && data.incidents) || [];
+        const consensus = (data && data.consensus) || {};
+        const degraded = !!(consensus.halted || consensus.below_quorum)
+            || (incidents.length > 0 && data.incidents_state === 'live');
+        applyFactsNavHint(document.getElementById('facts-strip'), degraded);
+        return degraded;
+    } catch (e) {
+        return false;
+    }
+}
+
 async function loadFacts() {
     let info = null, infoErr = null;
     try {
@@ -114,6 +139,7 @@ async function loadFacts() {
         setFact('fact-height', String(head.height));
         setFact('fact-validators', String(info.validators.length));
         renderFactsState('live', 'read ' + new Date().toUTCString().slice(17, 22) + ' UTC');
+        await fetchPublicStatusHint();
         return;
     }
 
@@ -123,11 +149,28 @@ async function loadFacts() {
     renderFactsState('unknown', reason + ' — checks again every 60 s');
 }
 
+function wireFactsStripNav() {
+    const strip = document.getElementById('facts-strip');
+    if (!strip || !strip.classList.contains('facts-strip-nav')) return;
+    function goAlerts(ev) {
+        if (ev.target.closest('#facts-retry-btn')) return;
+        window.location.href = '/alerts.html';
+    }
+    strip.addEventListener('click', goAlerts);
+    strip.addEventListener('keydown', function (ev) {
+        if (ev.key === 'Enter' || ev.key === ' ') {
+            ev.preventDefault();
+            goAlerts(ev);
+        }
+    });
+}
+
 document.addEventListener('DOMContentLoaded', function() {
+    wireFactsStripNav();
     loadFacts();
     setInterval(loadFacts, 60000);
     const retry = document.getElementById('facts-retry-btn');
-    if (retry) retry.addEventListener('click', loadFacts);
+    if (retry) retry.addEventListener('click', function (ev) { ev.stopPropagation(); loadFacts(); });
 });
 
 // ── Island join form ──────────────────────────────────────────────────

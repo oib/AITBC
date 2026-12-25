@@ -167,7 +167,8 @@ function renderFiring(data) {
         const firing = data.firing || [];
         box.innerHTML = firing.length === 0
             ? '<p class="alerts-clear">No alerts firing.</p>'
-            : firing.map(a => alertCard(a)).join('');
+            : firing.map(a => alertCard(a)).join('') +
+              '<p class="incidents-cta"><a class="btn-primary" href="/operator-alerts.html">View alert details</a></p>';
         sig = firing.map(a => a.alertname + '@' + (a.node || '')).join('|');
         announce = firing.length ? `${firing.length} alert${firing.length === 1 ? '' : 's'} firing` : 'No alerts firing';
     }
