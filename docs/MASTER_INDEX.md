@@ -57,7 +57,7 @@ docs/
 ## Directory stats
 
 - **Top-level directories**: 35
-- **Markdown files under docs/**: 1448
+- **Markdown files under docs/**: 1449
 
 | Directory | Files | Description |
 |---|---|---|
@@ -75,7 +75,7 @@ docs/
 | [contracts](contracts/) | 14 | Smart contract and ZK verification docs |
 | [database](database/) | 1 | Database schema, RLS, and migration docs |
 | [decisions](decisions/) | 3 | Decision log — dated choices with recorded reasons |
-| [deployment](deployment/) | 21 | Deployment and infrastructure setup |
+| [deployment](deployment/) | 22 | Deployment and infrastructure setup |
 | [design](design/) | 19 | Design documents and decisions |
 | [developer](developer/) | 6 | Developer-facing quickstarts and integration guides |
 | [development](development/) | 16 | Developer guides and workflow |
@@ -882,6 +882,7 @@ Inbound markdown links per document (top referrers).
 | [deployment/deploy-manifest.md](deployment/deploy-manifest.md) | [deployment/README.md](deployment/README.md) |
 | [deployment/environment-configuration.md](deployment/environment-configuration.md) | [agent/guides/open-island-joining-guide.md](agent/guides/open-island-joining-guide.md), [blockchain/2_configuration.md](blockchain/2_configuration.md), [contracts/GPU-REGISTRATION.md](contracts/GPU-REGISTRATION.md), +3 more |
 | [deployment/fleet-roles.md](deployment/fleet-roles.md) | [README.md](README.md) |
+| [deployment/fleet-rollout-checklist.md](deployment/fleet-rollout-checklist.md) | [deployment/README.md](deployment/README.md) |
 | [deployment/health-checks.md](deployment/health-checks.md) | [deployment/README.md](deployment/README.md), [features/12-infrastructure.md](features/12-infrastructure.md), [scenarios/35_fire_and_forget_logging_b10_b11.md](scenarios/35_fire_and_forget_logging_b10_b11.md) |
 | [deployment/local-setup.md](deployment/local-setup.md) | [deployment/configuration.md](deployment/configuration.md) |
 | [deployment/multi-server.md](deployment/multi-server.md) | [deployment/README.md](deployment/README.md) |

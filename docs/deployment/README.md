@@ -16,6 +16,7 @@ This directory contains production deployment guides and procedures for the AITB
 - [SSL/TLS Configuration](../security/ssl-tls-configuration.md) - SSL/TLS configuration
 - [Health Checks](health-checks.md) - Service health monitoring
 - [Deploy manifests](deploy-manifest.md) - signed code-deploy attestation (`aitbc-deploy-manifest/v1`)
+- [Fleet rollout checklist](fleet-rollout-checklist.md) - pin one `main` commit across all hosts during ff waves (#5303)
 - [Service Troubleshooting](../troubleshooting/service-management.md) - Common service issues
 
 ## Additional Deployment Documentation

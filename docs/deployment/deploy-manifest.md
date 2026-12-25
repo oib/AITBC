@@ -97,6 +97,8 @@ printed NOTE — scope manifests deliberately when host binding matters.
 - **Fleet**: `update.sh --deploy-manifest PATH` /
   `AITBC_DEPLOY_MANIFEST` runs the verifier after fetch and before merge
   under `AITBC_DEPLOY_MANIFEST_MODE=off|warn|require` (default `warn`).
+  With a rollout pin (`AITBC_DEPLOY_SHA` / `--at`), the manifest must
+  attest the pinned commit, not merely the latest fetched tip.
   This layers on top of the #4094 commit-signature guard
   (`git-update-guard.sh`); it does not replace it. Optional pins:
   `AITBC_DEPLOY_MANIFEST_SIGNER` (trusted-signer override),

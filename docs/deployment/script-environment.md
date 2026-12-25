@@ -55,6 +55,7 @@ set of variables exists to fix.
 | `AITBC_DNAT_TARGET` | unset | address the Incus host DNATs published ports to. When unset, `deploy-blockchain-and-explorer.sh` publishes nothing from the host and says so — it does not guess. |
 | `AITBC_NODE1_CONTAINER_SSH` | required | ssh target for the blockchain container on node1. Was a private `~/.ssh/config` alias, so the scripts using it only ran on one workstation. |
 | `AITBC_GIT_REMOTE` | `origin` (update.sh), else required | Gitea remote name or clone URL for `setup.sh` / `update.sh`. Also settable with `--gitea` or `--remote`. |
+| `AITBC_DEPLOY_SHA` | unset | When set, `update.sh` ff-merges this commit instead of the fetched `main` tip — the fleet rollout pin (#5303). Same as `--at <sha>`. Resolve once with `scripts/deployment/fleet-rollout-target.sh` before a multi-host wave; see `fleet-rollout-checklist.md`. |
 
 `aitbc-ops:scripts/deployment/deploy/deploy-env.sh` is the shared file where the
 deployment-target variables are set for `scripts/deployment/deploy/*.sh`.

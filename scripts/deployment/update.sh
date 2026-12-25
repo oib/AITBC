@@ -41,6 +41,10 @@
 #                                                            # require a signed
 #                                                            # aitbc-deploy-manifest/v1
 #                                                            # for the incoming commit
+#   sudo /opt/aitbc/scripts/deployment/update.sh --at <sha>  # fleet rollout pin
+#                                                            # (ff to this commit,
+#                                                            # not latest main)
+#   AITBC_DEPLOY_SHA=<sha> — same pin; see docs/deployment/fleet-rollout-checklist.md
 #
 # Deploy manifest (aitbc#4711 DEPLOY-MANIFEST-SIGN-1):
 #   --deploy-manifest <path> or AITBC_DEPLOY_MANIFEST points at a signed
@@ -113,6 +117,9 @@ GITEA_REMOTE_ARG=""
 # AITBC_DEPLOY_MANIFEST; mode defaults to warn.
 DEPLOY_MANIFEST_PATH="${AITBC_DEPLOY_MANIFEST:-}"
 DEPLOY_MANIFEST_MODE="${AITBC_DEPLOY_MANIFEST_MODE:-warn}"
+
+# Fleet rollout pin (#5303): merge ff-only to this commit instead of FETCH_HEAD.
+DEPLOY_TARGET_SHA="${AITBC_DEPLOY_SHA:-}"
 
 # Flags
 DO_PULL=true
@@ -213,6 +220,7 @@ parse_args() {
             --require-backup) REQUIRE_BACKUP=true; shift ;;
             --remote)     GIT_REMOTE="$2"; shift 2 ;;
             --deploy-manifest) DEPLOY_MANIFEST_PATH="$2"; shift 2 ;;
+            --at) DEPLOY_TARGET_SHA="$2"; shift 2 ;;
             --gitea)
                 use_gitea=true
                 if [ $# -gt 1 ] && [[ "$2" != --* ]]; then
@@ -517,9 +525,28 @@ do_git_pull() {
         return 1
     fi
 
-    # #4094: verify incoming commit signatures before merging FETCH_HEAD.
+    local fetch_head merge_target
+    fetch_head=$(git rev-parse FETCH_HEAD)
+
+    if [ -n "$DEPLOY_TARGET_SHA" ]; then
+        if ! merge_target=$(git rev-parse --verify "${DEPLOY_TARGET_SHA}^{commit}" 2>/dev/null); then
+            error "AITBC_DEPLOY_SHA/--at is not a resolvable commit: $DEPLOY_TARGET_SHA"
+            return 1
+        fi
+        if ! git merge-base --is-ancestor "$merge_target" FETCH_HEAD; then
+            error "deploy pin $merge_target is not on fetched main ($fetch_head) — fetch again or fix the pin"
+            return 1
+        fi
+        if [ "$merge_target" != "$fetch_head" ]; then
+            log "Fleet rollout pin active: merging $merge_target (fetched main is $fetch_head)"
+        fi
+    else
+        merge_target="$fetch_head"
+    fi
+
+    # #4094: verify incoming commit signatures before merging merge_target.
     # warn (default) annotates unsigned/untrusted heads; require fails closed.
-    if ! aitbc_git_verify_range "$AITBC_ROOT" "$prev_head" FETCH_HEAD "product update"; then
+    if ! aitbc_git_verify_range "$AITBC_ROOT" "$prev_head" "$merge_target" "product update"; then
         error "incoming commits failed signature verification (AITBC_UPDATE_SIGVERIFY=require)"
         if [ "${stashed:-}" = "true" ]; then
             warning "Your stashed changes are preserved: git stash list"
@@ -530,18 +557,16 @@ do_git_pull() {
     # aitbc#4711: signed deploy-manifest gate — the manifest must attest
     # this exact incoming commit before it is merged. warn annotates,
     # require aborts; no manifest configured = previous behaviour.
-    local incoming_head
-    incoming_head=$(git rev-parse FETCH_HEAD)
-    if ! verify_deploy_manifest "$incoming_head"; then
+    if ! verify_deploy_manifest "$merge_target"; then
         if [ "${stashed:-}" = "true" ]; then
             warning "Your stashed changes are preserved: git stash list"
         fi
         return 1
     fi
 
-    if ! git merge --ff-only FETCH_HEAD; then
+    if ! git merge --ff-only "$merge_target"; then
         error "git merge --ff-only failed (non-fast-forward or local commits diverged)"
-        error "Resolve manually: cd $AITBC_ROOT && git pull --rebase $GIT_REMOTE main"
+        error "Resolve manually: cd $AITBC_ROOT && git fetch $GIT_REMOTE main && git merge --ff-only $merge_target"
         if [ "${stashed:-}" = "true" ]; then
             warning "Your stashed changes are preserved: git stash list"
         fi
