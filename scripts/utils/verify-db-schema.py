@@ -26,6 +26,7 @@ import logging
 import os
 import re
 import sqlite3
+import subprocess
 import sys
 from contextlib import contextmanager
 from pathlib import Path
@@ -322,7 +323,6 @@ KNOWN_DBS: dict[str, Any] = {
             "trading_service.domain.inter_chain",
             "trading_service.domain.trading",
             "trading_service.domain.base",
-            "aitbc_shared.models",
         ],
         "metadata": [
             "trading_service.domain.base.trading_metadata",
@@ -336,7 +336,6 @@ KNOWN_DBS: dict[str, Any] = {
         "modules": [
             "gpu_service.domain.gpu_market",
             "gpu_service.domain.base",
-            "aitbc_shared.models",
         ],
         "metadata": [
             "gpu_service.domain.base.gpu_metadata",
@@ -353,7 +352,6 @@ KNOWN_DBS: dict[str, Any] = {
             "aitbc_edge.schemas.island",
             "aitbc_edge.schemas.metrics",
             "aitbc_edge.schemas.serve",
-            "aitbc_shared.models",
         ],
         "metadata": ["sqlmodel.SQLModel.metadata"],
         "required_tables": ["compute_requests"],
@@ -593,10 +591,24 @@ def _get_allowed_services(role: str) -> set[str] | None:
     return services
 
 
+def _systemd_dir() -> Path:
+    # Env override so tests drive linkage scenarios from scratch dirs —
+    # the real path is only ever the default.
+    return Path(os.environ.get("AITBC_SYSTEMD_DIR", "/etc/systemd/system"))
+
+
 def _is_service_linked(service: str | None) -> bool:
     if not service:
         return True
-    return (Path("/etc/systemd/system") / f"{service}.service").exists()
+    return (_systemd_dir() / f"{service}.service").exists()
+
+
+def _linkage_meaningful() -> bool:
+    """True when this host actually links aitbc units through systemd — the
+    only situation where linkage says anything about which databases are
+    live. A host with no aitbc units at all (dev machines, test fixtures)
+    keeps the role-theoretic selection so verification stays possible."""
+    return any(_systemd_dir().glob("aitbc-*.service"))
 
 
 def _role_filter(role: str | None) -> set[str] | None:
@@ -740,6 +752,33 @@ def _check_blockchain_dbs(repair: bool, checked_paths: set[Path]) -> tuple[list[
     return errors, warnings, actions
 
 
+def _apply_linkage_filter(selected: list[str]) -> tuple[list[str], list[str]]:
+    """Drop auto-selected databases whose service is not linked on this node.
+
+    #5286: role says which services the node SHOULD run; linkage says which
+    it DOES run. A database whose service is not linked is a legacy leftover
+    — nothing writes it, nothing migrates it, nothing heals it, so verifying
+    it can only fail permanently (node2 carried a coordinator.db from its
+    long-retired coordinator-api). The skip is visible whenever a populated
+    file is actually present: it is still on disk and the operator should see
+    why it is not being verified. Explicit `--db` selection bypasses this —
+    an operator naming a database means it.
+    """
+    if not _linkage_meaningful():
+        return list(selected), []
+    live: list[str] = []
+    warnings: list[str] = []
+    for name in selected:
+        svc = DB_SERVICE_MAP.get(name)
+        if svc and not _is_service_linked(svc):
+            cfg = KNOWN_DBS.get(name)
+            if cfg and "path" in cfg and Path(cfg["path"]).exists() and _actual_tables(Path(cfg["path"])):
+                warnings.append(f"Skipping {cfg['path']}: service {svc} is not linked on this node — legacy database?")
+            continue
+        live.append(name)
+    return live, warnings
+
+
 def check_all(
     dbs: list[str] | None = None, role: str | None = None, repair: bool = False
 ) -> tuple[list[str], list[str], list[str]]:
@@ -750,6 +789,10 @@ def check_all(
 
     allowed_services = _role_filter(role)
     selected = _select_dbs(dbs, allowed_services)
+
+    if dbs is None:
+        selected, skip_warnings = _apply_linkage_filter(selected)
+        warnings.extend(skip_warnings)
 
     all_known_paths = _known_db_paths()
     checked_paths: set[Path] = _known_db_paths(set(selected) - {"blockchain"})
@@ -822,6 +865,79 @@ def _emit_report(args: argparse.Namespace, errors: list[str], warnings: list[str
         logger.info("All checked databases match their expected schema")
 
 
+def _check_isolated(
+    name: str, role: str | None, repair: bool, extra_env: dict[str, str]
+) -> tuple[list[str], list[str], list[str]]:
+    """Check one database in a fresh subprocess. Returns its (errors, warnings, actions).
+
+    #5286: several services carry same-named copies of one another's tables —
+    coordinator-api's gpu_market.py has columns the gpu service's own copy
+    deliberately lacks. Every copy registers on SQLModel's ONE process-global
+    metadata at import, so checking two databases in a single process unions
+    the copies and the second check demands columns the owning service itself
+    never creates, never migrates and never heals — a permanent failure no
+    repair can fix (node2's gpu_service.db). A subprocess per database makes
+    each import closure exactly the owning service's own, which is the only
+    correct expectation."""
+    cmd = [sys.executable, str(Path(__file__).resolve()), "--db", name, "--json"]
+    if repair:
+        cmd.append("--repair")
+    cmd += ["--role", role or "all"]
+    env = {**os.environ, **extra_env}
+    proc = subprocess.run(cmd, capture_output=True, text=True, env=env, timeout=600)
+    try:
+        report = json.loads(proc.stdout)
+        return list(report.get("errors", [])), list(report.get("warnings", [])), list(report.get("actions", []))
+    except (ValueError, AttributeError):
+        # A checker that cannot even report is a louder failure than any drift:
+        # surface the raw output rather than guessing.
+        detail = (proc.stderr or proc.stdout or "").strip().splitlines()
+        return (
+            [
+                f"verify-db-schema --db {name} produced no report (rc={proc.returncode}): {detail[-1] if detail else 'no output'}"
+            ],
+            [],
+            [],
+        )
+
+
+def check_all_isolated(role: str | None, repair: bool) -> tuple[list[str], list[str], list[str]]:
+    """--all driver: linkage-aware selection in the parent, one subprocess per db."""
+    errors: list[str] = []
+    warnings: list[str] = []
+    actions: list[str] = []
+
+    extra_env: dict[str, str] = {}
+    for var in ("AITBC_ROOT", "AITBC_DATA_DIR", "AITBC_SYSTEMD_DIR"):
+        if var in os.environ:
+            extra_env[var] = os.environ[var]
+
+    # Selection and linkage filtering run once here, import-free; each selected
+    # database is then checked in its own process. The linkage warnings are
+    # computed by a dry in-process pass that never reaches the metadata loads.
+    allowed_services = _role_filter(role)
+    selected = _select_dbs(None, allowed_services)
+    selected, skip_warnings = _apply_linkage_filter(selected)
+    warnings.extend(skip_warnings)
+
+    for name in sorted(selected):
+        errs, warns, acts = _check_isolated(name, role, repair, extra_env)
+        errors.extend(errs)
+        warnings.extend(warns)
+        actions.extend(acts)
+
+    checked_paths = _known_db_paths(set(selected) - {"blockchain"})
+    if "blockchain" in selected:
+        # The chain check runs in the subprocess, so its paths never reach this
+        # process's checked set — add them here or auto-discover reports the
+        # very chain databases the blockchain checker just verified.
+        checked_paths |= {db.resolve() for db in _collect_chain_dbs()}
+    all_known = _known_db_paths()
+    warnings.extend(_auto_discover(checked_paths, all_known - checked_paths))
+
+    return errors, warnings, actions
+
+
 def main() -> int:
     parser = _build_parser()
     args = parser.parse_args()
@@ -834,7 +950,11 @@ def main() -> int:
     if not args.all and not args.db:
         parser.error("use --all or --db <name>")
 
-    errors, warnings, actions = check_all(args.db, role=_resolve_role(args.role), repair=args.repair)
+    role = _resolve_role(args.role)
+    if args.all:
+        errors, warnings, actions = check_all_isolated(role, repair=args.repair)
+    else:
+        errors, warnings, actions = check_all(args.db, role=role, repair=args.repair)
 
     _emit_report(args, errors, warnings, actions)
 
