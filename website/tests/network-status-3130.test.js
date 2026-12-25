@@ -76,6 +76,9 @@ describe('network-status.js public rendering (#3130)', () => {
     expect(incidents).toContain('block production');
     expect(incidents).not.toContain('BlockProposal');
     expect(incidents).not.toContain('alertname');
+    expect(incidents).toContain(
+      'class="btn btn-primary" href="/operator-alerts.html">View alert details</a>',
+    );
     expect(tile('validators').querySelector('.health-status').className).toContain('up');
     expect(latency('validators')).toContain('4/4 validators');
     expect(document.querySelector('.alerts-summary-title').textContent).toContain('incident');

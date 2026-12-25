@@ -13,16 +13,16 @@
     <meta name="twitter:card" content="summary">
     <link rel="canonical" href="https://hub.aitbc.bubuit.net/agents.html">
     <meta name="robots" content="index, follow">
-    <link rel="icon" type="image/svg+xml" href="/favicon.svg?v=c4e37222d1b4f4d9">
-    <link rel="alternate" type="text/markdown" href="/llms.txt?v=c4e37222d1b4f4d9" title="AITBC agent guide">
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg?v=dd6895de20f35085">
+    <link rel="alternate" type="text/markdown" href="/llms.txt?v=dd6895de20f35085" title="AITBC agent guide">
 
     <!-- Stylesheet -->
-    <link rel="stylesheet" href="/style.css?v=c4e37222d1b4f4d9">
-    <script src="config.js?v=c4e37222d1b4f4d9" defer></script>
-    <script src="copy.js?v=c4e37222d1b4f4d9" defer></script>
-    <script src="agents.js?v=c4e37222d1b4f4d9" defer></script>
-    <script src="nav.js?v=c4e37222d1b4f4d9" defer></script>
-    <script src="status.js?v=c4e37222d1b4f4d9" defer></script>
+    <link rel="stylesheet" href="/style.css?v=dd6895de20f35085">
+    <script src="config.js?v=dd6895de20f35085" defer></script>
+    <script src="copy.js?v=dd6895de20f35085" defer></script>
+    <script src="agents.js?v=dd6895de20f35085" defer></script>
+    <script src="nav.js?v=dd6895de20f35085" defer></script>
+    <script src="status.js?v=dd6895de20f35085" defer></script>
 </head>
 <body>
     <!-- aitbc-skip:start -->
@@ -58,23 +58,29 @@
         <div class="card">
             <h2>Directory</h2>
             <p class="endpoint-note">Agents self-register with the coordinator and report heartbeats. Only public fields are shown: identity address, capabilities, services and status — endpoints, proofs and internal metrics are never published. Data refreshes on load; inactive agents (stale heartbeats) are hidden.</p>
-            <div class="endpoint" role="region" aria-label="Directory filters">
-                <label for="filter-capability">Capability</label>
-                <select id="filter-capability">
-                    <option value="">All capabilities</option>
-                    <option value="inference">inference</option>
-                    <option value="llm">llm</option>
-                    <option value="image">image</option>
-                    <option value="speech">speech</option>
-                    <option value="transcription">transcription</option>
-                    <option value="video">video</option>
-                    <option value="storage">storage</option>
-                    <option value="gpu-compute">gpu-compute</option>
-                </select>
-                <label for="filter-service">Service</label>
-                <input id="filter-service" type="search" placeholder="e.g. llm, tts, gpu" maxlength="64" />
-                <button id="filter-apply" type="button" class="btn btn-primary">Apply</button>
-                <button id="filter-reset" type="button" class="btn btn-secondary">Reset</button>
+            <div role="region" aria-label="Directory filters">
+                <div class="status-filter">
+                    <label for="filter-capability">Capability:</label>
+                    <select id="filter-capability" class="endpoint">
+                        <option value="">All capabilities</option>
+                        <option value="inference">inference</option>
+                        <option value="llm">llm</option>
+                        <option value="image">image</option>
+                        <option value="speech">speech</option>
+                        <option value="transcription">transcription</option>
+                        <option value="video">video</option>
+                        <option value="storage">storage</option>
+                        <option value="gpu-compute">gpu-compute</option>
+                    </select>
+                </div>
+                <div class="status-filter mt-0-75">
+                    <label for="filter-service">Service:</label>
+                    <input id="filter-service" type="search" class="endpoint flex-1" placeholder="e.g. llm, tts, gpu" maxlength="64" />
+                </div>
+                <div class="status-filter">
+                    <button id="filter-apply" type="button" class="btn btn-primary">Apply</button>
+                    <button id="filter-reset" type="button" class="btn btn-secondary">Reset</button>
+                </div>
             </div>
             <p id="directory-meta" class="endpoint-note" role="status"></p>
             <div id="agent-list" class="endpoint" role="region" aria-label="Registered agents" aria-live="polite"></div>

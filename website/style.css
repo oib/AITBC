@@ -6,6 +6,7 @@
     --text: #e4e4e7;
     --text-muted: #83838c;
     --primary: #3b82f6;
+    --primary-hover: var(--secondary);
     --secondary: #a27cf8;
     --border: #27272a;
     --success: #10b981;
@@ -963,8 +964,8 @@ a.btn {
     border-color: var(--primary);
 }
 .btn-primary:hover {
-    background: var(--secondary);
-    border-color: var(--secondary);
+    background: var(--primary-hover);
+    border-color: var(--primary-hover);
     text-decoration: none;
     opacity: 0.95;
 }
@@ -1388,7 +1389,8 @@ a.btn {
     white-space: nowrap;
 }
 
-.status-filter select {
+.status-filter select,
+select.endpoint {
     background: var(--code);
     border: 1px solid var(--border);
     color: var(--text);
@@ -1396,6 +1398,12 @@ a.btn {
     border-radius: 4px;
     font-family: inherit;
     cursor: pointer;
+}
+.status-filter input.endpoint {
+    width: auto;
+    flex: 1 1 12rem;
+    margin-bottom: 0;
+    min-width: 0;
 }
 .offer-card {
     background: var(--surface);
