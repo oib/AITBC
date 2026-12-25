@@ -157,33 +157,11 @@ class _IntakeMixin(_PbftBaseMixin):
         message.view_number = view
         return True
 
-    def _vote_membership_set(self, sequence: int) -> list[str] | frozenset[str]:
-        """The validator list a vote at ``sequence`` is weighed against (#5322).
-
-        Strict era: the #5318 strict-certificate derivation — deployment-configured
-        validators minus chain removals at or below ``sequence - 1`` — so intake
-        acceptance counts the same members as the vote finalization/certificate
-        side. Pre-fix this gate read the node's accumulated validator rows, which
-        never shrink when a validator leaves ``VALIDATOR_SET``: two nodes with
-        different accumulation histories accepted different votes for the same
-        height, and a configured validator missing from local rows had its honest
-        votes dropped here while the counting side expected them.
-
-        Legacy era: the row-derived participant list, unchanged — no uniform list
-        exists pre-strict; the path is arming the strict height, exactly as in
-        #5321.
-        """
-        from .pbft_certificate import strict_certificate_active
-
-        if strict_certificate_active(sequence):
-            return self.consensus.strict_certificate_validator_set(sequence)
-        return self.consensus.get_consensus_participants()
-
     def _consensus_membership_ok(self, message: PBFTMessage) -> bool:
         """False drops a PREPARE/COMMIT whose sender is outside the consensus set."""
         if message.message_type not in (PBFTMessageType.PREPARE, PBFTMessageType.COMMIT):
             return True
-        participants = {canonical_address(a) for a in self._vote_membership_set(message.sequence_number)}
+        participants = {canonical_address(a) for a in self.consensus.get_consensus_participants()}
         if participants and canonical_address(message.sender) not in participants:
             logger.warning(
                 "PBFT dropping %s for height %s round %s from %s: sender is not a consensus participant",

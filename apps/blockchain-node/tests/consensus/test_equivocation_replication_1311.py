@@ -39,6 +39,27 @@ def _counter(name: str) -> float:
     return metrics_registry._counters.get(name, 0.0)
 
 
+def _param_session(tmp_path, *, activation: int, legacy_until: int | None = None):
+    """#5324: chain-state session carrying the domain-separation cutover as
+    chain parameters — the post-#5309 arming input, replacing the dead env
+    monkeypatch. Height-less rows (``applied_height`` NULL) resolve as the
+    current value, exactly what operator-seeded rows do in production."""
+    from sqlmodel import Session
+
+    from aitbc_chain.base_models import ChainParameter
+
+    from .test_validator_deactivation_1198 import _engine
+
+    session = Session(_engine(tmp_path))
+    session.add(ChainParameter(chain_id=CHAIN, parameter="consensus_domain_separation_height", value=str(activation)))
+    if legacy_until is not None:
+        session.add(
+            ChainParameter(chain_id=CHAIN, parameter="consensus_legacy_attestation_until_height", value=str(legacy_until))
+        )
+    session.commit()
+    return session
+
+
 def _att(
     key: str, block_hash: str, *, round_: int | None, height: int = H, chain: str = CHAIN, domain: str | None = None
 ) -> dict:
@@ -176,9 +197,29 @@ class TestDomainSeparation:
         assert _ingest(rec).status == "domain_mismatch"
         assert len(er.get_store(CHAIN)) == 0
 
-    def test_unlabeled_legacy_pair_is_refused_above_the_armed_height(self, monkeypatch):
-        monkeypatch.setattr(settings, "consensus_domain_separation_height", 1)
-        assert _ingest(_record()).status == "verify"
+    def test_unlabeled_legacy_pair_is_refused_above_the_armed_height(self, tmp_path):
+        # #5324: the arming input is the chain parameter in force, threaded
+        # through a chain-state session — the env settings monkeypatch this
+        # pin used pre-#5309 is dead by design. Record height H=100 >= activation 1.
+        session = _param_session(tmp_path, activation=1)
+        assert _ingest(_record(), session=session).status == "verify"
+
+    def test_unlabeled_legacy_pair_below_the_armed_height_is_stored(self, tmp_path):
+        # Anti-vacuity for the pin above: the refusal is the armed height
+        # biting, not harness breakage — a pair signed below activation
+        # (H=100 < activation 200) verifies legacy and is stored even
+        # post-arming, because the verdict reads the record's own height.
+        session = _param_session(tmp_path, activation=200)
+        assert _ingest(_record(), session=session).status == "stored"
+
+    def test_no_session_is_pre_activation_semantics_by_design(self, tmp_path):
+        # The degradation mode is deliberate: without a chain-state session
+        # (factory absent or store unreadable) intake applies pre-activation
+        # semantics uniformly — the spam filter never guesses chain state.
+        # Seeding the armed parameter in a session that is NOT threaded proves
+        # the verdict cannot leak in sideways: nothing threaded, nothing read.
+        _param_session(tmp_path, activation=1)
+        assert _ingest(_record()).status == "stored"
 
     def test_label_that_does_not_match_the_signature_is_dropped(self, monkeypatch):
         rec = self._dom(DOMAIN_BLOCK_ATTESTATION, DOMAIN_BLOCK_ATTESTATION, monkeypatch)
@@ -259,6 +300,55 @@ class TestDedupAndBounds:
 class TestHandlerAndEmit:
     def _svc(self) -> RemoteAttestationService:
         return RemoteAttestationService(CHAIN, {OUR: OUR_KEY})
+
+    def test_handler_threads_chain_params_into_the_verdict(self, monkeypatch, tmp_path):
+        # #5324: the production wiring end-to-end — a service built with a
+        # chain-state session factory (the poa.py shape) refuses an unlabeled
+        # legacy pair once the chain parameter is armed. Without the handler
+        # threading, the verdict never sees the parameter and the record
+        # stores — this pin is the one the ingest-level pins cannot speak for.
+        from sqlmodel import Session
+
+        from .test_validator_deactivation_1198 import _engine
+
+        engine = _engine(tmp_path)
+        from aitbc_chain.base_models import ChainParameter
+
+        seed = Session(engine)
+        seed.add(ChainParameter(chain_id=CHAIN, parameter="consensus_domain_separation_height", value="1"))
+        seed.commit()
+        seed.close()
+        mgr = SlashingManager()
+        svc = RemoteAttestationService(CHAIN, {OUR: OUR_KEY}, session_factory=lambda: Session(engine))
+        monkeypatch.setattr(svc, "_equivocation_recorder", lambda: mgr)
+        out = svc.handle_evidence(_record())
+        assert out.status == "verify"
+        assert mgr.get_slashing_history(VAL) == []
+        # same service, same record, session factory absent — degradation is
+        # pre-activation semantics, by design and pinned as such
+        bare = self._svc()
+        monkeypatch.setattr(bare, "_equivocation_recorder", lambda: mgr)
+        assert bare.handle_evidence(_record()).status == "stored"
+
+    def test_handler_degrades_when_the_store_is_unreadable(self, monkeypatch, tmp_path):
+        # #5324: a session factory whose enter fails (missing/corrupt chain
+        # store) must not break the listener — degrade to legacy semantics
+        # and count the degradation for operational visibility.
+        def broken_factory():
+            class _Bad:
+                def __enter__(self):
+                    raise OSError("chain.db gone")
+
+                def __exit__(self, *a):
+                    return False
+
+            return _Bad()
+
+        mgr = SlashingManager()
+        svc = RemoteAttestationService(CHAIN, {OUR: OUR_KEY}, session_factory=broken_factory)
+        monkeypatch.setattr(svc, "_equivocation_recorder", lambda: mgr)
+        assert svc.handle_evidence(_record()).status == "stored"
+        assert _counter("equivocation_intake_chain_params_unreadable_total") == 1
 
     def test_slashable_record_lands_in_the_recorder(self, monkeypatch):
         mgr = SlashingManager()

@@ -262,9 +262,17 @@ def ingest(
     *,
     store: EvidenceStore | None = None,
     now: float | None = None,
+    session: Any | None = None,
 ) -> Outcome:
     """Run one received record through the pipeline; the caller records a
-    ``slashable`` outcome through the chain's slashing recorder."""
+    ``slashable`` outcome through the chain's slashing recorder.
+
+    #5324: ``session`` is an open chain-state session used to read the
+    domain-separation cutover heights from chain parameters — the spam-filter
+    verdict under the rules currently in force (``apply_height=None``, the
+    resolver's documented current-value mode; consensus apply stays
+    height-exact). Without it the verdict falls back to pre-activation
+    semantics uniformly, exactly as intake behaved pre-fix."""
     store = store if store is not None else get_store(chain_id)
     now = time.monotonic() if now is None else now
     parsed = _parse_record(chain_id, payload)
@@ -285,7 +293,7 @@ def ingest(
     if len({a.get("signature_domain") for a in attestations}) != 1:
         return _drop("domain_mismatch")
     # 7. signature verification — the admission gate
-    if not _verify(payload, validator, height):
+    if not _verify(payload, validator, height, session=session, chain_id=chain_id):
         return _drop("verify")
     # 8. reporter rate cap — charged only for VERIFIED records (#1965):
     #    pre-verify charging let junk records naming a validator burn its
@@ -309,7 +317,9 @@ def ingest(
     return Outcome("stored", slashable=slashable, record=stored)
 
 
-def _verify(payload: dict[str, Any], validator: str, height: int) -> bool:
+def _verify(
+    payload: dict[str, Any], validator: str, height: int, *, session: Any | None = None, chain_id: str | None = None
+) -> bool:
     from ..state.deactivation_evidence import _verify_attestation_equivocation
     from .slashing import SlashingCondition, SlashingEvent
 
@@ -322,7 +332,7 @@ def _verify(payload: dict[str, Any], validator: str, height: int) -> bool:
         slash_rate=0.0,
     )
     try:
-        return bool(_verify_attestation_equivocation(payload, event, validator))
+        return bool(_verify_attestation_equivocation(payload, event, validator, chain_id=chain_id, session=session))
     # a malformed record is a drop, never a crash
     except Exception:  # noqa: BLE001
         return False

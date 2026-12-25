@@ -44,7 +44,29 @@ class _EvidenceMixin(_V9Mixin):
         flag gate (like ``handle_abandon``): OFF ingests nothing, whoever calls it."""
         if not evidence_replication.enabled():
             return evidence_replication.Outcome("disabled")
-        outcome = evidence_replication.ingest(self._chain_id, payload, self._validator_set_addresses())
+        # #5324: thread a chain-state session so intake evaluates the
+        # domain-separation cutover heights from chain parameters instead of
+        # falling back to pre-activation semantics uniformly. One session per
+        # record — two indexed reads against the ed25519 cost already paid;
+        # the dedup pre-filter keeps repeats from ever reaching it. An absent
+        # factory or an unreadable store degrades to session=None (legacy
+        # semantics, byte-identical to pre-fix) rather than breaking the
+        # listener — intake is the spam filter, never the consensus surface.
+        session = None
+        session_cm = None
+        if self._session_factory is not None:
+            try:
+                session_cm = self._session_factory()
+                session = session_cm.__enter__()
+            except (SQLAlchemyError, OSError, RuntimeError) as e:
+                metrics_registry.increment("equivocation_intake_chain_params_unreadable_total")
+                logger.warning("evidence intake: chain parameters unreadable, legacy intake semantics: %s", e)
+                session_cm = None
+        try:
+            outcome = evidence_replication.ingest(self._chain_id, payload, self._validator_set_addresses(), session=session)
+        finally:
+            if session_cm is not None:
+                session_cm.__exit__(None, None, None)
         if outcome.status != "stored" or not outcome.slashable or outcome.record is None:
             return outcome
         rec = outcome.record
