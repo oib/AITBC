@@ -82,23 +82,23 @@ class TestWalletBinding:
 
     def test_unbound_wallet_parks_at_manual_review(self, session, monkeypatch):
         _use_real_binding(monkeypatch, _registry_with(BOUND_WALLET))
-        status, reason = coin_request_policy.decide(session, "mallory", GRANT, UNBOUND_WALLET)
+        status, reason = coin_request_policy.decide(session, "mallory", GRANT, UNBOUND_WALLET, sender_proven=1)
         assert status is CoinRequestStatus.PENDING
         assert "not bound to a registered agent identity" in reason
 
     def test_bound_wallet_auto_approves(self, session, monkeypatch):
         _use_real_binding(monkeypatch, _registry_with(BOUND_WALLET))
-        status, reason = coin_request_policy.decide(session, "agent-0", GRANT, BOUND_WALLET)
+        status, reason = coin_request_policy.decide(session, "agent-0", GRANT, BOUND_WALLET, sender_proven=1)
         assert status is CoinRequestStatus.APPROVED, reason
 
     def test_binding_is_case_insensitive_eip55(self, session, monkeypatch):
         _use_real_binding(monkeypatch, _registry_with(BOUND_WALLET.lower()))
-        status, _ = coin_request_policy.decide(session, "agent-0", GRANT, BOUND_WALLET)
+        status, _ = coin_request_policy.decide(session, "agent-0", GRANT, BOUND_WALLET, sender_proven=1)
         assert status is CoinRequestStatus.APPROVED
 
     def test_registry_unavailable_fails_closed(self, session, monkeypatch):
         _use_real_binding(monkeypatch, None)
-        status, reason = coin_request_policy.decide(session, "agent-0", GRANT, BOUND_WALLET)
+        status, reason = coin_request_policy.decide(session, "agent-0", GRANT, BOUND_WALLET, sender_proven=1)
         assert status is CoinRequestStatus.PENDING
         assert "registry is unavailable" in reason
 
@@ -106,7 +106,7 @@ class TestWalletBinding:
         """Agents registered unsigned (identity_address=None) bind nothing."""
         registry = SimpleNamespace(agents={"anon": SimpleNamespace(identity_address=None)})
         _use_real_binding(monkeypatch, registry)
-        status, _ = coin_request_policy.decide(session, "anon", GRANT, BOUND_WALLET)
+        status, _ = coin_request_policy.decide(session, "anon", GRANT, BOUND_WALLET, sender_proven=1)
         assert status is CoinRequestStatus.PENDING
 
 
@@ -125,7 +125,7 @@ class TestCommittedRowsConsumeBudget:
         # committed figure trips the admission gate.
         for i in range(10):
             _auto_row(session, f"junk-{i}", paid=False)
-        status, reason = coin_request_policy.decide(session, "agent-0", GRANT, BOUND_WALLET)
+        status, reason = coin_request_policy.decide(session, "agent-0", GRANT, BOUND_WALLET, sender_proven=1)
         assert status is CoinRequestStatus.PENDING
         assert "hourly" in reason
 
@@ -133,7 +133,7 @@ class TestCommittedRowsConsumeBudget:
         monkeypatch.setenv("COIN_REQUEST_AUTO_BUDGET_PER_HOUR", "6")
         _auto_row(session, "paid-1", paid=True)
         _auto_row(session, "paid-2", paid=True)
-        status, reason = coin_request_policy.decide(session, "agent-0", GRANT, BOUND_WALLET)
+        status, reason = coin_request_policy.decide(session, "agent-0", GRANT, BOUND_WALLET, sender_proven=1)
         assert status is CoinRequestStatus.PENDING
         assert "hourly" in reason
 
@@ -157,7 +157,7 @@ class TestCommittedRowsConsumeBudget:
             )
         )
         session.commit()
-        status, reason = coin_request_policy.decide(session, "agent-0", GRANT, BOUND_WALLET)
+        status, reason = coin_request_policy.decide(session, "agent-0", GRANT, BOUND_WALLET, sender_proven=1)
         assert status is CoinRequestStatus.PENDING
         assert "hourly" in reason
 

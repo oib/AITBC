@@ -35,7 +35,13 @@ from aitbc.models import CoinRequest, CoinRequestStatus
 
 from .conftest import API_KEY, PAYOUT, bare_client, record_claiming_coin_request  # noqa: F401
 
-WALLET = "0x" + "ab" * 20
+from eth_account import Account
+
+# #5253: automatic approval requires wallet-key proof — registrations sign
+# with the receiving wallet's key; the stream connection authenticates as
+# the payout wallet.
+ALPHA = Account.from_key("0x" + "42" * 32)
+WALLET = ALPHA.address
 OTHER_WALLET = "0x" + "cd" * 20
 
 
@@ -54,6 +60,7 @@ def _ws_env(monkeypatch):
 def _cm():
     cm = agent_stream.ConnectionManager()
     cm.send_personal_message = AsyncMock(return_value=True)
+    cm.wallet_for = MagicMock(return_value=WALLET)  # #5253: the stream's proof shape
     return cm
 
 
@@ -64,12 +71,25 @@ def _ws_request(sender: str, wallet: str) -> dict:
     }
 
 
+import pytest
+
+from .conftest import coin_signing
+
+REGISTER_PATH = "/api/v1/agent/coin-requests/register"
+
+
+@pytest.fixture(autouse=True)
+# bare_client here is pytest fixture injection, not a rebinding of the import.
+def _coin_signing_env(monkeypatch, bare_client):  # noqa: F811
+    signing = coin_signing(monkeypatch)
+    for agent in ("register-agent", "ws-agent"):
+        signing.bind(agent, ALPHA)
+    bare_client._coin_signing = signing
+
+
 def _register(client, sender: str, wallet: str, request_id: str = "req-dual-1"):
-    return client.post(
-        "/api/v1/agent/coin-requests/register",
-        json={"request_id": request_id, "sender": sender, "amount": PAYOUT, "wallet_address": wallet},
-        headers={"x-api-key": API_KEY},
-    )
+    body = {"request_id": request_id, "sender": sender, "amount": PAYOUT, "wallet_address": wallet}
+    return client._coin_signing.post_signed(client, REGISTER_PATH, body, sender, ALPHA, key=API_KEY)
 
 
 # --- Cross-path prior-grant visibility ----------------------------------------------------

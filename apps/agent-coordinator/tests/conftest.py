@@ -296,3 +296,100 @@ def bare_client(coin_request_env):
     app = FastAPI()
     app.include_router(coin_requests.router)
     return TestClient(app)
+
+
+# ---------------------------------------------------------------------------
+# #5253 shared harness: signed coin-request registrations.
+#
+# Automatic approval now requires the caller to prove key-holding of the
+# receiving wallet. Suites written before the rule registered with nothing
+# but the follower key; their subject is expiry/budget/idempotency, not the
+# proof gate, so they sign here with real keys over real registry bindings —
+# the lightest faithful shape: agents are inserted into a real AgentRegistry
+# directly rather than driven through the registration route.
+# ---------------------------------------------------------------------------
+
+
+class CoinSigning:
+    """Real-key signing harness for coin-request route tests.
+
+    ``bind(agent_id, account)`` inserts a registry binding; ``headers(...)``
+    mints the X-Agent-* set for one exact request; ``register``/``execute``
+    wrap the wire call with a correctly signed body.
+    """
+
+    def __init__(self, monkeypatch):
+        import json as _json
+        from datetime import UTC as _UTC
+        from datetime import datetime as _datetime
+        from unittest.mock import MagicMock
+        from uuid import uuid4
+
+        from aitbc.crypto.agent_envelope import request_body_digest, request_claim, sign_request_claim
+
+        from agent_app.routing.agent_discovery import AgentRegistry, AgentInfo, AgentType, AgentStatus
+        from agent_app.services import agent_auth as agent_auth_svc
+        from agent_app.services import nonce_store
+
+        self._json = _json
+        self._uuid4 = uuid4
+        self._datetime = _datetime
+        self._UTC = _UTC
+        self._request_claim = request_claim
+        self._request_body_digest = request_body_digest
+        self._sign_request_claim = sign_request_claim
+        self._AgentInfo = AgentInfo
+        self._AgentType = AgentType
+        self._AgentStatus = AgentStatus
+        self.registry = AgentRegistry()
+        fake_state = MagicMock(agent_registry=self.registry)
+        monkeypatch.setattr(agent_auth_svc, "state", fake_state)
+        nonce_store.get_nonce_store()._memory.clear()
+
+    def bind(self, agent_id: str, account) -> None:
+        """Insert the cryptographic agent_id -> wallet binding directly."""
+        now = self._datetime.now(self._UTC)
+        self.registry.agents[agent_id] = self._AgentInfo(
+            agent_id=agent_id,
+            agent_type=self._AgentType.WORKER,
+            status=self._AgentStatus.ACTIVE,
+            capabilities=[],
+            services=[],
+            endpoints={},
+            metadata={},
+            last_heartbeat=now,
+            registration_time=now,
+            identity_address=account.address,
+        )
+
+    def headers(self, agent_id: str, account, *, method: str, path: str, body: bytes) -> dict[str, str]:
+        ts = self._datetime.now(self._UTC).isoformat()
+        nc = self._uuid4().hex
+        claim = self._request_claim(
+            agent_id=agent_id,
+            timestamp=ts,
+            nonce=nc,
+            method=method,
+            path=path,
+            body_sha256=self._request_body_digest(body),
+        )
+        return {
+            "X-Agent-Id": agent_id,
+            "X-Agent-Timestamp": ts,
+            "X-Agent-Nonce": nc,
+            "X-Agent-Signature": self._sign_request_claim(claim, account.key.hex()),
+        }
+
+    def post_signed(self, client, path: str, body: dict, agent_id: str, account, key: str | None = None):
+        """POST with the exact signed body bytes — the signature covers them."""
+        payload = self._json.dumps(body).encode()
+        headers = {"Content-Type": "application/json"}
+        if key is not None:
+            headers["x-api-key"] = key
+        headers.update(self.headers(agent_id, account, method="POST", path=path, body=payload))
+        return client.post(path, content=payload, headers=headers)
+
+
+def coin_signing(monkeypatch) -> CoinSigning:
+    """Factory — not a fixture, so files opt in explicitly per test class."""
+    return CoinSigning(monkeypatch)

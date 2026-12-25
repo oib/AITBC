@@ -24,10 +24,32 @@ from agent_app.routers import coin_requests as coin_requests_router
 
 from .conftest import API_KEY, PAYOUT, signed_transactions, stored_request
 
-WALLET = "0xf3290d4F0D96a2Dd231C44362c57d5ad0AF0A281"
+from eth_account import Account
+
+# #5253: automatic approval requires wallet-key proof — registrations sign
+# with the receiving wallet's key over a real registry binding.
+ALPHA = Account.from_key("0x" + "42" * 32)
+WALLET = ALPHA.address
+
+import pytest
+
+from .conftest import coin_signing
+
+REGISTER_PATH = "/api/v1/agent/coin-requests/register"
 
 
-def _register(client, key: str | None = API_KEY, **overrides):
+RACER = Account.from_key("0x" + "46" * 32)
+
+
+@pytest.fixture(autouse=True)
+def _coin_signing_env(monkeypatch, bare_client):
+    signing = coin_signing(monkeypatch)
+    signing.bind("agent-alpha", ALPHA)
+    signing.bind("racing-agent", RACER)
+    bare_client._coin_signing = signing
+
+
+def _register(client, key: str | None = API_KEY, sign: bool = True, **overrides):
     body = {
         "request_id": "req-0001",
         "sender": "agent-alpha",
@@ -35,8 +57,10 @@ def _register(client, key: str | None = API_KEY, **overrides):
         "wallet_address": WALLET,
     }
     body.update(overrides)
+    if sign and body["sender"] == "agent-alpha":
+        return client._coin_signing.post_signed(client, REGISTER_PATH, body, "agent-alpha", ALPHA, key=key)
     headers = {"x-api-key": key} if key is not None else {}
-    return client.post("/api/v1/agent/coin-requests/register", json=body, headers=headers)
+    return client.post(REGISTER_PATH, json=body, headers=headers)
 
 
 def _execute(client, request_id: str = "req-0001", key: str | None = API_KEY, **overrides):
@@ -153,7 +177,7 @@ def test_a_live_grant_still_blocks_a_second_registration(bare_client) -> None:
 # --- Register atomicity and idempotency -------------------------------------------------
 
 
-async def test_concurrent_registrations_for_one_wallet_approve_exactly_once(coin_request_env) -> None:
+async def test_concurrent_registrations_for_one_wallet_approve_exactly_once(coin_request_env, bare_client) -> None:
     """Two racing first-grants for one pair: one wins, one parks (#1580).
 
     The decide+insert runs under BEGIN IMMEDIATE, so the loser's prior-grant
@@ -171,14 +195,27 @@ async def test_concurrent_registrations_for_one_wallet_approve_exactly_once(coin
     app.include_router(coin_requests_router.router)
 
     async def post(request_id: str) -> dict:
+        import json as _json
+
         body = {
             "request_id": request_id,
             "sender": "racing-agent",
             "amount": PAYOUT,
-            "wallet_address": WALLET,
+            # #5253: the racers share one pair — the wallet is the signing
+            # key's own address, or the auth-consistency 422 fires first.
+            "wallet_address": RACER.address,
         }
+        # #5253: unsigned registrations never auto-approve — the racers sign
+        # with the receiving wallet's key, covering the exact wire bytes.
+        payload = _json.dumps(body).encode()
+        headers = {"x-api-key": API_KEY, "Content-Type": "application/json"}
+        headers.update(
+            bare_client._coin_signing.headers(
+                "racing-agent", RACER, method="POST", path="/api/v1/agent/coin-requests/register", body=payload
+            )
+        )
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
-            response = await client.post("/api/v1/agent/coin-requests/register", json=body, headers={"x-api-key": API_KEY})
+            response = await client.post("/api/v1/agent/coin-requests/register", content=payload, headers=headers)
         assert response.status_code == 200
         return response.json()
 

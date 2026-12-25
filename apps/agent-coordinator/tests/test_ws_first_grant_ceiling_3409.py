@@ -46,6 +46,7 @@ def _db(tmp_path):
 def _cm():
     cm = agent_stream.ConnectionManager()
     cm.send_personal_message = AsyncMock(return_value=True)
+    cm.wallet_for = MagicMock(return_value="0xw")  # #5253: the stream proof shape
     return cm
 
 

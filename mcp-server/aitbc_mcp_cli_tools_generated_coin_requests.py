@@ -374,6 +374,9 @@ def aitbc_coin_requests_request(
     recipient: Annotated[str | None, Field(description="Recipient agent id.")] = None,
     request_id: Annotated[str | None, Field(description="Request id (defaults to a unique value).")] = None,
     assume_yes: Annotated[bool | None, Field(description="Skip the auto-execute confirmation prompt")] = None,
+    password_file: Annotated[
+        str | None, Field(description="Path to a file containing only the wallet password (mode 0600, owned by you)")
+    ] = None,
     db_path: Annotated[
         str | None, Field(description="Read/write a specific ledger sqlite file instead of the configured AGENT_DB_PATH")
     ] = None,
@@ -393,6 +396,7 @@ def aitbc_coin_requests_request(
             "sender": "sender",
             "recipient": "recipient",
             "request_id": "request-id",
+            "password_file": "password-file",
         },
     )
     group_options: dict[str, Any] = _collect_options(

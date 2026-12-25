@@ -94,8 +94,9 @@ def _sanitize_url(url: str) -> str:
 def sweep_expired_coin_requests(session) -> int:
     """Expire every unexecuted request whose ``expires_at`` has passed.
 
-    ``expires_at`` is REQUEST_TTL (24h) and bounds how long a request stays
-    executable — pending rows wait for an operator, approved rows for
+    ``expires_at`` bounds how long a request stays executable — one hour
+    for automatic approvals (#5253), 24 hours for rows waiting on an
+    operator. Pending rows wait for an operator, approved rows for
     ``/execute``. Rows that already carry a ``transaction_hash`` (paid or
     mid-claim) are left alone: expiry must never rewrite the record of a
     payment that happened or is reconciling (#1579). Returns the count.

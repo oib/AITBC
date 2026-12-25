@@ -88,9 +88,13 @@ TRANSACTION_FEE = DEFAULT_TX_FEE_UNITS
 # callers cannot drift. Imported above; the names stay module-level here
 # for existing tests and monkeypatching.
 
-# How long a registered request stays executable, matching the window the WebSocket
-# handler already gives a pending request.
+# How long a registered request stays executable. #5253 (operator decision,
+# 24 Dec): an automatic approval can be paid out for ONE HOUR — after that it
+# lapses, stops counting against the rolling budgets, and the wallet may ask
+# again. Rows waiting on an operator (manual) keep 24 hours, before and after
+# the approval, and a payment that has started never lapses.
 REQUEST_TTL = timedelta(hours=24)
+AUTO_APPROVAL_TTL = timedelta(hours=1)
 
 # Largest amount CoinRequest.amount (a SQLite INTEGER column) can store.
 _MAX_STORABLE_AMOUNT = 2**63 - 1
@@ -240,7 +244,15 @@ def register_coin_request(
                 status_code=422,
                 detail="Authenticated requests must name their own identity wallet",
             )
-        sender_proven = 1
+        # #5253: PROVEN means the caller demonstrated key-holding of the
+        # receiving wallet — the signed principal carries the registry-bound
+        # identity address, and verifying the signature against it is the
+        # proof. A login whose principal carries no wallet (operator-minted
+        # logins, wallet-less accounts) proves nothing about the payout
+        # address, so it must not stamp the row proven even though the
+        # sender consistency checks above passed.
+        if principal.wallet is not None:
+            sender_proven = 1
 
     if req.amount <= 0:
         raise HTTPException(status_code=422, detail="Amount must be positive")
@@ -282,16 +294,32 @@ def register_coin_request(
                     detail=f"Coin request {req.request_id} is already registered with different terms",
                 )
             status = existing.status
+            # #5253: an approved row past its expires_at can never pay — the
+            # execute path refuses it. Re-registering its id must not answer
+            # bare "approved" (the small-fix the auditor asked for): the
+            # caller reads approval where only a corpse sits. The row keeps
+            # its database status until the sweeper runs; the answer tells
+            # the truth now.
+            status_text = status.value if status is not None else "unknown"
+            reason_text = "already registered"
+            if (
+                status is CoinRequestStatus.APPROVED
+                and existing.expires_at is not None
+                and existing.expires_at < datetime.now(UTC).replace(tzinfo=None)
+                and existing.transaction_hash is None
+            ):
+                status_text = "lapsed"
+                reason_text = "already registered — the automatic approval has lapsed and can no longer be paid; register a fresh request"
             return {
                 "request_id": req.request_id,
-                "status": status.value if status is not None else "unknown",
+                "status": status_text,
                 "amount": int(existing.amount or 0),
                 "wallet_address": str(existing.wallet_address),
                 "already_registered": True,
-                "reason": "already registered",
+                "reason": reason_text,
             }
 
-        status, reason = coin_request_policy.decide(session, req.sender, req.amount, req.wallet_address)
+        status, reason = coin_request_policy.decide(session, req.sender, req.amount, req.wallet_address, sender_proven)
         now = datetime.now(UTC).replace(tzinfo=None)
         approved = status is CoinRequestStatus.APPROVED
         session.add(
@@ -306,13 +334,14 @@ def register_coin_request(
                 approved_by="coin-request-policy" if approved else None,
                 approved_at=now if approved else None,
                 created_at=now,
-                expires_at=now + REQUEST_TTL,
+                expires_at=now + (AUTO_APPROVAL_TTL if approved else REQUEST_TTL),
                 audit_log=f"Registered by follower at {now.isoformat()} | {status.value}: {reason}",
                 sender_proven=sender_proven,
             )
         )
 
     logger.info("Registered coin request %s for %s: %s — %s", req.request_id, req.sender, status.value, reason)
+    expires_at = now + (AUTO_APPROVAL_TTL if approved else REQUEST_TTL)
     return {
         "request_id": req.request_id,
         "status": status.value,
@@ -320,6 +349,7 @@ def register_coin_request(
         "wallet_address": req.wallet_address,
         "already_registered": False,
         "reason": reason,
+        "expires_at": expires_at.isoformat(),
     }
 
 

@@ -849,7 +849,14 @@ class TestRequestCoinsWalletBinding:
         assert result["action"] == "coin_request_failed"
         assert result["error"] == "wallet_mismatch"
 
-    def test_advisory_mismatch_allowed(self, monkeypatch, tmp_path):
+    def test_advisory_mismatch_parks_for_review(self, monkeypatch, tmp_path):
+        """#5253: advisory mode is not a payment bypass — an unproven wallet parks.
+
+        Pre-#5253 this test asserted ``coins_transferred``: the squat shape the
+        operator decision of 24 Dec closes. Automatic payment is signature-mode
+        independent; what advisory relaxes is message-signing enforcement, not
+        coin policy.
+        """
         monkeypatch.setattr(settings, "agent_msg_signature_mode", "advisory")
         monkeypatch.setenv("AGENT_DB_PATH", str(tmp_path / "none.db"))
         monkeypatch.setattr(
@@ -862,9 +869,13 @@ class TestRequestCoinsWalletBinding:
         cm = self._manager_with_wallet("agent-1", ACCOUNT.address)
 
         result = asyncio.run(agent_stream.request_coins_handler(self._msg("agent-1", OTHER_ACCOUNT.address), cm, MagicMock()))
-        assert result["action"] == "coins_transferred"
+        assert result["action"] == "coin_request_received"
+        assert result["status"] == "pending_approval"
+        assert "prove it holds the receiving wallet" in result["reason"]
+        fake_tx.generate_signed_transaction.assert_not_called()
 
-    def test_disabled_unchanged(self, monkeypatch, tmp_path):
+    def test_disabled_mismatch_parks_for_review(self, monkeypatch, tmp_path):
+        """#5253: disabled mode is not a payment bypass either — see advisory."""
         monkeypatch.setattr(settings, "agent_msg_signature_mode", "disabled")
         monkeypatch.setenv("AGENT_DB_PATH", str(tmp_path / "none.db"))
         monkeypatch.setattr(
@@ -877,7 +888,10 @@ class TestRequestCoinsWalletBinding:
         cm = self._manager_with_wallet("agent-1", ACCOUNT.address)
 
         result = asyncio.run(agent_stream.request_coins_handler(self._msg("agent-1", OTHER_ACCOUNT.address), cm, MagicMock()))
-        assert result["action"] == "coins_transferred"
+        assert result["action"] == "coin_request_received"
+        assert result["status"] == "pending_approval"
+        assert "prove it holds the receiving wallet" in result["reason"]
+        fake_tx.generate_signed_transaction.assert_not_called()
 
 
 class TestDiscoverLimitBounds:

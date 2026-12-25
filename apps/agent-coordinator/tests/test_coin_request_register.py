@@ -24,14 +24,32 @@ from agent_app.services import coin_request_policy
 
 from .conftest import API_KEY, PAYOUT, signed_transactions, stored_request
 
-WALLET = "0xf3290d4F0D96a2Dd231C44362c57d5ad0AF0A281"
+from eth_account import Account
+
+# #5253: automatic approval requires wallet-key proof — the registrations
+# here sign with the receiving wallet's key over a real registry binding.
+ALPHA = Account.from_key("0x" + "42" * 32)
+WALLET = ALPHA.address
 ATTACKER_WALLET = "0x3476E0ee27BC5959c00de93834a9a3d033d32DAA"
 from aitbc.utils.units import ait_to_units
 
 TREASURY_DRAIN = ait_to_units(1_000_000_000)
 
 
-def _register(client, key: str | None = API_KEY, **overrides):
+from .conftest import coin_signing
+
+REGISTER_PATH = "/api/v1/agent/coin-requests/register"
+
+
+@pytest.fixture(autouse=True)
+def _coin_signing_env(monkeypatch, bare_client):
+    """Bind agent-alpha so every registration may carry its proof signature."""
+    signing = coin_signing(monkeypatch)
+    signing.bind("agent-alpha", ALPHA)
+    bare_client._coin_signing = signing
+
+
+def _register(client, key: str | None = API_KEY, sign: bool = True, **overrides):
     body = {
         "request_id": "req-0001",
         "sender": "agent-alpha",
@@ -39,8 +57,10 @@ def _register(client, key: str | None = API_KEY, **overrides):
         "wallet_address": WALLET,
     }
     body.update(overrides)
+    if sign and body["sender"] == "agent-alpha":
+        return client._coin_signing.post_signed(client, REGISTER_PATH, body, "agent-alpha", ALPHA, key=key)
     headers = {"x-api-key": key} if key is not None else {}
-    return client.post("/api/v1/agent/coin-requests/register", json=body, headers=headers)
+    return client.post(REGISTER_PATH, json=body, headers=headers)
 
 
 def _execute(client, request_id: str = "req-0001", key: str | None = API_KEY, **overrides):
@@ -166,7 +186,19 @@ def test_re_registering_with_a_different_amount_is_refused(bare_client) -> None:
 def test_re_registering_with_a_different_destination_is_refused(bare_client) -> None:
     _register(bare_client)
 
-    response = _register(bare_client, wallet_address=ATTACKER_WALLET)
+    # #5253: the re-registration must be auth-consistent or the 422 identity
+    # gate fires before the idempotency check this test pins — so the attacker
+    # signs with their own bound wallet, and the 409 is the idempotency
+    # contradiction exactly as before.
+    attacker = Account.from_key("0x" + "45" * 32)
+    bare_client._coin_signing.bind("attacker", attacker)
+    body = {
+        "request_id": "req-0001",
+        "sender": "attacker",
+        "amount": PAYOUT,
+        "wallet_address": attacker.address,
+    }
+    response = bare_client._coin_signing.post_signed(bare_client, REGISTER_PATH, body, "attacker", attacker, key=API_KEY)
 
     assert response.status_code == 409
     assert stored_request("req-0001").wallet_address == WALLET

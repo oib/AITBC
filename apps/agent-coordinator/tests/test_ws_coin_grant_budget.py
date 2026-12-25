@@ -53,6 +53,7 @@ def _db(tmp_path, grants=()):
 def _cm():
     cm = agent_stream.ConnectionManager()
     cm.send_personal_message = AsyncMock(return_value=True)
+    cm.wallet_for = MagicMock(return_value="0xw")  # #5253: authenticate as the payout wallet
     return cm
 
 
@@ -115,7 +116,14 @@ def test_first_grant_parked_when_budget_exhausted(monkeypatch, tmp_path):
     monkeypatch.setattr(agent_stream, "_has_received_initial_coins", lambda *a: False)
     monkeypatch.setattr(agent_stream, "_record_pending_coin_request", lambda *a: "req-parked")
 
-    result = asyncio.run(agent_stream.request_coins_handler(_msg("agent-1", ""), _cm(), MagicMock()))
+    # #5253: bare content pays wallet==sender, which the "0xw"-authenticated
+    # connection is not — the proof gate would park before the budget gate
+    # this test pins. The probe names its wallet explicitly.
+    result = asyncio.run(
+        agent_stream.request_coins_handler(
+            _msg("agent-1", json.dumps({"amount": 1, "wallet_address": "0xw"})), _cm(), MagicMock()
+        )
+    )
     _parks(result)
     fake_tx.generate_signed_transaction.assert_not_called()
 

@@ -77,7 +77,7 @@ def test_expired_paid_grant_still_blocks_same_wallet(session) -> None:
     """The daily re-grant: paid >24h ago, same destination, new sender name."""
     _row(session, "req-old", "follower", WALLET, paid=True, expired=True)
 
-    status, reason = coin_request_policy.decide(session, "renamed-agent", GRANT, WALLET)
+    status, reason = coin_request_policy.decide(session, "renamed-agent", GRANT, WALLET, sender_proven=1)
 
     assert status == CoinRequestStatus.PENDING
     assert WALLET in reason
@@ -88,7 +88,7 @@ def test_expired_paid_grant_still_blocks_same_sender(session) -> None:
     *different* wallet still bars the same sender asking again."""
     _row(session, "req-old", "follower", WALLET, paid=True, expired=True)
 
-    status, _ = coin_request_policy.decide(session, "follower", GRANT, OTHER_WALLET)
+    status, _ = coin_request_policy.decide(session, "follower", GRANT, OTHER_WALLET, sender_proven=1)
 
     assert status == CoinRequestStatus.PENDING
 
@@ -101,7 +101,7 @@ def test_expired_unpaid_approval_does_not_block(session) -> None:
     executed it can never be spent — it must not block the pair forever."""
     _row(session, "req-old", "follower", WALLET, paid=False, expired=True)
 
-    status, _ = coin_request_policy.decide(session, "renamed-agent", GRANT, WALLET)
+    status, _ = coin_request_policy.decide(session, "renamed-agent", GRANT, WALLET, sender_proven=1)
 
     assert status == CoinRequestStatus.APPROVED
 
@@ -109,7 +109,7 @@ def test_expired_unpaid_approval_does_not_block(session) -> None:
 def test_expired_paid_grant_does_not_block_unrelated_pair(session) -> None:
     _row(session, "req-old", "follower", WALLET, paid=True, expired=True)
 
-    status, _ = coin_request_policy.decide(session, "brand-new", GRANT, OTHER_WALLET)
+    status, _ = coin_request_policy.decide(session, "brand-new", GRANT, OTHER_WALLET, sender_proven=1)
 
     assert status == CoinRequestStatus.APPROVED
 
@@ -136,6 +136,6 @@ def test_inflight_claim_marker_counts_as_paid(session) -> None:
     )
     session.flush()
 
-    status, _ = coin_request_policy.decide(session, "renamed-agent", GRANT, WALLET)
+    status, _ = coin_request_policy.decide(session, "renamed-agent", GRANT, WALLET, sender_proven=1)
 
     assert status == CoinRequestStatus.PENDING

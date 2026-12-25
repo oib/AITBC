@@ -19,9 +19,12 @@ pair" is "one grant per fresh pair". Two further bounds apply (#3401):
   at agent registration. Arbitrary strings no longer auto-approve; they park
   at manual review.
 * the rolling hourly/daily budgets count only grants that actually paid (or
-  are paying — ``transaction_hash`` set, including in-flight claims). An
-  approved row nobody executes consumes nothing, so junk registrations cannot
-  squat the budget and freeze onboarding; the budget is re-checked at
+  are paying — ``transaction_hash`` set, including in-flight claims), plus
+  approved rows still inside their payment window. An automatic approval
+  lapses after ONE HOUR (#5253, operator decision): it can never be spent
+  past that point and stops counting against the budgets, so junk
+  registrations can squat the budget for at most an hour a round — not the
+  24 hours the row TTL once gave them. The budget is re-checked at
   ``/execute`` for ``approval_mode='automatic'`` rows, which is where the
   payment actually happens.
 
@@ -402,12 +405,25 @@ def auto_execute_budget_allows(session: Session, amount: int) -> tuple[bool, str
     return True, "within the automatic budget"
 
 
-def decide(session: Session, sender: str, amount: int, wallet_address: str) -> tuple[CoinRequestStatus, str]:
+def decide(
+    session: Session, sender: str, amount: int, wallet_address: str, sender_proven: int = 0
+) -> tuple[CoinRequestStatus, str]:
     """Return the status a newly registered request should take, and why.
 
     The reason is returned rather than logged here so the caller can hand it back to whoever
     registered the request — an operator who can see "over the automatic ceiling" knows to go
     and approve it, where a bare `pending` tells them nothing.
+
+    #5253 (operator decision, 24 Dec): automatic approval requires the caller
+    to have proven key-holding of the receiving wallet — ``sender_proven``
+    is stamped at registration only when the signed/login principal carries
+    the registry-bound identity the payout names. Everything else is still
+    recorded, but it waits for a human: the free-string sender/wallet pair
+    otherwise lets one registered wallet collect the whole automatic budget
+    under invented sender names, and lets a stranger block honest agents by
+    naming their wallet. This gate does not depend on
+    ``AGENT_MSG_SIGNATURE_MODE`` — the proof requirement is coin policy, not
+    message-signing posture.
     """
     ceiling = auto_approve_ceiling()
 
@@ -417,6 +433,11 @@ def decide(session: Session, sender: str, amount: int, wallet_address: str) -> t
         return (
             CoinRequestStatus.PENDING,
             f"amount {format_ait(amount)} is above the automatic ceiling of {format_ait(ceiling)}",
+        )
+    if not sender_proven:
+        return (
+            CoinRequestStatus.PENDING,
+            "the caller did not prove it holds the receiving wallet — sign the request with the wallet key",
         )
     binding_reason = wallet_binding_block_reason(wallet_address)
     if binding_reason is not None:

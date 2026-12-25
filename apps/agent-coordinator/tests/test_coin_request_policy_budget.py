@@ -80,7 +80,7 @@ def _wallet(n: int) -> str:
 
 class TestAutoGrantBudget:
     def test_under_budget_approves(self, session):
-        status, reason = coin_request_policy.decide(session, "sender-a", GRANT, WALLET)
+        status, reason = coin_request_policy.decide(session, "sender-a", GRANT, WALLET, sender_proven=1)
         assert status is CoinRequestStatus.APPROVED
 
     def test_hourly_budget_trips_to_pending(self, session, monkeypatch):
@@ -88,7 +88,7 @@ class TestAutoGrantBudget:
         monkeypatch.setenv("COIN_REQUEST_AUTO_BUDGET_PER_HOUR", "6")
         _grant(session, "r1", _wallet(1))
         _grant(session, "r2", _wallet(2))
-        status, reason = coin_request_policy.decide(session, "sender-b", GRANT, _wallet(3))
+        status, reason = coin_request_policy.decide(session, "sender-b", GRANT, _wallet(3), sender_proven=1)
         assert status is CoinRequestStatus.PENDING
         assert "hourly" in reason
 
@@ -97,7 +97,7 @@ class TestAutoGrantBudget:
         monkeypatch.setenv("COIN_REQUEST_AUTO_BUDGET_PER_HOUR", "3")
         old = datetime.now(UTC).replace(tzinfo=None) - timedelta(hours=2)
         _grant(session, "old-1", _wallet(1), when=old)
-        status, _ = coin_request_policy.decide(session, "sender-c", GRANT, _wallet(2))
+        status, _ = coin_request_policy.decide(session, "sender-c", GRANT, _wallet(2), sender_proven=1)
         assert status is CoinRequestStatus.APPROVED
 
     def test_daily_budget_trips_when_hourly_has_room(self, session, monkeypatch):
@@ -105,13 +105,13 @@ class TestAutoGrantBudget:
         monkeypatch.setenv("COIN_REQUEST_AUTO_BUDGET_PER_DAY", "6")
         _grant(session, "r1", _wallet(1))
         _grant(session, "r2", _wallet(2))
-        status, reason = coin_request_policy.decide(session, "sender-d", GRANT, _wallet(3))
+        status, reason = coin_request_policy.decide(session, "sender-d", GRANT, _wallet(3), sender_proven=1)
         assert status is CoinRequestStatus.PENDING
         assert "daily" in reason
 
     def test_zero_budget_disables_automatic(self, session, monkeypatch):
         monkeypatch.setenv("COIN_REQUEST_AUTO_BUDGET_PER_HOUR", "0")
-        status, _ = coin_request_policy.decide(session, "sender-e", GRANT, _wallet(1))
+        status, _ = coin_request_policy.decide(session, "sender-e", GRANT, _wallet(1), sender_proven=1)
         assert status is CoinRequestStatus.PENDING
 
     def test_manual_approvals_do_not_spend_auto_budget(self, session, monkeypatch):
@@ -125,7 +125,7 @@ class TestAutoGrantBudget:
         row.approval_mode = "manual"
         session.commit()
         _grant(session, "auto-1", _wallet(2))
-        status, _ = coin_request_policy.decide(session, "sender-f", GRANT, _wallet(3))
+        status, _ = coin_request_policy.decide(session, "sender-f", GRANT, _wallet(3), sender_proven=1)
         assert status is CoinRequestStatus.APPROVED
 
     def test_budget_trip_increments_the_alert_metric(self, session, monkeypatch):
@@ -137,14 +137,14 @@ class TestAutoGrantBudget:
         _grant(session, "r2", _wallet(2))
         trips = metrics_registry.counter("coin_request_auto_budget_trips_total", "", ["window"])
         before = trips.get_value(window="hourly")
-        coin_request_policy.decide(session, "sender-x", GRANT, _wallet(3))
+        coin_request_policy.decide(session, "sender-x", GRANT, _wallet(3), sender_proven=1)
         assert trips.get_value(window="hourly") == before + 1
 
     def test_prior_grant_check_still_wins_on_reason(self, session, monkeypatch):
         """A repeat identity gets the specific reason, not the generic budget one."""
         monkeypatch.setenv("COIN_REQUEST_AUTO_BUDGET_PER_HOUR", "3")
         _grant(session, "r1", WALLET)
-        status, reason = coin_request_policy.decide(session, "sender-g", GRANT, WALLET)
+        status, reason = coin_request_policy.decide(session, "sender-g", GRANT, WALLET, sender_proven=1)
         assert status is CoinRequestStatus.PENDING
         assert "already been granted" in reason
 

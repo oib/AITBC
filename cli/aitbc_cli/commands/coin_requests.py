@@ -52,7 +52,10 @@ from aitbc.utils import format_ait  # noqa: E402
 from aitbc.utils.units import DEFAULT_TX_FEE_UNITS, ait_to_units  # noqa: E402
 
 from aitbc.exceptions import AITBCError  # noqa: E402
+from ..utils.agent_signing import signed_request_headers  # noqa: E402
 from ..utils.error_handling import CLIError, abort  # noqa: E402
+from ..utils.wallet_loader import load_wallet_for_payment  # noqa: E402
+from ..utils.wallet_secret import wallet_password_options  # noqa: E402
 from ..utils.output import info  # noqa: E402
 
 # Expected failure surface for the command handlers below: filesystem/JSON,
@@ -1157,6 +1160,28 @@ def _hub_post(ctx: click.Context, url: str, payload: dict, headers: dict, action
         abort(ctx, f"Error {action}: {e}", from_exception=e)
 
 
+def _signed_hub_post(
+    ctx: click.Context, url: str, path: str, payload: dict, headers: dict, action: str, signing: tuple[str, str] | None
+):
+    """POST with the agent-proof signature covering the exact wire bytes.
+
+    #5253: automatic approval requires the caller to prove key-holding of the
+    receiving wallet. The signature is over the exact serialized body, so the
+    payload is serialized once here and those very bytes go on the wire —
+    ``requests``' own ``json=`` serialization would risk a byte-level
+    mismatch the verifier correctly rejects.
+    """
+    body = json.dumps(payload).encode()
+    final_headers = dict(headers)
+    if signing is not None:
+        agent_id, private_key = signing
+        final_headers.update(signed_request_headers(agent_id, private_key, method="POST", path=path, body=body))
+    try:
+        return requests.post(url, data=body, headers=final_headers, timeout=30)
+    except _OPS_ERRORS as e:
+        abort(ctx, f"Error {action}: {e}", from_exception=e)
+
+
 def _record_local_request(
     request_id: str,
     sender: str,
@@ -1166,6 +1191,7 @@ def _record_local_request(
     status: str | None,
     reason: str,
     now: datetime,
+    expires_at: datetime | None = None,
 ) -> None:
     """Keep a local record so the follower can track/execute/reopen it later."""
     with get_db_session() as session:
@@ -1186,7 +1212,11 @@ def _record_local_request(
                     approved_by="coin-request-policy" if status == "approved" else None,
                     approved_at=now if status == "approved" else None,
                     created_at=now,
-                    expires_at=now + timedelta(hours=24),
+                    # #5253: the copy carries the hub's own deadline — an
+                    # automatic approval lapses after one hour there, and a
+                    # local row showing 24h would display an open approval
+                    # the hub has long since stopped honoring.
+                    expires_at=expires_at or (now + timedelta(hours=24)),
                     audit_log=f"Registered by CLI at {now.isoformat()} | {status}: {reason}",
                 )
             )
@@ -1202,15 +1232,17 @@ def _register_with_hub(
     amount_units: int,
     wallet_address: str,
     now: datetime,
+    signing: tuple[str, str] | None = None,
 ) -> bool:
     """Register the request with the hub and record it locally.
 
     Returns True only when the hub auto-approved the request — the caller
     should then execute it immediately.
     """
-    reg = _hub_post(
+    reg = _signed_hub_post(
         ctx,
         f"{base_url}/register",
+        "/api/v1/agent/coin-requests/register",
         {
             "request_id": request_id,
             "sender": sender,
@@ -1220,6 +1252,7 @@ def _register_with_hub(
         },
         headers,
         "registering request",
+        signing,
     )
 
     if reg.status_code != 200:
@@ -1229,7 +1262,16 @@ def _register_with_hub(
     status = reg_data.get("status")
     reason = reg_data.get("reason", "no reason given")
 
-    _record_local_request(request_id, sender, recipient, amount_units, wallet_address, status, reason, now)
+    hub_expires = None
+    raw_expires = reg_data.get("expires_at")
+    if raw_expires:
+        try:
+            hub_expires = datetime.fromisoformat(raw_expires).replace(tzinfo=None)
+        except ValueError:
+            hub_expires = None
+    _record_local_request(
+        request_id, sender, recipient, amount_units, wallet_address, status, reason, now, expires_at=hub_expires
+    )
 
     if status != "approved":
         click.echo(f"Request {request_id} registered with status '{status}'.")
@@ -1249,11 +1291,13 @@ def _execute_approved_request(
     sender: str,
     amount_units: int,
     wallet_address: str,
+    signing: tuple[str, str] | None = None,
 ) -> None:
     """Auto-execute a request the hub has already approved."""
-    resp = _hub_post(
+    resp = _signed_hub_post(
         ctx,
         f"{base_url}/execute",
+        "/api/v1/agent/coin-requests/execute",
         {
             "request_id": request_id,
             "sender": sender,
@@ -1263,6 +1307,7 @@ def _execute_approved_request(
         },
         headers,
         "executing request",
+        signing,
     )
 
     if resp.status_code != 200:
@@ -1290,8 +1335,9 @@ def _execute_approved_request(
 @click.option("--recipient", default="hub-coordinator", show_default=True, help="Recipient agent id.")
 @click.option("--request-id", default=None, help="Request id (defaults to a unique value).")
 @click.option("--yes", "assume_yes", is_flag=True, help="Skip the auto-execute confirmation prompt")
+@wallet_password_options
 @click.pass_context
-def request_coins(ctx, wallet, amount, sender, recipient, request_id, assume_yes):
+def request_coins(ctx, wallet, amount, sender, recipient, request_id, assume_yes, password, password_file, password_stdin):
     """Request a one-time initial coin grant from the hub for a local wallet.
 
     This is the follower-side entry point: it registers the request with the hub,
@@ -1321,6 +1367,21 @@ def request_coins(ctx, wallet, amount, sender, recipient, request_id, assume_yes
     if not api_key:
         abort(ctx, "no API key available. Set FOLLOWER_API_KEY for followers.")
 
+    # #5253: automatic approval requires proof the caller holds the receiving
+    # wallet — the request signs with the wallet's own key. The sender must be
+    # the agent name that key is registered under at the hub; a wrong name
+    # answers 422 (authenticated requests must name their own agent id).
+    _, signing_key, _ = load_wallet_for_payment(
+        ctx,
+        wallet_name=wallet,
+        password=password,
+        password_file=password_file,
+        password_stdin=password_stdin,
+        require_private_key=True,
+    )
+    assert signing_key is not None  # require_private_key=True guarantees it
+    signing = (sender, signing_key)
+
     base_url = f"{hub.rstrip('/')}/coin-requests"
     headers = {"x-api-key": api_key, "Content-Type": "application/json"}
 
@@ -1328,7 +1389,9 @@ def request_coins(ctx, wallet, amount, sender, recipient, request_id, assume_yes
 
     # Register with the hub. A registered-but-not-approved request is a clean
     # outcome (exit 0): the request now waits on a hub operator.
-    if not _register_with_hub(ctx, base_url, headers, request_id, sender, recipient, amount_units, wallet_address, now):
+    if not _register_with_hub(
+        ctx, base_url, headers, request_id, sender, recipient, amount_units, wallet_address, now, signing=signing
+    ):
         return
 
     # Auto-execute the approved request — real funds move, so confirm first
@@ -1338,4 +1401,4 @@ def request_coins(ctx, wallet, amount, sender, recipient, request_id, assume_yes
             f"Hub approved {request_id}: send {format_ait(amount_units)} AIT to {wallet_address}?",
             abort=True,
         )
-    _execute_approved_request(ctx, base_url, headers, request_id, sender, amount_units, wallet_address)
+    _execute_approved_request(ctx, base_url, headers, request_id, sender, amount_units, wallet_address, signing=signing)

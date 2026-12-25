@@ -365,9 +365,10 @@ def _budgeted_claim_coin_request(
             # #5170: the claim lands in the INSERT — money is committed from
             # this moment, and the budget windows count payments by it.
             _sqlite_ts(now),
-            # #5171: the server writes this row for an agent the WebSocket
-            # flow authenticated — it is proven by construction, so the
-            # prior-grant probe reads it with strong attribution.
+            # #5253: the claim path is reached only after the wallet-proof
+            # gate in ``_first_coin_request`` — a claim row is therefore
+            # always written for a caller that proved the receiving wallet,
+            # so the prior-grant probe reads it with strong attribution.
             1,
         )
 
@@ -519,7 +520,7 @@ def _finish_claimed_coin_request(request_id: str, tx_hash: str, *, failed: bool 
         logger.warning("Could not finish claiming coin request %s: %s", request_id, e)
 
 
-def _record_pending_coin_request(sender: str, amount: int, wallet_address: str) -> str | None:
+def _record_pending_coin_request(sender: str, amount: int, wallet_address: str, proven: bool = False) -> str | None:
     """Record a pending coin request in the agent SQLite database for manual approval.
 
     Returns the request_id so the handler can include it in the response, or
@@ -550,9 +551,12 @@ def _record_pending_coin_request(sender: str, amount: int, wallet_address: str) 
                 _sqlite_ts(now),
                 _sqlite_ts(now + timedelta(hours=24)),
                 json.dumps({"action": "subsequent_coin_request", "auto_approved": False}),
-                # #5171: written server-side for the authenticated WS agent —
-                # proven by construction like the first-grant INSERT.
-                1,
+                # #5253: the honest proof state — "written server-side" is
+                # not proof; proof is the connection's authenticated wallet
+                # matching the payout address. Unauthenticated connections
+                # (advisory/disabled mode) stamp 0, and their rows count in
+                # the prior-grant probe only for their exact pair.
+                1 if proven else 0,
             ),
         )
         conn.commit()
@@ -588,7 +592,7 @@ def _parse_coin_request(content: str, sender: str) -> tuple[Any, str]:
 
 
 async def _pending_coin_response(
-    sender: str, amount: int, wallet_address: str, reason: str | None, extra_message: str = ""
+    sender: str, amount: int, wallet_address: str, reason: str | None, extra_message: str = "", proven: bool = False
 ) -> dict[str, Any]:
     """Parked-for-review response; also writes the PENDING ledger row.
 
@@ -598,7 +602,7 @@ async def _pending_coin_response(
     """
     # #3413: the ledger write is synchronous sqlite (30s busy timeout) —
     # keep it off the event loop.
-    request_id = await asyncio.to_thread(_agent_stream._record_pending_coin_request, sender, amount, wallet_address)
+    request_id = await asyncio.to_thread(_agent_stream._record_pending_coin_request, sender, amount, wallet_address, proven)
     if request_id is None:
         return {
             "action": "coin_request_failed",
@@ -744,7 +748,7 @@ async def _grant_confirmation(
 
 
 async def _repeat_coin_request(
-    sender: str, amount: int, wallet_address: str, connection_manager: ConnectionManager
+    sender: str, amount: int, wallet_address: str, connection_manager: ConnectionManager, proven: bool = False
 ) -> dict[str, Any]:
     """Approval-strategy path for a sender that already holds a grant."""
     strategy, _approval_mode = _agent_stream._get_approval_strategy()
@@ -767,6 +771,7 @@ async def _repeat_coin_request(
             wallet_address,
             approval_decision["reason"],
             " Use 'aitbc coin-requests approve <request_id>' to approve.",
+            proven=proven,
         )
 
     # Budget check and claim insert are ONE BEGIN IMMEDIATE transaction
@@ -777,7 +782,7 @@ async def _repeat_coin_request(
     # #3413: budget read + claim insert is synchronous sqlite — off the loop.
     claim_id, outcome, why = await asyncio.to_thread(_budgeted_claim_coin_request, sender, amount, wallet_address)
     if outcome == "budget":
-        return await _pending_coin_response(sender, amount, wallet_address, why)
+        return await _pending_coin_response(sender, amount, wallet_address, why, proven=proven)
     if claim_id is None:
         return {
             "action": "coin_request_failed",
@@ -824,7 +829,7 @@ async def _first_coin_request(sender: str, wallet_address: str, connection_manag
         _budgeted_claim_coin_request, sender, grant_amount, wallet_address, first_grant=True
     )
     if outcome == "budget":
-        return await _pending_coin_response(sender, grant_amount, wallet_address, why)
+        return await _pending_coin_response(sender, grant_amount, wallet_address, why, proven=True)
 
     # The row exists BEFORE the payout (#1082): a claim marker stands in for
     # the tx hash so a mid-send crash leaves a findable claim instead of an
@@ -841,6 +846,7 @@ async def _first_coin_request(sender: str, wallet_address: str, connection_manag
             grant_amount,
             wallet_address,
             "a coin grant for this wallet is already recorded",
+            proven=True,
         )
     if claim_id is None:
         return {
@@ -915,6 +921,26 @@ async def request_coins_handler(
         prior = await asyncio.to_thread(_agent_stream._has_received_initial_coins, sender, wallet_address)
         if prior is None:
             return await _pending_coin_response(sender, amount, wallet_address, "the coin-request ledger is unreadable")
+        # #5253 (operator decision, 24 Dec): automatic payment requires proof
+        # the caller holds the receiving wallet — on the stream, the
+        # connection's authenticated wallet matching the payout address.
+        # Without it the request is recorded and waits for a human, on the
+        # first-grant path AND on the repeat path (whose approval strategy
+        # can pay automatically too). The gate is coin policy and
+        # deliberately does not depend on AGENT_MSG_SIGNATURE_MODE: in
+        # advisory/disabled mode an unauthenticated connection used to be
+        # PAID, which is exactly the stranger-squat shape the rule exists
+        # to close.
+        auth_wallet = connection_manager.wallet_for(sender, websocket)
+        proven = _wallet_match(auth_wallet, wallet_address)
+        if not proven:
+            return await _pending_coin_response(
+                sender,
+                amount,
+                wallet_address,
+                "the caller did not prove it holds the receiving wallet",
+                proven=False,
+            )
         if prior:
             # #5261: a bare ``claiming:`` marker is proof the attempt never
             # reached submit (post-#5174 nothing sends without its nonce
@@ -953,7 +979,7 @@ async def request_coins_handler(
                     "status": "completed",
                 }
             logger.info("Coin request from %s: already received initial coins — running approval strategy", sender)
-            return await _repeat_coin_request(sender, amount, wallet_address, connection_manager)
+            return await _repeat_coin_request(sender, amount, wallet_address, connection_manager, proven=proven)
         return await _first_coin_request(sender, wallet_address, connection_manager)
     except _OPS_ERRORS as e:
         # Log the real exception server-side; the agent gets a generic

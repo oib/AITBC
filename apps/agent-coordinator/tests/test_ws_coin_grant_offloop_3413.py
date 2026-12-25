@@ -51,6 +51,9 @@ def _db(tmp_path):
 def _cm():
     cm = agent_stream.ConnectionManager()
     cm.send_personal_message = AsyncMock(return_value=True)
+    # #5253: bare content pays wallet==sender — the connection
+    # authenticates as the sender, the stream's proof shape.
+    cm.wallet_for = MagicMock(side_effect=lambda sender, ws: sender)
     return cm
 
 

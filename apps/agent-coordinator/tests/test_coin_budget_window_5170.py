@@ -93,7 +93,7 @@ class TestPaymentTimeWindow:
         created = _now() - timedelta(minutes=30)
         _row(session, "p1-a", created=created, ttl_hours=0)  # already expired
         _row(session, "p1-b", created=created, ttl_hours=0)
-        status, reason = coin_request_policy.decide(session, "sender-p1", GRANT, _wallet(1))
+        status, reason = coin_request_policy.decide(session, "sender-p1", GRANT, _wallet(1), sender_proven=1)
         assert status is CoinRequestStatus.PENDING
         assert "hourly" in reason
 
@@ -104,7 +104,7 @@ class TestPaymentTimeWindow:
         monkeypatch.setenv("COIN_REQUEST_AUTO_BUDGET_PER_HOUR", "6")
         _row(session, "p2-a", created=_now(), paid=False)
         _row(session, "p2-b", created=_now(), paid=False)
-        status, reason = coin_request_policy.decide(session, "sender-p2", GRANT, _wallet(2))
+        status, reason = coin_request_policy.decide(session, "sender-p2", GRANT, _wallet(2), sender_proven=1)
         assert status is CoinRequestStatus.PENDING
         assert "hourly" in reason
 
@@ -118,7 +118,7 @@ class TestPaymentTimeWindow:
         created = _now() - timedelta(minutes=61)
         _row(session, "p3-a", created=created, executed_at=_now())
         _row(session, "p3-b", created=created, executed_at=_now())
-        status, reason = coin_request_policy.decide(session, "sender-p3", GRANT, _wallet(3))
+        status, reason = coin_request_policy.decide(session, "sender-p3", GRANT, _wallet(3), sender_proven=1)
         assert status is CoinRequestStatus.PENDING
         assert "hourly" in reason
 
@@ -130,7 +130,7 @@ class TestPaymentTimeWindow:
         paid_at = _now() - timedelta(hours=2)
         _row(session, "p4-a", created=created, executed_at=paid_at)
         _row(session, "p4-b", created=created, executed_at=paid_at)
-        status, _ = coin_request_policy.decide(session, "sender-p4", GRANT, _wallet(4))
+        status, _ = coin_request_policy.decide(session, "sender-p4", GRANT, _wallet(4), sender_proven=1)
         assert status is CoinRequestStatus.APPROVED
 
     def test_p5_expired_unpaid_frees_budget(self, session, monkeypatch):
@@ -140,7 +140,7 @@ class TestPaymentTimeWindow:
         created = _now() - timedelta(minutes=30)
         _row(session, "p5-a", created=created, paid=False, ttl_hours=0)
         _row(session, "p5-b", created=created, paid=False, ttl_hours=0)
-        status, _ = coin_request_policy.decide(session, "sender-p5", GRANT, _wallet(5))
+        status, _ = coin_request_policy.decide(session, "sender-p5", GRANT, _wallet(5), sender_proven=1)
         assert status is CoinRequestStatus.APPROVED
 
     def test_p6_paytime_gate_counts_payments_not_open_rows(self, session, monkeypatch):
@@ -181,7 +181,7 @@ class TestPaymentTimeWindow:
         _row(session, "p8-a", created=_now())
         _row(session, "p8-b", created=_now())
         probe_amount = ait_to_units(0.49)
-        status, reason = coin_request_policy.decide(session, "sender-p8", probe_amount, _wallet(8))
+        status, reason = coin_request_policy.decide(session, "sender-p8", probe_amount, _wallet(8), sender_proven=1)
         assert status is CoinRequestStatus.PENDING
         assert "hourly" in reason
 

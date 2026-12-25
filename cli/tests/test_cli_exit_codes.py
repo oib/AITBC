@@ -268,6 +268,9 @@ def test_coin_requests_request_pending_approval_exits_zero(runner, monkeypatch):
     monkeypatch.setattr(cr_mod, "_read_wallet_address", lambda ctx, w: "0x" + "ab" * 20)
     monkeypatch.setattr(cr_mod, "_agent_api_base", lambda: "http://hub:8107/api/v1/agent")
     monkeypatch.setenv("FOLLOWER_API_KEY", "k")
+    # #5253: the command unlocks the receiving wallet to sign — the pin's
+    # subject is the exit code, so the key load is doubled.
+    monkeypatch.setattr(cr_mod, "load_wallet_for_payment", lambda *a, **kw: ("0x" + "ab" * 20, "0x" + "42" * 32, "w"))
     monkeypatch.setattr(cr_mod, "_register_with_hub", lambda *a, **kw: False)
     _patch_coin_db(monkeypatch, cr_mod)
     result = runner.invoke(cr_mod.coin_requests, obj={"output_format": "table"}, args=["request", "--wallet", "w"])

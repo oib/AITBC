@@ -82,7 +82,7 @@ def test_renaming_the_sender_does_not_buy_a_second_grant(session) -> None:
     """The hub's own sequence, replayed. This is the finding."""
     _grant(session, "req-follower-1782118019", "follower", WALLET)
 
-    status, reason = coin_request_policy.decide(session, "follower-ait-reset", GRANT, WALLET)
+    status, reason = coin_request_policy.decide(session, "follower-ait-reset", GRANT, WALLET, sender_proven=1)
 
     assert status == CoinRequestStatus.PENDING
     assert WALLET in reason
@@ -96,7 +96,7 @@ def test_respelling_the_wallet_does_not_buy_a_second_grant(session, respelled: s
     """Counting the destination is only worth anything if it sees through the 0x spellings."""
     _grant(session, "req-1", "follower", WALLET)
 
-    status, _ = coin_request_policy.decide(session, "someone-else", GRANT, respelled)
+    status, _ = coin_request_policy.decide(session, "someone-else", GRANT, respelled, sender_proven=1)
 
     assert status == CoinRequestStatus.PENDING
 
@@ -109,7 +109,7 @@ def test_the_prior_grant_is_found_however_it_was_stored(session, stored_as: str)
     """Rows are now stored in canonical 0x form; the lookup matches that form."""
     _grant(session, "req-1", "follower", stored_as)
 
-    status, _ = coin_request_policy.decide(session, "someone-else", GRANT, WALLET)
+    status, _ = coin_request_policy.decide(session, "someone-else", GRANT, WALLET, sender_proven=1)
 
     assert status == CoinRequestStatus.PENDING
 
@@ -121,13 +121,13 @@ def test_a_genuinely_new_agent_and_wallet_is_still_granted(session) -> None:
     """Widening the check must not stop the coin-request policy doing its job."""
     _grant(session, "req-1", "follower", WALLET)
 
-    status, _ = coin_request_policy.decide(session, "brand-new-agent", GRANT, OTHER_WALLET)
+    status, _ = coin_request_policy.decide(session, "brand-new-agent", GRANT, OTHER_WALLET, sender_proven=1)
 
     assert status == CoinRequestStatus.APPROVED
 
 
 def test_the_first_grant_of_all_is_approved(session) -> None:
-    status, _ = coin_request_policy.decide(session, "follower", GRANT, WALLET)
+    status, _ = coin_request_policy.decide(session, "follower", GRANT, WALLET, sender_proven=1)
 
     assert status == CoinRequestStatus.APPROVED
 
@@ -136,7 +136,7 @@ def test_the_same_agent_asking_for_a_different_wallet_is_still_stopped(session) 
     """Why the sender clause stays: the destination check alone would allow this."""
     _grant(session, "req-1", "follower", WALLET)
 
-    status, _ = coin_request_policy.decide(session, "follower", GRANT, OTHER_WALLET)
+    status, _ = coin_request_policy.decide(session, "follower", GRANT, OTHER_WALLET, sender_proven=1)
 
     assert status == CoinRequestStatus.PENDING
 
@@ -145,7 +145,7 @@ def test_an_unexecuted_approval_still_counts(session) -> None:
     """A registered row waits for an operator to run `execute`; it is a grant regardless."""
     _grant(session, "req-1", "follower", WALLET, executed=False)
 
-    status, _ = coin_request_policy.decide(session, "renamed", GRANT, WALLET)
+    status, _ = coin_request_policy.decide(session, "renamed", GRANT, WALLET, sender_proven=1)
 
     assert status == CoinRequestStatus.PENDING
 
@@ -167,7 +167,7 @@ def test_a_pending_request_is_not_a_grant(session) -> None:
     )
     session.flush()
 
-    status, _ = coin_request_policy.decide(session, "follower", GRANT, WALLET)
+    status, _ = coin_request_policy.decide(session, "follower", GRANT, WALLET, sender_proven=1)
 
     assert status == CoinRequestStatus.APPROVED
 

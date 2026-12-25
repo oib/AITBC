@@ -43,7 +43,12 @@ from aitbc.models import CoinRequest, CoinRequestStatus
 from agent_app.services import coin_request_policy
 
 GRANT = 3 * 10**6  # 3 AIT in units
-VICTIM_W = "0x" + "aa" * 20
+from eth_account import Account as _Account
+
+# #5253: the victim's end-to-end registrations sign with the receiving
+# wallet's key — the account is real so registry binding + signature verify.
+VICTIM_ACCT = _Account.from_key("0x" + "aa" * 31 + "01")
+VICTIM_W = VICTIM_ACCT.address
 VICTIM_W2 = "0x" + "cc" * 20
 ATTACKER_W = "0x" + "bb" * 20
 TX = "0x" + "ab" * 32
@@ -90,7 +95,7 @@ def _seed_row(session, rid, *, sender, wallet, paid=False, proven=None):
 
 
 def _victim_decision(session):
-    return coin_request_policy.decide(session, "victim", GRANT, VICTIM_W)
+    return coin_request_policy.decide(session, "victim", GRANT, VICTIM_W, sender_proven=1)
 
 
 class TestAuditorMatrix:
@@ -137,7 +142,7 @@ class TestProvenAttribution:
         because proven rows can only be written by the party they name."""
         with agent_db.get_db_session() as session:
             _seed_row(session, "sq7", sender="victim", wallet=VICTIM_W, paid=True, proven=1)
-            status, reason = coin_request_policy.decide(session, "victim", GRANT, VICTIM_W2)
+            status, reason = coin_request_policy.decide(session, "victim", GRANT, VICTIM_W2, sender_proven=1)
         assert status is CoinRequestStatus.PENDING, (
             f"a proven first grant must hold the one-per-agent ceiling across wallets: got {status} {reason}"
         )
@@ -182,7 +187,7 @@ class TestProvenAttribution:
         finally:
             bare_client.app.dependency_overrides.clear()
 
-    def test_p9_end_to_end_auditor_repro_victim_approved(self, squat_env, bare_client):
+    def test_p9_end_to_end_auditor_repro_victim_approved(self, squat_env, bare_client, monkeypatch):
         """The auditor's exact repro through the real route: stranger registers
         a row naming the victim's agent id with the stranger's own wallet —
         the victim's own registration must still auto-approve."""
@@ -200,16 +205,23 @@ class TestProvenAttribution:
             headers={"x-api-key": API_KEY},
         )
         assert stranger.status_code == 200, stranger.text[:200]
-        victim = bare_client.post(
-            "/api/v1/agent/coin-requests/register",
-            json={
-                "request_id": "sq9-victim",
-                "sender": "victim",
-                "recipient": "hub-coordinator",
-                "amount": GRANT,
-                "wallet_address": VICTIM_W,
-            },
-            headers={"x-api-key": API_KEY},
+        # #5253: the victim proves key-holding — signed with the receiving
+        # wallet's key over a real registry binding. The stranger above stays
+        # unsigned: a stranger cannot sign as the victim, which is the point.
+
+        from .conftest import coin_signing
+
+        signing = coin_signing(monkeypatch)
+        signing.bind("victim", VICTIM_ACCT)
+        body = {
+            "request_id": "sq9-victim",
+            "sender": "victim",
+            "recipient": "hub-coordinator",
+            "amount": GRANT,
+            "wallet_address": VICTIM_W,
+        }
+        victim = signing.post_signed(
+            bare_client, "/api/v1/agent/coin-requests/register", body, "victim", VICTIM_ACCT, key=API_KEY
         )
         assert victim.status_code == 200, victim.text[:200]
         assert victim.json()["status"] == CoinRequestStatus.APPROVED.value, f"auditor repro still squats: {victim.json()}"
@@ -242,7 +254,7 @@ class TestProvenAttribution:
         with agent_db.get_db_session() as session:
             row = session.query(CoinRequest).filter(CoinRequest.id == "sq11").one()
             assert int(row.sender_proven or 0) == 1, "a consistent authenticated registration must stamp proven"
-            status, reason = coin_request_policy.decide(session, "victim", GRANT, VICTIM_W2)
+            status, reason = coin_request_policy.decide(session, "victim", GRANT, VICTIM_W2, sender_proven=1)
         assert status is CoinRequestStatus.PENDING, (
             f"a proven first grant must bind across wallets even unexecuted: got {status} {reason}"
         )
@@ -256,5 +268,5 @@ class TestProvenAttribution:
         drain defenses; authenticated (proven) flows keep the strong ceiling."""
         with agent_db.get_db_session() as session:
             _seed_row(session, "sq10", sender="victim", wallet=VICTIM_W, paid=True)
-            status, _ = coin_request_policy.decide(session, "victim-renamed", GRANT, VICTIM_W)
+            status, _ = coin_request_policy.decide(session, "victim-renamed", GRANT, VICTIM_W, sender_proven=1)
         assert status is CoinRequestStatus.APPROVED, "the documented residual must read exactly as designed"

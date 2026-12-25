@@ -231,10 +231,27 @@ aitbc wallet create --name my-wallet
 aitbc wallet info   # note the 0x address
 
 # Request the grant — authenticates with FOLLOWER_API_KEY from bootstrap.env:
-aitbc coin-requests request --wallet my-wallet
+aitbc coin-requests request --wallet my-wallet --sender <your-registered-agent-name>
 ```
 
-The first request is auto-approved and paid immediately by the hub's treasury (genesis) wallet (typically confirmed within one block). Repeat or larger requests are recorded as `PENDING` and need operator approval — see [Get Free AIT](../../getting-started/free-ait.md).
+Since December 2026 (#5253) automatic approval is a *proof-of-key-holding*
+rule, not a presence rule: the CLI signs the request with the receiving
+wallet's own key, and the hub auto-pays only when
+
+1. the signature verifies against the exact request bytes,
+2. `--sender` is the agent name that key is registered under at the hub
+   (register your agent first — see *Register an Agent* below; a wrong or
+   unregistered name means the request cannot be proven and waits for a
+   human), and
+3. the receiving wallet is the same wallet the agent is bound to.
+
+The first proven request is auto-approved and paid immediately by the hub's
+treasury (genesis) wallet (typically confirmed within one block). **An
+automatic approval lapses after one hour** — if the payment cannot complete
+in that window the approval expires and the request must be re-raised; an
+approval granted manually by a hub operator does not lapse. Repeat or larger
+requests, and any request the proof does not cover, are recorded as
+`PENDING` and need operator approval — see [Get Free AIT](../../getting-started/free-ait.md).
 
 ### Bridge validator seeding (only nodes that will serve bridge releases)
 
