@@ -441,6 +441,7 @@ class BlockImportMixin(
                 height=height,
                 block_hash=block_hash,
                 reason=f"chain.db integrity check failed: {db_reason}",
+                transient=True,
             )
         rejected = self._check_genesis_metadata(session, block_data, height, block_hash)
         if rejected is not None:
@@ -619,6 +620,7 @@ class BlockImportMixin(
                     height=height,
                     block_hash=block_hash,
                     reason=f"chain.db unrecoverable error — quarantined: {quarantined}",
+                    transient=True,
                 )
             if _is_sqlite_lock_error(append_exc):
                 # #2261: busy_timeout cannot cover WAL snapshot conflicts —
@@ -725,7 +727,7 @@ class BlockImportMixin(
                     break
         reason = f"Append block failed after {_BUSY_APPEND_RETRIES} lock retries: {last_exc}"
         logger.error("Append block failed for height %s: %s", height, last_exc)
-        return self._make_import_result(accepted=False, height=height, block_hash=block_hash, reason=reason)
+        return self._make_import_result(accepted=False, height=height, block_hash=block_hash, reason=reason, transient=True)
 
     def _handle_append_unique_conflict(
         self,
@@ -781,6 +783,7 @@ class BlockImportMixin(
                     height=height,
                     block_hash=block_hash,
                     reason=f"Import conflict (retryable): {retry_exc}",
+                    transient=True,
                 )
         logger.warning(
             "Unique violation importing height %s but committed block %s differs from %s",

@@ -26,6 +26,14 @@ class ImportResult:
     # opposed to a transient gap or a stale duplicate. Callers need the distinction: divergence
     # is permanent without operator action, while a gap heals on the next block (V23-90).
     diverged: bool = False
+    # Set at the production site when the rejection never adjudicated the
+    # block itself — the failure is environmental (write lock, full disk,
+    # a check that could not run, a retryable conflict) and the same block
+    # must be importable once the cause passes. The dedup memory keys on
+    # adjudication: a block that was never weighed must not be remembered
+    # as handled (#5276). Block-inherent deterministic failures stay
+    # final — they fail identically on every retry.
+    transient: bool = False
 
 
 class ProposerSignatureValidator:

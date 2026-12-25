@@ -562,7 +562,8 @@ class SyncManager:
     @staticmethod
     def _is_transient_rejection(result: ImportResult) -> bool:
         return (
-            "Gap detected" in result.reason
+            result.transient
+            or "Gap detected" in result.reason
             or result.diverged
             or "state root" in result.reason.lower()
             or "stale" in result.reason.lower()
