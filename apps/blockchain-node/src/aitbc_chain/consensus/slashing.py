@@ -679,12 +679,18 @@ class SlashingManager:
         return True
 
     def get_validator_slash_count(self, validator_address: str, condition: SlashingCondition) -> int:
-        """Get count of slashing events for validator and condition"""
+        """Count levied penalties toward the byzantine deactivation threshold (#5314).
+
+        Advisory-only DOUBLE_SIGN notes (``slashed_amount is None`` — attestation
+        evidence, restart artifacts, evidence-only captures per #5000) stay in
+        ``slashing_events`` for bundles and tooling but must not advance the
+        three-strike seat-loss counter; only applied events do.
+        """
         return len(
             [
                 event
                 for event in self.slashing_events
-                if event.validator_address == validator_address and event.condition == condition
+                if (event.validator_address == validator_address and event.condition == condition and event.is_applied)
             ]
         )
 

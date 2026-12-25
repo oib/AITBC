@@ -111,6 +111,7 @@ def test_detected_but_unapplied_events_contribute_nothing(manager):
 
     assert detected_only.slashed_amount is None
     assert manager.calculate_total_slashed(ADDR) == Decimal("500.0"), "only the levied one counts"
+    assert manager.get_validator_slash_count(ADDR, SlashingCondition.DOUBLE_SIGN) == 1
 
 
 def test_totals_are_per_validator(manager):

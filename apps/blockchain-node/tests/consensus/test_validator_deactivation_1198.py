@@ -452,10 +452,10 @@ class TestAdvisoryAndMigration:
         chain_id = f"slash-adv-{uuid.uuid4().hex[:8]}"
         _chain_db(chain_id)
         c = _consensus(chain_id, V1)
-        # Simulate equivocation evidence directly through the manager.
-        c._slashing_manager.slashing_events.append(c._slashing_manager.detect_double_sign(V1, "0xaaa", "0xbbb", 3))
-        # Drive the same branch detect_byzantine_behavior takes at threshold.
-        count = c._slashing_manager.get_validator_slash_count(V1, c._slashing_manager.slashing_events[0].condition)
+        # Simulate one levied equivocation (threshold test counts applied strikes only).
+        event = c._slashing_manager.detect_double_sign(V1, "0xaaa", "0xbbb", 3)
+        c._slashing_manager.apply_slashing(c.validators[V1], event)
+        count = c._slashing_manager.get_validator_slash_count(V1, event.condition)
         assert count >= settings.consensus_byzantine_threshold
         # The armed path never writes is_active — asserted via the guard the
         # production code now takes (direct call would need gossip stores).
