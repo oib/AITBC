@@ -78,7 +78,14 @@ def _ensure_account(session: Session, chain_id: str, address: str) -> Account:
 
 def _tx_type(tx_data: dict[str, Any], tx_record: Transaction | None = None) -> str:
     """Resolve the canonical transaction type from record or tx data."""
-    if tx_record and tx_record.type:
+    # #5290: a rejected row is a node-local artifact — written only on the
+    # aborting author, or typed from the block's unsigned rejected_txs list —
+    # so letting it steer resolution forks the state machine: nodes carrying
+    # the artifact apply a different transition than nodes without it.
+    # Validation already treats such rows as non-consensus for dedup (#2745's
+    # resend depends on it); resolution now matches. Non-rejected rows keep
+    # the record preference the pre-registered credit legacy relies on.
+    if tx_record and tx_record.type and tx_record.status != "rejected":
         return tx_record.type.upper()
     tx_type = tx_data.get("type", "TRANSFER")
     if not tx_type or tx_type == "TRANSFER":
