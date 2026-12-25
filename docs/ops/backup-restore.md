@@ -243,6 +243,33 @@ node's self-report), walk the money stores before unmasking anything:
    - **pool-hub** (with rewards on): compare reward payouts against sealed
      transfers from the reward address in the gap window.
 
+### Validator nodes: the rollback-and-revote hazard
+
+A consensus validator carries a second, non-money restore risk the money
+comparison cannot see: **votes the copy does not remember**. Double-vote
+evidence counts against a validator with no expiry (#5312), and a node
+rolled back to a copy made before a height it had already voted on no
+longer knows it voted — it votes again at that height, the peers record
+conflicting votes, and three such events switch the validator off on every
+peer. The three events can be arbitrarily far apart (the count never
+decays), and the restored node itself has recorded nothing — it still
+counts itself in.
+
+The rule until further notice:
+
+- **Never start a validator from a copy older than a height it has already
+  voted on while the chain is running past that height.** If the copy's
+  tip is behind the fleet head and the validator was active in the gap,
+  do not boot the copy into consensus participation.
+- The chain database itself needs no copy at all — sync is self-healing.
+  A validator restore that cannot rule the gap out should wipe the chain
+  DB and resync from peers rather than boot the stale copy; the wallet and
+  service state restore exactly as the money comparison above describes.
+- If a rollback-and-revote already happened, do not restart the node into
+  a second one. The peers' evidence counts are what they are; operator
+  coordination (reactivation and, where needed, chain-level review) is the
+  repair path, not another boot of the same copy.
+
 ### The ordered restart
 
 1. Node up, sweeps held → sync to fleet head.
