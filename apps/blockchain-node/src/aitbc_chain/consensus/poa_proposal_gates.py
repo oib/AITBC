@@ -128,6 +128,33 @@ def _drop_deferrable_nonce_rejections(
     rejected[:] = kept
 
 
+def _scan_isolation_verdict(tx: Any, scan: Any) -> bool:
+    """True when the entry belongs to the undecodable class (#5274).
+
+    The scan itself is iterative and cannot raise RecursionError — but the
+    contract this partition owes the turn is stronger: an entry that CANNOT
+    BE SCANNED, for any reason at all, costs only itself its place. A scan
+    failure is treated as the worst scan outcome (the entry is isolated,
+    never the honest rows drained with it), because the alternative —
+    letting one poisoned or pathological row end the block-build turn — is
+    the exact stall class #5248 set out to fix.
+    """
+    try:
+        return scan(tx.content or {}) is not None
+    except Exception:  # noqa: BLE001
+        # isolation is the correct error side here, per the docstring
+        return True
+
+
+def _scan_isolation_verdict_content(content: dict[str, Any], scan: Any) -> bool:
+    """The pre-registered-row twin of ``_scan_isolation_verdict`` (#5274):
+    the content dict is synthesized locally, so it is passed directly."""
+    try:
+        return scan(content) is not None
+    except Exception:  # noqa: BLE001
+        return True
+
+
 class _ProposalGatesMixin(_PoaBaseMixin):
     if TYPE_CHECKING:
 
@@ -1692,7 +1719,7 @@ class _ProposalGatesMixin(_PoaBaseMixin):
         live_txs: list[Any] = []
         undecodable_txs: list[Any] = []
         for tx in pending_txs:
-            if unencodable_text_path(tx.content or {}) is not None:
+            if _scan_isolation_verdict(tx, unencodable_text_path):
                 undecodable_txs.append(tx)
                 self._logger.warning(
                     "[PROPOSE] evicting undecodable tx %s — content cannot encode as UTF-8; terminating it instead of the turn",
@@ -1754,7 +1781,7 @@ class _ProposalGatesMixin(_PoaBaseMixin):
                 "payload": tx_rec.payload or {},
                 "signature": "",
             }
-            if unencodable_text_path(content) is not None:
+            if _scan_isolation_verdict_content(content, unencodable_text_path):
                 # #5248: same isolation for pre-registered rows — a surrogate
                 # in a stored recipient/type column must not end the turn.
                 # The row stays in the DB (it is not a mempool entry); the

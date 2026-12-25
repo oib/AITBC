@@ -1229,10 +1229,18 @@ def _admit_market_transaction(tx_data_dict: dict[str, Any], mempool: Any, chain_
     # For GPU registration, use GPU_REGISTER transaction type
     if tx_data_dict.get("type") == "GPU_REGISTER":
         # This branch skips _validate_transaction_admission, so the checks it
-        # owns are repeated at their admission-door order: supported chain
-        # first (an unchecked request chain_id used to reach mempool.add
-        # unfiltered, minting foreign-chain mempool entries and gauge series),
-        # then the retired-id door check.
+        # owns are repeated at their admission-door order: the undecodable
+        # scan first (#5274 — it is the very first verdict in the shared
+        # funnel, and without it a surrogate or over-deep payload entered the
+        # pool here unscanned: the audit's chain-stall payload rides exactly
+        # this branch), then supported chain (an unchecked request chain_id
+        # used to reach mempool.add unfiltered, minting foreign-chain mempool
+        # entries and gauge series), then the retired-id door check.
+        from ..mempool import unencodable_text_path
+
+        bad_path = unencodable_text_path(tx_data_dict)
+        if bad_path is not None:
+            raise ValueError(f"transaction field '{bad_path}' must be UTF-8 encodable")
         _require_supported_chain(chain_id)
         _refuse_retired_gpu("GPU_REGISTER", tx_data_dict.get("payload"))
         tx_data_dict["type"] = "GPU_REGISTER"

@@ -28,9 +28,25 @@ def _fails_utf8(text: str) -> bool:
     return False
 
 
+# Deepest container nesting the text scan descends into (#5274). Content
+# nested past this depth is reported as undecodable at the first over-deep
+# container — refused at intake, isolated at build time — because everything
+# downstream of the scan is not obliged to survive it: ``repr``/``str`` of
+# the content recurses in CPython, and the JSON libraries of every other
+# implementation that may one day read gossip carry their own recursion
+# caps (serde_json defaults to 128). Legitimate transaction payloads nest
+# perhaps a dozen levels once the envelope itself is counted; 64 leaves
+# that traffic a wide margin while sitting far below Python's recursion
+# limit (1000), the region the recursive scan used to die in. The scan
+# itself iterates, so no depth can raise RecursionError here — the bound is
+# admission policy, never a crash guard.
+MAX_SCAN_DEPTH = 64
+
+
 def unencodable_text_path(value: Any, _path: str = "") -> str | None:
     """First object path whose string key or value cannot encode as UTF-8,
-    or None when everything is encodable (#5248).
+    or None when everything is encodable (#5248) — with content nested past
+    ``MAX_SCAN_DEPTH`` reported at the first over-deep container (#5274).
 
     A lone surrogate is a valid ``str`` — it passes every isinstance/len
     check the intake verdicts run — and then raises UnicodeEncodeError the
@@ -40,25 +56,84 @@ def unencodable_text_path(value: Any, _path: str = "") -> str | None:
     the whole transaction so no field — outer or nested — can carry the
     class past admission. Keys are scanned too: a surrogate key survives
     the escaped-JSON round-trip exactly like a surrogate value.
+
+    The walk is iterative with an explicit frame stack: the recursive
+    descent it replaces died with RecursionError on payloads nested ~1000
+    deep — a few kilobytes, far under the size cap — and in the builder
+    that exception ended the whole block-build turn, the same stall class
+    the scan exists to prevent. Traversal order and path shapes are
+    unchanged: keys report ``<key:...>``, dict children ``parent.key``,
+    list items ``parent[i]``, and the first offender in depth-first order
+    is the one returned. A container exactly ``MAX_SCAN_DEPTH`` levels
+    below the root is still descended into; its child containers are not.
     """
     if isinstance(value, str):
-        if _fails_utf8(value):
-            return _path or "<root>"
-        return None
-    if isinstance(value, dict):
-        for k, v in value.items():
-            if isinstance(k, str) and _fails_utf8(k):
-                return f"{_path}.<key:{k!r}>" if _path else f"<key:{k!r}>"
-            found = unencodable_text_path(v, f"{_path}.{k}" if _path else str(k))
-            if found is not None:
-                return found
-        return None
-    if isinstance(value, (list, tuple)):
-        for i, item in enumerate(value):
-            found = unencodable_text_path(item, f"{_path}[{i}]")
-            if found is not None:
-                return found
+        return (_path or "<root>") if _fails_utf8(value) else None
+    frames = _scan_root_frames(value, _path)
+    while frames:
+        found = _scan_advance(frames)
+        if found is not None:
+            return found
     return None
+
+
+def _scan_root_frames(value: Any, path: str) -> list[tuple[str, Any, str, int]]:
+    """The initial frame for a non-string root, or empty when the root
+    carries no scannable text (numbers, bools, None, bytes)."""
+    if isinstance(value, dict):
+        return [("dict", iter(value.items()), path, 0)]
+    if isinstance(value, (list, tuple)):
+        return [("list", iter(enumerate(value)), path, 0)]
+    return []
+
+
+def _scan_advance(frames: list[tuple[str, Any, str, int]]) -> str | None:
+    """Advance the top scan frame: report the first offending child, push a
+    descent frame for the first in-bounds container child, or pop the
+    exhausted frame. Returns the offending path, or None."""
+    kind, items, path, depth = frames[-1]
+    for key, child in items:
+        bad_key = _scan_key_report(kind, key, path)
+        if bad_key is not None:
+            return bad_key
+        child_path = _scan_child_path(kind, key, path)
+        if isinstance(child, str):
+            if _fails_utf8(child):
+                return child_path
+            continue
+        if isinstance(child, dict | list | tuple):
+            if depth + 1 > MAX_SCAN_DEPTH:
+                # Over-deep content is undecodable as a class: the scan
+                # cannot vouch for what it must not descend into, and
+                # nothing downstream is obliged to survive the nesting.
+                return child_path
+            frames.append(_scan_descent_frame(child, child_path, depth))
+            return None
+        # any other leaf (numbers, bools, None, bytes) carries no text
+    frames.pop()
+    return None
+
+
+def _scan_child_path(kind: str, key: Any, path: str) -> str:
+    """The reported path of one child — dotted for dict entries (bare at the
+    root), bracketed for list items, exactly the recursive scan's shapes."""
+    if kind == "dict":
+        return f"{path}.{key}" if path else str(key)
+    return f"{path}[{key}]"
+
+
+def _scan_key_report(kind: str, key: Any, path: str) -> str | None:
+    """The offending report for a surrogate dict key, or None."""
+    if kind != "dict" or not isinstance(key, str) or not _fails_utf8(key):
+        return None
+    return f"{path}.<key:{key!r}>" if path else f"<key:{key!r}>"
+
+
+def _scan_descent_frame(child: Any, child_path: str, depth: int) -> tuple[str, Any, str, int]:
+    """The frame that resumes the walk inside one container child."""
+    if isinstance(child, dict):
+        return ("dict", iter(child.items()), child_path, depth + 1)
+    return ("list", iter(enumerate(child)), child_path, depth + 1)
 
 
 mempool_metadata = MetaData()
