@@ -102,6 +102,49 @@ Add `--node-url http://<host>:8202` to query a remote node, or hit the backing
 RPC endpoints directly: `GET /rpc/consensus/status`, `/rpc/consensus/validators`,
 `/rpc/consensus/slashing-history`.
 
+## Removing a Validator — Height Safety (#5321)
+
+A validator being out interacts with the round-change quorum in a way that can
+stop the chain for good if done carelessly. Finishing a vote and changing a
+round count the same member list only in the strict-certificate era
+(`PBFT_CERTIFICATE_STRICT_HEIGHT` armed and passed). Before that height the
+round change counts every validator record a node ever accumulated — including
+validators removed from `VALIDATOR_SET` — and a round that breaks off between
+the first and the second vote can store lock proofs the next round then
+demands more votes of than they hold. The height never gets a block again,
+and re-enabling the validator does not free it.
+
+Until `PBFT_CERTIFICATE_STRICT_HEIGHT` is armed and passed, removing a
+validator — whether by switching it off, dropping it from `VALIDATOR_SET`, or
+a chain-recorded removal — must be treated as a height-risking operation and
+this row (#5321) must be named in the change record. The same applies to the
+operation of giving `PBFT_CERTIFICATE_STRICT_HEIGHT` a fleet height: that
+step itself belongs to this row's mitigation and must reference it.
+
+Once the strict era is in force and this fix deployed, all five questions —
+finishing a vote, the stored proof, the check of that proof, the round change
+and who may vote — count one list (the configured validators minus chain
+removals) and a validator being out no longer splits the arithmetic.
+
+### Freeing a stuck height
+
+If a height is already stuck the way described above (lock proofs of fewer
+votes than the round change demands), the recovery needs no surgery on stored
+consensus data:
+
+1. Remove the absent validator from `VALIDATOR_SET` **fleet-uniformly** —
+   every validator node, same list.
+2. Arm `PBFT_CERTIFICATE_STRICT_HEIGHT` at or **below** the stuck height on
+   every node (the strict derivation must apply AT that height).
+3. Restart the validators.
+
+The round-change quorum at the stuck height then drops to what the stored
+proofs hold, the same proofs verify, and the round completes — pinned by
+`test_p4_stuck_height_frees_itself`. Do not attempt to edit or delete stored
+vote state instead: the lock proofs are correct historical records, the
+mismatch was in the quorum arithmetic, and the quorum is what the recovery
+changes.
+
 ## Rewards and Slashing — Not Token Economics
 
 No block-reward or token-slashing economics are wired into block production.

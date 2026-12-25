@@ -213,15 +213,27 @@ class _StateMixin:
         return configured - markers
 
     def pbft_vc_validator_set(self, sequence: int) -> frozenset[str]:
-        """Canonical VC member set at ``sequence`` (#2133 item 1).
+        """Canonical VC member set at ``sequence`` (#2133 item 1, unified #5321).
 
-        Same derivation as the on-chain apply (``vc_active_set``): all
-        configured validators minus chain deactivation markers at or below
-        ``sequence - 1`` — NOT the local ``is_active``/role view, which is
-        off-chain state the apply path cannot see.
+        Strict era: the #5318 strict-certificate derivation — deployment-configured
+        validators minus chain removals at or below ``sequence - 1``, read ungated.
+        The vote-finalization side sizes its quorum from exactly that list in the
+        strict era, so the lock proof a round stores and the proof the next round
+        demands count the same members: a validator being out no longer splits the
+        arithmetic (vote 2-of-3 vs round-change 3-of-4) that wedged a height for
+        good when a round broke off between the votes. Pre-fix this side counted
+        the node's accumulated validator rows — which never shrink when a validator
+        leaves ``VALIDATOR_SET`` — and chain markers only behind the slashing flag.
+
+        Legacy era (pre-strict heights): the #2133 derivation, unchanged — the
+        legacy vote side is itself node-local, so no uniform list exists there;
+        the fix is arming the strict height, exactly as done-when 4 says.
         """
+        from .pbft_certificate import strict_certificate_active
         from .pbft_view_change import vc_active_set
 
+        if strict_certificate_active(sequence):
+            return self.strict_certificate_validator_set(sequence)
         marked = self._chain_deactivated_addresses(sequence - 1)
         return vc_active_set(self.validators, [(a, None) for a in marked], sequence)
 
