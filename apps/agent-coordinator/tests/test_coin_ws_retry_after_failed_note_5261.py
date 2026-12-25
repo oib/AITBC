@@ -47,6 +47,9 @@ def _env(monkeypatch, tmp_path) -> str:
 def _cm():
     cm = agent_stream.ConnectionManager()
     cm.send_personal_message = AsyncMock(return_value=True)
+    # #5253: the connection authenticates as the payout wallet —
+    # the stream's proof shape; these pins target retry mechanics.
+    cm.wallet_for = MagicMock(return_value=WALLET)
     return cm
 
 
