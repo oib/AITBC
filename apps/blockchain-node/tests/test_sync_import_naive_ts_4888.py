@@ -125,13 +125,24 @@ def _liquidity_tx(nonce: int, tx_type: str, tx_hash: str) -> dict[str, Any]:
     )
 
 
+# #5320: v52 (#5293) makes state-root presence in the header consensus-mandatory
+# on import — even when root comparison is deliberately skipped — and the
+# gates1 fixture now arms v52+ at height 1 (GATE_ATTRS grew v51-v54 in #5317).
+# These harnesses skip root *comparison* by design (their subject is elsewhere
+# and an honest post-state root cannot be precomputed), so the blocks carry a
+# presence-satisfying placeholder, threaded through the hash exactly like a
+# real root. Anything non-empty passes presence (both the account root and the v14 aux root, required pairwise from v52); comparison stays skipped.
+_STATE_ROOT = "0x" + "57" * 32
+_AUX_STATE_ROOT = "0x" + "a7" * 32
+
+
 def _block(txs: list[dict[str, Any]], *, naive: bool) -> dict[str, Any]:
     # The shape the blocks-range RPC actually serves: SQLite stores the
     # header timestamp tz-naive, so ``isoformat()`` emits no offset.
     ts_dt = T0 + timedelta(hours=1)
     ts = (ts_dt.replace(tzinfo=None) if naive else ts_dt).isoformat()
     parent = "0x" + "00" * 32
-    h = compute_block_hash(CHAIN, HEIGHT, parent, ts, [t["tx_hash"] for t in txs], ADDR_A, "", "", "")
+    h = compute_block_hash(CHAIN, HEIGHT, parent, ts, [t["tx_hash"] for t in txs], ADDR_A, _STATE_ROOT, "", _AUX_STATE_ROOT)
     return {
         "chain_id": CHAIN,
         "height": HEIGHT,
@@ -140,6 +151,8 @@ def _block(txs: list[dict[str, Any]], *, naive: bool) -> dict[str, Any]:
         "proposer": ADDR_A,
         "timestamp": ts,
         "tx_count": len(txs),
+        "state_root": _STATE_ROOT,
+        "aux_state_root": _AUX_STATE_ROOT,
         "block_metadata": '{"state_transition_version": 24}',
         "signature": "",
         "transactions": txs,
