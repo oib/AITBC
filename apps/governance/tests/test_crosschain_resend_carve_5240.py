@@ -91,6 +91,7 @@ def _create_succeeded(client: TestClient, test_database_path) -> str:
             "title": "carve pin",
             "description": "5240",
             "category": "general",
+            "proposal_type": "general",
             "voting_starts": now.isoformat(),
             "voting_ends": (now + timedelta(days=8)).isoformat(),
         }
@@ -206,6 +207,18 @@ def test_p3_control_sealed_matching_raw_record_relays(client, monkeypatch, test_
     pid = _create_succeeded(client, test_database_path)
     submitted: list[dict] = []
     _patch_submit(monkeypatch, submitted)
+
+    # #5251: creation is typed now, so the record canonicalizes — the legacy
+    # pre-#5120 empty-record shape this test pins must be constructed
+    # deliberately, exactly as such rows exist in old databases.
+    import sqlite3 as _sqlite3
+
+    _conn = _sqlite3.connect(test_database_path)
+    try:
+        _conn.execute("UPDATE proposals SET execution_payload=NULL WHERE proposal_id=?", (pid,))
+        _conn.commit()
+    finally:
+        _conn.close()
 
     # empty sealed — but the signed tx must then also carry the empty shape
     from governance_service.clients.blockchain import BlockchainClient

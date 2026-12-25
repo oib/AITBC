@@ -26,6 +26,7 @@ import pytest
 MCP_SERVER_DIR = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(MCP_SERVER_DIR))
 
+import aitbc_mcp_governance_tools as governance_tools  # noqa: E402
 import aitbc_mcp_rpc_tools as rpc_tools  # noqa: E402
 import aitbc_mcp_rpc_tools_bridge as rpc_tools_bridge  # noqa: E402
 
@@ -123,7 +124,10 @@ def _drive(tool: Any, module: Any, extra: dict[str, Any] | None = None) -> dict[
 
 @pytest.mark.parametrize("tool_name", sorted(EXPECTED_AUTH))
 def test_mutating_rpc_tool_auth_mode(tool_name: str, tmp_path, monkeypatch) -> None:
-    tool = getattr(rpc_tools, tool_name)
+    # #5251: the governance family lives in aitbc_mcp_governance_tools now —
+    # the shared _http_write_tool still resolves _run_http in rpc_tools'
+    # namespace, so the capture machinery is unchanged either way.
+    tool = getattr(rpc_tools, tool_name, None) or getattr(governance_tools, tool_name)
     extra = None
     if tool_name == "register_ipfs_rental_token":
         # #4155: _read_secret_file only reads under AITBC_MCP_SECRETS_DIR.

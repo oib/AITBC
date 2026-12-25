@@ -27,7 +27,7 @@ mcp_server._HOSTS_CONFIG = {
     "ssh_user": "",
 }
 
-import aitbc_mcp_rpc_tools as rpc_tools  # noqa: E402
+import aitbc_mcp_governance_tools as governance_tools  # noqa: E402
 
 
 def _registered_tool_names() -> set[str]:
@@ -68,10 +68,11 @@ def test_create_governance_proposal_tool_executes_dry_run():
     import json
 
     out = json.loads(
-        rpc_tools.create_governance_proposal(
+        governance_tools.create_governance_proposal(
             proposal_id="prop-4154",
             proposer_address="0x" + "1" * 40,
             title="pin proposal",
+            proposal_type="general",
             role="hub",
         )
     )

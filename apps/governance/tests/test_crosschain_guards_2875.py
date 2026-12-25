@@ -58,6 +58,7 @@ def _create_proposal(client: TestClient) -> str:
             "title": "t",
             "description": "d",
             "category": "general",
+            "proposal_type": "general",
             "voting_starts": now.isoformat(),
             "voting_ends": (now + timedelta(hours=4)).isoformat(),
         }

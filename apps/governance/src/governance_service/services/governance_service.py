@@ -104,7 +104,6 @@ _PROPOSAL_CALLER_FIELDS = frozenset(
 _PROFILE_CALLER_FIELDS = frozenset({"user_id"})
 
 
-
 from .governance_service_execution import (
     _assert_payload_field_matches,
     _canonicalize_execution_payload,
@@ -1014,6 +1013,28 @@ class GovernanceService(_VotesMixin, _ExecutionMixin):
             )
 
     @staticmethod
+    def _validate_proposal_type_present(proposal_data: dict[str, Any]) -> None:
+        """#5251: a proposal must name its type — no implicit general.
+
+        Untyped proposals never canonicalize (the canonicalization keys on
+        the caller-supplied type), so the raw payload reaches the chain
+        verbatim — and the chain reads a payload without ``action`` as a
+        parameter change. Voters see a harmless general proposal while the
+        execution rewrites chain parameters underneath; the honest untyped
+        proposal diverges instead, and the CLI execution check refuses it
+        as a suspected amendment. Neither shape has a service-side repair:
+        the chain's no-action reading is consensus truth, and neutralizing
+        caller intent silently is its own dishonesty. Every voter-facing
+        semantic keys on the type, so the type is required — the CLI has
+        always sent one; the MCP tool gained the field with this change.
+        """
+        if not proposal_data.get("proposal_type"):
+            raise ValueError(
+                "proposal_type is required — an untyped proposal cannot be shown honestly "
+                "(the chain reads a typeless payload as a parameter change, #5251)"
+            )
+
+    @staticmethod
     def _validate_execution_payload_type_consistency(proposal_data: dict[str, Any]) -> None:
         """#5119: a chain parameter change must always be shown as one.
 
@@ -1099,6 +1120,7 @@ class GovernanceService(_VotesMixin, _ExecutionMixin):
         if dropped:
             logger.info("create_proposal ignoring non-caller fields: %s", ", ".join(dropped))
         proposal_data = {k: v for k, v in proposal_data.items() if k in _PROPOSAL_CALLER_FIELDS}
+        self._validate_proposal_type_present(proposal_data)
         self._validate_parameter_change_target(proposal_data)
         self._validate_execution_payload_type_consistency(proposal_data)
         self._validate_parameter_change_single_change(proposal_data)

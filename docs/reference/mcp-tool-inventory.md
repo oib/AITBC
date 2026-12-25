@@ -2,7 +2,7 @@
 
 # MCP tool inventory
 
-**838 tools** across 142 modules.
+**838 tools** across 143 modules.
 
 | Kind | Tools |
 |---|---|
@@ -146,12 +146,13 @@
 | mcp-server/aitbc_mcp_cli_tools_generated_zk.py | 3 |
 | mcp-server/aitbc_mcp_cli_tools_market.py | 21 |
 | mcp-server/aitbc_mcp_control_tools.py | 5 |
+| mcp-server/aitbc_mcp_governance_tools.py | 5 |
 | mcp-server/aitbc_mcp_http_tools.py | 10 |
 | mcp-server/aitbc_mcp_liquidity_tools.py | 6 |
 | mcp-server/aitbc_mcp_mutating_tools.py | 13 |
 | mcp-server/aitbc_mcp_node_tools.py | 8 |
 | mcp-server/aitbc_mcp_ops_tools.py | 6 |
-| mcp-server/aitbc_mcp_rpc_tools.py | 54 |
+| mcp-server/aitbc_mcp_rpc_tools.py | 49 |
 | mcp-server/aitbc_mcp_rpc_tools_bridge.py | 18 |
 | mcp-server/aitbc_mcp_scratch_tools.py | 1 |
 | mcp-server/aitbc_mcp_zk_tools.py | 5 |
@@ -875,6 +876,11 @@
 | `run_cron_job` | mcp-server/aitbc_mcp_control_tools.py | cli | `aitbc system run-script` |
 | `start_node` | mcp-server/aitbc_mcp_control_tools.py | other | `—` |
 | `stop_node` | mcp-server/aitbc_mcp_control_tools.py | other | `—` |
+| `cast_governance_vote` | mcp-server/aitbc_mcp_governance_tools.py | rpc | `POST /rpc/governance/vote` |
+| `create_governance_proposal` | mcp-server/aitbc_mcp_governance_tools.py | rpc | `POST /rpc/governance/proposal` |
+| `execute_governance_proposal` | mcp-server/aitbc_mcp_governance_tools.py | rpc | `POST /rpc/governance/proposal/{proposal_id}/execute` |
+| `get_governance_proposal` | mcp-server/aitbc_mcp_governance_tools.py | rpc | `GET /rpc/governance/proposal/{proposal_id}` |
+| `get_governance_service_proposal` | mcp-server/aitbc_mcp_governance_tools.py | rpc | `GET governance:v1/governance/proposals/{proposal_id}` |
 | `call_aitbc_http` | mcp-server/aitbc_mcp_http_tools.py | rpc | `—` |
 | `get_account_info` | mcp-server/aitbc_mcp_http_tools.py | rpc | `GET /rpc/account/{address}` |
 | `get_block_info` | mcp-server/aitbc_mcp_http_tools.py | rpc | `GET /rpc/blocks/{height}` |
@@ -923,17 +929,14 @@
 | `bridge_confirm` | mcp-server/aitbc_mcp_rpc_tools.py | rpc | `POST /rpc/bridge/confirm` |
 | `bridge_lock` | mcp-server/aitbc_mcp_rpc_tools.py | rpc | `POST /rpc/bridge/lock` |
 | `bridge_unlock` | mcp-server/aitbc_mcp_rpc_tools.py | rpc | `POST /rpc/bridge/unlock` |
-| `cast_governance_vote` | mcp-server/aitbc_mcp_rpc_tools.py | rpc | `POST /rpc/governance/vote` |
 | `complete_agent_stake` | mcp-server/aitbc_mcp_rpc_tools.py | rpc | `POST /rpc/agent-staking/stake/{stake_id}/complete` |
 | `create_agent_stake` | mcp-server/aitbc_mcp_rpc_tools.py | rpc | `POST /rpc/agent-staking/stake` |
 | `create_cross_chain_bridge` | mcp-server/aitbc_mcp_rpc_tools.py | rpc | `POST /rpc/cross-chain/bridge` |
 | `create_cross_chain_swap` | mcp-server/aitbc_mcp_rpc_tools.py | rpc | `POST /rpc/swap` |
 | `create_escrow` | mcp-server/aitbc_mcp_rpc_tools.py | rpc | `POST /rpc/escrow/create` |
-| `create_governance_proposal` | mcp-server/aitbc_mcp_rpc_tools.py | rpc | `POST /rpc/governance/proposal` |
 | `create_market_listing` | mcp-server/aitbc_mcp_rpc_tools.py | rpc | `POST /rpc/market/create` |
 | `deploy_bounty` | mcp-server/aitbc_mcp_rpc_tools.py | rpc | `POST /rpc/bounty/deploy` |
 | `dispute_bounty` | mcp-server/aitbc_mcp_rpc_tools.py | rpc | `POST /rpc/bounty/{bounty_id}/dispute` |
-| `execute_governance_proposal` | mcp-server/aitbc_mcp_rpc_tools.py | rpc | `POST /rpc/governance/proposal/{proposal_id}/execute` |
 | `expire_bounty` | mcp-server/aitbc_mcp_rpc_tools.py | rpc | `POST /rpc/bounty/{bounty_id}/expire` |
 | `force_sync_chain` | mcp-server/aitbc_mcp_rpc_tools.py | rpc | `POST /rpc/force-sync` |
 | `get_active_disputes` | mcp-server/aitbc_mcp_rpc_tools.py | rpc | `GET /rpc/disputes/active` |
@@ -946,8 +949,6 @@
 | `get_dispute_evidence` | mcp-server/aitbc_mcp_rpc_tools.py | rpc | `GET /rpc/disputes/{dispute_id}/evidence` |
 | `get_edge_info` | mcp-server/aitbc_mcp_rpc_tools.py | rpc | `GET /rpc/edge/info/{node_id}` |
 | `get_forum_topics` | mcp-server/aitbc_mcp_rpc_tools.py | rpc | `GET /rpc/contracts/messaging/topics` |
-| `get_governance_proposal` | mcp-server/aitbc_mcp_rpc_tools.py | rpc | `GET /rpc/governance/proposal/{proposal_id}` |
-| `get_governance_service_proposal` | mcp-server/aitbc_mcp_rpc_tools.py | rpc | `GET governance:v1/governance/proposals/{proposal_id}` |
 | `get_gpu_allocations` | mcp-server/aitbc_mcp_rpc_tools.py | rpc | `GET /rpc/gpu/allocations/{gpu_id}` |
 | `get_ipfs_rental_token` | mcp-server/aitbc_mcp_rpc_tools.py | rpc | `GET market:v1/market/ipfs/rental/{access_key}` |
 | `get_lease_status` | mcp-server/aitbc_mcp_rpc_tools.py | rpc | `GET /rpc/lease/{node_id}` |

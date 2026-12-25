@@ -96,6 +96,7 @@ def _create_succeeded(client: TestClient, test_database_path) -> str:
             "title": "refused execute reported executed",
             "description": "pin",
             "category": "general",
+            "proposal_type": "general",
             "voting_starts": now.isoformat(),
             "voting_ends": (now + timedelta(days=8)).isoformat(),
         }

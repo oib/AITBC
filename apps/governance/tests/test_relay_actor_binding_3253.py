@@ -87,7 +87,9 @@ def test_relay_propose_stamps_caller_as_proposer(client: TestClient) -> None:
     not 'anonymous' (pre-fix) and never a 500."""
     r = client.post(
         "/v1/transactions",
-        json=_signed({"type": "governance", "action": "propose", "title": "t", "description": "d"}),
+        json=_signed(
+            {"type": "governance", "action": "propose", "title": "t", "description": "d", "proposal_type": "general"}
+        ),
     )
     assert r.status_code == 200, r.text
     proposal_id = r.json()["transaction_id"]
@@ -105,7 +107,9 @@ def test_relay_vote_stamps_caller_as_voter(client: TestClient) -> None:
     caller = _address(PRIVKEY)
     pr = client.post(
         "/v1/transactions",
-        json=_signed({"type": "governance", "action": "propose", "title": "t", "description": "d"}),
+        json=_signed(
+            {"type": "governance", "action": "propose", "title": "t", "description": "d", "proposal_type": "general"}
+        ),
     )
     assert pr.status_code == 200, pr.text
     proposal_id = pr.json()["transaction_id"]

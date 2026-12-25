@@ -1802,6 +1802,13 @@ import aitbc_mcp_rpc_tools  # noqa: F401
 # ---------------------------------------------------------------------------
 
 import aitbc_mcp_zk_tools  # noqa: F401
+# registers governance tools
+
+# ---------------------------------------------------------------------------
+# Additional typed governance tools from the companion module
+# ---------------------------------------------------------------------------
+
+import aitbc_mcp_governance_tools  # noqa: F401
 # registers liquidity tools
 
 # ---------------------------------------------------------------------------

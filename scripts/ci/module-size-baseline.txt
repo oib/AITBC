@@ -1,4 +1,3 @@
 # module-size ratchet baseline — regenerate: check-module-size.py --update
 # files over 2000 lines grandfathered at their current size;
 # the gate fails on NEW offenders and on growth of these.
-2149	mcp-server/aitbc_mcp_rpc_tools.py

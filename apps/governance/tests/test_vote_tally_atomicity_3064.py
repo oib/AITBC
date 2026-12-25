@@ -133,6 +133,7 @@ async def _seed(chain: _Chain, tag: str) -> tuple[str, dict[str, Decimal]]:
                 "proposer_id": _PROPOSER,
                 "title": "tally race pin",
                 "description": "d",
+                "proposal_type": "general",
             }
         )
         pid = proposal.proposal_id

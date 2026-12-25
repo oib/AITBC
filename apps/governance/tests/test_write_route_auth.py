@@ -64,6 +64,7 @@ def proposal_id(client: TestClient) -> str:
         "title": "test",
         "description": "pin",
         "category": "other",
+        "proposal_type": "general",
         "voting_starts": now.isoformat(),
         "voting_ends": (now + timedelta(hours=4)).isoformat(),
         "timestamp": time.time(),
@@ -278,6 +279,7 @@ def test_proposer_id_not_the_signer_refused(client: TestClient) -> None:
         "proposer_id": "0x" + "cc" * 20,
         "title": "t",
         "description": "d",
+        "proposal_type": "general",
         "voting_starts": now.isoformat(),
         "voting_ends": (now + timedelta(hours=4)).isoformat(),
     }
@@ -319,6 +321,7 @@ def test_signed_proposal_replay_refused(client: TestClient) -> None:
         "title": "replay pin",
         "description": "d",
         "category": "other",
+        "proposal_type": "general",
         "voting_starts": now.isoformat(),
         "voting_ends": (now + timedelta(hours=4)).isoformat(),
         "timestamp": time.time(),
