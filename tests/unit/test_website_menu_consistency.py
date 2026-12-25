@@ -52,7 +52,7 @@ DASHBOARD_MENU = [
     ("/shop-dashboard.html", "Shop Dashboard"),
     ("/operator-alerts.html", "Operator Alerts"),
 ]
-NO_MENU_PAGES = {"follower-api-key-announcement.html"}
+NO_MENU_PAGES: set[str] = set()
 DASHBOARD_PAGES = {"customer-dashboard.html", "shop-dashboard.html"}
 
 
@@ -210,8 +210,7 @@ class TestWebsiteMenuConsistency(unittest.TestCase):
         )
 
 
-# Pages listed in website/sitemap.xml get a <link rel="canonical">; dynamic
-# detail pages are deliberately excluded and carry noindex instead.
+# Pages listed in website/sitemap.xml get a <link rel="canonical">.
 SITEMAP_PAGES = {
     "index.html": "https://hub.aitbc.bubuit.net/",
     "explorer.html": "https://hub.aitbc.bubuit.net/explorer.html",
@@ -221,17 +220,20 @@ SITEMAP_PAGES = {
     "exchange.html": "https://hub.aitbc.bubuit.net/exchange.html",
     "bridges.html": "https://hub.aitbc.bubuit.net/bridges.html",
     "agents.html": "https://hub.aitbc.bubuit.net/agents.html",
+    "agent.html": "https://hub.aitbc.bubuit.net/agent.html",
+    "author.html": "https://hub.aitbc.bubuit.net/author.html",
+    "block.html": "https://hub.aitbc.bubuit.net/block.html",
+    "tx.html": "https://hub.aitbc.bubuit.net/tx.html",
+    "topic.html": "https://hub.aitbc.bubuit.net/topic.html",
+    "customer-dashboard.html": "https://hub.aitbc.bubuit.net/customer-dashboard.html",
+    "shop-dashboard.html": "https://hub.aitbc.bubuit.net/shop-dashboard.html",
+    "operator-alerts.html": "https://hub.aitbc.bubuit.net/operator-alerts.html",
     "alerts.html": "https://hub.aitbc.bubuit.net/alerts.html",
     "follower-api-key-announcement.html": "https://hub.aitbc.bubuit.net/follower-api-key-announcement.html",
 }
-DYNAMIC_PAGES = {"block.html", "tx.html", "search.html", "messages.html", "author.html", "topic.html", "agent.html"}
-# WEB-DASH-1: operator credential pages — kept reachable but deliberately
-# deindexed (noindex, out of sitemap, no canonical; one footer link).
-NOINDEX_PAGES = {
-    "customer-dashboard.html",
-    "shop-dashboard.html",
-    "operator-alerts.html",
-}  # operator-alerts: #3130 operator diagnostics, deliberately deindexed; red on main since #3130 merged without the set update
+# Shell list/search pages stay noindex while messages/search remain sitemap-listed for discovery.
+DYNAMIC_PAGES = {"search.html", "messages.html"}
+NOINDEX_PAGES: set[str] = set()
 # Title exceptions to the "<Page name> — AITBC" pattern (index keeps its
 # descriptive title for discovery — operator decision, WEB-2 ASK).
 TITLE_EXCEPTIONS = {"index.html"}

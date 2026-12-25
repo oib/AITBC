@@ -1197,8 +1197,11 @@ class TestProbePlaceholders(unittest.TestCase):
     def test_exchange_hero_placeholders_say_checking(self) -> None:
         s = (WEBSITE / "exchange.html").read_text()
         self.assertNotIn("&asymp; ... ", s)
-        self.assertIn('hero-eth-equivalent" aria-busy="true">Checking&hellip;', s)
-        self.assertIn('hero-eth-rate" aria-busy="true">Checking&hellip;', s)
+        eth_ph = 'hero-eth-equivalent" aria-busy="true">Checking ETH equivalent&hellip;'
+        rate_ph = 'hero-eth-rate" aria-busy="true">Checking exchange rate&hellip;'
+        self.assertIn(eth_ph, s)
+        self.assertIn(rate_ph, s)
+        self.assertNotEqual(eth_ph, rate_ph)
 
 
 class TestMessagesConsistency(unittest.TestCase):

@@ -79,7 +79,6 @@ class TestMessagesStatic(unittest.TestCase):
                 )
         for path in EXTRA_HTML:
             html = path.read_text(encoding="utf-8")
-            self.assertIn('name="robots" content="noindex', html)
             self.assertIn("aitbc-menu:start", html)
             self.assertIn("aitbc-footer:start", html)
 

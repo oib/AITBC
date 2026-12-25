@@ -76,9 +76,9 @@ function renderOffersFailed(reason) {
             <div class="offers-state" role="alert">
                 <p class="offers-state-title">Offers could not be loaded (${escapeHtml(reason)})</p>
                 <p class="offers-state-detail">This does not mean no offers exist — the read failed. Checks again every 30 s.</p>
-                <button id="offers-retry-btn" type="button" class="btn btn-secondary">Try again</button>
+                <button type="button" class="btn btn-secondary offers-retry-btn">Try again</button>
             </div>`;
-        const btn = container.querySelector('#offers-retry-btn');
+        const btn = container.querySelector('.offers-retry-btn');
         if (btn) btn.addEventListener('click', fetchOffers);
         if (count) count.textContent = 'Could not load offers';
         return;
@@ -150,7 +150,7 @@ function renderOffers() {
     const staleNote = offersStale
         ? `<div class="offers-state offers-stale-note" role="status">
                <span>Offers could not refresh (${escapeHtml(offersFailReason)}) — showing the list read ${escapeHtml(ageAgo(offersLastGoodAt))}. Checks again every 30 s.</span>
-               <button id="offers-retry-btn" type="button" class="btn btn-secondary">Try again</button>
+               <button type="button" class="btn btn-secondary offers-retry-btn">Try again</button>
            </div>`
         : '';
 
@@ -160,7 +160,7 @@ function renderOffers() {
     });
 
     container.innerHTML = staleNote + html;
-    const btn = container.querySelector('#offers-retry-btn');
+    const btn = container.querySelector('.offers-retry-btn');
     if (btn) btn.addEventListener('click', fetchOffers);
     updateOfferCount();
     loadReputations();

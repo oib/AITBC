@@ -61,7 +61,7 @@ DASHBOARD_MENU = [
     ("/operator-alerts.html", "Operator Alerts"),
 ]
 DASHBOARD_PAGES = {"customer-dashboard.html", "shop-dashboard.html"}
-NO_MENU_PAGES = {"follower-api-key-announcement.html"}
+NO_MENU_PAGES: set[str] = set()
 
 MENU_MARK = "aitbc-menu"
 DASH_MARK = "aitbc-dashboard-menu"
