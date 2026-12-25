@@ -49,7 +49,12 @@ def fixture_db(tmp_path, monkeypatch):
     import aitbc_chain.state.state_transition_txmeta as txmeta
 
     for version in txmeta.state_transition_rung_versions():
-        if version >= 8 and version != 51:
+        # v51 armed per-test; everything from v51 up excluded — v52 fail-closed
+        # header fields (#5293) and v53 rejected revalidation (#5300) need
+        # roots/metadata these pins omit, and any future rung >= 52 inherits
+        # v52 semantics through the cascade, so a tuple-exclusion re-breaks
+        # with every new rung (#5310 composition note: v54 did exactly that).
+        if version >= 8 and version < 51:
             monkeypatch.setattr(txmeta.settings, f"state_transition_v{version}_height", 1)
     # v47 deliberately NOT activated here — p1/p3 arm it themselves so the
     # pre-rung control (p2) stays genuinely pre-rung.
