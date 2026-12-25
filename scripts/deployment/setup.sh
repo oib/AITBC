@@ -20,6 +20,10 @@ GITEA_REMOTE="${AITBC_GITEA_REMOTE:-}"
 # against real /var//etc in tests). They do NOT make a run sandbox-safe:
 # systemctl/useradd/apt/chown still hit the real system.
 AITBC_ROOT="${AITBC_ROOT:-/opt/aitbc}"
+# Env-file writes go through systemd-env.sh set/remove — never sed -i: the
+# temp+rename replaces the aitbc-owned mode-600 file with a root-owned inode
+# and the services lose read access (#5291 incident, #5295 latent sites).
+SYSTEMD_ENV_SCRIPT="${AITBC_ROOT}/scripts/utils/systemd-env.sh"
 AITBC_ETC_DIR="${AITBC_ETC_DIR:-/etc/aitbc}"
 AITBC_SYSTEMD_DIR="${AITBC_SYSTEMD_DIR:-/etc/systemd/system}"
 AITBC_TMPFILES_DIR="${AITBC_TMPFILES_DIR:-/etc/tmpfiles.d}"
@@ -910,11 +914,7 @@ setup_node_profiles() {
                 local key="$1"
                 local value="$2"
 
-                if grep -q "^${key}=" ${AITBC_ETC_DIR}/blockchain.env; then
-                    sed -i "s|^${key}=.*|${key}=${value}|g" ${AITBC_ETC_DIR}/blockchain.env
-                else
-                    echo "${key}=${value}" >> ${AITBC_ETC_DIR}/blockchain.env
-                fi
+                "$SYSTEMD_ENV_SCRIPT" set ${AITBC_ETC_DIR}/blockchain.env "$key" "$value"
             }
 
             seed_blockchain_template
@@ -1008,11 +1008,7 @@ setup_node_profiles() {
         local key="$1"
         local value="$2"
 
-        if grep -q "^${key}=" ${AITBC_ETC_DIR}/blockchain.env; then
-            sed -i "s|^${key}=.*|${key}=${value}|g" ${AITBC_ETC_DIR}/blockchain.env
-        else
-            echo "${key}=${value}" >> ${AITBC_ETC_DIR}/blockchain.env
-        fi
+        "$SYSTEMD_ENV_SCRIPT" set ${AITBC_ETC_DIR}/blockchain.env "$key" "$value"
     }
 
     seed_blockchain_template
@@ -1036,11 +1032,7 @@ setup_node_identities() {
         local key="$1"
         local value="$2"
 
-        if grep -q "^${key}=" ${AITBC_ETC_DIR}/blockchain.env; then
-            sed -i "s|^${key}=.*|${key}=${value}|g" ${AITBC_ETC_DIR}/blockchain.env
-        else
-            echo "${key}=${value}" >> ${AITBC_ETC_DIR}/blockchain.env
-        fi
+        "$SYSTEMD_ENV_SCRIPT" set ${AITBC_ETC_DIR}/blockchain.env "$key" "$value"
     }
 
     # Helper for ${AITBC_ETC_DIR}/node.env (mirrors set_env for blockchain.env)
@@ -1052,11 +1044,7 @@ setup_node_identities() {
             touch ${AITBC_ETC_DIR}/node.env
         fi
 
-        if grep -q "^${key}=" ${AITBC_ETC_DIR}/node.env 2>/dev/null; then
-            sed -i "s|^${key}=.*|${key}=${value}|g" ${AITBC_ETC_DIR}/node.env
-        else
-            echo "${key}=${value}" >> ${AITBC_ETC_DIR}/node.env
-        fi
+        "$SYSTEMD_ENV_SCRIPT" set ${AITBC_ETC_DIR}/node.env "$key" "$value"
     }
 
     # On a re-run -- or any run where blockchain.env already exists -- the
@@ -1236,8 +1224,8 @@ EOF
         cp ${AITBC_ROOT}/examples/node.env.open-island ${AITBC_ETC_DIR}/node.env
         # Override with unique NODE_ID and p2p_node_id — NODE_ID is the hub
         # lease identity and must differ per node, so reuse P2P_NODE_ID.
-        sed -i "s|^NODE_ID=.*|NODE_ID=$P2P_NODE_ID|" ${AITBC_ETC_DIR}/node.env
-        sed -i "s|^P2P_NODE_ID=.*|P2P_NODE_ID=$P2P_NODE_ID|" ${AITBC_ETC_DIR}/node.env
+        "$SYSTEMD_ENV_SCRIPT" set ${AITBC_ETC_DIR}/node.env NODE_ID "$P2P_NODE_ID"
+        "$SYSTEMD_ENV_SCRIPT" set ${AITBC_ETC_DIR}/node.env P2P_NODE_ID "$P2P_NODE_ID"
         log "Configured node.env from open-island example with unique IDs"
     else
         log "Creating minimal node.env with unique p2p_node_id..."
@@ -1419,7 +1407,7 @@ setup_credentials() {
                     grep -E "^${var}=" "$src" | head -n1 >> "$VALIDATOR_SECRETS_ENV"
                     log "Moved $var from $src -> $VALIDATOR_SECRETS_ENV"
                 fi
-                sed -i "/^${var}=/d" "$src"
+                "$SYSTEMD_ENV_SCRIPT" remove "$src" "$var"
             fi
         done
     done
@@ -1430,7 +1418,7 @@ setup_credentials() {
 
     # Remove legacy in-blockchain copy if it exists.
     if [ -f "${AITBC_ETC_DIR}/blockchain.env" ] && grep -q "^API_KEY_HASH_SECRET=" ${AITBC_ETC_DIR}/blockchain.env; then
-        sed -i '/^API_KEY_HASH_SECRET=/d' ${AITBC_ETC_DIR}/blockchain.env
+        "$SYSTEMD_ENV_SCRIPT" remove ${AITBC_ETC_DIR}/blockchain.env API_KEY_HASH_SECRET
         log "Removed API_KEY_HASH_SECRET from blockchain.env"
     fi
 
@@ -1440,16 +1428,8 @@ setup_credentials() {
     mkdir -p ${AITBC_ETC_DIR}
     if [ -f "$COORD_ENV" ]; then
         # Update existing values or append
-        if grep -q "^JWT_SECRET=" "$COORD_ENV"; then
-            sed -i "s|^JWT_SECRET=.*|JWT_SECRET=$(cat ${AITBC_ETC_DIR}/credentials/jwt_secret)|g" "$COORD_ENV"
-        else
-            echo "JWT_SECRET=$(cat ${AITBC_ETC_DIR}/credentials/jwt_secret)" >> "$COORD_ENV"
-        fi
-        if grep -q "^API_KEY_HASH_SECRET=" "$COORD_ENV"; then
-            sed -i "s|^API_KEY_HASH_SECRET=.*|API_KEY_HASH_SECRET=$(cat ${AITBC_ETC_DIR}/credentials/api_hash_secret)|g" "$COORD_ENV"
-        else
-            echo "API_KEY_HASH_SECRET=$(cat ${AITBC_ETC_DIR}/credentials/api_hash_secret)" >> "$COORD_ENV"
-        fi
+        "$SYSTEMD_ENV_SCRIPT" set "$COORD_ENV" JWT_SECRET "$(cat ${AITBC_ETC_DIR}/credentials/jwt_secret)"
+        "$SYSTEMD_ENV_SCRIPT" set "$COORD_ENV" API_KEY_HASH_SECRET "$(cat ${AITBC_ETC_DIR}/credentials/api_hash_secret)"
     else
         cat > "$COORD_ENV" << EOF
 # AITBC Coordinator API service-specific configuration

@@ -21,6 +21,8 @@
 #   systemd-env.sh remove <file> <key>   delete every assignment of the key,
 #                                        writing through the existing inode so
 #                                        ownership and mode survive (#5291)
+#   systemd-env.sh set <file> <key> <v>  replace-or-append the key's assignment,
+#                                        same write-through discipline (#5295)
 #
 # Parse rules (mirroring systemd's EnvironmentFile):
 #   - blank lines and lines whose first non-blank char is '#' are skipped
@@ -149,6 +151,45 @@ cmd_remove() {
     return $rc
 }
 
+cmd_set() {
+    local file="$1" key="$2" value="$3"
+    [[ "$key" =~ $_SYSTEMD_ENV_KEY_RE ]] || return 2
+    # The assignment-rewrite shape the deploy scripts need, on the same
+    # write-through discipline as remove (#5295): sed -i "s|^KEY=.*|...|"
+    # is the identical temp+rename incident class — under sudo the aitbc-owned
+    # mode-600 env file comes back root-owned and the services it configures
+    # lose read access. The first matching assignment is replaced in place,
+    # duplicate assignments of the key are dropped (a rewrite that turns two
+    # lines into two identical lines helps nobody), and an absent key is
+    # appended — the exact replace-or-append semantics of the grep-gated sed
+    # sites this verb replaces. Everything else is kept byte-for-byte,
+    # comments and malformed lines included.
+    [[ -f "$file" ]] || { printf '%s=%s\n' "$key" "$value" >"$file"; return 0; }
+    local tmp rc=0 written=0 line head
+    tmp=$(mktemp) || return 1
+    while IFS= read -r line || [[ -n "$line" ]]; do
+        # assignment head: optional whitespace, optional export prefix, key, optional whitespace, '='
+        if [[ "$line" =~ ^[[:space:]]*(export[[:space:]]+)?${key}[[:space:]]*= ]]; then
+            if [[ $written -eq 0 ]]; then
+                printf '%s=%s\n' "$key" "$value" >>"$tmp"
+                written=1
+            fi
+        else
+            printf '%s\n' "$line" >>"$tmp"
+        fi
+    done <"$file"
+    if [[ $written -eq 0 ]]; then
+        # absent — append. The copy loop above normalizes line endings as it
+        # copies (printf always emits the newline), so a missing trailing
+        # newline in the original is already healed in the temp and no
+        # separator is needed here.
+        printf '%s=%s\n' "$key" "$value" >>"$tmp"
+    fi
+    cat "$tmp" >"$file" || rc=$?
+    rm -f "$tmp"
+    return $rc
+}
+
 main() {
     local sub="${1:-}"
     case "$sub" in
@@ -156,8 +197,9 @@ main() {
         parse)  cmd_parse "$2" ;;
         append) cmd_append "$2" "$3" ;;
         remove) cmd_remove "$2" "$3" ;;
+        set)    cmd_set "$2" "$3" "$4" ;;
         *)
-            echo "usage: $0 {get <file> <key>|parse <file>|append <file> <line>|remove <file> <key>}" >&2
+            echo "usage: $0 {get <file> <key>|parse <file>|append <file> <line>|remove <file> <key>|set <file> <key> <value>}" >&2
             return 2
             ;;
     esac
