@@ -537,12 +537,22 @@ class ProposerSignatureValidator:
         expected_view, view_error = self._bound_certificate_view(block_data, height)
         if view_error is not None:
             return False, view_error
+        # #5281: the derived round floors the certificate view rather than
+        # pinning it exactly. The equality pin predates the real view-change
+        # protocol (#2005): a locked value the protocol finishes in a LATER
+        # view — its designed recovery path — carries a coherent certificate
+        # at view > proposer round, and equality refused exactly that shape,
+        # so arming strict as-is would have halted imports at the first
+        # late finish. The floor keeps every ordering guarantee that matters
+        # — a certificate can never claim a view earlier than the round the
+        # block was proposed in, and an underivable round stays fail-closed —
+        # while admitting the protocol's own output.
         return validate_commit_certificate(
             certificate,
             str(block_data.get("hash", "")),
             self._load_validator_set() or self._trusted,
             height=cast(int, height),
-            view=expected_view,
+            min_view=expected_view,
             chain_id=str(block_data.get("chain_id") or ""),
         )
 

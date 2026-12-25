@@ -881,8 +881,11 @@ def _parent_ts_for_round(round_number: int):
 
 class TestImporterCertificateViewBinding:
     """``pbft_certificate_view_binding_height`` armed + strict era + PBFT on:
-    the certificate's coherent view must equal the block's timestamp-derived
-    proposer round — the same round the producer pins commits under."""
+    the certificate's coherent view must not PREDATE the block's
+    timestamp-derived proposer round. (#5281 re-scoped the original equality
+    pin to this floor: equality predated the real view-change protocol and
+    refused the protocol's own late finishes — the exact blocks it exists to
+    produce.)"""
 
     def _validator(self, monkeypatch, *, round_number=VIEW, binding_height=HEIGHT, pbft_enabled=True):
         from aitbc_chain.sync_validator import ProposerSignatureValidator
@@ -906,12 +909,27 @@ class TestImporterCertificateViewBinding:
         assert ok, reason
 
     def test_bound_view_mismatch_rejected(self, monkeypatch):
-        """Negative: a coherent quorum at a DIFFERENT view is not this
-        block's round — reject even though the certificate is otherwise valid."""
+        """Negative: a coherent quorum at a view EARLIER than the block's
+        derived round is rejected — validators cannot commit a hash before
+        its proposal round exists in honest operation. (#5281 re-scoped the
+        pin from equality to a floor: the original equality version of this
+        test used view=7, a LATER view, which the real view-change protocol
+        produces legitimately whenever a locked value finishes late — see
+        test_import_quorum_strict_5281. The class docs below carry the
+        semantics change.)"""
+        validator = self._validator(monkeypatch)
+        ok, reason = validator.validate_block_signature(_import_block(_quorum(view=VIEW - 1, block_hash=_import_block_hash())))
+        assert not ok
+        assert "predates" in reason
+
+    def test_bound_view_later_view_accepted(self, monkeypatch):
+        """#5281: a coherent quorum at a LATER view than the derived round —
+        the view-change protocol's designed late finish — is accepted. This
+        is the inverse of the pre-#5281 equality pin and the exact shape the
+        audit warned would halt imports if strict were armed unmodified."""
         validator = self._validator(monkeypatch)
         ok, reason = validator.validate_block_signature(_import_block(_quorum(view=7, block_hash=_import_block_hash())))
-        assert not ok
-        assert "expected view" in reason
+        assert ok, reason
 
     def test_underivable_round_rejects_pbft_block(self, monkeypatch):
         """PBFT on + binding armed + strict era: a block whose proposer round

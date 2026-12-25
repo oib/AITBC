@@ -192,6 +192,7 @@ def _certificate_verdict(
     *,
     height: int,
     view: int | None,
+    min_view: int | None,
     required: int,
 ) -> tuple[bool, str]:
     """Coherence + quorum verdict over the counted commits (#1940 F3)."""
@@ -204,6 +205,8 @@ def _certificate_verdict(
         return False, f"certificate sequence {seq} != block height {height}"
     if view is not None and view_number != view:
         return False, f"certificate view {view_number} != expected view {view}"
+    if min_view is not None and view_number < min_view:
+        return False, f"certificate view {view_number} predates proposer round {min_view}"
     if len(senders) < required:
         return False, f"only {len(senders)} distinct commits, need {required}"
     return True, f"{len(senders)} valid commits at sequence {seq} view {view_number}"
@@ -216,6 +219,7 @@ def validate_commit_certificate(
     *,
     height: int,
     view: int | None = None,
+    min_view: int | None = None,
     chain_id: str,
 ) -> tuple[bool, str]:
     """Verify a PBFT commit certificate under the strict contract (#1940 F3).
@@ -223,9 +227,15 @@ def validate_commit_certificate(
     ``certificate`` is the ``block_metadata.pbft_certificate`` list (or the
     producer's candidate group); ``validators`` is the active consensus
     participant set; ``height`` is the block height the certificate must
-    commit to; ``view`` optionally pins the expected PBFT view; ``chain_id``
-    (#2102) is the chain the certificate must belong to — commit signatures
-    verify under the chain-bound preimage first, legacy preimage second.
+    commit to; ``view`` optionally pins the exact expected PBFT view (the
+    producer-side gate, which certifies its own round); ``min_view``
+    optionally floors the certificate view instead — the importer's pin
+    (#5281): a quorum that completes in a LATER view than the proposer round
+    is the designed late-finish path of the view-change protocol and must be
+    admitted, while a certificate claiming a view EARLIER than the round the
+    block was proposed in has no honest explanation; ``chain_id`` (#2102) is
+    the chain the certificate must belong to — commit signatures verify
+    under the chain-bound preimage first, legacy preimage second.
 
     Rules, all deterministic:
 
@@ -255,6 +265,8 @@ def validate_commit_certificate(
         return False, "invalid certificate height"
     if view is not None and (not _strict_int(view) or view < 0):
         return False, "invalid expected view"
+    if min_view is not None and (not _strict_int(min_view) or min_view < 0):
+        return False, "invalid minimum view"
 
     canonical = _canonical_members(validators)
     if not canonical:
@@ -262,4 +274,4 @@ def validate_commit_certificate(
 
     required = pbft_required_messages(len(canonical))
     tuples, senders = _counted_commits(certificate, block_hash, canonical, chain_id)
-    return _certificate_verdict(tuples, senders, height=height, view=view, required=required)
+    return _certificate_verdict(tuples, senders, height=height, view=view, min_view=min_view, required=required)

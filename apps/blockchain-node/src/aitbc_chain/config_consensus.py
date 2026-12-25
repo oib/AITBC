@@ -201,20 +201,24 @@ class ConsensusConfig(BaseModel):
     # gated separately and unarmed). None/unset/malformed keeps detection
     # dormant and behavior byte-identical.
     pbft_cross_view_commit_lock_height: int | None = Field(default=None, ge=0)
-    # #1940 F3-B: first height at which importers pin a strict-era PBFT
-    # commit certificate's view to the timestamp-derived proposer round —
-    # the same round the producer signs commits under — instead of accepting
-    # any coherent view. Independent of the commit-lock gate: the lock gates
+    # #1940 F3-B, re-scoped by #5281: first height at which importers floor a
+    # strict-era PBFT commit certificate's view at the timestamp-derived
+    # proposer round — a certificate claiming an EARLIER view than the round
+    # the block was proposed in is rejected, later views (the view-change
+    # protocol's designed late finish) are admitted. The pre-#5281 equality
+    # pin predated the real view-change protocol and refused exactly those
+    # late finishes. Independent of the commit-lock gate: the lock gates
     # which votes a validator may EMIT, this gates which certificate view a
     # block may CARRY. None/unset/malformed keeps the unpinned strict check.
     pbft_certificate_view_binding_height: int | None = Field(default=None, ge=0)
     # #2005 F3-C: first sequence/height at which the signed
     # VIEW_CHANGE/NEW_VIEW protocol is live — VC intake/quorum, floor rule,
     # forced value selection, proposal-body persistence in pre-prepares, and
-    # the importer certificate-view pin to the derived round. Everything is
-    # dormant while None/unset/malformed: messages are ignored, votes are
-    # unchanged and historical replay is byte-identical. Arming is deferred
-    # fleet-wide (ruling 4C) — PBFT itself stays OFF regardless.
+    # the importer certificate-view floor at the derived round (#5281
+    # re-scoped the pin from equality so the protocol's own late finishes
+    # can import). Everything is dormant while None/unset/malformed: messages
+    # are ignored, votes are unchanged and historical replay is
+    # byte-identical.
     pbft_view_change_height: int | None = Field(default=None, ge=0)
     # #2171: height-armed cross-author re-proposal. From this height (and only
     # while ``pbft_view_change_height`` is also active) the round's scheduled
