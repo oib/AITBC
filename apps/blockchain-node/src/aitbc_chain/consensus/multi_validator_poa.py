@@ -163,12 +163,21 @@ class MultiValidatorPoA(_EquivocationMixin, _StateMixin):
         # or below ``block_height - 1`` are in the parent state a proposal at
         # ``block_height`` builds on, so they apply.
         deactivated = self._chain_deactivated_addresses(block_height - 1)
+        # #5312: the rotation reads role (settings — deployment-uniform) and
+        # chain-carried deactivation markers (consensus state), never the
+        # local evidence-driven ``is_active`` flip. A turn list that depends
+        # on local state diverges from the import validator's settings-only
+        # view even on the same node — the maker of a block then refuses its
+        # own block on import and the chain halts exactly when the penalty
+        # system fires. A locally-deactivated validator keeps its slots: when
+        # it is genuinely down the round-advance machinery moves past the
+        # miss, and the vote layer still discounts its signatures — penalty
+        # force without a liveness fork.
         active_validators = sorted(
             (
                 v
                 for v in self.validators.values()
-                if v.is_active
-                and v.role in [ValidatorRole.PROPOSER, ValidatorRole.VALIDATOR]
+                if v.role in [ValidatorRole.PROPOSER, ValidatorRole.VALIDATOR]
                 and canonical_address(v.address) not in deactivated
             ),
             key=lambda v: v.address,
@@ -197,8 +206,11 @@ class MultiValidatorPoA(_EquivocationMixin, _StateMixin):
             return False
 
         validator = self.validators[proposer]
-        if not validator.is_active:
-            return False
+        # #5312: no local ``is_active`` refusal here — the check was dead code
+        # for the import path (settings-only instances are all-active) and a
+        # making/checking divergence source production-side. Exclusion from
+        # consensus belongs to the chain-carried marker below, which every
+        # node applies at the same height.
         # #1198: an on-chain deactivation marker sealed before this block's
         # parent excludes the proposer identically on every node. A missing
         # height resolves to "all markers" — conservative toward exclusion.

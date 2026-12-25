@@ -563,6 +563,14 @@ class _EquivocationMixin(_StateMixin):
                 self.validators[validator].is_active = False
                 # Persist the deactivation — a restart must not clear
                 # a byzantine verdict and reset the slash history.
+                # #5312: this flag is now deliberately non-consensus. The
+                # proposer rotation no longer reads it — a turn list keyed on
+                # local evidence state diverged from the import validator's
+                # settings-only view and halted the chain exactly when the
+                # penalty fired. What remains: stake slashing above, the
+                # vote-layer participant view, observability, and the input
+                # to chain-carried VALIDATOR_DEACTIVATE drafting — the only
+                # exclusion channel that lands uniformly on every node.
                 self.save_state()
 
     def quorum_health(self) -> dict[str, Any]:
