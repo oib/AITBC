@@ -90,9 +90,13 @@ def harness(tmp_path, monkeypatch):
     return engine, factory, arm53
 
 
-def _transfer(tx_hash: str, nonce: int = 0) -> dict[str, Any]:
+KEY_DEAD = "0x" + "44" * 32
+KEY_LIVE = "0x" + "55" * 32
+
+
+def _transfer(tx_hash: str, nonce: int = 0, key: str = KEY_A, sender: str = ADDR_A) -> dict[str, Any]:
     tx: dict[str, Any] = {
-        "from": ADDR_A,
+        "from": sender,
         "to": ADDR_B,
         "amount": 5,
         "value": 5,
@@ -103,8 +107,19 @@ def _transfer(tx_hash: str, nonce: int = 0) -> dict[str, Any]:
         "chain_id": CHAIN,
         "tx_hash": tx_hash,
     }
-    tx["signature"] = sign_transaction_data(tx, KEY_A)
+    tx["signature"] = sign_transaction_data(tx, key)
     return tx
+
+
+def _plant(tx: dict[str, Any]) -> None:
+    """Seed the tx into the local mempool — #5307: death verification ties
+    sender/nonce to the transaction itself, resolved from the pool. An entry
+    about a tx the node does not hold strips fail-closed, so every pin that
+    expects a verdict either way must plant first. The conftest hands each
+    test a fresh in-memory pool, so nothing leaks across pins."""
+    from aitbc_chain.mempool import get_mempool
+
+    get_mempool().add(dict(tx), chain_id=CHAIN, tx_hash=tx["tx_hash"])
 
 
 def _roots_after_apply(engine, txs: list[dict[str, Any]], height: int = 1) -> tuple[str, str]:
@@ -176,7 +191,8 @@ def test_p1_fabricated_entry_stripped(harness):
     tx = _transfer("0x" + "aa" * 32)
     root, aux = _roots_after_apply(engine, [tx])
     victim_hash = "0x" + "fa" * 32
-    fabricated = _entry(ADDR_LIVE, 5, "nonce_below_confirmed", victim_hash)  # live acct nonce is 1 — 5 not passed
+    _plant(_transfer(victim_hash, nonce=1, key=KEY_LIVE, sender=ADDR_LIVE))
+    fabricated = _entry(ADDR_LIVE, 5, "nonce_below_confirmed", victim_hash)  # entry CLAIMS nonce 5 — true tx nonce 1 unpassed
     block = _block([tx], 1, root, aux, [fabricated])
     sync = ChainSync(factory, chain_id=CHAIN, validate_signatures=False)
     result = sync.import_block(block, transactions=[tx], skip_state_root_validation=False)
@@ -194,6 +210,7 @@ def test_p2_honest_nonce_death_replicates(harness):
     tx = _transfer("0x" + "bb" * 32)
     root, aux = _roots_after_apply(engine, [tx])
     dead_hash = "0x" + "dd" * 32
+    _plant(_transfer(dead_hash, nonce=2, key=KEY_DEAD, sender=ADDR_DEAD))
     honest = _entry(ADDR_DEAD, 2, "nonce_below_confirmed", dead_hash)  # dead acct nonce is 5 — 2 provably passed
     block = _block([tx], 1, root, aux, [honest])
     sync = ChainSync(factory, chain_id=CHAIN, validate_signatures=False)
@@ -222,6 +239,7 @@ def test_p3_nonterminal_death_stripped_even_when_honest(harness, reason):
     tx = _transfer("0x" + "cc" * 32)
     root, aux = _roots_after_apply(engine, [tx])
     h = "0x" + reason[:2].encode().hex().ljust(64, "0")
+    _plant(_transfer(h, nonce=1, key=KEY_LIVE, sender=ADDR_LIVE))
     entry = _entry(ADDR_LIVE, 1, reason, h)
     block = _block([tx], 1, root, aux, [entry])
     sync = ChainSync(factory, chain_id=CHAIN, validate_signatures=False)
@@ -242,6 +260,8 @@ def test_p4_consumer_honors_exactly_the_verified_subset(harness):
     root, aux = _roots_after_apply(engine, [tx])
     dead_hash = "0x" + "de" * 32
     fabricated_hash = "0x" + "fb" * 32
+    _plant(_transfer(dead_hash, nonce=3, key=KEY_DEAD, sender=ADDR_DEAD))
+    _plant(_transfer(fabricated_hash, nonce=1, key=KEY_LIVE, sender=ADDR_LIVE))
     entries = [
         _entry(ADDR_DEAD, 3, "nonce_below_confirmed", dead_hash),
         _entry(ADDR_LIVE, 9, "nonce_below_confirmed", fabricated_hash),
@@ -270,3 +290,98 @@ def test_p5_pre_rung_entries_replicate_unverified(harness):
     assert result.accepted is True, f"{result.reason}"
     stored = _stored_metadata(engine, 1)
     assert (stored.get("rejected_txs") or []) != [], "pre-rung replication must stay byte-identical"
+
+
+def test_p6_entry_naming_another_account_stripped(harness):
+    """#5307 auditor case 2 — the exact self-stated hole: the entry names
+    ADDR_DEAD with nonce 2, a combination whose nonce arithmetic PASSES (dead
+    account nonce is 5), but the tx_hash resolves to a live transaction whose
+    true sender is ADDR_LIVE. Pre-fix the entry's own fields were believed;
+    post-fix the verification reads the transaction and strips."""
+    engine, factory, arm53 = harness
+    arm53()
+    tx = _transfer("0x" + "aa" * 32)
+    root, aux = _roots_after_apply(engine, [tx])
+    victim_hash = "0x" + "fc" * 32
+    _plant(_transfer(victim_hash, nonce=1, key=KEY_LIVE, sender=ADDR_LIVE))
+    forged = _entry(ADDR_DEAD, 2, "nonce_below_confirmed", victim_hash)  # self-stated passing combo, wrong tx
+    block = _block([tx], 1, root, aux, [forged])
+    sync = ChainSync(factory, chain_id=CHAIN, validate_signatures=False)
+    result = sync.import_block(block, transactions=[tx], skip_state_root_validation=False)
+    assert result.accepted is True, f"{result.reason}"
+    assert _stored_metadata(engine, 1).get("rejected_txs") == [], "self-stated sender must not verify"
+    assert _rejected_row(engine, victim_hash) is None
+
+
+def test_p7_true_sender_but_nonce_zero_stripped(harness):
+    """#5307 auditor case 3: the entry names the true sender but claims nonce
+    0 — passed for the live account (nonce 1) under the old self-stated
+    check. The transaction's TRUE nonce is 1, which has not passed, so the
+    entry must strip: death proof reads the transaction, not the claim."""
+    engine, factory, arm53 = harness
+    arm53()
+    tx = _transfer("0x" + "bb" * 32)
+    root, aux = _roots_after_apply(engine, [tx])
+    victim_hash = "0x" + "fd" * 32
+    _plant(_transfer(victim_hash, nonce=1, key=KEY_LIVE, sender=ADDR_LIVE))
+    forged = _entry(ADDR_LIVE, 0, "nonce_below_confirmed", victim_hash)  # 0 is passed; true nonce 1 is not
+    block = _block([tx], 1, root, aux, [forged])
+    sync = ChainSync(factory, chain_id=CHAIN, validate_signatures=False)
+    result = sync.import_block(block, transactions=[tx], skip_state_root_validation=False)
+    assert result.accepted is True
+    assert _stored_metadata(engine, 1).get("rejected_txs") == [], "self-stated nonce must not verify"
+    assert _rejected_row(engine, victim_hash) is None
+
+
+def test_p8_nonce_exempt_protocol_write_never_death_proven(harness):
+    """#5307 done-when 2: unsigned nonce-exempt protocol writes (the
+    STAKE_LOCK top-ups the #5070 consumer actually asks about) have their
+    nonce rewritten at apply — no nonce arithmetic can prove them dead, so
+    their entries strip even when the account arithmetic would pass. This is
+    the consumer's own doctrine enforced at the verification seam."""
+    engine, factory, arm53 = harness
+    arm53()
+    tx = _transfer("0x" + "cc" * 32)
+    root, aux = _roots_after_apply(engine, [tx])
+    lock_hash = "0x" + "fe" * 32
+    # unsigned protocol write: no signature, placeholder nonce — the shape
+    # _tx_slot_key refuses, exactly like a STAKE_LOCK top-up.
+    lock_tx = {
+        "from": ADDR_DEAD,
+        "to": ADDR_B,
+        "amount": 3,
+        "value": 3,
+        "fee": 0,
+        "nonce": 0,
+        "payload": {"agent_stake_id": "7"},
+        "type": "STAKE_LOCK",
+        "chain_id": CHAIN,
+        "tx_hash": lock_hash,
+    }
+    _plant(lock_tx)
+    entry = _entry(ADDR_DEAD, 0, "nonce_below_confirmed", lock_hash)  # arithmetic would pass: 5 > 0
+    block = _block([tx], 1, root, aux, [entry])
+    sync = ChainSync(factory, chain_id=CHAIN, validate_signatures=False)
+    result = sync.import_block(block, transactions=[tx], skip_state_root_validation=False)
+    assert result.accepted is True
+    assert _stored_metadata(engine, 1).get("rejected_txs") == [], "nonce-exempt writes are never death-proven by a nonce"
+    assert _rejected_row(engine, lock_hash) is None
+
+
+def test_p9_entry_for_tx_not_in_pool_stripped(harness):
+    """Fail closed: an entry about a transaction the node does not hold
+    cannot be tied to anything — it strips even when its self-stated
+    sender/nonce arithmetic passes. The death verdict only ever matters for
+    txs the node itself is holding; absence of the tx is absence of proof."""
+    engine, factory, arm53 = harness
+    arm53()
+    tx = _transfer("0x" + "dd" * 32)
+    root, aux = _roots_after_apply(engine, [tx])
+    ghost_hash = "0x" + "a1" * 32  # never planted
+    entry = _entry(ADDR_DEAD, 2, "nonce_below_confirmed", ghost_hash)
+    block = _block([tx], 1, root, aux, [entry])
+    sync = ChainSync(factory, chain_id=CHAIN, validate_signatures=False)
+    result = sync.import_block(block, transactions=[tx], skip_state_root_validation=False)
+    assert result.accepted is True
+    assert _stored_metadata(engine, 1).get("rejected_txs") == []
+    assert _rejected_row(engine, ghost_hash) is None

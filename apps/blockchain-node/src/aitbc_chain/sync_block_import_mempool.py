@@ -70,20 +70,51 @@ class ImportMempoolMixin(SyncBase):
             logger.warning("Mempool eviction after block import failed: %s", exc)
 
     def _verified_death_entries(self, session: Session, entries: list[dict[str, Any]]) -> list[dict[str, Any]]:
-        """#5300: the subset of stamped entries carrying a reproducible terminal-death
+        """#5300/#5307: the subset of stamped entries carrying a reproducible terminal-death
         proof. Verification ignores the free-text reason — unsigned noise — and asks
         the property directly: the sender's confirmed nonce in post-application chain
-        state has passed the stamped nonce. Nonce slots only move forward, so a passed
-        slot can never be retried — terminal death, reproducible identically on every
-        host. Every other shape (balance, stake-existence, gate arithmetic, wall-clock
-        gap deaths, unknown strings) is non-terminal or non-deterministic and fails
-        closed per the validator ruling."""
+        state has passed the transaction's nonce. Nonce slots only move forward, so a
+        passed slot can never be retried — terminal death, reproducible identically on
+        every host.
+
+        #5307: sender and nonce must be tied to the transaction itself, not the
+        entry — both entry fields are attacker-controlled unsigned metadata, so the
+        #5300 check could be passed with a made-up entry naming any account whose
+        nonce had moved on. The transaction is resolved from the local mempool (the
+        only place a not-yet-sealed tx exists); an entry about a tx the node does
+        not hold proves nothing locally and strips, fail closed. Nonce-exempt
+        protocol writes — unsigned, their placeholder nonce rewritten at apply —
+        can never be death-proven by a nonce at all (the #5070 consumer's own
+        doctrine) and always strip. Stored metadata thereby becomes per-node
+        verified-vs-own-view; that divergence is honest — no node can write off a
+        lock it could not itself prove dead, and the metadata is outside the block
+        hash either way."""
         from .base_models import Account
+        from .mempool import get_mempool
+        from .mempool_common import _tx_slot_key, mempool_response_tx_hash
+
+        # mempool backend pluggable; an unreadable pool proves nothing — fail closed
+        try:
+            pending = get_mempool().pending_tx_contents(self._chain_id)
+        except Exception:  # noqa: BLE001
+            logger.warning("rejected_txs verification: mempool unreadable — stripping all entries fail-closed")
+            return []
+        by_hash: dict[str, dict[str, Any]] = {}
+        for content in pending:
+            by_hash[mempool_response_tx_hash(content)] = content
 
         verified: list[dict[str, Any]] = []
         for entry in entries:
-            sender = str(entry.get("sender") or "")
-            nonce = entry.get("nonce")
+            tx_content = by_hash.get(str(entry.get("tx_hash") or ""))
+            if tx_content is None:
+                continue
+            slot = _tx_slot_key(tx_content)
+            if slot is None:
+                # Unsigned nonce-exempt protocol write: its nonce is rewritten at
+                # apply, so no nonce arithmetic can ever prove it dead.
+                continue
+            sender = str(tx_content.get("from") or tx_content.get("sender") or "")
+            nonce = tx_content.get("nonce")
             if not sender or not isinstance(nonce, int) or isinstance(nonce, bool):
                 continue
             account = session.exec(
