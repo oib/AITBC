@@ -520,7 +520,36 @@ class _EquivocationMixin(_StateMixin):
         dormant gating is unchanged: this only runs when an event was
         actually produced.
         """
+        role_before = self.validators[validator].role
         self._slashing_manager.apply_slashing(self.validators[validator], event)
+        # #5316: the stake demotion is a second, unguarded seat loss — the
+        # #2158 floor covers the ``is_active`` flip only. Same semantics
+        # here: the event is recorded and the stake slashed either way, only
+        # the membership flip is withheld when it would take the active set
+        # below the configured quorum. Post-demotion evaluation: active has
+        # already lost the seat, so ``active < required`` is exactly the
+        # breach (4→3 allowed, 3→2 refused — never fewer than quorum).
+        if (
+            role_before in (ValidatorRole.PROPOSER, ValidatorRole.VALIDATOR)
+            and self.validators[validator].role is ValidatorRole.STANDBY
+            and self._demotion_floor_refuses()
+        ):
+            self.validators[validator].role = role_before
+            from ..metrics import metrics_registry
+
+            episode_key = canonical_address(validator)
+            health = self.quorum_health()
+            if self._demotion_refusals_seen.get(episode_key) != health["active"]:
+                self._demotion_refusals_seen[episode_key] = health["active"]
+                metrics_registry.increment("consensus_demotion_floor_refused_total")
+                logger.critical(
+                    "Stake demotion of %s REFUSED: it would leave %s active of %s "
+                    "configured, below the quorum of %s. Operator review required (#5316)",
+                    validator,
+                    health["active"] - 1,
+                    health["configured"],
+                    health["required"],
+                )
         # Deactivate validator once byzantine threshold is reached.
         # #1198: with chain slashing armed this write is
         # advisory-only — selection reads on-chain
@@ -584,12 +613,54 @@ class _EquivocationMixin(_StateMixin):
         from ..metrics import metrics_registry
         from .pbft_quorum import pbft_required_messages
 
-        configured = sum(1 for v in self.validators.values() if v.role in (ValidatorRole.PROPOSER, ValidatorRole.VALIDATOR))
+        configured = self._configured_validator_count() or sum(
+            1 for v in self.validators.values() if v.role in (ValidatorRole.PROPOSER, ValidatorRole.VALIDATOR)
+        )
         active = len(self.get_consensus_participants())
         required = pbft_required_messages(configured) if configured else 0
         below = configured > 0 and active < required
         metrics_registry.set_gauge("consensus_active_below_quorum", 1.0 if below else 0.0)
         return {"configured": configured, "active": active, "required": required, "below_quorum": below}
+
+    @staticmethod
+    def _configured_validator_count() -> int:
+        """The size of the configured validator set (#5316).
+
+        ``VALIDATOR_SET`` is the static configuration the role count was
+        always a proxy for — and the proxy collapses exactly when it matters:
+        the stake demotion mutates the very role the count reads, so each
+        demotion lowered the floor itself, and the all-demoted end state read
+        configured=0/required=0/below=False with zero seats left. Count the
+        env-configured set's distinct canonical addresses instead; fall back
+        to the role count only when no validator set is configured at all
+        (single-node/dev — no quorum concept exists there).
+        """
+        import json
+
+        raw = getattr(settings, "validator_set", "")
+        if raw:
+            try:
+                members = json.loads(raw)
+            except ValueError:
+                members = None
+            if isinstance(members, list):
+                addresses = {
+                    canonical_address(str(m.get("address", ""))) for m in members if isinstance(m, dict) and m.get("address")
+                }
+                if addresses:
+                    return len(addresses)
+        return 0
+
+    def _demotion_floor_refuses(self) -> bool:
+        """Whether the stake demotion just applied took the active set below the
+        configured quorum (#5316). Evaluated post-demotion: the seat is already
+        lost, so ``active < required`` is exactly the breach — 4→3 passes (the
+        floor holds AT quorum), 3→2 refuses. ``_deactivation_floor_refuses``
+        cannot be reused: it treats an already-seatless validator as a no-op,
+        and the demoted validator is exactly that.
+        """
+        health = self.quorum_health()
+        return bool(health["active"] < health["required"])
 
     def _deactivation_floor_refuses(self, validator: str) -> bool:
         """Whether deactivating ``validator`` would leave fewer active than the configured quorum."""

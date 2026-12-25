@@ -83,6 +83,8 @@ class _StateMixin:
         # active count at that moment; a repeat verdict at the same active count is the
         # same episode and must not re-fire the CRITICAL log / counter.
         self._floor_refusals_seen: dict[str, int] = {}
+        # #5316: same same-episode dedup for the stake-demotion floor guard.
+        self._demotion_refusals_seen: dict[str, int] = {}
 
         # B3: block signature verification toggle
         self._require_block_signatures: bool = getattr(settings, "bridge_block_signature_required", True)
