@@ -1409,7 +1409,9 @@ class BlockImportMixin(
             executor.close()
         return all_deltas
 
-    def _upsert_import_tx_row(self, session: Session, db_tx: ChainTransaction, tx_only_root: bool) -> ChainTransaction | None:
+    def _upsert_import_tx_row(
+        self, session: Session, db_tx: ChainTransaction, tx_only_root: bool, block_version: int | None = None
+    ) -> ChainTransaction | None:
         """Insert the sealed tx row, or upgrade an existing pending/rejected
         writeback row to the sealed record rather than collide on the unique
         constraint (Refs #712 follow-up). Returns the pre-existing row when
@@ -1428,7 +1430,19 @@ class BlockImportMixin(
                 existing_tx.tx_metadata = None
             existing_tx.block_height = db_tx.block_height
             existing_tx.status = db_tx.status
-            if (tx_only_root and db_tx.type == "BRIDGE_LOCK") or not existing_tx.envelope:
+            v51_refresh = block_version is not None and block_version >= 51
+            if v51_refresh or (tx_only_root and db_tx.type == "BRIDGE_LOCK") or not existing_tx.envelope:
+                # #5311: at the v51 type-resolution rung the upgrade must
+                # always carry the exact accepted body — otherwise a row
+                # left behind by an earlier rejection keeps the envelope's
+                # outer type (TRANSFER for a payload-typed release) and the
+                # type-filtered only-once lookups never see the seal, so
+                # the same lock pays out again. Uniform refresh also keeps
+                # the type column node-independent: a node that never saw
+                # the early rejection stores the resolved type in a fresh
+                # row, and the upgrade must converge to the same state.
+                # Pre-rung upgrades keep the legacy shape byte-identically
+                # for replay.
                 # #1940 F5: the upgraded row must carry the exact
                 # accepted body — semantic columns and envelope —
                 # so proof reconstruction never replays a stale
@@ -1477,7 +1491,7 @@ class BlockImportMixin(
                 nonce=tx_data.get("nonce", 0),
                 status="confirmed",
             )
-            self._upsert_import_tx_row(ctx.session, db_tx, ctx.tx_only_root)
+            self._upsert_import_tx_row(ctx.session, db_tx, ctx.tx_only_root, block_version=ctx.block_version)
         # Log failed transactions.
         for delta in all_deltas:
             if not delta.success:

@@ -35,7 +35,7 @@ class SequentialApplyMixin(SyncBase):
     if TYPE_CHECKING:
         # Provided by ``BlockImportMixin`` itself (sync_block_import.py).
         def _upsert_import_tx_row(
-            self, session: Session, db_tx: ChainTransaction, tx_only_root: bool
+            self, session: Session, db_tx: ChainTransaction, tx_only_root: bool, block_version: int | None = None
         ) -> ChainTransaction | None: ...
 
     def _apply_sequential_transactions(
@@ -207,7 +207,7 @@ class SequentialApplyMixin(SyncBase):
             nonce=tx_data.get("nonce", 0),
             status="confirmed" if success or ctx.block_version < 20 else "failed",
         )
-        existing_tx = self._upsert_import_tx_row(ctx.session, db_tx, ctx.tx_only_root)
+        existing_tx = self._upsert_import_tx_row(ctx.session, db_tx, ctx.tx_only_root, block_version=ctx.block_version)
         if ctx.block_version >= 24:
             # #1314 R2 importer mirror: prod sessions run
             # autoflush=False, so without this flush the sealed

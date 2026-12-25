@@ -549,7 +549,16 @@ class _TxPipelineMixin(_PoaBaseMixin):
             existing_tx_record.status = "confirmed"
             existing_tx_record.timestamp = ctx.timestamp.isoformat()
             existing_tx_record.nonce = nonce
-            if self._tx_root_era(ctx.session, ctx.next_height) and tx_type == "BRIDGE_LOCK":
+            if ctx.block_version >= 51:
+                # #5311: at the v51 type-resolution rung the row must carry
+                # the exact accepted body, type included — otherwise a row
+                # left behind by an earlier rejection keeps the envelope's
+                # outer type (TRANSFER for a payload-typed release) and the
+                # type-filtered only-once lookups never see the seal, so
+                # the same lock pays out again. Pre-rung upgrades keep the
+                # legacy shape byte-identically for replay.
+                _refresh_row_semantics(existing_tx_record, tx.content, tx_type, value, fee, nonce)
+            elif self._tx_root_era(ctx.session, ctx.next_height) and tx_type == "BRIDGE_LOCK":
                 # #1940 F5 review: safe to reseal the delivered body — at v9+
                 # the bridge_signature binds bound_tx_hash and the semantic
                 # fields; below v9 this is shadow-only, but era activation is
