@@ -206,10 +206,30 @@ class _JobsSettlementMixin(_JobsMixin):
             "written_off_at": datetime.now(UTC).isoformat(),
         }
         meta.pop("operator_resolution_needed", None)
-        payment.meta_data = meta
-        payment.status = "expired"
-        payment.updated_at = now
-        self.session.add(payment)
+        # #5269: the terminal write is a compare-and-swap on pending — the
+        # last look takes real time, and the sweep can adopt the lock into
+        # escrowed while it is in flight. An unconditional write would
+        # overwrite the adoption: the payment would say expired, the job
+        # escrowed, the money locked on-chain, and the sweep only looks at
+        # pending payments, so nothing would ever repair the split. Losing
+        # the race refuses with the winning state named — the operator
+        # learns the situation resolved itself.
+        won = await self._cas_payment_status(
+            payment_id, "pending", {"status": "expired", "meta_data": meta, "updated_at": now}
+        )
+        if not won:
+            # rollback expires every cached object, so the re-read below is
+            # the committed truth, not the stale identity-map copy.
+            await self.session.rollback()
+            fresh = await self.session.get(MarketJobPayment, payment_id)
+            raise ValueError(
+                f"write-off refused: payment {payment_id} is no longer pending — it is now "
+                f"{(fresh.status if fresh else 'missing')!r}; the sweep adopted it while the last look was in flight. "
+                "Nothing was written."
+            )
+        # The ORM object still carries the pre-CAS state — expire it so the
+        # job-flip logic below and any caller read-back see the truth.
+        await self.session.refresh(payment)
         if job is not None and job.payment_status == "pending":
             job.payment_status = "expired"
             job.updated_at = now
