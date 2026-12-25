@@ -1595,6 +1595,22 @@ class BondSlashingService:
     def _bond_read_alert_seconds(self) -> int:
         return _env_int("BOND_SLASH_BOND_READ_ALERT_SECONDS", 7200)
 
+    def _clear_bond_read_marker(self, row: PendingBondSlash) -> None:
+        """#5273: the read answered — the continuous-inability measurement is
+        over. The marker (and its once-alerted suffix) clears so a later,
+        unrelated outage starts a fresh clock instead of paging at once."""
+        if self._BOND_READ_MARKER not in (row.last_error or ""):
+            return
+        result = self.session.execute(
+            sa_update(PendingBondSlash)
+            .where(col(PendingBondSlash.id) == row.id)
+            .values(last_error="", updated_at=utcnow())
+            .execution_options(synchronize_session=False)
+        )
+        if getattr(result, "rowcount", 0) == 1:
+            # sync Session (sqlmodel)
+            self.session.commit()  # ratchet: unawaited-async
+
     def _bond_read_inconclusive(self, row: PendingBondSlash, exc: BaseException) -> str:
         """#5193 case 3: a bond the node cannot answer must not spin silently
         forever. The first inconclusive read stamps a persistent since-marker
@@ -1618,7 +1634,7 @@ class BondSlashingService:
                 self.session.commit()  # ratchet: unawaited-async
             return "skipped"
         try:
-            since_raw = existing[marker_at + len(self._BOND_READ_MARKER) :].split(":")[0].strip()
+            since_raw = existing[marker_at + len(self._BOND_READ_MARKER) :].split(": ", 1)[0].strip()
             since = datetime.fromisoformat(since_raw)
             if since.tzinfo is not None:
                 since = since.astimezone(UTC).replace(tzinfo=None)
@@ -1664,6 +1680,7 @@ class BondSlashingService:
         except _OPS_ERRORS as e:
             logger.warning("Chain point-read failed reconciling pending slash %s: %s", row.id, e)
             return self._bond_read_inconclusive(row, e)
+        self._clear_bond_read_marker(row)
         if scan_own:
             # #5193: the row's own sealed tx decides, by seal ordering. Gather
             # the positions of every tx the verdict may need — ours, the
