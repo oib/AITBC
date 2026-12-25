@@ -37,7 +37,7 @@ from .metrics import (
 )
 from .state import side_root_shadow
 from .state.block_deltas import BlockDeltaJournal, revert_losing_segment
-from .state.bridge_credit import BRIDGE_AUTHORITY_TX_TYPES
+from .state.bridge_credit import BRIDGE_AUTHORITY_TX_TYPES, canonical_import_payload
 from .state.pure_state_transition import (
     SEQUENTIAL_ONLY_TX_TYPES,
     StateDelta,
@@ -1469,7 +1469,7 @@ class BlockImportMixin(
                 # Raw, not the canonicalised delta: these are signed (V23-65).
                 sender=tx_data.get("from", delta.sender),
                 recipient=tx_data.get("to", delta.recipient),
-                payload=tx_data.get("payload", {}),
+                payload=canonical_import_payload(ctx.block_version, delta.tx_type, tx_data),
                 envelope=dict(tx_data),
                 type=delta.tx_type,
                 value=tx_data.get("value", tx_data.get("amount", 0)),

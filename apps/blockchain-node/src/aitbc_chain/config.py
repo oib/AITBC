@@ -640,6 +640,22 @@ class ChainSettings(ConsensusConfig, InfraConfig, BridgeConfig, SyncConfig, Node
     # shapes stay stranded rather than dying on fabricated evidence.
     state_transition_v53_height: int | None = None
 
+    # v54 (#5306, AUDIT-BN-BRIDGE-CREDIT-FIELDS-MOVED-1): at or above this
+    # height the importer canonicalizes the stored payload of BRIDGE_REFUND /
+    # BRIDGE_RELEASE rows — semantic fields the signature resolves
+    # payload-first-then-top-level are copied into the payload when absent
+    # there, so the two valid wire forms of the same logical tx store
+    # identically. Pre-rung the verbatim store is consensus truth: a node
+    # receiving a moved-field copy stored a payload the payload-only readers
+    # (refund dedup, release dedup, finalizer, confirm, reconcile) are blind
+    # to, putting the transfer back to pending — the audit's double-pay —
+    # and disagreeing with honest-copy nodes about a second credit, the
+    # chain split. The full delivered form survives in ``envelope`` either
+    # way; payload-first priority matches the signature resolution exactly.
+    # Pre-rung replay byte-identical. ``None`` (the default) keeps the rung
+    # dormant.
+    state_transition_v54_height: int | None = None
+
     state_transition_v46_height: int | None = None
 
     # v45 (#5162, AUDIT-BN-PROPOSE-SAME-BLOCK-ORDER-1): at or above this height

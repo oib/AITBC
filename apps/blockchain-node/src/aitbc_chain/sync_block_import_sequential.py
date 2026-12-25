@@ -15,6 +15,7 @@ from .base_models import Account, _to_ait_address
 from .base_models import Transaction as ChainTransaction
 from .logger import get_logger
 from .state.authoritative_reads import read_current_account
+from .state.bridge_credit import canonical_import_payload
 from .state.pure_state_transition import _determine_tx_type
 from .state.state_transition import StateTransition, get_state_transition, use_account_nonce_override
 from .sync_base import SyncBase
@@ -198,7 +199,7 @@ class SequentialApplyMixin(SyncBase):
             # Raw, not the canonicalised locals: these are signed (V23-65).
             sender=tx_data.get("from", sender_addr),
             recipient=tx_data.get("to", recipient_addr),
-            payload=tx_data.get("payload", {}),
+            payload=canonical_import_payload(ctx.block_version, self._sequential_tx_type(ctx, tx_data), tx_data),
             envelope=dict(tx_data),
             type=self._sequential_tx_type(ctx, tx_data),
             value=tx_data.get("value", tx_data.get("amount", 0)),

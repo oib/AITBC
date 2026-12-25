@@ -16,7 +16,7 @@ from __future__ import annotations
 import json
 import logging
 import os
-from typing import Any
+from typing import Any, cast
 
 from ..config import settings
 
@@ -136,6 +136,62 @@ def verify_bridge_lock_signature(tx_data: dict[str, Any], tx_hash: str, authorit
         return canonical_address(recovered) == canonical_address(authority)
     except (AttributeError, TypeError, ValueError):
         return False
+
+
+# #5306 (v54): the semantic fields the canonical signed projections resolve
+# payload-first-then-top-level for BRIDGE_REFUND / BRIDGE_RELEASE — exactly
+# the surface where two valid wire forms of one logical tx can differ.
+# ``type``/``amount``/``fee``/``nonce``/``value`` are deliberately absent:
+# their resolution is top-level-only, so no positional ambiguity exists.
+BRIDGE_POSITIONAL_SEMANTIC_FIELDS = (
+    "transfer_id",
+    "source_chain",
+    "source_sender",
+    "target_chain",
+    "asset",
+    "proof",
+    "recipient",
+    "lock_tx_hash",
+)
+
+
+def canonical_import_payload(block_version: int, tx_type: str, tx_data: dict[str, Any]) -> dict[str, Any]:
+    """The stored payload for an imported transaction row (#5306, v54).
+
+    Pre-rung the store is verbatim, byte-identical replay. At/above v54 the
+    bridge refund/release positional ambiguity canonicalizes away — see
+    ``canonicalize_bridge_payload``.
+    """
+    if block_version >= 54:
+        return canonicalize_bridge_payload(tx_type, tx_data)
+    return cast(dict[str, Any], tx_data.get("payload", {}))
+
+
+def canonicalize_bridge_payload(tx_type: str, tx_data: dict[str, Any]) -> dict[str, Any]:
+    """The canonical stored payload for a bridge refund/release row (#5306, v54).
+
+    Signature verification resolves semantic fields payload-first-then-top-
+    level, so a copy with fields moved to the top level is the same logical
+    transaction — valid signature, same state roots — while the payload-only
+    readers (refund/release dedup, finalizer, confirm, reconcile) go blind on
+    the stored row. Canonicalizing at ingestion makes the wire form
+    irrelevant: fields present at top level but absent in the payload are
+    copied in, payload-first priority preserved exactly (a field in both
+    keeps the payload value, matching the signature resolution order). The
+    delivered form survives verbatim in the row's ``envelope`` column.
+
+    Other types return the payload unchanged — BRIDGE_LOCK's readers rebuild
+    from the whole stored transaction (the audit's own finding), and no other
+    type has positional signature resolution.
+    """
+    if tx_type not in ("BRIDGE_REFUND", "BRIDGE_RELEASE"):
+        return cast(dict[str, Any], tx_data.get("payload", {}))
+    payload = tx_data.get("payload")
+    base = dict(payload) if isinstance(payload, dict) else {}
+    for name in BRIDGE_POSITIONAL_SEMANTIC_FIELDS:
+        if base.get(name) is None and tx_data.get(name) is not None:
+            base[name] = tx_data[name]
+    return base
 
 
 def bridge_refund_lock_hash(tx_data: dict[str, Any]) -> str:
