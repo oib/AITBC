@@ -27,6 +27,7 @@ import pytest
 
 from aitbc.crypto.crypto import derive_ethereum_address
 from aitbc_chain.base_models import Account, Block, _to_ait_address
+from aitbc_chain.consensus.block_hash import compute_block_hash
 from aitbc_chain.config import ProposerConfig
 from aitbc_chain.consensus.poa import PoAProposer
 from aitbc_chain.metadata import chain_metadata
@@ -218,8 +219,11 @@ def test_p3_real_outer_commit_still_marks_incomplete(tmp_path):
 async def test_p4_imported_block_with_transfer_is_undoable(tmp_path, monkeypatch, rule_era):
     """done-when 1's importer half: a transaction-bearing block imported
     through the real ChainSync machinery must carry a complete journal and
-    undo cleanly — the import path releases the same per-transaction
-    savepoints."""
+    undo cleanly. Runs under stamped rule version 39 — pre-#5297 this pin
+    silently ran at version 1 (no stamp below the v8 height), where no
+    per-transaction savepoint is ever opened and the regression cannot
+    fire; it passed pre- AND post-fix, which is how the importer half of
+    the audit went un-pinned until the auditor supplied the shape."""
     from aitbc_chain.sync import ChainSync
     from contextlib import contextmanager
 
@@ -250,22 +254,32 @@ async def test_p4_imported_block_with_transfer_is_undoable(tmp_path, monkeypatch
     tx = _transfer("0x" + "ab" * 32, SENDER_KEY, SENDER)
     block = {
         "height": 1,
-        "hash": "0x" + "aa" * 32,
         "parent_hash": "0x" + "00" * 32,
         "proposer": "0x" + "ab" * 20,
         "timestamp": T0.isoformat(),
         "tx_count": 1,
         "transactions": [tx],
         "signature": "0x" + "11" * 65,
+        # #5297 (the auditor's repro shape): the import must run under the
+        # live rule era, not version 1. Below the v8 height the version comes
+        # from the block's stamp — without one the import fell back to v1,
+        # and pre-v22 apply_transaction_guarded opens no per-transaction
+        # savepoint at all, so the regression could not fire. From v20 on a
+        # placeholder hash is refused as tx_list_hash_mismatch, so the block
+        # carries its real hash.
+        "block_metadata": '{"state_transition_version": 39}',
     }
-    # Disclosure: this minimal import harness does NOT reproduce the audit's
-    # importer-side refusal — the journal reads complete even pre-fix (verified
-    # with one and two transfers): the per-tx savepoint release in this path
-    # lands after persist(), so the event only corrupts the in-memory journal
-    # object nobody reads again. The audit's importer repro must ride a shape
-    # this harness lacks (live-era settings, the fork/pull ingress, or signing
-    # validation on). The pin stands as the regression control for correct
-    # importer-side undo; the reproducing pins are p1/p2 on the builder path.
+    block["hash"] = compute_block_hash(
+        CHAIN,
+        1,
+        block["parent_hash"],
+        str(block["timestamp"]),
+        [tx["tx_hash"]],
+        block["proposer"],
+        "",
+        "",
+        "",
+    )
     result = sync.import_block(block, transactions=[tx])
     assert result.accepted is True, f"import must land: {result.reason}"
     assert _balances(engine) != (10**9, 0), "the transfer must have applied"
