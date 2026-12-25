@@ -81,6 +81,7 @@ VENV_DIR="$AITBC_ROOT/venv"
 NODE_ENV_FILE="${AITBC_NODE_ENV_FILE:-/etc/aitbc/node.env}"
 BLOCKCHAIN_ENV_FILE="${AITBC_BLOCKCHAIN_ENV_FILE:-/etc/aitbc/blockchain.env}"
 AITBC_ETC_DIR="${AITBC_ETC_DIR:-/etc/aitbc}"
+RESTARTED_SERVICES=()
 ACTIVE_SYSTEMD_DIR="${AITBC_SYSTEMD_DIR:-/etc/systemd/system}"
 HEALTH_CHECK_SCRIPT="$AITBC_ROOT/scripts/monitoring/health_check.sh"
 LINK_SYSTEMD_SCRIPT="$AITBC_ROOT/scripts/utils/link-systemd.sh"
@@ -919,7 +920,83 @@ ensure_env_files() {
         [ "$(basename "$env_f")" = "bootstrap.env" ] && continue
         chmod o-rwx "$env_f" 2>/dev/null || true
     done
+
+    # #5283: dropping other-class access is only safe while owner or group
+    # keeps the service user in — on a root-owned file the others bit was
+    # the ONLY access the aitbc user had, systemd parses EnvironmentFile=
+    # as root either way, and the services that open the file themselves
+    # died on PermissionError while the update reported success. Walk
+    # every unit's EnvironmentFile= list and verify its User= can still
+    # read each file; a file it cannot read is re-owned to that user at
+    # 0600 — the shape a missing file is created with. Distinct users
+    # loading one file: the first unreadable reader wins the ownership,
+    # and the loop re-verifies the rest against group/other bits, so a
+    # shared file owned by one of them stays readable to the others only
+    # if it was before — the fleet runs a single service user, so this
+    # collapse is the designed case, not a compromise.
+    ensure_env_readability
     success "Environment files verified"
+}
+
+# True when `user` can read `file` — tested through the real permission
+# system when we can (runuser as root), else by owner/group/other bits.
+_env_user_can_read() {
+    local file="$1" user="$2"
+    [ "$user" = "root" ] && return 0
+    if [ "$(id -u 2>/dev/null)" = "0" ] && id "$user" >/dev/null 2>&1; then
+        runuser -u "$user" -- test -r "$file" 2>/dev/null && return 0
+        su -s /bin/sh -c "test -r '$file'" "$user" 2>/dev/null && return 0
+        return 1
+    fi
+    # Non-root (tests): decide from the mode bits. The owner test is exact;
+    # the group test checks the user's real group membership.
+    local owner group mode
+    owner=$(stat -c %U "$file" 2>/dev/null) || return 1
+    group=$(stat -c %G "$file" 2>/dev/null) || return 1
+    mode=$(stat -c %a "$file" 2>/dev/null) || return 1
+    [ "$owner" = "$user" ] && [ $((8#$mode & 400)) -ne 0 ] && return 0
+    if id -G -n "$user" 2>/dev/null | tr ' ' '\n' | grep -qx "$group" && [ $((8#$mode & 040)) -ne 0 ]; then
+        return 0
+    fi
+    [ $((8#$mode & 004)) -ne 0 ] && return 0
+    return 1
+}
+
+ensure_env_readability() {
+    local unit base svc_user envref env_file repaired=0
+    for unit in "$ACTIVE_SYSTEMD_DIR"/aitbc-*.service; do
+        [ -e "$unit" ] || continue
+        base=$(basename "$unit" .service)
+        svc_user=$(sed -n 's/^User=//p' "$unit" | head -1 | tr -d '"')
+        case "$svc_user" in
+            "" | *[!a-zA-Z0-9_-]*) svc_user=root ;;
+        esac
+        [ "$svc_user" = "root" ] && continue
+        while IFS= read -r envref; do
+            envref="${envref#-}"
+            envref="${envref//%N/$base}"
+            case "$envref" in
+                "$AITBC_ETC_DIR"/*.env) ;;
+                *) continue ;;
+            esac
+            env_file="$envref"
+            [ -e "$env_file" ] || continue
+            [ "$(basename "$env_file")" = "bootstrap.env" ] && continue
+            if ! _env_user_can_read "$env_file" "$svc_user"; then
+                if chown "$svc_user" "$env_file" 2>/dev/null; then
+                    chmod 600 "$env_file"
+                    warning "env file $env_file was unreadable for $svc_user — re-owned ($svc_user 0600) (#5283)"
+                    repaired=$((repaired + 1))
+                else
+                    # Non-root context: cannot re-own. Make the failure
+                    # loud rather than silent — the service will not start.
+                    warning "env file $env_file is unreadable for $svc_user and cannot be re-owned here"
+                fi
+            fi
+        done < <(sed -n 's/^EnvironmentFile=//p' "$unit" | tr -d '"' | tr ' ' '\n')
+    done
+    [ "$repaired" -gt 0 ] && log "env readability repaired on $repaired file(s)"
+    return 0
 }
 
 # ----------------------------------------------------------------------------
@@ -1206,6 +1283,7 @@ restart_services() {
     fi
 
     log "Restarting ${#services[@]} services: ${services[*]}"
+    RESTARTED_SERVICES=("${services[@]}")
     local failed=()
     for svc in "${services[@]}"; do
         if systemctl restart "$svc" 2>/dev/null; then
@@ -1254,6 +1332,34 @@ run_health_check() {
     fi
 
     verify_proposer
+}
+
+# #5283: a unit in a restart loop can read active in the moments between
+# deaths — node0's block services died every few seconds for minutes while
+# the update that caused it logged exit=0. Verify twice, seconds apart:
+# any unit that was active before the update and is not active at BOTH
+# looks fails the update's exit code.
+verify_services_stayed_up() {
+    [ "${#RESTARTED_SERVICES[@]}" -eq 0 ] && return 0
+    local svc down_first=() down_final=()
+    for svc in "${RESTARTED_SERVICES[@]}"; do
+        if ! systemctl is-active --quiet "$svc" 2>/dev/null; then
+            down_first+=("$svc")
+        fi
+    done
+    [ "${#down_first[@]}" -eq 0 ] && return 0
+    sleep "${STAYED_UP_RECHECK_SECONDS:-5}"
+    for svc in "${down_first[@]}"; do
+        if ! systemctl is-active --quiet "$svc" 2>/dev/null; then
+            down_final+=("$svc")
+        fi
+    done
+    if [ "${#down_final[@]}" -gt 0 ]; then
+        warning "Services down after update (active before it): ${down_final[*]}"
+        warning "The update is a failure even though earlier steps passed — inspect: journalctl -u <service> -n 50"
+        return 1
+    fi
+    return 0
 }
 
 verify_proposer() {
@@ -1511,9 +1617,11 @@ main() {
         log "Skipping DB migrations (--no-migrate)"
     fi
 
+    local services_down=0
     if [ "$DO_RESTART" = "true" ]; then
         restart_services
         run_health_check
+        verify_services_stayed_up || services_down=1
     else
         log "Skipping service restart and health check (--no-restart)"
     fi
@@ -1523,9 +1631,14 @@ main() {
     update_ops_checkout
 
     print_summary
-    success "Update finished"
+    if [ "$services_down" -eq 0 ]; then
+        success "Update finished"
+    else
+        warning "Update finished WITH DOWN SERVICES — do not treat this as success"
+    fi
 
     agent_print_followup
+    return "$services_down"
 }
 
 # Run main only when executed directly; sourcing the file exposes its
