@@ -18,6 +18,9 @@
 #                                        rc 0 = ok, 2 = a malformed assignment was seen
 #   systemd-env.sh append <file> <line>  append a line, writing a newline first
 #                                        when the file's last byte is not one
+#   systemd-env.sh remove <file> <key>   delete every assignment of the key,
+#                                        writing through the existing inode so
+#                                        ownership and mode survive (#5291)
 #
 # Parse rules (mirroring systemd's EnvironmentFile):
 #   - blank lines and lines whose first non-blank char is '#' are skipped
@@ -121,14 +124,40 @@ cmd_append() {
     printf '%s\n' "$line" >> "$file"
 }
 
+cmd_remove() {
+    local file="$1" key="$2"
+    [[ -f "$file" ]] || return 0
+    [[ "$key" =~ $_SYSTEMD_ENV_KEY_RE ]] || return 2
+    local tmp rc=0
+    tmp=$(mktemp) || return 1
+    # Drop every line whose assignment head names the key (optional leading
+    # whitespace, optional 'export ' prefix) — the same line-matching the
+    # callers' sed -i rewrites used. Everything else is kept byte-for-byte,
+    # malformed lines included: removing a key must not silently eat a line
+    # the parser would have flagged.
+    sed -E "/^[[:space:]]*(export[[:space:]]+)?${key}[[:space:]]*=/d" "$file" >"$tmp" || rc=$?
+    if [[ $rc -eq 0 ]]; then
+        # Write through the EXISTING inode instead of the sed -i temp+rename:
+        # a rename replaces the file with the temp's fresh metadata, which
+        # under sudo is root:root — the aitbc-owned env file becomes
+        # unreadable to the very services it configures (#5291 crash-looped
+        # node0's validator). The cat-through keeps owner, group, mode,
+        # xattrs and hard links exactly as they were.
+        cat "$tmp" >"$file" || rc=$?
+    fi
+    rm -f "$tmp"
+    return $rc
+}
+
 main() {
     local sub="${1:-}"
     case "$sub" in
         get)    cmd_get "$2" "$3" ;;
         parse)  cmd_parse "$2" ;;
         append) cmd_append "$2" "$3" ;;
+        remove) cmd_remove "$2" "$3" ;;
         *)
-            echo "usage: $0 {get <file> <key>|parse <file>|append <file> <line>}" >&2
+            echo "usage: $0 {get <file> <key>|parse <file>|append <file> <line>|remove <file> <key>}" >&2
             return 2
             ;;
     esac

@@ -1099,10 +1099,14 @@ ensure_validator_secrets_scope() {
                 ( umask 077; "$SYSTEMD_ENV_SCRIPT" append "$validator_env" "${var}=${src_val}" )
                 log "Moved $var from $src -> $validator_env"
                 moved=1
-                sed -i -E "/^[[:space:]]*(export[[:space:]]+)?${var}[[:space:]]*=/d" "$src"
+                # systemd-env remove, not sed -i: the remove writes through the
+                # existing inode, so the aitbc-owned env file keeps its owner
+                # and mode — sed -i's temp+rename replaced it with root-owned
+                # metadata and the services could no longer read it (#5291).
+                "$SYSTEMD_ENV_SCRIPT" remove "$src" "$var"
             elif [ "$existing" = "$src_val" ]; then
                 log "Dropped duplicate $var from $src (identical to $validator_env)"
-                sed -i -E "/^[[:space:]]*(export[[:space:]]+)?${var}[[:space:]]*=/d" "$src"
+                "$SYSTEMD_ENV_SCRIPT" remove "$src" "$var"
             else
                 # A DIFFERENT key value is never deleted: dropping the only
                 # copy of live key material is worse than leaving a duplicate.
