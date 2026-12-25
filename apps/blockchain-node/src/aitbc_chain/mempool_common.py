@@ -371,7 +371,17 @@ def _tx_cost(tx: dict[str, Any]) -> int:
 
 
 def _claimed_lock_hashes(tx: dict[str, Any]) -> set[str]:
-    if str(tx.get("type", "")).upper() != "STAKE_RELEASE":
+    # #5289: resolve the type the way consensus does — the payload type counts
+    # when the envelope says TRANSFER. Admission is node-local policy, so this
+    # needs no rung; without it a payload-typed duplicate release bypasses the
+    # same-block guard entirely.
+    envelope = str(tx.get("type", "") or "").upper()
+    resolved = envelope
+    if resolved in ("", "TRANSFER"):
+        payload = tx.get("payload")
+        if isinstance(payload, dict) and payload.get("type"):
+            resolved = str(payload["type"]).upper()
+    if resolved != "STAKE_RELEASE":
         return set()
     return {str(h).lower() for h in (tx.get("payload") or {}).get("lock_tx_hashes") or []}
 

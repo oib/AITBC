@@ -457,7 +457,12 @@ class _TxPipelineMixin(_PoaBaseMixin):
             tx_type = tx_type.upper()
         else:
             tx_type = "TRANSFER"
-        if self._tx_root_era(ctx.session, ctx.next_height) and _determine_tx_type(tx.content) == "BRIDGE_LOCK":
+        if ctx.block_version >= 51:
+            # #5289 (v51): store the resolved type — the only-once lookups filter
+            # confirmed history by it, and an envelope-typed row is invisible
+            # to them. Subsumes the BRIDGE_LOCK correction below at v51+.
+            tx_type = _determine_tx_type(tx.content)
+        elif self._tx_root_era(ctx.session, ctx.next_height) and _determine_tx_type(tx.content) == "BRIDGE_LOCK":
             # #1940 F5: payload-typed locks store their real type.
             tx_type = "BRIDGE_LOCK"
         if tx_type.startswith("GOVERNANCE_"):

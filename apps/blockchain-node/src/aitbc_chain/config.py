@@ -591,6 +591,25 @@ class ChainSettings(ConsensusConfig, InfraConfig, BridgeConfig, SyncConfig, Node
     # a separate operator pin, set on every host together with the validator
     # restart wave — a mid-rollout mixed set would apply different consent
     # rules and fork.
+    # v51 (#5289, AUDIT-BN-PAYLOAD-TYPE-PAYS-TWICE-1): at or above this height
+    # sealed transaction rows store the RESOLVED type — the payload type when
+    # the envelope says TRANSFER — instead of the envelope's outer type. The
+    # only-once rules (lock already released, bounty in/out totals, proposal
+    # already executed) filter confirmed history by the stored type, so a
+    # payload-typed release sealed as TRANSFER is invisible to them and the
+    # same lock pays out as often as the sender resubmits — with other
+    # people's stakes in the escrow. Pre-rung rows keep the envelope type
+    # exactly as sealed history carries them (replay byte-identical; the live
+    # chain verifiably carries zero rows where the two resolutions differ, so
+    # no pre-rung validation outcome depends on the miss); post-rung the row
+    # records what the transaction consensus-wise WAS. Releases sealed
+    # pre-rung under the envelope type stay invisible to the lookups — the
+    # standard consensus-migration shape, accepted deliberately. ``None``
+    # (the default) keeps the rule unarmed: the activation height is an
+    # operator pin set on every host together with the validator restart
+    # wave — a mid-rollout mixed set would store different types and fork.
+    state_transition_v51_height: int | None = None
+
     state_transition_v46_height: int | None = None
 
     # v45 (#5162, AUDIT-BN-PROPOSE-SAME-BLOCK-ORDER-1): at or above this height

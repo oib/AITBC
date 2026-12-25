@@ -125,6 +125,12 @@ class SequentialApplyMixin(SyncBase):
             tx_type = tx_type.upper()
         else:
             tx_type = "TRANSFER"
+        if ctx.block_version >= 51:
+            # #5289 (v51): the row stores what the transaction consensus-wise IS —
+            # the payload-resolved type — so the only-once lookups that
+            # filter confirmed history by type cannot miss it. The BRIDGE_LOCK
+            # correction below is subsumed but kept for the pre-v51 eras.
+            return _determine_tx_type(tx_data)
         if ctx.tx_only_root and _determine_tx_type(tx_data) == "BRIDGE_LOCK":
             tx_type = "BRIDGE_LOCK"
         return tx_type
