@@ -8,6 +8,29 @@ function getParam(name) {
     return new URL(window.location.href).searchParams.get(name);
 }
 
+function getSearchQuery() {
+    const params = new URL(window.location.href).searchParams;
+    const raw = params.get('query') || params.get('search') || params.get('q') || '';
+    return raw.trim();
+}
+
+function showSearchLanding() {
+    document.getElementById('loading').hidden = true;
+    document.getElementById('content').hidden = true;
+    document.getElementById('error').hidden = true;
+    const landing = document.getElementById('search-landing');
+    if (landing) landing.hidden = false;
+    document.title = 'Search — AITBC';
+    const title = document.getElementById('page-title');
+    if (title) title.textContent = 'Search';
+}
+
+function navigateToSearch(query) {
+    const q = String(query || '').trim();
+    if (!q) return;
+    location.href = `/search.html?query=${encodeURIComponent(q)}`;
+}
+
 // One read, one outcome object: ok only for status-ok AND parseable
 // JSON (same shape as explorer.js/messages.js).
 async function readJson(url) {
@@ -67,13 +90,16 @@ function dirBadge(tx, searchedAddr) {
 }
 
 async function loadSearch() {
-    const query = getParam('query') || getParam('search') || '';
+    const query = getSearchQuery();
     if (!query) {
-        document.getElementById('loading').hidden = true;
-        document.getElementById('error').textContent = 'Missing search query';
-        document.getElementById('error').hidden = false;
+        showSearchLanding();
         return;
     }
+
+    const landing = document.getElementById('search-landing');
+    if (landing) landing.hidden = true;
+    const title = document.getElementById('page-title');
+    if (title) title.textContent = 'Search Results';
 
     // Smart redirect for block heights and hashes
     const cleanQuery = query.replace(/^#/, '');
@@ -212,4 +238,14 @@ async function loadSearch() {
     }
 }
 
-document.addEventListener('DOMContentLoaded', loadSearch);
+document.addEventListener('DOMContentLoaded', () => {
+    const form = document.getElementById('search-form');
+    if (form) {
+        form.addEventListener('submit', (e) => {
+            e.preventDefault();
+            const input = document.getElementById('search-input');
+            navigateToSearch(input ? input.value : '');
+        });
+    }
+    loadSearch();
+});
