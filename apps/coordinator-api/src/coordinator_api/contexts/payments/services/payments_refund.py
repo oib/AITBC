@@ -371,19 +371,22 @@ class PaymentRefundMixin(PaymentCoreMixin):
     def _stamp_refund_inflight(self, payment_id: str) -> None:
         """Record that a refund leg was admitted-but-unsealed (#5183).
 
-        First-at semantics parallel to the release side's deferral markers:
-        a retry dedups to the same chain transaction, so the first admission
-        is when the leg entered the mempool — the timestamp the mempool-TTL
-        reasoning in the resolve-dispute gate measures against. Meta-only
-        write by id, deliberately not status-gated: the row is mid-drive and
-        the CAS belongs to the settlement write, not to this evidence.
+        Latest-at semantics (#5266): every accepted try renews the mark. A
+        re-drive after the first leg dropped is a NEW waiting leg, and a
+        first-at stamp would let it count as old at once — the ruling could
+        be replaced and the decision withdrawn while that second refund is
+        still plausibly waiting, the exact race the mark exists to prevent.
+        While the chain keeps answering admitted-but-unsealed the mark stays
+        fresh and both gates correctly read a refund as in flight; once the
+        chain refuses for good the mark finally ages past the mempool-TTL
+        bound and the correction paths open. Meta-only write by id,
+        deliberately not status-gated: the row is mid-drive and the CAS
+        belongs to the settlement write, not to this evidence.
         """
         payment = self.session.get(JobPayment, payment_id)
         if payment is None:
             return
         meta = dict(payment.meta_data or {})
-        if meta.get("refund_inflight_first_at"):
-            return
         meta["refund_inflight_first_at"] = datetime.now(UTC).isoformat()
         self.session.execute(
             update(JobPayment)

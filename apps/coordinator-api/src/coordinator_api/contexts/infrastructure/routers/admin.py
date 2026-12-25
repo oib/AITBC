@@ -357,11 +357,33 @@ async def withdraw_refund_decision(
             detail="a refund transaction hash is recorded — the leg may still seal; let the refund-hash audit resolve it first",
         )
     meta = payment.meta_data or {}
-    if meta.get("refund_inflight_first_at"):
-        raise HTTPException(
-            status_code=409,
-            detail="a refund is in flight on-chain — withdrawing now and releasing is the double payment; let it resolve first",
-        )
+    raw_inflight = meta.get("refund_inflight_first_at")
+    if raw_inflight:
+        # #5266: the mark ends. It is stamped on every accepted try, so it
+        # reads "a refund leg was last admitted at T" — while the chain keeps
+        # answering inflight T stays fresh and withdrawing stays refused,
+        # because a leg may still seal and releasing after withdrawing is the
+        # double payment. The mempool TTL is one hour: once T is older than
+        # the shared bound every leg that could still seal has long dropped
+        # (the same reasoning the ruling-replacement gate already applies to
+        # this very mark), and locking the correction path forever is how a
+        # chain-refused refund strands the escrow with no way to pay anyone.
+        # An unparseable mark cannot time anything — fail closed; the next
+        # accepted try rewrites it cleanly.
+        bound = timedelta(seconds=max_release_425_seconds())
+        now = datetime.now(UTC)
+        try:
+            stamped = datetime.fromisoformat(str(raw_inflight))
+            if stamped.tzinfo is None:
+                stamped = stamped.replace(tzinfo=UTC)
+            still_waiting = now - stamped <= bound
+        except (TypeError, ValueError):
+            still_waiting = True
+        if still_waiting:
+            raise HTTPException(
+                status_code=409,
+                detail="a refund is in flight on-chain — withdrawing now and releasing is the double payment; let it resolve first",
+            )
     new_meta = _copy.deepcopy(meta)
     now_iso = datetime.now(UTC).isoformat()
     new_meta["refund_decision"]["withdrawn_at"] = now_iso
