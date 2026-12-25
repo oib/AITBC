@@ -386,6 +386,11 @@ class _PbftBaseMixin:
             return
         self.state.current_view = view
         self._view_change_count += 1
+        # #5277: a new round starting is the audit-sanctioned moment to retry
+        # publishing a decided block this node never saved — the one-shot
+        # re-seal has no retry, so without this a single failed import stalls
+        # the height while the author is down.
+        self._schedule_decided_republish()
 
     def handle_view_change(self, new_view: int) -> bool:
         """Handle view change when proposer fails (H5: safe view change)."""
@@ -523,6 +528,9 @@ class _PbftBaseMixin:
         raise NotImplementedError
 
     def _refuse_sealed_rival(self, sequence: int, view: int, block_hash: str, phase: str) -> bool:
+        raise NotImplementedError
+
+    def _schedule_decided_republish(self) -> None:
         raise NotImplementedError
 
     def _certified_hash(self, sequence: int) -> str | None:

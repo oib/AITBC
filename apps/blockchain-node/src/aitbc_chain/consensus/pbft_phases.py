@@ -19,6 +19,7 @@ import json
 import time
 from typing import Any
 
+from aitbc.async_tasks import create_task_with_logging
 from aitbc.crypto.signature_recovery import canonical_address
 
 from ..config import settings
@@ -29,6 +30,7 @@ from .pbft import (
     PBFTMessage,
     PBFTMessageType,
     _PbftBaseMixin,
+    _int_key_seq,
     logger,
 )
 from . import pbft_trace
@@ -1049,6 +1051,78 @@ class _PhasesMixin(_PbftBaseMixin):
             metrics_registry.increment("pbft_view_change_reseal_missing_body_total")
             return
         await self._publish_decided_block(pp, body_get)
+
+    def _decided_republish_candidates(self) -> list[tuple[PBFTMessage, dict[str, Any]]]:
+        """The ``(pre_prepare, body)`` pairs this node must re-publish (#5277).
+
+        A validator holding the commit certificate for a height but not the
+        block keeps the height stuck while the author is down: the one-shot
+        re-seal is the only publish, a single failed import means the block
+        never lands, and the certificate holder correctly never joins a view
+        change (a decided height never changes view). The candidates are the
+        heights where this node holds everything needed to repair that — the
+        certificate, the pre-prepare and the signed body — while its own
+        chain has not sealed the height. Every check mirrors the re-seal's,
+        including the proposer skip: the author seals through its own
+        proposal path, the re-publishers are the other quorum holders.
+        """
+        candidates: list[tuple[PBFTMessage, dict[str, Any]]] = []
+        if self._gossip_backend is None:
+            return candidates
+        done: set[int] = set()
+        for key, commits in self.state.committed_messages.items():
+            sequence = _int_key_seq(key)
+            # several views can carry votes for one height; the certificate is
+            # the first quorum-reaching group, matching ``_certified_hash``.
+            if sequence in done:
+                continue
+            if not view_change_active(sequence):
+                continue
+            if self._sealed_height is not None and self._sealed_height >= sequence:
+                continue
+            pp = self.state.pre_prepare_messages.get(key)
+            if pp is None or not pp.block_hash:
+                continue
+            if self._digest_count(commits, pp.digest) < self.required_messages:
+                continue
+            if canonical_address(str(pp.sender)) == canonical_address(str(self._local_validator)):
+                continue
+            body_get = self._vc_proposal_get(sequence, pp.block_hash)
+            if not isinstance(body_get, dict):
+                continue
+            candidates.append((pp, body_get))
+            done.add(sequence)
+        return candidates
+
+    def _schedule_decided_republish(self) -> None:
+        """Re-publish decided-but-unsealed blocks when a new round starts (#5277).
+
+        Sync entry point for ``_adopt_round_as_view``: round adoption is the
+        audit-sanctioned cadence — the production loop keeps feeding
+        clock-derived rounds into ``sync_view`` while a height is stuck, so
+        every new round hands the import path a fresh copy of the decided
+        block until one lands (the dedup memory of a failed import expires
+        and never renews on a dropped copy, so a later copy always gets
+        through). The publish itself is byte-identical to the one-shot
+        re-seal — the original block plus its commit certificate — so no
+        second block can ever appear at the height. Without a running loop
+        (purely synchronous test drives) the retry is skipped rather than
+        raised: production always runs inside the proposer loop.
+        """
+        for pp, body_get in self._decided_republish_candidates():
+            try:
+                create_task_with_logging(
+                    self._publish_decided_block(pp, body_get),
+                    name=f"pbft_decided_republish_{self._chain_id}_{pp.sequence_number}",
+                )
+                metrics_registry.increment("pbft_decided_republish_scheduled_total")
+                logger.info(
+                    "PBFT decided-block re-publish scheduled for %s height %s on round adoption",
+                    pp.block_hash[:18],
+                    pp.sequence_number,
+                )
+            except RuntimeError:
+                logger.debug("PBFT decided-block re-publish skipped: no running event loop")
 
     async def _publish_decided_block(self, pp: PBFTMessage, body_get: dict[str, Any]) -> None:
         """Publish the block ``pp`` announced, unchanged, with its commit certificate."""
