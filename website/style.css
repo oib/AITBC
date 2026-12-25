@@ -6,7 +6,8 @@
     --text: #e4e4e7;
     --text-muted: #83838c;
     --primary: #3b82f6;
-    --primary-hover: var(--secondary);
+    /* Blue-400 lift on hover — stays in primary hue (not --secondary violet). */
+    --primary-hover: #60a5fa;
     --secondary: #a27cf8;
     --border: #27272a;
     --success: #10b981;
