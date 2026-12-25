@@ -609,6 +609,20 @@ class ChainSettings(ConsensusConfig, InfraConfig, BridgeConfig, SyncConfig, Node
     # operator pin set on every host together with the validator restart
     # wave — a mid-rollout mixed set would store different types and fork.
     state_transition_v51_height: int | None = None
+    # v52 (#5293, AUDIT-BN-MISSING-HEADER-FIELD-SKIPS-CHECK-1): at or above
+    # this height the import refuses a block whose header timestamp is
+    # missing or unparseable, or whose account/side-table roots are absent.
+    # Pre-rung an unreadable time silently became datetime.now — a different
+    # value on every importing node, and useless besides, since the block
+    # hash covers the original time text and no re-served copy can ever
+    # verify — and a missing root skipped its comparison entirely (the
+    # account-root protection additionally depended on a setting that
+    # manual sync_cli resyncs never load). The hash covers the time text,
+    # so refusal is the only coherent verdict: no importer can repair the
+    # block, and accepting it seeds a stored copy later nodes refuse.
+    # Pre-rung replay is byte-identical. ``None`` (the default) keeps the
+    # rule unarmed: activation is a fleet-uniform operator pin.
+    state_transition_v52_height: int | None = None
 
     state_transition_v46_height: int | None = None
 

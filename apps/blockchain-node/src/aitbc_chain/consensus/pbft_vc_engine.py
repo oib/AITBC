@@ -52,6 +52,29 @@ from .pbft_view_change import (
 )
 
 
+def _header_shallow_readable(payload: dict[str, Any]) -> str | None:
+    """#5293: None when the header's shallowly-checkable fields are sound;
+    otherwise the refusal reason. Stateless and cheap — parseability and
+    presence only, never the result."""
+    from datetime import datetime as _dt
+
+    raw_time = payload.get("timestamp")
+    if isinstance(raw_time, _dt):
+        pass
+    elif raw_time:
+        try:
+            _dt.fromisoformat(str(raw_time))
+        except (ValueError, TypeError):
+            return "header timestamp unreadable"
+    else:
+        return "header timestamp missing"
+    if not payload.get("state_root"):
+        return "state root missing"
+    if not payload.get("aux_state_root"):
+        return "aux state root missing"
+    return None
+
+
 class _VcEngineMixin(_PbftBaseMixin):
     # ------------------------------------------------------------------
     # #2005 F3-C: VIEW_CHANGE / NEW_VIEW protocol (dormant)
@@ -225,6 +248,17 @@ class _VcEngineMixin(_PbftBaseMixin):
             metrics_registry.increment("pbft_view_change_proposal_unsigned_total")
             logger.warning("PBFT refusing proposal body for seq %s: missing/invalid proposer block signature", sequence)
             return False
+        # #5293 (v52): the shallow header checks are cheap and stateless, so the
+        # vote path runs them too — a body whose time is unreadable or whose
+        # roots are absent must die here, not after sealing at import. The deep
+        # result check is #5292's row; absence and unparseability need no state.
+        v52_height = getattr(settings, "state_transition_v52_height", None)
+        if isinstance(v52_height, int) and not isinstance(v52_height, bool) and sequence >= v52_height:
+            reason = _header_shallow_readable(payload)
+            if reason is not None:
+                metrics_registry.increment("pbft_view_change_proposal_header_incomplete_total")
+                logger.warning("PBFT refusing proposal body for seq %s: %s", sequence, reason)
+                return False
         fn = getattr(self.consensus, "pbft_vc_proposal_store", None)
         return bool(fn(sequence, block_hash, payload)) if callable(fn) else False
 

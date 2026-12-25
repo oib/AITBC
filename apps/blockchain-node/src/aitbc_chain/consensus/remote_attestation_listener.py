@@ -456,7 +456,7 @@ class _ListenerMixin(_RaBaseMixin):
 
     def _refuse_stale_header(self, header_age: float | None, height_int: int) -> bool:
         """Count+log and refuse a stale/far-future header; True = refused."""
-        stale_reason = self._header_freshness_refusal(header_age)
+        stale_reason = self._header_freshness_refusal(header_age, height_int)
         if stale_reason is None:
             return False
         self._count_refusal(stale_reason)

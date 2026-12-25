@@ -45,7 +45,7 @@ class _RoundLockMixin(_EvidenceMixin):
             ts = ts.replace(tzinfo=UTC)
         return self._now_epoch() - ts.timestamp()
 
-    def _header_freshness_refusal(self, header_age: float | None) -> str | None:
+    def _header_freshness_refusal(self, header_age: float | None, height: int | None = None) -> str | None:
         """Refusal reason for a stale or future header, else None.
 
         A header with no timestamp skips the bound (counted): the v9 hash
@@ -57,6 +57,17 @@ class _RoundLockMixin(_EvidenceMixin):
             return None
         if header_age is None:
             metrics_registry.increment("attestation_header_timestamp_missing_total")
+            # #5293 (v52): unreadable time fails closed at the vote path too —
+            # the import side refuses the same shape, so a voter must never
+            # sign what no node can import. The pre-rung skip stays for replay.
+            v52_height = getattr(settings, "state_transition_v52_height", None)
+            if (
+                isinstance(v52_height, int)
+                and not isinstance(v52_height, bool)
+                and height is not None
+                and int(height) >= v52_height
+            ):
+                return "header_timestamp_unreadable"
             return None
         if header_age > max_age:
             return "stale_header"

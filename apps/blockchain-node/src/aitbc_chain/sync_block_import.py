@@ -917,6 +917,27 @@ class BlockImportMixin(
 
         timestamp, tx_count = self._block_header_fields(block_data, transactions)
 
+        # #5293 (v52): a missing or unreadable header time is a refusal, not a
+        # datetime.now fallback. The block hash covers the original time text,
+        # so no importer can ever repair the block — and the fallback stored a
+        # different time on every node, seeding a copy later nodes refuse.
+        if (
+            get_block_version(block_data, int(block_data["height"])) >= 52
+            and self._parse_header_timestamp(block_data.get("timestamp")) is None
+        ):
+            if not _probe:
+                metrics_registry.increment("sync_header_time_unreadable_rejected_total")
+            logger.warning(
+                reject_tag + " Missing/unreadable header timestamp at height %s - BLOCK REJECTED",
+                block_data["height"],
+            )
+            return self._make_import_result(
+                accepted=False,
+                height=block_data["height"],
+                block_hash=block_hash,
+                reason="missing/unreadable header timestamp",
+            )
+
         block = self._build_import_block(block_data, timestamp, tx_count)
 
         # v0.25.6: when multi-validator consensus is configured, ensure the
@@ -976,16 +997,25 @@ class BlockImportMixin(
     # ------------------------------------------------------------------
 
     @staticmethod
+    def _parse_header_timestamp(timestamp_raw: Any) -> datetime | None:
+        """The raw header-time parse, shared so the readability verdict and
+        the fallback can never diverge. ``None`` means missing or unreadable."""
+        if isinstance(timestamp_raw, datetime):
+            return timestamp_raw
+        if timestamp_raw:
+            try:
+                return datetime.fromisoformat(str(timestamp_raw))
+            except (ValueError, TypeError):
+                return None
+        return None
+
+    @staticmethod
     def _block_header_fields(block_data: dict[str, Any], transactions: list[dict[str, Any]] | None) -> tuple[datetime, int]:
         """Parse the header timestamp and resolve ``tx_count`` for the Block row."""
         timestamp_raw = block_data.get("timestamp")
-        if isinstance(timestamp_raw, datetime):
-            timestamp = timestamp_raw
-        elif timestamp_raw:
-            try:
-                timestamp = datetime.fromisoformat(str(timestamp_raw))
-            except (ValueError, TypeError):
-                timestamp = datetime.now(UTC)
+        parsed = BlockImportMixin._parse_header_timestamp(timestamp_raw)
+        if parsed is not None:
+            timestamp = parsed
         else:
             timestamp = datetime.now(UTC)
         if timestamp.tzinfo is None:

@@ -129,12 +129,24 @@ class ImportRootsMixin(SyncBase):
         required-root comparison — vote-only attestation leans on it."""
         block_data = ctx.block_data
         require_root_height = getattr(settings, "sync_require_state_root_height", None)
-        if not (
-            require_root_height is not None
-            and not block_data.get("state_root")
-            and not ctx.skip_state_root_validation
-            and int(block_data["height"]) >= int(require_root_height)
-        ):
+        # #5293: from v52 the requirement is consensus rule, not a setting —
+        # the setting shaped only hosts that loaded it, and manual sync_cli
+        # resyncs ran without it entirely.
+        v52_required = ctx.block_version >= 52
+        setting_required = require_root_height is not None and int(block_data["height"]) >= int(require_root_height)
+        # Absence is a malformed header, not a comparison outcome: the
+        # consensus-rule refusal fires even when comparison is skipped for
+        # bulk catch-up (skipping means trusting the source's roots, not
+        # accepting their absence — gossip, bulk sync, and sync_cli all
+        # refuse, per #5293's done-when). The older setting-based check
+        # keeps its skip semantics byte-identical.
+        if v52_required:
+            required = True
+        elif setting_required and not ctx.skip_state_root_validation:
+            required = True
+        else:
+            required = False
+        if not (required and not block_data.get("state_root")):
             return None
         if not ctx.probe:
             metrics_registry.increment("sync_state_root_missing_rejected_total")
@@ -243,6 +255,23 @@ class ImportRootsMixin(SyncBase):
         and ours disagree in a way the account-level state_root does not see,
         so the block is rejected rather than sealing a divergence."""
         block_data = ctx.block_data
+        if ctx.block_version >= 52 and not block_data.get("aux_state_root"):
+            # #5293: absence refuses even when comparison is skipped for
+            # bulk catch-up — malformed header, not a comparison outcome.
+            if not ctx.probe:
+                metrics_registry.increment("sync_aux_root_missing_rejected_total")
+            ctx.session.rollback()
+            self._track_rejection(self._chain_id)
+            logger.error(
+                ctx.reject_tag + " Missing aux state root at height %s - BLOCK REJECTED",
+                block_data["height"],
+            )
+            return self._make_import_result(
+                accepted=False,
+                height=block_data["height"],
+                block_hash=ctx.block_hash,
+                reason="Missing aux state root",
+            )
         if ctx.skip_state_root_validation or ctx.block_version < 14:
             return None
         ctx.session.flush()
