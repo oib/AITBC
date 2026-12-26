@@ -140,13 +140,17 @@ class TestUcContext:
             "unlock_proof_uc_min_responses": "2",
             "unlock_proof_uc_max_age_seconds": "120",
             "unlock_proof_uc_validator_set_digest": self.DIGEST,
+            # #5328: post-#5309 the verdict reads the validator set from chain
+            # state — this parameter IS the set, the digest above only
+            # cross-checks it. Strict shape: sorted, canonical, newline-joined.
             "validator_deactivation_canonical_validator_set": "\n".join(sorted(VSET)),
         }
         params.update(over)
         import aitbc_chain.state.state_transition as st
 
         monkeypatch.setattr(st, "_chain_parameter_value", lambda s, c, name, h=None: params.get(name))
-        monkeypatch.setattr(unavail, "validator_addresses", lambda: set(VSET))
+        # #5328: no validator-set env seam is patched here anymore — post-#5309
+        # the verdict reads no host env at all; the set IS the chain parameter.
 
     def test_armed_context_built(self, monkeypatch):
         self._params(monkeypatch)
@@ -175,16 +179,31 @@ class TestUcContext:
         assert de._uc_context(object(), CHAIN, None, self.BT) is None
         assert de._uc_context(object(), CHAIN, 100, None) is None
 
+    def test_unsorted_canonical_set_param_fails_closed(self, monkeypatch):
+        # #5328: pre-#5309 this pin asserted a local env set differing from the
+        # on-chain digest fails closed; the local input no longer exists. The
+        # surviving mechanism — digest mismatch — is covered by the matrix
+        # above; the genuinely new #5309 surface is the canonical-set
+        # parameter's own strict shape: unsorted input resolves to None.
+        unsorted = "\n".join(sorted(VSET, reverse=True))
+        if unsorted == "\n".join(sorted(VSET)):
+            pytest.skip("set order-insensitive")
+        self._params(monkeypatch, validator_deactivation_canonical_validator_set=unsorted)
+        assert de._uc_context(object(), CHAIN, 100, self.BT) is None
+
     def test_host_local_set_is_not_an_input(self, monkeypatch):
         """#5309: the verdict reads the set from chain state, never host env — a
         divergent host-local set must change NOTHING (pre-transformation this
         exact divergence failed the context closed on one host and not another).
         The digest-mismatch fail-closed case lives in the parametrize above,
-        now over the two chain parameters that are the only inputs."""
+        now over the two chain parameters that are the only inputs. (Union pin
+        preserved from #5323 — lane A's strictness pin covers the new surface,
+        this one covers the dead seam staying dead.)"""
         self._params(monkeypatch)
         monkeypatch.setattr(unavail, "validator_addresses", lambda: set(list(VSET)[:2]))
         ctx = de._uc_context(object(), CHAIN, 100, self.BT)
         assert ctx is not None and ctx.validator_set == VSET
+
 
     def test_naive_block_time_is_treated_as_utc(self, monkeypatch):
         self._params(monkeypatch)

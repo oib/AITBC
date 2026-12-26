@@ -83,6 +83,10 @@ def _seed_params(session: Session, **over) -> None:
         "unlock_proof_uc_min_responses": "2",
         "unlock_proof_uc_max_age_seconds": "120",
         "unlock_proof_uc_validator_set_digest": DIGEST,
+        # #5328: post-#5309 the validator set itself is chain state — this
+        # parameter is the set the digest above cross-checks. Without it the
+        # context never builds: the four red pins were this input missing,
+        # and every "does not excuse" pin was passing vacuously.
         "validator_deactivation_canonical_validator_set": "\n".join(sorted(VSET)),
     }
     params.update(over)
