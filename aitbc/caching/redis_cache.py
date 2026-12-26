@@ -7,11 +7,62 @@ import time
 from collections import OrderedDict
 from typing import Any
 
-import orjson
+import dataclasses
+import enum
+import json
 
 from aitbc.aitbc_logging import get_logger
 
 logger = get_logger(__name__)
+
+
+def _json_default(o: Any) -> Any:
+    """orjson-parity fallback for non-natively-serializable values (#5325).
+
+    orjson serialized datetime/date through its native RFC3339 path and
+    everything exotic through ``default=str``. The isoformat branch reproduces
+    the native shape byte-for-byte; dataclasses map field-wise exactly as
+    orjson's native dataclass support did; the str fallback covers the rest
+    (Decimal, UUID, ...) with the same output orjson produced.
+    """
+    if hasattr(o, "isoformat"):
+        return o.isoformat()
+    if dataclasses.is_dataclass(o) and not isinstance(o, type):
+        return dataclasses.asdict(o)
+    if isinstance(o, enum.Enum):
+        # orjson serializes enum members by value natively; only plain
+        # (non-int/str-mixin) enums reach this fallback at all.
+        return o.value
+    return str(o)
+
+
+def _refuse_non_str_keys(value: Any) -> None:
+    """Raise TypeError for non-str dict keys anywhere in the payload — orjson
+    refused them and the excision must keep refusing (#5325): stdlib json
+    would silently stringify int keys, so a cached mapping would read back
+    different from what was written — corruption a cache must not hide."""
+    if isinstance(value, dict):
+        for key, item in value.items():
+            if not isinstance(key, str):
+                raise TypeError(f"dict keys must be str, got {type(key).__name__}")
+            _refuse_non_str_keys(item)
+    elif isinstance(value, (list, tuple)):
+        for item in value:
+            _refuse_non_str_keys(item)
+
+
+def _strict_dumps(value: Any) -> bytes:
+    """orjson-byte-compatible strict serialization (#5325).
+
+    Parity contract, measured against orjson 3.11.9 goldens:
+    compact separators, raw-unicode utf-8 output, isoformat datetime shape,
+    dataclass field mapping, non-str keys refused. One deliberate upgrade:
+    nan/inf are REFUSED (``allow_nan=False``) where orjson silently wrote
+    null — caching nan and reading back null is corruption, not a feature.
+    """
+    _refuse_non_str_keys(value)
+    return json.dumps(value, default=_json_default, separators=(",", ":"), ensure_ascii=False, allow_nan=False).encode("utf-8")
+
 
 # Hosts that cannot reach the configured Redis only need to hear about it
 # once — callers that re-instantiate the cache on a timer would otherwise
@@ -97,7 +148,7 @@ class RedisCache:
             if raw is None:
                 return None
             try:
-                return orjson.loads(raw)
+                return json.loads(raw)
             except (TypeError, ValueError) as e:
                 logger.warning("Redis GET decode failed for key %s: %s", key, e)
                 return None
@@ -122,8 +173,8 @@ class RedisCache:
     def set(self, key: str, value: Any, ttl: int | None = None) -> bool:
         if self._client:
             try:
-                serialized = orjson.dumps(value, default=str)
-            except (TypeError, ValueError, orjson.JSONEncodeError) as e:
+                serialized = _strict_dumps(value)
+            except (TypeError, ValueError) as e:
                 logger.warning("Redis cache value for key %s is not JSON serializable: %s", key, e)
                 return False
             try:
