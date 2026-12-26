@@ -327,10 +327,25 @@ class Fleet:
         monkeypatch.setattr(settings, "consensus_chain_slashing_enabled", False)
         monkeypatch.setattr(settings, "validator_set", json.dumps([{"address": a, "stake": "1000"} for a in ADDRS]))
         if prefix_intake:
+            from aitbc.crypto.signature_recovery import canonical_address
             from aitbc_chain.consensus.pbft_intake import _IntakeMixin
 
             def _rows_based_membership(self, sequence):
-                return self.consensus.get_consensus_participants()
+                # The pre-#5322 intake, reproduced exactly: the node's accumulated
+                # rows — the legacy participants read WITHOUT the strict-removal
+                # subtraction. `get_consensus_participants()` itself is strict-aware
+                # since #5336, so calling it here no longer reverts anything; the
+                # legacy branch is inlined — the exact pre-#5336 method body.
+                con = self.consensus
+                head = con._current_head_height()
+                deactivated = con._chain_deactivated_addresses(head)
+                return [
+                    v.address
+                    for v in con.validators.values()
+                    if v.is_active
+                    and v.role in (ValidatorRole.PROPOSER, ValidatorRole.VALIDATOR)
+                    and canonical_address(v.address) not in deactivated
+                ]
 
             monkeypatch.setattr(_IntakeMixin, "_vote_membership_set", _rows_based_membership)
 
