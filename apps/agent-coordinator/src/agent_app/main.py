@@ -23,11 +23,27 @@ logger = get_logger(__name__)
 
 
 def create_app() -> FastAPI:
+    # #5359: the published openapi.json is the integration contract for
+    # external agents, but it carried no servers entry — consumers joining
+    # paths onto the host root built URLs that 404 (awstats showed exactly
+    # this failure pattern). Both path families in the spec (/v1/* and
+    # /api/v1/agent/*) forward verbatim through the api-gateway's v2
+    # service-qualified surface, so the single correct public base is the
+    # relative /api/v2/agent-coordinator — relative so the spec is
+    # truthful on whatever host serves it.
     app = FastAPI(
         title="AITBC Agent Coordinator",
         description="Advanced multi-agent coordination and management system",
         version=service_version(),
         lifespan=lifespan,
+        servers=[
+            {
+                "url": os.getenv(
+                    "AGENT_OPENAPI_SERVER_URL",
+                    "/api/v2/agent-coordinator",
+                )
+            }
+        ],
     )
 
     setup_cors(app, allow_origins=validated_cors_origins(settings.cors_origins_list))

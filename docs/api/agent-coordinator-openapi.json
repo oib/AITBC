@@ -5,6 +5,11 @@
     "description": "Advanced multi-agent coordination and management system",
     "version": "0.1.0"
   },
+  "servers": [
+    {
+      "url": "/api/v2/agent-coordinator"
+    }
+  ],
   "paths": {
     "/v1/agents/register": {
       "post": {
