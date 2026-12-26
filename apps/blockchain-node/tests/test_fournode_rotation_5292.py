@@ -45,6 +45,7 @@ from aitbc_chain.rpc.utils import sign_transaction_data
 from aitbc_chain.state import side_root_shadow
 from aitbc_chain.state.state_root_utils import compute_state_root_full
 from aitbc_chain.state.state_transition import StateTransition
+from aitbc_chain.state.state_transition_txmeta import get_block_version_for_height as _ver
 from sqlmodel import Session, create_engine, select
 
 CHAIN = "fn5292"
@@ -161,10 +162,12 @@ def _correct_roots(db_engine, txs, height=HEIGHT):
         for tx in txs:
             data = dict(tx)
             data.setdefault("value", data.get("amount", 0))
-            st.apply_transaction_guarded(session, CHAIN, data, data["tx_hash"], block_version=53, block_height=height)
+            st.apply_transaction_guarded(
+                session, CHAIN, data, data["tx_hash"], block_version=_ver(height), block_height=height
+            )
         session.flush()
         root = compute_state_root_full(session, CHAIN)
-        aux = side_root_shadow.committed_fingerprint(session.connection().connection, 53)["fingerprint"]
+        aux = side_root_shadow.committed_fingerprint(session.connection().connection, _ver(height))["fingerprint"]
         session.rollback()
     return root, aux
 
@@ -179,7 +182,7 @@ def _body(txs, height, state_root, aux, proposer: str) -> dict:
         "tx_count": len(txs),
         "state_root": state_root,
         "aux_state_root": aux,
-        "block_metadata": json.dumps({"state_transition_version": 53}),
+        "block_metadata": json.dumps({"state_transition_version": _ver(height)}),
         "transactions": txs,
     }
     b["hash"] = compute_block_hash(

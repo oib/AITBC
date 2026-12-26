@@ -41,14 +41,17 @@ def rule_era(monkeypatch):
     import aitbc_chain.state.state_transition_txmeta as txmeta
 
     for version in txmeta.state_transition_rung_versions():
-        # v51/52/53 excluded — same era-scoping as the 5293/5300 pin fixtures:
-        # those rungs add strictness (payload-type storage, fail-closed header
-        # fields, rejected-entry revalidation) the synthetic blocks do not
-        # carry, and the txcount refusal under test is ungated, so the era
-        # does not change what the pins measure. Validator composition note:
+        # base era v8..v50 — structural cap, not an exclusion list: the list
+        # shape let v54/v55 re-arm the post-51 era as they landed, and v52's
+        # fail-closed header validation then refused the synthetic v20 blocks
+        # on the missing state root (#5323). Rungs 51+ add strictness
+        # (payload-type storage, fail-closed header fields, rejected-entry
+        # revalidation) the synthetic blocks do not carry, and the txcount
+        # refusal under test is ungated, so the era does not change what the
+        # pins measure. Validator composition note:
         # applied per lane B's own established pattern after the #5293
         # composition interaction (issue comment 159628).
-        if version >= 8 and version not in (51, 52, 53):
+        if 8 <= version <= 50:
             monkeypatch.setattr(txmeta.settings, f"state_transition_v{version}_height", 1)
 
 

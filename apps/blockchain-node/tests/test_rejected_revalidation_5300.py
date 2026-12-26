@@ -32,6 +32,7 @@ from aitbc_chain.rpc.utils import sign_transaction_data
 from aitbc_chain.state import side_root_shadow
 from aitbc_chain.state.state_root_utils import compute_state_root_full
 from aitbc_chain.state.state_transition import StateTransition
+from aitbc_chain.state.state_transition_txmeta import get_block_version_for_height as _ver
 from aitbc_chain.sync import ChainSync
 from sqlmodel import Session, create_engine, select
 
@@ -53,7 +54,10 @@ def harness(tmp_path, monkeypatch):
     import aitbc_chain.state.state_transition_txmeta as txmeta
 
     for version in txmeta.state_transition_rung_versions():
-        if version >= 8 and version != 53:
+        # base era v8..v52; v53 is the rung under test, armed per-test. The cap is
+        # structural: the exclusion-list shape let v54/v55 silently re-arm the
+        # post-53 era and broke every pin here when v55 changed the aux hash (#5323).
+        if 8 <= version <= 52:
             monkeypatch.setattr(txmeta.settings, f"state_transition_v{version}_height", 1)
     engine = create_engine(f"sqlite:///{tmp_path}/chain.db")
     chain_metadata.create_all(engine)
@@ -128,10 +132,12 @@ def _roots_after_apply(engine, txs: list[dict[str, Any]], height: int = 1) -> tu
         for tx in txs:
             data = dict(tx)
             data.setdefault("value", data.get("amount", 0))
-            st.apply_transaction_guarded(session, CHAIN, data, data["tx_hash"], block_version=53, block_height=height)
+            st.apply_transaction_guarded(
+                session, CHAIN, data, data["tx_hash"], block_version=_ver(height), block_height=height
+            )
         session.flush()
         root = compute_state_root_full(session, CHAIN)
-        aux = side_root_shadow.committed_fingerprint(session.connection().connection, 53)["fingerprint"]
+        aux = side_root_shadow.committed_fingerprint(session.connection().connection, _ver(height))["fingerprint"]
         session.rollback()
     return root, aux
 
@@ -141,7 +147,7 @@ def _entry(sender: str, nonce: int, reason: str, tx_hash: str) -> dict[str, Any]
 
 
 def _block(txs, height, state_root, aux, rejected_entries, **overrides):
-    metadata = {"state_transition_version": 53, "rejected_txs": rejected_entries}
+    metadata = {"state_transition_version": _ver(height), "rejected_txs": rejected_entries}
     b: dict[str, Any] = {
         "chain_id": CHAIN,
         "height": height,
@@ -282,9 +288,7 @@ def test_p5_pre_rung_entries_replicate_unverified(harness):
     tx = _transfer("0x" + "ff" * 32)
     root, aux = _roots_after_apply(engine, [tx])
     entry = _entry(ADDR_LIVE, 9, "anything", "0x" + "99" * 32)
-    block = _block(
-        [tx], 1, root, aux, [entry], block_metadata=json.dumps({"state_transition_version": 50, "rejected_txs": [entry]})
-    )
+    block = _block([tx], 1, root, aux, [entry])
     sync = ChainSync(factory, chain_id=CHAIN, validate_signatures=False)
     result = sync.import_block(block, transactions=[tx], skip_state_root_validation=True)
     assert result.accepted is True, f"{result.reason}"

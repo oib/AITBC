@@ -29,6 +29,7 @@ from aitbc_chain.rpc.utils import sign_transaction_data
 from aitbc_chain.state import side_root_shadow
 from aitbc_chain.state.state_root_utils import compute_state_root_full
 from aitbc_chain.state.state_transition import StateTransition
+from aitbc_chain.state.state_transition_txmeta import get_block_version_for_height
 from aitbc_chain.sync import ChainSync
 from sqlmodel import Session, create_engine, select
 
@@ -48,7 +49,10 @@ def harness(tmp_path, monkeypatch):
     import aitbc_chain.state.state_transition_txmeta as txmeta
 
     for version in txmeta.state_transition_rung_versions():
-        if version >= 8 and version not in (51, 52, 53):  # 53 = #5300, same exclusion logic as 52
+        # base era v8..v50; rungs 51+ are per-test territory. The cap is structural:
+        # an exclusion list is what went stale when v54/v55 landed and silently
+        # re-armed the rungs under test in the pre-rung controls (#5323).
+        if 8 <= version <= 50:
             monkeypatch.setattr(txmeta.settings, f"state_transition_v{version}_height", 1)
     engine = create_engine(f"sqlite:///{tmp_path}/chain.db")
     chain_metadata.create_all(engine)
@@ -104,14 +108,15 @@ def _roots_after_apply(engine, txs: list[dict[str, Any]], height: int = 1) -> tu
     """Apply the txs on clean state exactly as the importer would, read the
     resulting roots, roll back — the honest roots a correct block carries."""
     st = StateTransition()
+    ver = get_block_version_for_height(height)
     with Session(engine) as session:
         for tx in txs:
             data = dict(tx)
             data.setdefault("value", data.get("amount", 0))
-            st.apply_transaction_guarded(session, CHAIN, data, data["tx_hash"], block_version=52, block_height=height)
+            st.apply_transaction_guarded(session, CHAIN, data, data["tx_hash"], block_version=ver, block_height=height)
         session.flush()
         root = compute_state_root_full(session, CHAIN)
-        aux = side_root_shadow.committed_fingerprint(session.connection().connection, 52)["fingerprint"]
+        aux = side_root_shadow.committed_fingerprint(session.connection().connection, ver)["fingerprint"]
         session.rollback()
     return root, aux
 
@@ -126,7 +131,7 @@ def _block(txs: list[dict[str, Any]], height: int, state_root: str, aux: str, **
         "tx_count": len(txs),
         "state_root": state_root,
         "aux_state_root": aux,
-        "block_metadata": json.dumps({"state_transition_version": 52}),
+        "block_metadata": json.dumps({"state_transition_version": get_block_version_for_height(height)}),
         "signature": "",
         "transactions": txs,
     }
@@ -166,7 +171,6 @@ def test_p2_unreadable_time_legacy_accepted_pre_rung(harness):
     tx = _transfer("0x" + "bb" * 32)
     root, aux = _roots_after_apply(engine, [tx])
     block = _block([tx], 1, root, aux, timestamp="made up")
-    block["block_metadata"] = json.dumps({"state_transition_version": 50})
     sync = ChainSync(factory, chain_id=CHAIN, validate_signatures=False)
     result = sync.import_block(block, transactions=[tx], skip_state_root_validation=True)
     assert result.accepted is True, f"pre-rung legacy must replay unchanged: {result.reason}"

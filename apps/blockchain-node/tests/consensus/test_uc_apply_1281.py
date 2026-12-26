@@ -140,6 +140,7 @@ class TestUcContext:
             "unlock_proof_uc_min_responses": "2",
             "unlock_proof_uc_max_age_seconds": "120",
             "unlock_proof_uc_validator_set_digest": self.DIGEST,
+            "validator_deactivation_canonical_validator_set": "\n".join(sorted(VSET)),
         }
         params.update(over)
         import aitbc_chain.state.state_transition as st
@@ -174,10 +175,16 @@ class TestUcContext:
         assert de._uc_context(object(), CHAIN, None, self.BT) is None
         assert de._uc_context(object(), CHAIN, 100, None) is None
 
-    def test_local_set_differing_from_onchain_digest_fails_closed(self, monkeypatch):
+    def test_host_local_set_is_not_an_input(self, monkeypatch):
+        """#5309: the verdict reads the set from chain state, never host env — a
+        divergent host-local set must change NOTHING (pre-transformation this
+        exact divergence failed the context closed on one host and not another).
+        The digest-mismatch fail-closed case lives in the parametrize above,
+        now over the two chain parameters that are the only inputs."""
         self._params(monkeypatch)
         monkeypatch.setattr(unavail, "validator_addresses", lambda: set(list(VSET)[:2]))
-        assert de._uc_context(object(), CHAIN, 100, self.BT) is None
+        ctx = de._uc_context(object(), CHAIN, 100, self.BT)
+        assert ctx is not None and ctx.validator_set == VSET
 
     def test_naive_block_time_is_treated_as_utc(self, monkeypatch):
         self._params(monkeypatch)
