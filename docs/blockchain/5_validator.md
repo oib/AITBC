@@ -128,9 +128,14 @@ removals) and a validator being out no longer splits the arithmetic.
 
 ### Freeing a stuck height
 
-If a height is already stuck the way described above (lock proofs of fewer
-votes than the round change demands), the recovery needs no surgery on stored
-consensus data:
+Two different shapes can wedge a height, and they do not share a recovery.
+The steps below free **only the first** — the audit measured them freeing
+0/10 heights stuck in the second shape, so recognizing which shape you are
+in comes before any action.
+
+**Shape 1 — quorum arithmetic (#5321).** Lock proofs of fewer votes than the
+round change demands. If a height is already stuck this way, the recovery
+needs no surgery on stored consensus data:
 
 1. Remove the absent validator from `VALIDATOR_SET` **fleet-uniformly** —
    every validator node, same list.
@@ -144,6 +149,40 @@ proofs hold, the same proofs verify, and the round completes — pinned by
 vote state instead: the lock proofs are correct historical records, the
 mismatch was in the quorum arithmetic, and the quorum is what the recovery
 changes.
+
+**Shape 2 — polluted proofs after a chain-recorded removal (#5322).** Before
+the #5322 fix, vote intake in the strict era still counted the accumulated
+validator rows while proof verification already counted the strict list — so
+a validator removed *on the chain* but still running could vote, its prepare
+entered the stored lock proofs, and every correct node then refused those
+proofs. Once a proof carrying the removed validator's vote is stored, the
+height is wedged for good at consensus level:
+
+- The shape-1 steps above **do not help** (measured 0/10). They only lower
+  the round-change quorum — but the failure is in proof *verification*,
+  which never reaches the quorum question: a proof carrying a vote of a
+  validator the strict list does not count is refused regardless of
+  arithmetic.
+- Re-enabling the validator does not help either: the chain-recorded
+  removal at or below the stuck height's parent is immutable history, and
+  the strict derivation reads exactly that history.
+- Editing stored vote state does not help in the other direction either —
+  the proofs are what correct nodes are locked on; there is no correct
+  replacement.
+
+With the #5322 fix deployed this shape can no longer *form*: strict-era
+intake counts the same canonical list as verification, so a chain-removed
+validator's vote is refused at intake even when it hits the wire well inside
+the quorum window — pinned by `test_strict_removal_rotation_5327.py`, where
+the round breaks between first and second votes, the removed validator's
+prepare is on the wire, and the height still gets its block by rotation.
+
+A height already wedged in shape 2 has no consensus-level recovery; the only
+resolution is chain surgery (rolling back to before the stuck height), which
+is an operator action outside this runbook. The operational lesson is
+prevention-ordering: a chain-recorded removal of a validator whose node keeps
+running was the dangerous case exactly because every round it kept voting in
+risked storing an unfreezable proof.
 
 ### Ordering: version 55 before the first chain removal (#5333)
 
@@ -172,6 +211,7 @@ removal. Two consequences worth naming in the runbook:
   machinery even with `CONSENSUS_CHAIN_SLASHING_ENABLED` off. The flag gates
   only the legacy paths, so "slashing is disabled" never means a removal is
   inert.
+
 
 ## Rewards and Slashing — Not Token Economics
 
