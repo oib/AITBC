@@ -145,6 +145,34 @@ vote state instead: the lock proofs are correct historical records, the
 mismatch was in the quorum arithmetic, and the quorum is what the recovery
 changes.
 
+### Ordering: version 55 before the first chain removal (#5333)
+
+A chain-recorded removal must never land before state-transition version 55
+is active. v55 is the first version that binds the `validator_deactivation`
+table into the committed side-table hash; before it, the table is part of
+the chain state every node writes but nothing fleet-verifies. Once the
+strict vote rule is armed, that table is consensus-*effective* — the strict
+derivation reads it regardless of `CONSENSUS_CHAIN_SLASHING_ENABLED`, which
+gates only the legacy selection paths — so a marker row that is silently
+lost or corrupted on one node (a partial restore, surgery, the rollback
+scenarios above) changes the validator set that node counts with no error
+anywhere: a consensus split with no alarm. With v55 active the same loss is
+a loud aux-root refusal at the next block.
+
+Nothing in the software enforces this ordering — the removal transaction
+applies at any height the authority parameter exists, with no version gate.
+The discipline holds because every removal needs a transaction signed by the
+deactivation-authority account: do not sign one before v55 is active, and
+record the v55 activation height in the same change record as the first
+removal. Two consequences worth naming in the runbook:
+
+- The ordering protects any future strict arming, not just an already-armed
+  one — sign nothing before v55 regardless of where the strict height sits.
+- Once the strict era is in force, a chain removal counts for the vote
+  machinery even with `CONSENSUS_CHAIN_SLASHING_ENABLED` off. The flag gates
+  only the legacy paths, so "slashing is disabled" never means a removal is
+  inert.
+
 ## Rewards and Slashing — Not Token Economics
 
 No block-reward or token-slashing economics are wired into block production.
