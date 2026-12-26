@@ -1,5 +1,13 @@
 # Buyer Escrow Protection
 
+**Level**: Advanced
+**Prerequisites**: Scenario 50 (paid market path); a funded buyer wallet on the mesh
+**Estimated Time**: 30 minutes
+**Last Updated**: 2026-12-26
+**Version**: 1.1 — Game 3 reconcile (#5350): header normalized; full sweeper legs passed on `test` (wrong-type pre-escrow refusal, short-TTL sweeper refunds at 6/9 min, repeat-refund idempotency `duplicate:true`). Played on Game 3 phase 4, 20–21 Dec 2026.
+
+**Legs**: 5
+
 ## Navigation Path
 
 **Home** > **Scenarios** > **Buyer Escrow Protection**
