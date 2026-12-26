@@ -107,7 +107,16 @@ class TestValidatorDeactivateApply:
             assert m.evidence_hash == EVIDENCE
             assert m.deactivation_tx_hash == "vd-ok"
             assert m.block_height == 5
-            # fee/nonce still applied through the generic path
+            # fee/nonce still applied through the generic path. #5338: read
+            # the authoritative state, not the identity map — the generic
+            # debit runs as raw SQL (``UPDATE account SET ... nonce = nonce + 1``)
+            # which bypasses the ORM, and at v22 the v23 epilogue refresh does
+            # not run, so the seeded object in the identity map is stale here.
+            # The database truth is the pin's intent; the map read asserted a
+            # caching artifact. (The skip-path sibling passes unexpired only
+            # because the handler's savepoint work expires the map as a side
+            # effect — nothing in either path writes a wrong nonce.)
+            session.expire_all()
             auth = session.get(Account, (CHAIN, AUTH))
             assert auth.nonce == 1
 
