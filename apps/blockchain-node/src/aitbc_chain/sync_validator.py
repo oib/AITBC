@@ -46,7 +46,15 @@ class ProposerSignatureValidator:
         parent_timestamp_resolver: Callable[[str], Any] | None = None,
         deactivation_marker_resolver: Callable[[int], frozenset[str]] | None = None,
     ) -> None:
-        self._trusted = set(trusted_proposers or [])
+        # #5353: the trusted set is canonical-keyed from the moment it enters —
+        # since #5341 the voting side accepts a maker in any spelling, so a
+        # raw-text membership comparison here made a correctly voted block
+        # unsavable and stalled the chain at the height. ``canonical_address``
+        # passes non-address strings through lowercased, so the literal
+        # ``genesis`` entry is unchanged by construction.
+        from aitbc.crypto.signature_recovery import canonical_address
+
+        self._trusted = {canonical_address(p) for p in (trusted_proposers or [])}
         # #1242: resolves a parent_hash to its block timestamp so round-bound
         # attestations (signed over the 8-field message) can be verified even
         # when the attestation entry does not carry an explicit "round".
@@ -65,10 +73,14 @@ class ProposerSignatureValidator:
         return self._trusted
 
     def add_trusted(self, proposer_id: str) -> None:
-        self._trusted.add(proposer_id)
+        from aitbc.crypto.signature_recovery import canonical_address
+
+        self._trusted.add(canonical_address(proposer_id))
 
     def remove_trusted(self, proposer_id: str) -> None:
-        self._trusted.discard(proposer_id)
+        from aitbc.crypto.signature_recovery import canonical_address
+
+        self._trusted.discard(canonical_address(proposer_id))
 
     def validate_block_signature(self, block_data: dict[str, Any]) -> tuple[bool, str]:
         """Validate that a block was produced by an authorized proposer.
@@ -160,7 +172,12 @@ class ProposerSignatureValidator:
 
         Returns the rejection reason, or None when the proposer authenticates.
         """
-        if self._trusted and proposer not in self._trusted:
+        # #5353: canonical on both sides — the set is canonical-keyed at
+        # ingestion; the proposer text itself is never rewritten (it is part
+        # of the block the signature covers), only its lookup key is derived.
+        from aitbc.crypto.signature_recovery import canonical_address
+
+        if self._trusted and canonical_address(proposer) not in self._trusted:
             metrics_registry.increment("sync_signature_rejected_total")
             return f"Proposer '{proposer}' not in trusted set"
         signature = block_data.get("signature", "")
