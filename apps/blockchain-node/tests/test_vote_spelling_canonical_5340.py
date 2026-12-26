@@ -396,11 +396,20 @@ async def test_p1_three_spellings_attack_does_not_wedge(tmp_path, monkeypatch):
     await fleet.engines[proposer_v1].handle_incoming_message(dict(maker_prepare))
     deadline = time.time() + 8.0
     while time.time() < deadline:
-        if all(body1["hash"] in fleet.executed[a] or good["hash"] in fleet.executed[a] for a in honest):
+        if all(body1["hash"] in fleet.executed[a] for a in honest):
             break
         await asyncio.sleep(0.2)
     for addr in honest:
         assert fleet.executed[addr], f"{addr[:10]} executed nothing — the height wedged"
+        # "finishes in round 1" exactly: the block that lands is the rotated
+        # round's fresh body — never the attacker's round-0 block, which no
+        # honest quorum ever voted
+        assert body1["hash"] in fleet.executed[addr], (
+            f"{addr[:10]} did not execute the round-1 body — the rotation is not what completed the height"
+        )
+        assert good["hash"] not in fleet.executed[addr], (
+            f"{addr[:10]} executed the attacker's round-0 block — no honest quorum ever backed it"
+        )
 
 
 @pytest.mark.asyncio
