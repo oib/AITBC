@@ -4,8 +4,8 @@
 **Status**: ✅ **Exercised on bc-2 (28 Oct)** — `GOVERNANCE_PROPOSE` @8708 `0xee997ce3…282c`, `GOVERNANCE_VOTE` @8716 `0xdfe148c9…dcd6`, `GOVERNANCE_EXECUTE` @9278 (executor `0xD9CC189c`, `governance_sweep_marker=bc-2-live-exercise` applied). **Magnitude legs descoped 21 Nov 2026** (operator ruling, decision card 4A) — see the Step 5 note
 **Prerequisites**: [Scenario 16 Agent Registration](./16_agent_registration.md)
 **Estimated Time**: 20 minutes
-**Last Updated**: 2026-11-21
-**Version**: 1.4
+**Last Updated**: 2026-12-26
+**Version**: 1.5
 
 **Legs**: 13
 
@@ -235,6 +235,14 @@ Lock Period Days    60
 
 There are two different "stakes" — pick the one the tally reads:
 
+> ⚠ **Do not confuse the unstake paths.** `aitbc governance unstake` ends the
+> *service-side* backing that feeds the vote tally; `aitbc unstake` releases
+> an *on-chain* `STAKE_LOCK`. In Game 3 a mistaken `governance unstake`
+> drained the backing stake behind an in-flight proposal and zeroed its
+> service-recorded voting power mid-leg. Before any unstake, check which
+> stake you actually hold: `aitbc governance voting-power --address …`
+> (service-side) vs `aitbc wallet staking-info` (on-chain).
+
 - **`aitbc governance stake`** records a service-side `token_stakes` row — this is what `calculate_voting_power` (and therefore `governance vote` tallies and quorum) counts, capped by the wallet's on-chain balance. Wallet-signed; `--address` defaults to the `--wallet` address. `aitbc governance unstake [--stake-id …]` ends the backing early; otherwise the lock lapses on its own.
 - **`aitbc stake`** locks AIT on-chain (`STAKE_LOCK`) — it does **not** feed the service tally by itself.
 
@@ -309,6 +317,14 @@ No Votes            500
 Abstain Votes       100
 ```
 
+> **Default game path — execute is not part of close:** a timer proposal
+> played on a game round is propose → vote → close with a service-only
+> record — `tx_hash` null on the close is acceptable evidence when on-chain
+> submission is disabled (the default). Game 3 closed its timer proposal
+> exactly this way (`prop_ea74dc6d`, succeeded 25 Dec 2026); the on-chain
+> execute leg was proved separately on a *new* proposal (annex below), since
+> an already-sealed service-only proposal cannot be retro-sealed on-chain.
+
 ### Step 8: Execute a Passed Proposal
 
 Execute a proposal when its `execution_payload` is ready — the apply
@@ -324,7 +340,16 @@ aitbc governance execute --proposal-id prop-001 --wallet mywallet
 
 The service waits for the chain to confirm the EXECUTE tx before reporting `executed` (up to `execute_confirm_timeout_seconds`, default 25s). A chain-rejected EXECUTE surfaces its reason as a 400 and leaves the proposal `succeeded` (retryable); an EXECUTE still pending at the timeout also reverts to `succeeded` with the tx hash recorded — the reconcile probe stamps `executed` if the tx seals later.
 
-> **Known limitation (bc-2 live sweep, 28 Oct):** `GOVERNANCE_EXECUTE` is authority-gated on bc-2 — no `governance_executors` key exists in any fleet store; proposals seal but cannot execute; custody resolves at the post-reset chain (the reset-harness custody gate).
+> **Executor custody — pub-fleet historical vs sandbox:** on the *public
+> fleet* (bc-2 live sweep, 28 Oct) `GOVERNANCE_EXECUTE` is authority-gated
+> and no `governance_executors` key exists in any fleet store; proposals
+> seal but cannot execute there — custody resolves at the post-reset chain.
+> This is a **pub-fleet custody fact, not a product limitation**: the
+> sandbox meshes carry `authority` in their genesis `governance_executors`,
+> and the execute path was exercised end-to-end there on 26 Dec 2026
+> (Game 3 replay — `governance execute --wallet authority`, `GOVERNANCE_EXECUTE`
+> sealed; see the annex below). On a sandbox, "cannot execute" almost always
+> means the signing wallet is not in the executor allowlist — not this note.
 >
 > **Submission mechanics (from the live sweep):** `payload.executor`
 > is admission-required — the *field*, not just the signature (a
@@ -486,6 +511,46 @@ aitbc governance propagate --proposal-id 1 --target-chains ait-sidechain --walle
 
 ---
 
+---
+
+## Annex A: on-chain execute replay on a sandbox hub (Game 3, 26 Dec 2026)
+
+The default scenario path is service-only (no `GOVERNANCE_*` transactions
+seal). To prove the on-chain execute path on a sandbox mesh, run a **new**
+proposal cycle with on-chain submission enabled on the hub — an existing
+service-only proposal cannot be retro-sealed, so do not reuse one.
+
+**Sandbox prerequisites:**
+
+- The hub wallet `authority` is in genesis `governance_executors` on the
+  sandbox meshes — execute signs with `--wallet authority`.
+- **SQLite schema drift on long-lived meshes:** a governance database
+  created before the current schema may lack the `execution_claimed_at` and
+  `voting_ended_height` columns (#3247 drift — alembic migration does not
+  run automatically on the sandbox governance service). Symptom: propose or
+  close fails with sqlite `OperationalError: no such column`. Fix once per
+  mesh before proposing: `ALTER TABLE` the two columns in manually and stamp
+  `alembic_version` to the current revision (Game 3 evidence:
+  `governance-migrate.log` in `scenarios/evidence/17/replay-onchain-20261226/`).
+
+**Procedure** (verbatim from the 26 Dec replay, `runs/2026-12-26-s17-governance-replay-test.md`):
+
+1. On the hub only, edit `/etc/aitbc/aitbc-governance.env` (back it up first):
+   - `GOVERNANCE_ENABLE_ONCHAIN_SUBMISSION=true`
+   - short replay window, e.g. `GOVERNANCE_VOTING_PERIOD_BLOCKS=10`, `GOVERNANCE_TIMELOCK_BLOCKS=2`
+   The coordinator-api env needs **no** on-chain keys — the coordinator does
+   not seal `GOVERNANCE_*`.
+2. Restart `aitbc-governance.service` on the hub only.
+3. Run a **new** cycle: `governance propose` → `vote` → `close` →
+   `governance execute --wallet authority`. With the shortened window the
+   full cycle fits in minutes; execute seals a `GOVERNANCE_EXECUTE` transaction
+   and the proposal reaches status `executed`.
+4. **Restore the env** (submission back to `false`, production voting/timelock
+   values) and restart the service again — the replay configuration must not
+   outlive the replay.
+
+---
+
 ## Expected Outcomes
 
 After completing this scenario, you should be able to:
@@ -517,5 +582,5 @@ aitbc governance get --proposal-id prop-001
 
 ---
 
-*Last updated: 2026-11-21*
-*Version: 1.4 — magnitude legs (2000-AIT stake probe, 1000-unit delegate) descoped per operator ruling 21 Nov 2026 (decision card 4A); bc-2 exercise + read-only legs remain the evidence.*
+*Last updated: 2026-12-26*
+*Version: 1.5 — Game 3 additions: service-only close documented as the default game path; Annex A on-chain execute replay (hub env, short windows, `--wallet authority`, env restore, new-proposal rule, SQLite drift note); Step 8 executor note reframed pub-fleet vs sandbox; unstake-path confusion warning. v1.4: magnitude legs descoped per operator ruling 21 Nov 2026 (decision card 4A).*
