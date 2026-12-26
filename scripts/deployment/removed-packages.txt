@@ -1,0 +1,8 @@
+# Packages deliberately excised from the dependency tree. pip install only
+# ever adds or upgrades — a package dropped from pyproject/requirements
+# stays installed in every venv forever unless something removes it
+# (orjson did, fleet-wide, after #5325 — this list is the removal half of
+# dropping a dependency, #5330). One distribution name per line; '#'
+# comments and blank lines allowed. venv-package-hygiene.sh uninstalls
+# every entry that is present, on every deploy.
+orjson  # excised #5325 (unfixable critical, confined to one file); removal #5330

@@ -696,6 +696,24 @@ sync_venv() {
         error "Failed to install repo-local path packages"
         return 1
     fi
+
+    # #5330: pip install only ever adds — a package dropped from the
+    # requirements otherwise stays installed forever (orjson did, fleet-wide,
+    # after #5325). The hygiene pass uninstalls the deliberate-removal ledger
+    # and reports unpinned drift. Never fatal to the deploy: a removal
+    # failure surfaces in the deploy log and the drift report.
+    if [ -x "$AITBC_ROOT/scripts/deployment/venv-package-hygiene.sh" ]; then
+        profile_req="$AITBC_ROOT/.requirements/requirements-$profile.txt.filtered"
+        [ -f "$profile_req" ] || profile_req="$AITBC_ROOT/.requirements/requirements-$profile.txt"
+        hygiene_reqs=""
+        [ -f "$profile_req" ] && hygiene_reqs="$profile_req"
+        [ -f "$AITBC_ROOT/requirements.txt" ] && hygiene_reqs="$hygiene_reqs $AITBC_ROOT/requirements.txt"
+        [ -f "$AITBC_ROOT/requirements-dev.txt" ] && hygiene_reqs="$hygiene_reqs $AITBC_ROOT/requirements-dev.txt"
+        if ! HYGIENE_REQUIREMENTS="$hygiene_reqs" HYGIENE_VENV_DIR="$VENV_DIR" AITBC_ROOT="$AITBC_ROOT" \
+             "$AITBC_ROOT/scripts/deployment/venv-package-hygiene.sh"; then
+            warning "venv package hygiene reported problems (see above — continuing)"
+        fi
+    fi
 }
 
 fallback_pip_install() {
