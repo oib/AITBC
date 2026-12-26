@@ -503,7 +503,9 @@ class _PbftBaseMixin:
             expected = self.consensus.select_proposer(height, view)
         except TypeError:
             expected = self.consensus.select_proposer(height)
-        return expected is None or expected == sender
+        # #5341: case-insensitive like the import path — a lower-case maker
+        # on its own turn is the rightful proposer in any spelling.
+        return expected is None or canonical_address(expected) == canonical_address(sender)
 
     def _recalculate_fault_tolerance(self) -> None:
         """H4: dynamically recalculate fault tolerance from the current validator set.

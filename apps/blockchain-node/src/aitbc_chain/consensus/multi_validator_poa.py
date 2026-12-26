@@ -230,10 +230,15 @@ class MultiValidatorPoA(_EquivocationMixin, _StateMixin):
         timestamp the round cannot be derived and only membership, role and
         signature are checked, which is the pre-v0.25.6 behaviour.
         """
-        if proposer not in self.validators:
+        # #5341: the maker comparison is case-insensitive — canonical on both
+        # sides. Post-#5334 the validators mapping is keyed by the EIP-55
+        # canonical form, but the maker written into a block is raw text from
+        # whatever network produced it; a network that ran a lower-case
+        # VALIDATOR_SET carries lower-case makers in every historical block,
+        # and a raw-text membership check refuses its whole chain on import.
+        validator = self.validators.get(canonical_address(proposer))
+        if validator is None:
             return False
-
-        validator = self.validators[proposer]
         # #5312: no local ``is_active`` refusal here — the check was dead code
         # for the import path (settings-only instances are all-active) and a
         # making/checking divergence source production-side. Exclusion from
@@ -270,7 +275,7 @@ class MultiValidatorPoA(_EquivocationMixin, _StateMixin):
                 parent_timestamp, block.timestamp, getattr(settings, "consensus_proposer_round_seconds", 120)
             )
             expected = self.select_proposer(block.height, round_number)
-            if expected and expected != proposer:
+            if expected and canonical_address(expected) != canonical_address(proposer):
                 logger.warning(
                     "Block %s proposed by %s but round %s at that height belongs to %s",
                     block.height,
