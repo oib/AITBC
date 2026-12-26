@@ -46,6 +46,18 @@ BOND_ID=bond-s48-1       # chosen bond_id for the on-chain BOND_LOCK
 # locked_until = lock time + lock_days, so the default cannot be released
 # inside a game round. Sandbox plays use 1: release is playable ~1 day
 # after the lock.
+#
+# Game 3 note (26 Dec 2026): a round may end up with BOTH shapes live —
+# the value-bearing bonds locked at the 30-day CLI default (Game 3:
+# `g3-bond-s48m`, `g3-bond-s48` — 20 AIT open until ~18 Jan 2027) and a
+# parallel 1-day proof bond (`g3-bond-s48r`) existing only to play the
+# BOND_RELEASE leg. That is an accepted end-state, NOT a game failure:
+# the release *path* is what the scenario proves, and the 1-day bond
+# proves it. Close-out disposition template for the long bonds —
+# query `aitbc bond status` + `locked_until` UTC per bond id and record:
+# id, amount, provider, locked_until, verdict "HELD until TTL (not a
+# game fail)" — operator decides at TTL: release, rebuild clean, or
+# carry forward with documented floats.
 BOND_LOCK_DAYS=1
 # BOND_ESCROW_ADDRESS no longer needs resolving by hand — `bond lock-onchain`
 # reads it from GET /rpc/bond/addresses when --escrow-address is omitted.

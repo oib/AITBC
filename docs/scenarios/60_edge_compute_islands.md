@@ -166,6 +166,14 @@ job** — create it hub-side with
 <shop-miner-wallet> --amount <n> --wallet <hub-wallet>` (the shop's CLI
 cannot create escrows: its `/health` answers without `node_wallet`).
 
+**Post-play escrow hygiene (Game 3, 26 Dec 2026):** the escrow locked for
+a serve leg outlives the leg itself — when the serve completes, release it
+(or let the round's Phase-8 close-out hook sweep it) rather than leaving it
+locked. Game 3 left `g3-s60-edge-1` (1 AIT) locked past the round until the
+operator's explicit S60 cleanup on 26 Dec; an open escrow is a float the
+close-out disposition must explain, so the cheaper path is releasing it in
+the same session that plays the leg.
+
 `list-requests`/`get-request`/`get-result` are **owner-scoped**: reads must
 use the identity that submitted the request (its wallet-bound agent token)
 or an admin login — the shop's client token gets 404/empty for hub-created
