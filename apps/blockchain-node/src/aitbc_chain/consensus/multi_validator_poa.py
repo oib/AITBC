@@ -149,6 +149,27 @@ class MultiValidatorPoA(_EquivocationMixin, _StateMixin):
         self.save_state()
         return True
 
+    def _proposer_exclusion_markers(self, block_height: int) -> frozenset[str]:
+        """Chain-sealed removal markers that exclude a proposer at ``block_height`` (#5331).
+
+        THE era decision for the turn list — one copy, consumed by both the
+        making side (``select_proposer``) and the checking side
+        (``validate_block``), so the two can never diverge again. Strict era
+        (``strict_certificate_active`` at the same height the vote side keys
+        on): the ungated ``_strict_chain_removals`` derivation the vote list
+        itself uses — turn list, checking and vote list are one set, switching
+        atomically at the strict activation height. Pre-strict: the
+        byte-identical legacy switch-gated read
+        (``consensus_chain_slashing_enabled`` is migration scaffolding for the
+        legacy paths only). Strict unarmed on the live fleet makes this fully
+        dormant.
+        """
+        from .pbft_certificate import strict_certificate_active
+
+        if strict_certificate_active(block_height):
+            return self._strict_chain_removals(block_height)
+        return self._chain_deactivated_addresses(block_height - 1)
+
     def select_proposer(self, block_height: int, round_number: int = 0) -> str | None:
         """Select the proposer for a height and round using round-robin.
 
@@ -162,7 +183,14 @@ class MultiValidatorPoA(_EquivocationMixin, _StateMixin):
         # selection/validation predicate below. Markers sealed in blocks at
         # or below ``block_height - 1`` are in the parent state a proposal at
         # ``block_height`` builds on, so they apply.
-        deactivated = self._chain_deactivated_addresses(block_height - 1)
+        # #5331: in the strict era the read is ungated — the exact derivation
+        # the vote side (``strict_certificate_validator_set``) uses, at the
+        # same height, keyed to the same activation function, so turn list
+        # and vote list switch atomically and cannot diverge. The slashing
+        # switch is migration scaffolding for the legacy paths only. Strict
+        # unarmed on the live fleet makes this fully dormant; pre-strict
+        # heights keep the byte-identical legacy gated read.
+        deactivated = self._proposer_exclusion_markers(block_height)
         # #5312: the rotation reads role (settings — deployment-uniform) and
         # chain-carried deactivation markers (consensus state), never the
         # local evidence-driven ``is_active`` flip. A turn list that depends
@@ -215,9 +243,19 @@ class MultiValidatorPoA(_EquivocationMixin, _StateMixin):
         # parent excludes the proposer identically on every node. A missing
         # height resolves to "all markers" — conservative toward exclusion.
         block_height = block.height if isinstance(block.height, int) else None
-        if canonical_address(validator.address) in self._chain_deactivated_addresses(
-            block_height - 1 if block_height is not None else None
-        ):
+        # #5331: in the strict era the checking side reads the same ungated
+        # derivation as the vote list and the making side — one exclusion set
+        # for making, checking and voting at the same height. A missing height
+        # keeps the legacy conservative read (all markers).
+        # (expression form, not if/else — mypy narrows block.height to always-int
+        # and would flag the else statement unreachable; the isinstance guard
+        # above is deliberate defensive practice for malformed rows)
+        exclusion_markers = (
+            self._proposer_exclusion_markers(block_height)
+            if block_height is not None
+            else self._chain_deactivated_addresses(None)
+        )
+        if canonical_address(validator.address) in exclusion_markers:
             return False
 
         # Check if validator is allowed to propose

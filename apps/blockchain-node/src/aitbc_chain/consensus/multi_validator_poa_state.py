@@ -197,20 +197,37 @@ class _StateMixin:
         always configure the settings list, and the receiver side derives
         from it exclusively.
         """
-        from ..chain_markers import configured_validator_addresses, read_validator_deactivation_markers
+        from ..chain_markers import configured_validator_addresses
 
         configured = configured_validator_addresses()
         if not configured:
             configured = frozenset(canonical_address(v.address) for v in self.validators.values())
+        return configured - self._strict_chain_removals(height)
+
+    def _strict_chain_removals(self, height: int) -> frozenset[str]:
+        """Chain-sealed removal markers at or below ``height - 1``, read ungated (#5331).
+
+        THE single strict-era removal derivation — the vote list
+        (``strict_certificate_validator_set``) and the turn list
+        (``select_proposer``) both read here, so the two exclusion sets
+        cannot diverge: the audit's root cause was two derivations, one
+        switch-gated, one not. Ungated by design — the strict contract is
+        itself the arming; ``consensus_chain_slashing_enabled`` is migration
+        scaffolding for the legacy selection paths only. Failure semantics
+        mirror the legacy reader exactly: injected scratch sessions raise,
+        the production path logs and degrades to no-markers (the divergence
+        report surfaces the gap either way).
+        """
+        from ..chain_markers import read_validator_deactivation_markers
+
         try:
             with self._chain_state_session() as session:
-                markers = read_validator_deactivation_markers(session, self.chain_id, height - 1)
+                return frozenset(read_validator_deactivation_markers(session, self.chain_id, height - 1))
         except (SQLAlchemyError, OSError, RuntimeError) as e:
             if self._chain_state_session_factory is not None:
                 raise
-            logger.error("Failed to open chain session for strict validator set at %s: %s", height, e)
-            markers = frozenset()
-        return configured - markers
+            logger.error("Failed to open chain session for strict chain removals at %s: %s", height, e)
+            return frozenset()
 
     def pbft_vc_validator_set(self, sequence: int) -> frozenset[str]:
         """Canonical VC member set at ``sequence`` (#2133 item 1, unified #5321).
