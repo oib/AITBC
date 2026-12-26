@@ -289,7 +289,13 @@ class _IntakeMixin(_PbftBaseMixin):
             self.consensus.record_prepare(message.sender, message.block_hash, message.view_number, message=message)
         if key not in self.state.prepared_messages:
             self.state.prepared_messages[key] = []
-        if any(m.sender == message.sender for m in self.state.prepared_messages[key]):
+        # #5340: the dedup identity is the canonical sender — one key-holder
+        # writing its address in a second casing must not file a second vote.
+        # The message text itself is never rewritten: it is signed payload.
+        if any(
+            canonical_address(str(m.sender)) == canonical_address(str(message.sender))
+            for m in self.state.prepared_messages[key]
+        ):
             pbft_trace.intake_drop("duplicate_prepare", message)
             return  # ignore duplicate prepare from same sender
         pbft_trace.accepted(message)
@@ -308,7 +314,11 @@ class _IntakeMixin(_PbftBaseMixin):
             self.consensus.record_commit(message.sender, message.block_hash, message.view_number, message=message)
         if key not in self.state.committed_messages:
             self.state.committed_messages[key] = []
-        if any(m.sender == message.sender for m in self.state.committed_messages[key]):
+        # #5340: canonical dedup, symmetric to the prepare branch.
+        if any(
+            canonical_address(str(m.sender)) == canonical_address(str(message.sender))
+            for m in self.state.committed_messages[key]
+        ):
             pbft_trace.intake_drop("duplicate_commit", message)
             return  # ignore duplicate commit from same sender
         pbft_trace.accepted(message)

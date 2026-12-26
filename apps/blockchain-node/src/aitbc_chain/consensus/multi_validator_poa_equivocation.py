@@ -133,6 +133,13 @@ class _EquivocationMixin(_StateMixin):
     ) -> bool:
         """Record a prepare/commit vote; a same-round conflicting digest is
         Byzantine evidence and triggers detection immediately."""
+        # #5340: the store key is the canonical identity — pre-fix each
+        # spelling of one validator filed its own bucket, a cross-spelling
+        # double-sign never compared against itself, and (post-#5334) a
+        # non-canonical spelling was refused at the membership door and left
+        # no evidence at all. The message carrying the vote is untouched —
+        # only the recording identity is normalized.
+        validator = canonical_address(validator)
         if validator not in self.validators:
             return False
 

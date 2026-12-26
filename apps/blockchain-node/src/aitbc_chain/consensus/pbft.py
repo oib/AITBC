@@ -254,8 +254,18 @@ class _PbftBaseMixin:
 
     @staticmethod
     def _digest_count(messages: list, digest: str | None) -> int:
-        """Count messages carrying one digest — a quorum never mixes digests."""
-        return sum(1 for m in messages if m.digest == digest)
+        """Count distinct validators carrying one digest — a quorum never mixes
+        digests, and never counts one key-holder twice (#5340). Pre-fix this
+        counted MESSAGES: a validator signing its vote in three address
+        spellings — each a validly signed message, the sender text is part of
+        the signed preimage — was three votes at this funnel, and one fooled
+        node believing the height decided is enough to stop the round-change
+        quorum. Every quorum decision in the engine reads through here."""
+        seen: set[str] = set()
+        for m in messages:
+            if m.digest == digest:
+                seen.add(canonical_address(str(m.sender)))
+        return len(seen)
 
     async def _broadcast_message(self, message: PBFTMessage) -> None:
         """Broadcast message once to the shared gossip topic."""
