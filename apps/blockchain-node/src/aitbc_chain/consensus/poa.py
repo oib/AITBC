@@ -752,9 +752,12 @@ class _PoaBaseMixin:
                 stake = v.get("stake", "1000")
                 if address:
                     self._multi_validator.add_validator(address, Decimal(str(stake)))
-                    # Promote to active validator so it is eligible for proposer selection
-                    self._multi_validator.validators[address].role = ValidatorRole.VALIDATOR
-                    env_addresses.add(address)
+                    # Promote to active validator so it is eligible for proposer selection.
+                    # The table is canonical-keyed at ingestion (#5334) — the raw
+                    # operator spelling does not key anything any more.
+                    canon = canonical_address(address)
+                    self._multi_validator.validators[canon].role = ValidatorRole.VALIDATOR
+                    env_addresses.add(canon)
             # Row-persisted validators dropped from VALIDATOR_SET must leave the
             # rotation — env is the membership source of truth.
             for addr in self._multi_validator.deactivate_absent_from(env_addresses):
@@ -785,7 +788,11 @@ class _PoaBaseMixin:
         try:
             import json
 
-            self._validator_keys = json.loads(settings.validator_keys)
+            # #5334: the keys file is looked up by the proposer text the schedule
+            # emits — canonical at ingestion — so the file's own spelling must be
+            # normalized the same way, or a lower-case keys file silently benches
+            # the node on exactly its own turns.
+            self._validator_keys = {canonical_address(addr): key for addr, key in json.loads(settings.validator_keys).items()}
             self._logger.info(
                 "Loaded %s local validator keys for chain %s",
                 len(self._validator_keys),

@@ -13,6 +13,7 @@ import time
 
 import pytest
 
+from aitbc.crypto.signature_recovery import canonical_address
 from aitbc_chain.consensus.multi_validator_poa import MultiValidatorPoA, ValidatorRole
 
 
@@ -20,7 +21,8 @@ def _make_consensus(n_validators: int = 5, chain_id: str = "test-soak") -> Multi
     """Create a MultiValidatorPoA with ``n_validators`` active proposers."""
     consensus = MultiValidatorPoA(chain_id)
     for i in range(n_validators):
-        addr = f"0x{i:040x}"
+        # #5334: canonical spelling at the source — hex digits a-f checksum-mix
+        addr = canonical_address(f"0x{i:040x}")
         consensus.add_validator(addr, 1000.0)
         consensus.validators[addr].role = ValidatorRole.PROPOSER
     return consensus
@@ -48,7 +50,7 @@ def test_round_robin_soak_distribution() -> None:
 def test_proposer_rotation_with_validator_changes() -> None:
     """Soak proposer selection while adding and removing validators mid-run."""
     consensus = _make_consensus(3)
-    added_addr = "0xadd0000000000000000000000000000000000000"
+    added_addr = canonical_address("0xadd0000000000000000000000000000000000000")  # #5334 canonical-keyed
 
     counts_after_add: dict[str, int] = {}
     counts_after_remove: dict[str, int] = {}

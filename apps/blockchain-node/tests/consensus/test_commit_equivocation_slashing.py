@@ -15,6 +15,7 @@ import secrets
 
 import pytest
 
+from aitbc.crypto.signature_recovery import canonical_address
 from aitbc_chain.consensus.multi_validator_poa import MultiValidatorPoA, ValidatorRole
 from aitbc_chain.consensus.pbft import PBFTConsensus, PBFTMessageType
 
@@ -22,7 +23,8 @@ from aitbc_chain.consensus.pbft import PBFTConsensus, PBFTMessageType
 def _consensus(n: int = 4) -> MultiValidatorPoA:
     c = MultiValidatorPoA("test-commit-equivocation")
     for _ in range(n):
-        addr = f"0x{secrets.token_hex(20)}"
+        # #5334: canonical spelling at the source — tables are canonical-keyed
+        addr = canonical_address(f"0x{secrets.token_hex(20)}")
         c.add_validator(addr, 1000.0)
         c.validators[addr].role = ValidatorRole.PROPOSER
     return c
@@ -46,7 +48,7 @@ async def test_commit_equivocation_produces_double_sign_slash():
     """A validator committing two different digests in one round must be
     detected and slashed, exactly as prepare-phase equivocation is."""
     consensus = _consensus()
-    byz_addr = f"0x{secrets.token_hex(20)}"
+    byz_addr = canonical_address(f"0x{secrets.token_hex(20)}")
     consensus.add_validator(byz_addr, 1000.0)
     consensus.validators[byz_addr].role = ValidatorRole.PROPOSER
     stake_before = consensus.validators[byz_addr].stake

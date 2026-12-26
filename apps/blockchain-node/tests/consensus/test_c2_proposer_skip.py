@@ -58,7 +58,11 @@ class TestProposerRoundAdvancement:
         )
 
         consensus = MultiValidatorPoA("test-chain")
-        validators = ["0xAaaa", "0xBbbb", "0xCccc", "0xDddd"]
+        # #5334: validator tables are canonical-keyed — write harness addresses
+        # in canonical form at the source.
+        from aitbc.crypto.signature_recovery import canonical_address
+
+        validators = [canonical_address(a) for a in ("0xAaaa", "0xBbbb", "0xCccc", "0xDddd")]
         for addr in validators:
             consensus.add_validator(addr)
             consensus.validators[addr].role = ValidatorRole.VALIDATOR
@@ -66,9 +70,9 @@ class TestProposerRoundAdvancement:
         height = 100
         # Round 0: proposer is validator at index (100 + 0) % 4 = 0
         round0_proposer = consensus.select_proposer(height, round_number=0)
-        assert round0_proposer == "0xAaaa"
+        assert round0_proposer == validators[0]
 
         # Round 1 (after 1 heartbeat): proposer is validator at index (100 + 1) % 4 = 1
         round1_proposer = consensus.select_proposer(height, round_number=1)
-        assert round1_proposer == "0xBbbb"
+        assert round1_proposer == validators[1]
         assert round1_proposer != round0_proposer, "Round 1 must select a different proposer than round 0"

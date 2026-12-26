@@ -235,9 +235,11 @@ def _consensus(chain_id: str, *addresses: str) -> MultiValidatorPoA:
     return c
 
 
-V1 = "0x" + "a1" * 20
-V2 = "0x" + "b2" * 20
-V3 = "0x" + "c3" * 20
+# #5334: validator tables are canonical-keyed — harness addresses are written
+# in canonical form at the source so raw-text lookups stay consistent.
+V1 = canonical_address("0x" + "a1" * 20)
+V2 = canonical_address("0x" + "b2" * 20)
+V3 = canonical_address("0x" + "c3" * 20)
 
 
 class TestEffectiveActivePredicate:

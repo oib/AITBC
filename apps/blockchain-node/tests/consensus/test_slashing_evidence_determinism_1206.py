@@ -23,8 +23,9 @@ from aitbc_chain.consensus.slashing import SlashingCondition, SlashingManager
 from aitbc_chain.database import session_scope
 
 from .test_validator_deactivation_1198 import V2, _chain_db, _consensus
+from aitbc.crypto.signature_recovery import canonical_address
 
-ADDR = "0x" + "d4" * 20
+ADDR = canonical_address("0x" + "d4" * 20)  # #5334: canonical-keyed tables
 HA = "0x" + "aa" * 32
 HB = "0x" + "bb" * 32
 HC = "0x" + "cc" * 32

@@ -149,7 +149,17 @@ class _StateMixin:
             self.load_state()
 
     def add_validator(self, address: str, stake: Decimal | float | str = Decimal("1000")) -> bool:
-        """Add a new validator to the consensus"""
+        """Add a new validator to the consensus. The address is normalized to
+        canonical form at this ingestion boundary (#5334): the turn list sorts
+        validator addresses byte-wise while the round change sorts their
+        canonical forms, and upper/lower-case letters sort differently — a
+        lower-case `VALIDATOR_SET` made the two schedules name different
+        makers and cost rounds after every broken-off vote. With every record
+        canonical from birth the two cannot diverge, whatever the operator's
+        spelling."""
+        from aitbc.crypto.signature_recovery import canonical_address
+
+        address = canonical_address(address)
         if address in self.validators:
             return False
 
@@ -666,6 +676,13 @@ class _StateMixin:
                 len(self.validators),
             )
             return []
+        # #5334: the comparison is a membership question, so both sides must be
+        # canonical — the validators table is canonical-keyed at ingestion while
+        # callers pass env text exactly as the operator wrote it; a lower-case
+        # `VALIDATOR_SET` otherwise mass-deactivates the whole table at load.
+        from aitbc.crypto.signature_recovery import canonical_address
+
+        env_addresses = {canonical_address(a) for a in env_addresses}
         deactivated = []
         for addr, validator in self.validators.items():
             if addr not in env_addresses and validator.is_active:
@@ -683,11 +700,14 @@ class _StateMixin:
         validator_set = getattr(settings, "validator_set", "")
         if not validator_set:
             return False
+        from aitbc.crypto.signature_recovery import canonical_address
+
         for v in json.loads(validator_set):
             self.add_validator(v.get("address"), Decimal(str(v.get("stake", "1000"))))
-            if v.get("address") in self.validators:
-                self.validators[v["address"]].role = ValidatorRole.VALIDATOR
-                self.validators[v["address"]].is_active = True
+            canon = canonical_address(v.get("address") or "")
+            if canon in self.validators:
+                self.validators[canon].role = ValidatorRole.VALIDATOR
+                self.validators[canon].is_active = True
         return True
 
     def _restore_pbft_safety(self, row: Any | None) -> None:
@@ -770,7 +790,13 @@ class _StateMixin:
                 self._current_epoch = row.current_epoch
                 validator_set = json.loads(row.validator_set_json) if row.validator_set_json else {}
                 self.validators = {}
+                # #5334: rows persisted before the ingestion normalization can
+                # carry the operator's raw spelling — re-key canonically on the
+                # way in, or the pre-fix divergence survives restarts forever.
+                from aitbc.crypto.signature_recovery import canonical_address
+
                 for addr, v_data in validator_set.items():
+                    addr = canonical_address(addr)
                     self.validators[addr] = Validator(
                         address=addr,
                         stake=Decimal(str(v_data.get("stake", "1000"))),
