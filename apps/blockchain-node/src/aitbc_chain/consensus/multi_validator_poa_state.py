@@ -166,8 +166,29 @@ class _StateMixin:
         return True
 
     def get_consensus_participants(self) -> list[str]:
-        """Get list of active consensus participants"""
-        deactivated = self._chain_deactivated_addresses(self._current_head_height())
+        """Get list of active consensus participants.
+
+        #5336: in the strict era the exclusion reads the same chain-removal
+        derivation the vote list and the turn list use — ungated, keyed at
+        ``head + 1`` because this list feeds decisions about the NEXT block
+        (whose strict era and marker cutoff are exactly that height's). Four
+        consumers — the status endpoint, quorum_health and its below-quorum
+        alarm, the deactivation floor guard, and the maker's attestation
+        counting — all read here, so the one fix converges them; pre-fix a
+        chain-removed validator still counted with the switch off, the
+        below-quorum alarm stayed silent at two removals, and the floor guard
+        let a node demote one more validator under quorum. Pre-strict the
+        legacy switch-gated read is byte-identical; the local ``is_active``
+        filter is unchanged either way (it is this list's documented semantic
+        — the #693 empty-set recovery reads it).
+        """
+        head = self._current_head_height()
+        from .pbft_certificate import strict_certificate_active
+
+        if head is not None and strict_certificate_active(head + 1):
+            deactivated = self._strict_chain_removals(head + 1)
+        else:
+            deactivated = self._chain_deactivated_addresses(head)
         return [
             v.address
             for v in self.validators.values()
