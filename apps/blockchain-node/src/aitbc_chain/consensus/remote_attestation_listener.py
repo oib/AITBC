@@ -84,8 +84,17 @@ ATTEST_V9_REFUSAL_REASONS = (
     "missing_sender",
     "missing_signature",
 )
-for _reason in ATTEST_V9_REFUSAL_REASONS:
-    metrics_registry.increment(f"v9_would_reject_attest_{_reason}_total", 0.0)
+
+
+def register_attest_v9_series() -> None:
+    """Eager-zero every per-reason series (#5298). Runs at import in production;
+    tests re-run it after a registry reset to reconstruct process-start state —
+    the reset clears the registrations with everything else (#5326)."""
+    for _reason in ATTEST_V9_REFUSAL_REASONS:
+        metrics_registry.increment(f"v9_would_reject_attest_{_reason}_total", 0.0)
+
+
+register_attest_v9_series()
 
 from .remote_attestation import _RaBaseMixin
 

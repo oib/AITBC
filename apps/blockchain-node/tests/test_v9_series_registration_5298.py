@@ -17,8 +17,24 @@ from __future__ import annotations
 import re
 from pathlib import Path
 
+import pytest
+
 import aitbc_chain.consensus.remote_attestation_listener as listener
 from aitbc_chain.metrics import metrics_registry
+
+
+@pytest.fixture(autouse=True)
+def _fresh_registry():
+    """The pins assert process-start registry state — but the registry is
+    process-global and shared with every other test in the suite: pollution
+    increments break the at-zero pin, and the max-keys cap can crowd the v9
+    series out entirely when the listener imports late in a full run (#5326).
+    Resetting and re-registering reconstructs exactly the state the pins mean:
+    registrations present, values zero."""
+    metrics_registry.reset()
+    listener.register_attest_v9_series()
+    yield
+
 
 SRC = Path(__file__).resolve().parent.parent / "src" / "aitbc_chain" / "consensus"
 
