@@ -150,39 +150,88 @@ vote state instead: the lock proofs are correct historical records, the
 mismatch was in the quorum arithmetic, and the quorum is what the recovery
 changes.
 
-**Shape 2 — polluted proofs after a chain-recorded removal (#5322).** Before
-the #5322 fix, vote intake in the strict era still counted the accumulated
-validator rows while proof verification already counted the strict list — so
-a validator removed *on the chain* but still running could vote, its prepare
-entered the stored lock proofs, and every correct node then refused those
-proofs. Once a proof carrying the removed validator's vote is stored, the
-height is wedged for good at consensus level:
+**Shape 2 — proofs a chain-removed validator voted in (#5322, corrected
+#5337).** The shape-1 steps free **0 of 10** of these, and the reason is
+different: the failure is not in the quorum arithmetic but in proof
+*verification*. A proof carrying a vote of a validator the strict list does
+not count is refused before the quorum question is ever reached — so no
+change to the arithmetic can free the height. How the pollution gets there,
+though, depends on the era — and the recovery depends on it too, so read the
+cases apart before acting.
 
-- The shape-1 steps above **do not help** (measured 0/10). They only lower
-  the round-change quorum — but the failure is in proof *verification*,
-  which never reaches the quorum question: a proof carrying a vote of a
-  validator the strict list does not count is refused regardless of
-  arithmetic.
-- Re-enabling the validator does not help either: the chain-recorded
-  removal at or below the stuck height's parent is immutable history, and
-  the strict derivation reads exactly that history.
-- Editing stored vote state does not help in the other direction either —
-  the proofs are what correct nodes are locked on; there is no correct
-  replacement.
+Under the **old rule** (strict off, or the strict height above the height in
+question) a chain-removed validator still counts as a voter: its prepares
+enter stored lock proofs legitimately, and verification accepts them. That
+stays true with the #5322 fix deployed — the fix governs the strict era
+only. Under the **strict rule AT the height** the same proof is refused:
+the strict list does not count the removed validator, one non-canonical
+voter poisons the whole certificate, NEW_VIEW never assembles, and the
+height never gets a block. Two ways a height can end up wedged this way:
 
-With the #5322 fix deployed this shape can no longer *form*: strict-era
-intake counts the same canonical list as verification, so a chain-removed
-validator's vote is refused at intake even when it hits the wire well inside
-the quorum window — pinned by `test_strict_removal_rotation_5327.py`, where
-the round breaks between first and second votes, the removed validator's
-prepare is on the wire, and the height still gets its block by rotation.
+- **(a) Strict era, pre-fix code.** Heights that started under the strict
+  rule on code older than `35b86cb8f`: vote intake there counted the
+  accumulated rows even in the strict era, so the removed validator's
+  prepares entered the proofs directly. This is the original audit
+  measurement. **No reliable way out is known for this case.** It could only
+  ever exist where the strict height was armed on pre-fix code — on a fleet
+  that arms strict only now, with the fix deployed, it does not exist.
+- **(b) The migration moment.** A height in progress or stuck under the old
+  rule can hold proofs the removed validator legitimately voted in. If the
+  strict height is then set at or below that height, verification turns
+  strict AT that height and every such proof becomes unverifiable —
+  measured 16 of 16 wedged, *with* the #5322 fix deployed. **The recovery:
+  take the strict height back on every node (above the stuck height) and
+  restart.** The proofs verify under the old rule again and the height
+  completes — measured 8 of 8. Then re-plan the strict height by the rule
+  below.
 
-A height already wedged in shape 2 has no consensus-level recovery; the only
-resolution is chain surgery (rolling back to before the stuck height), which
-is an operator action outside this runbook. The operational lesson is
-prevention-ordering: a chain-recorded removal of a validator whose node keeps
-running was the dangerous case exactly because every round it kept voting in
-risked storing an unfreezable proof.
+What does not help in either case: the shape-1 steps (they only move the
+quorum — 0/10), re-enabling the validator (the chain-recorded removal at or
+below the stuck height's parent is immutable history, and the strict
+derivation reads exactly that history), and — this correction matters —
+**chain surgery**: the stuck height has no block yet, so there is nothing to
+roll back, and the stored votes live in `pbft_safety.json`, not in
+`chain.db` — removing blocks does not even touch them.
+
+### Arming the strict height — the one ordering rule
+
+`PBFT_CERTIFICATE_STRICT_HEIGHT` must be a height that **has not started
+yet** — never a height in progress, and never a height anyone suspects of
+being stuck. (The shape-1 recovery above is the deliberate exception: there
+no validator was ever removed on the chain, so the proofs hold only votes
+the strict list counts, and strict verification accepts them — arming at
+the stuck height is safe precisely because shape 2 does not apply.) Heights below it stay non-strict forever: old-rule verification
+applies to them permanently, so whatever proofs they hold remain valid.
+Heights from it on start strict from their first round, and strict-era vote
+intake refuses a chain-removed validator's prepare even when it hits the
+wire well inside the quorum window — pollution can no longer form, pinned by
+`test_strict_removal_rotation_5327.py` (the round breaks between first and
+second votes, the removed validator's prepare is on the wire, and the height
+still gets its block by rotation). Arming it at or below an in-progress
+height is exactly case (b) above — the one operator action that *creates*
+the wedge it was meant to prevent.
+
+### What to do — the decision table
+
+First tell the shapes apart, then act. The telling question needs no log:
+**was a validator removed on the chain before this height?** If yes, you are
+in shape 2; if no, shape 1. (For those who can read logs: the refusal is
+only logged at debug level, `pbft_vc_engine.py`.)
+
+| height stuck or in progress under the old rule, and the validator is | what to do |
+|---|---|
+| switched off, or dropped from `VALIDATOR_SET` (no chain removal) | the shape-1 three steps above |
+| removed on the chain | restart the validators; **leave the strict height alone** — arming it over this height is what wedges it |
+| removed on the chain, and the strict height was already set at or below this height | take the strict height back above this height on every node, restart — then re-plan it per the ordering rule |
+| only down — nobody removed anything | leave it in `VALIDATOR_SET`, do **not** switch it off, bring it back; do not restart the other validators meanwhile |
+
+The last row is measured (#5327 comment 160730): a validator merely down
+comes back and the height proceeds in the first round after, 8 of 8 — while
+switching it off in the nodes' own records wedges the height 4 of 4. And do
+not restart other validators while one is down: three of four must vote, so
+every such restart stops the chain until the missing one is back, and every
+stopped round is a round broken off — broken-off rounds plus a removal is
+exactly the case that gets stuck.
 
 ### Ordering: version 55 before the first chain removal (#5333)
 
@@ -193,8 +242,8 @@ the chain state every node writes but nothing fleet-verifies. Once the
 strict vote rule is armed, that table is consensus-*effective* — the strict
 derivation reads it regardless of `CONSENSUS_CHAIN_SLASHING_ENABLED`, which
 gates only the legacy selection paths — so a marker row that is silently
-lost or corrupted on one node (a partial restore, surgery, the rollback
-scenarios above) changes the validator set that node counts with no error
+lost or corrupted on one node (a partial restore or other chain
+surgery) changes the validator set that node counts with no error
 anywhere: a consensus split with no alarm. With v55 active the same loss is
 a loud aux-root refusal at the next block.
 

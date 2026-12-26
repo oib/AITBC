@@ -410,12 +410,11 @@ async def _drive_round0(fleet: Fleet, proposer_v0: str, body: dict, ghost_wire: 
 async def test_p1_boundary_holds_and_p2_height_completes(tmp_path, monkeypatch):
     fleet = Fleet(tmp_path, monkeypatch)
 
-    # the rotation the chain itself derives: rows minus gated markers — with
-    # the slashing flag off the ghost keeps its slots (the auditor's "slower,
-    # no stop" residual). Height 1 luckily slots views 0/1 on canonical
-    # validators, so the ghost's turn never comes into play.
-    proposer_v0 = scheduled_proposer(ADDRS, HEIGHT, 0)
-    proposer_v1 = scheduled_proposer(ADDRS, HEIGHT, 1)
+    # the rotation the chain itself derives post-#5331: the strict-era active
+    # set — the chain-removed ghost gets NO proposer turn regardless of the
+    # slashing flag (the turn list and the vote list are one derivation now).
+    proposer_v0 = scheduled_proposer(CANONICAL, HEIGHT, 0)
+    proposer_v1 = scheduled_proposer(CANONICAL, HEIGHT, 1)
     assert proposer_v0 != proposer_v1, "round-robin must rotate the slot"
     assert GHOST not in (proposer_v0, proposer_v1), "the ghost never schedules in the strict era"
 
@@ -505,8 +504,8 @@ async def test_p3_mutation_rows_based_intake_wedges_the_height(tmp_path, monkeyp
     measure the intake derivation and no incidental harness property."""
     fleet = Fleet(tmp_path, monkeypatch, prefix_intake=True)
 
-    proposer_v0 = scheduled_proposer(ADDRS, HEIGHT, 0)
-    proposer_v1 = scheduled_proposer(ADDRS, HEIGHT, 1)
+    proposer_v0 = scheduled_proposer(CANONICAL, HEIGHT, 0)
+    proposer_v1 = scheduled_proposer(CANONICAL, HEIGHT, 1)
     txs, good = fleet.correct_body(proposer_v0)
 
     ghost_wire = _wire_prepare(GHOST, good["hash"], HEIGHT, 0)
