@@ -218,11 +218,17 @@ class _StateMixin:
         the production path logs and degrades to no-markers (the divergence
         report surfaces the gap either way).
         """
-        from ..chain_markers import read_validator_deactivation_markers
+        from ..chain_markers import read_validator_deactivation_markers_strict
 
         try:
             with self._chain_state_session() as session:
-                return frozenset(read_validator_deactivation_markers(session, self.chain_id, height - 1))
+                # #5335: the raising variant — the never-raise reader resolves
+                # a failed read to "no removals", which for the turn list and
+                # the pre-vote probe is the wrong side: injected sessions must
+                # see the failure so the probe refuses and fail-closed callers
+                # fail closed. Production degradation is unchanged (log +
+                # no-markers, surfaced by the divergence report).
+                return frozenset(read_validator_deactivation_markers_strict(session, self.chain_id, height - 1))
         except (SQLAlchemyError, OSError, RuntimeError) as e:
             if self._chain_state_session_factory is not None:
                 raise

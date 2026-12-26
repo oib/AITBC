@@ -52,6 +52,31 @@ def read_validator_deactivation_markers(session, chain_id: str, upto_height: int
     )
 
 
+def read_validator_deactivation_markers_strict(session, chain_id: str, upto_height: int | None) -> frozenset[str]:
+    """Raising variant of ``read_validator_deactivation_markers`` (#5335).
+
+    The never-raise contract is correct for quorum sizing — empty means the
+    full configured set, more votes required, never fewer. It is wrong where
+    the caller must distinguish "nobody was removed" from "the read failed":
+    the strict-era turn list and the pre-vote state probe fail closed on an
+    unreadable marker table, and a swallowed error reads as "no removals" —
+    the removed validator is then dealt turns and the probe waves through
+    what it was built to refuse. Same query, same height semantics; read
+    errors propagate to the caller, whose injected-vs-production split
+    decides refuse-vs-degrade.
+    """
+    from sqlmodel import select
+
+    rows = session.exec(
+        select(ValidatorDeactivation.validator_address, ValidatorDeactivation.block_height).where(
+            ValidatorDeactivation.chain_id == chain_id
+        )
+    ).all()
+    return frozenset(
+        canonical_address(addr) for addr, height in rows if upto_height is None or height is None or height <= upto_height
+    )
+
+
 def configured_validator_addresses() -> frozenset[str]:
     """The canonical addresses configured in ``settings.validator_set`` —
     the deployment-uniform membership source both sides of the strict
